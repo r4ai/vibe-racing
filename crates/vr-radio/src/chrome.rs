@@ -381,5 +381,10 @@ mod tests {
             ]
         );
         assert_eq!(drain(), vec![]);
+        // Then read by the window, once.
+        emit(ChromeEvent::MaximizePressed(true));
+        let mut rx = events().unwrap();
+        assert!(events().is_none());
+        assert_eq!(rx.try_recv().unwrap(), ChromeEvent::MaximizePressed(true));
     }
 }

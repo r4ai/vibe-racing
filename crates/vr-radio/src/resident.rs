@@ -242,6 +242,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn requests_reach_the_one_reader() {
+        request(ResidentEvent::Show);
+        request(ResidentEvent::Quit);
+        let mut rx = events().unwrap();
+        assert!(events().is_none());
+        assert_eq!(rx.try_recv().unwrap(), ResidentEvent::Show);
+        assert_eq!(rx.try_recv().unwrap(), ResidentEvent::Quit);
+        request(ResidentEvent::Show);
+        assert_eq!(rx.try_recv().unwrap(), ResidentEvent::Show);
+    }
+
+    #[test]
     fn startup_command_quotes_paths() {
         assert_eq!(
             startup_command(r"C:\My Apps\vr-radio.exe", r"C:\race data"),

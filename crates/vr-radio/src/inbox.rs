@@ -98,7 +98,13 @@ mod tests {
         let (out, mut messages) = iced::futures::channel::mpsc::channel(4);
         inbox.send(7);
         drop(inbox);
-        forward(rx, out, |n: i32| n * 10).await;
+        // Bounded: a receiver that never comes would wait forever.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            forward(rx, out, |n: i32| n * 10),
+        )
+        .await
+        .expect("forward ends when the inbox is gone");
         assert_eq!(messages.next().await, Some(70));
         assert_eq!(messages.next().await, None);
     }

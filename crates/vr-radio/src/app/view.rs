@@ -9,7 +9,7 @@ use shadcn_iced::prelude::*;
 use shadcn_iced::trace::{self, trace, trace_line};
 use shadcn_iced::typography::muted_text;
 
-use super::paced::paced;
+use super::paced::paced_spinner;
 use super::{
     AgentChoice, AgentStatus, App, Capture, HoldChoice, Message, OptionChoice, Phase, PlanChoice,
     Readiness, SCROLLER, SettingsPage, TurnView, VoiceState, latency,
@@ -366,9 +366,7 @@ impl App {
             Phase::Idle => icon(lucide::RADIO).size(32).into(),
             Phase::Recording => icon(lucide::MIC).size(32).into(),
             Phase::Speaking => icon(lucide::AUDIO_LINES).size(32).into(),
-            Phase::Transcribing | Phase::Researching | Phase::Answering => {
-                paced(spinner().size(32.0))
-            }
+            Phase::Transcribing | Phase::Researching | Phase::Answering => paced_spinner(32.0),
         };
         // Fades from the colors of the previous phase.
         let fading = self.orb_progress();
@@ -1167,7 +1165,7 @@ pub(super) fn turn_view(t: &TurnView) -> Element<'static, Message> {
         .spacing(8)
         .align_y(Alignment::Center)
         .into(),
-        None => row![paced(spinner().size(14.0)), muted("聞き取り中…", 14.0)]
+        None => row![paced_spinner(14.0), muted("聞き取り中…", 14.0)]
             .spacing(8)
             .align_y(Alignment::Center)
             .into(),
@@ -1186,7 +1184,7 @@ pub(super) fn turn_view(t: &TurnView) -> Element<'static, Message> {
     if t.asked() {
         let line = ANSWER_SIZE * ANSWER_LINE;
         let answer: Element<'static, Message> = if t.thinking() {
-            row![paced(spinner().size(16.0)), muted("調べています…", 16.0)]
+            row![paced_spinner(16.0), muted("調べています…", 16.0)]
                 .spacing(8)
                 .height(line)
                 .align_y(Alignment::Center)
