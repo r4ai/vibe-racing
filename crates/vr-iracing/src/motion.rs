@@ -77,7 +77,8 @@ impl Motion {
             if let Some(next) = next {
                 samples.push_back((t, next));
             }
-            while samples.len() > 2 && samples.get(1).is_some_and(|s| t - s.0 >= WINDOW_S - EPS_S) {
+            // The newest sample is now's, so at least two stay.
+            while samples.get(1).is_some_and(|s| t - s.0 >= WINDOW_S - EPS_S) {
                 samples.pop_front();
             }
             if car.extra.speed_mps.is_some() {
@@ -256,5 +257,64 @@ mod tests {
         assert_eq!(wrap(0.25), 0.25);
         assert_eq!(wrap(0.75), -0.25);
         assert_eq!(wrap(-0.75), 0.25);
+        // Half a lap either way stays as it is.
+        assert_eq!(wrap(0.5), 0.5);
+        assert_eq!(wrap(-0.5), -0.5);
+        // A track of no length tells no speed.
+        let mut m = Motion::default();
+        for (t, pct) in [(0.0, 0.1), (0.2, 0.102)] {
+            let mut f = frame(t, &[(1, Some(pct))]);
+            f.session.track.as_mut().unwrap().length_m = Some(0.0);
+            m.apply(&mut f);
+            assert_eq!(f.cars[0].extra.speed_mps, None);
+        }
+    }
+
+    #[test]
+    fn the_limits_of_a_sample() {
+        // A second apart is still driven; a little more is a gap.
+        let mut m = Motion::default();
+        speeds(&mut m, 0.0, &[(1, Some(0.1))]);
+        let s = speeds(&mut m, 1.0, &[(1, Some(0.11))]);
+        assert!(close(s[0], 40.0), "{s:?}");
+        let mut m = Motion::default();
+        speeds(&mut m, 0.0, &[(1, Some(0.1))]);
+        assert_eq!(speeds(&mut m, 1.2, &[(1, Some(0.112))]), [None]);
+        // 40 m in a tenth of a second is a jump, not 400 m/s.
+        let mut m = Motion::default();
+        speeds(&mut m, 0.0, &[(1, Some(0.1))]);
+        assert_eq!(speeds(&mut m, 0.1, &[(1, Some(0.11))]), [None]);
+        // Exactly 150 m/s is still driven (3/128 of 1600 m in 1/4 s).
+        let mut m = Motion::default();
+        let mut at = |t: f64, pct: f64| {
+            let mut f = frame(t, &[(1, Some(pct))]);
+            f.session.track.as_mut().unwrap().length_m = Some(1600.0);
+            m.apply(&mut f);
+            f.cars[0].extra.speed_mps
+        };
+        at(0.0, 0.25);
+        assert_eq!(at(0.25, 0.25 + 3.0 / 128.0), Some(150.0));
+        // After the clock went back, the speed is of the samples since.
+        let mut m = Motion::default();
+        speeds(&mut m, 1.6, &[(1, Some(0.7))]);
+        speeds(&mut m, 1.8, &[(1, Some(0.702))]);
+        speeds(&mut m, 1.0, &[(1, Some(0.704))]);
+        let s = speeds(&mut m, 1.2, &[(1, Some(0.706))]);
+        assert!(close(s[0], 40.0), "{s:?}");
+        // Over the half second, not the last step: 40 m/s, then standing.
+        let mut m = Motion::default();
+        for (t, pct) in [(0.0, 0.1), (0.25, 0.1025)] {
+            speeds(&mut m, t, &[(1, Some(pct))]);
+        }
+        let s = speeds(&mut m, 0.5, &[(1, Some(0.1025))]);
+        assert!(close(s[0], 20.0), "{s:?}");
+        // 0.7 - 0.2 is a hair under half a second in floating point: still
+        // half a second, so the sample before it goes.
+        let mut m = Motion::default();
+        for (t, pct) in [(0.0, 0.1), (0.2, 0.102)] {
+            speeds(&mut m, t, &[(1, Some(pct))]);
+        }
+        let s = speeds(&mut m, 0.7, &[(1, Some(0.102))]);
+        assert!(close(s[0], 0.0), "{s:?}");
     }
 }

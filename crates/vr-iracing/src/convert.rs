@@ -1300,6 +1300,11 @@ DriverInfo:
         assert_eq!(car.drivers_so_far, Some(2));
         assert_eq!(car.ffb, Some(1.0));
         assert_eq!(car.gear_grind, Some(false));
+        img.set_f32("ShiftGrindRPM", 0, 1500.0);
+        img.set_i32("DCDriversSoFar", 0, 0);
+        let data = &img.bytes[b.offset as usize..b.offset as usize + h.buf_len as usize];
+        let car = build_frame(&vt.view(data), &si, 2, 0).player.unwrap().car;
+        assert_eq!((car.gear_grind, car.drivers_so_far), (Some(true), None));
         assert_eq!(car.redline_rpm, Some(8000.0));
         assert_eq!(pace_mode(Some(4)), None);
         for (i, want) in [

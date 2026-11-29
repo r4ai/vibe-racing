@@ -592,12 +592,25 @@ DriverInfo:
                 },
             ]
         );
-        // Unlimited incidents, no pit box yet.
-        let open = RACE
-            .replace("IncidentLimit: 17", "IncidentLimit: unlimited")
-            .replace("DriverPitTrkPct: 0.9312", "DriverPitTrkPct: 0.0000");
-        let si = SessionInfo::parse(&open).unwrap();
-        assert_eq!((si.incident_limit, si.pit_stall_pct), (None, None));
+        // Unlimited incidents, no pit box yet, no redline told.
+        for (limit, stall, redline) in [("unlimited", "0.0000", "0.000"), ("0", "1.0000", "-1")] {
+            let open = RACE
+                .replace("IncidentLimit: 17", &format!("IncidentLimit: {limit}"))
+                .replace(
+                    "DriverPitTrkPct: 0.9312",
+                    &format!("DriverPitTrkPct: {stall}"),
+                )
+                .replace(
+                    "DriverCarRedLine: 7800.000",
+                    &format!("DriverCarRedLine: {redline}"),
+                );
+            let si = SessionInfo::parse(&open).unwrap();
+            assert_eq!(
+                (si.incident_limit, si.pit_stall_pct, si.redline_rpm),
+                (None, None, None),
+                "{limit} {stall} {redline}"
+            );
+        }
     }
 
     #[test]
