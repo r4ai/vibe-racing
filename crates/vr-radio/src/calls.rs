@@ -153,7 +153,62 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
             // What the engineer looked out for itself.
             None => Told::Ask,
         },
+        "stopped_ahead" => match e.rest.get("ahead_m").and_then(Value::as_f64) {
+            // Rounded down to tens: never further than it is.
+            Some(m) if m >= 100.0 => Told::Say(format!(
+                "前方{:.0}メートル、止まった車。",
+                (m / 10.0).floor() * 10.0
+            )),
+            _ => say("すぐ前に止まった車、注意。"),
+        },
+        // `flag` is the event's own field, as for the flags.
+        "pace" => match e.flag.as_deref().unwrap_or_default() {
+            "free pass" => say("フリーパスだ、周回が戻る。"),
+            "waved around" => say("ウェーブアラウンド。ペースカーを抜いて列の後ろに付こう。"),
+            "end of line" => say("列の最後尾に回された。"),
+            _ => Told::Nothing,
+        },
+        "retired" if e.rest.get("is_player").and_then(Value::as_bool) != Some(true) => {
+            Told::Say(format!("{}号車がリタイア。", text(e, "number")))
+        }
+        "driver_changed" if e.rest.get("is_player").and_then(Value::as_bool) == Some(false) => {
+            Told::Say(format!("{}号車がドライバー交代。", text(e, "number")))
+        }
         _ => Told::Nothing,
+    }
+}
+
+/// How far the pit box is, said on the way in: the marks and their words.
+pub const STALL_MARKS: [(f64, &str); 3] = [
+    (100.0, "ピット枠まで100。"),
+    (50.0, "50。"),
+    (20.0, "ここだ。"),
+];
+
+/// Counts down to the pit box on pit road, once per visit.
+#[derive(Debug, Default)]
+pub struct StallCall {
+    /// Marks passed on this visit.
+    told: usize,
+}
+
+impl StallCall {
+    pub fn check(&mut self, v: &Values) -> Option<&'static str> {
+        let Some(m) = v.get("to_stall").copied().filter(|_| is(v, "on_pit")) else {
+            self.told = 0;
+            return None;
+        };
+        // Stopped, or driven past: nothing more to count.
+        if m < 0.0 || is(v, "in_stall") {
+            self.told = STALL_MARKS.len();
+            return None;
+        }
+        let due = STALL_MARKS.iter().take_while(|(at, _)| m <= *at).count();
+        if due <= self.told {
+            return None;
+        }
+        self.told = due;
+        Some(STALL_MARKS[due - 1].1)
     }
 }
 
@@ -349,6 +404,68 @@ mod tests {
 
     fn flag(name: &str) -> String {
         format!(r#"{{"type":"flag_raised","text":"t","flag":"{name}"}}"#)
+    }
+
+    #[test]
+    fn the_field_is_told_in_few_words() {
+        let v = racing();
+        let stopped =
+            |m: f64| format!(r#"{{"type":"stopped_ahead","text":"t","number":"7","ahead_m":{m}}}"#);
+        assert_eq!(said(&stopped(499.9), &v), "前方490メートル、止まった車。");
+        assert_eq!(said(&stopped(100.0), &v), "前方100メートル、止まった車。");
+        assert_eq!(said(&stopped(99.9), &v), "すぐ前に止まった車、注意。");
+        let pace = |f: &str| format!(r#"{{"type":"pace","text":"t","flag":"{f}"}}"#);
+        assert_eq!(said(&pace("free pass"), &v), "フリーパスだ、周回が戻る。");
+        assert_eq!(
+            said(&pace("waved around"), &v),
+            "ウェーブアラウンド。ペースカーを抜いて列の後ろに付こう。"
+        );
+        assert_eq!(said(&pace("end of line"), &v), "列の最後尾に回された。");
+        assert_eq!(tell(&event(&pace("other")), &v), Told::Nothing);
+        let out =
+            |me: bool| format!(r#"{{"type":"retired","text":"t","number":"7","is_player":{me}}}"#);
+        assert_eq!(said(&out(false), &v), "7号車がリタイア。");
+        assert_eq!(tell(&event(&out(true)), &v), Told::Nothing);
+        let swap = |me: bool| {
+            format!(r#"{{"type":"driver_changed","text":"t","number":"7","is_player":{me}}}"#)
+        };
+        assert_eq!(said(&swap(false), &v), "7号車がドライバー交代。");
+        assert_eq!(tell(&event(&swap(true)), &v), Told::Nothing);
+        let off = r#"{"type":"off_track","text":"t","lap":3}"#;
+        assert_eq!(tell(&event(off), &v), Told::Nothing);
+        assert_eq!(event(&stopped(300.0)).group(), Some(Group::Flag));
+        assert!(event(&stopped(300.0)).urgent());
+        assert_eq!(event(&out(false)).group(), Some(Group::Position));
+        assert_eq!(event(&swap(false)).group(), Some(Group::Pit));
+        assert_eq!(event(off).group(), Some(Group::Incident));
+    }
+
+    #[test]
+    fn the_pit_box_is_counted_down_once() {
+        let mut c = StallCall::default();
+        let at = |m: f64| values(&[("on_pit", 1.0), ("to_stall", m)]);
+        assert_eq!(c.check(&at(150.0)), None);
+        assert_eq!(c.check(&at(100.0)), Some("ピット枠まで100。"));
+        assert_eq!(c.check(&at(99.0)), None);
+        assert_eq!(c.check(&at(50.0)), Some("50。"));
+        // Too quick to say each: the nearest.
+        let mut quick = StallCall::default();
+        assert_eq!(quick.check(&at(40.0)), Some("50。"));
+        assert_eq!(quick.check(&at(19.0)), Some("ここだ。"));
+        assert_eq!(c.check(&at(20.0)), Some("ここだ。"));
+        assert_eq!(c.check(&at(5.0)), None);
+        // Past it, or stopped in it: nothing until the next visit.
+        let mut past = StallCall::default();
+        assert_eq!(past.check(&at(-1.0)), None);
+        assert_eq!(past.check(&at(10.0)), None);
+        let mut stall = values(&[("on_pit", 1.0), ("to_stall", 30.0), ("in_stall", 1.0)]);
+        let mut parked = StallCall::default();
+        assert_eq!(parked.check(&stall), None);
+        stall.insert("in_stall".into(), 0.0);
+        assert_eq!(parked.check(&stall), None);
+        // Off pit road: the next visit counts again.
+        assert_eq!(c.check(&values(&[("to_stall", 50.0)])), None);
+        assert_eq!(c.check(&at(100.0)), Some("ピット枠まで100。"));
     }
 
     #[test]

@@ -394,6 +394,10 @@ impl SynthSource {
                 uid: None,
                 time_total_s: None,
                 time_of_day_s: None,
+                pace_mode: None,
+                incident_limit: None,
+                cautions: None,
+                caution_laps: None,
             },
             player_car_idx: Some(self.cfg.player_idx),
             player: Some(PlayerTelemetry {

@@ -1170,6 +1170,7 @@ mod tests {
             caution: false,
             position: None,
             session_time_s: 0.0,
+            invalid: false,
         }
     }
 

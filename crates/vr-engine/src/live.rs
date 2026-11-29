@@ -75,9 +75,20 @@ pub const LIVE_KEYS: &[(&str, &str)] = &[
     ("to_pit", "part of the lap to the pit entry, 0-100"),
     ("on_pit", "on pit road, 0/1"),
     ("in_stall", "0/1"),
+    (
+        "to_stall",
+        "m along pit road to the pit box, negative once past it",
+    ),
+    (
+        "stopped_ahead_m",
+        "m along the track to the nearest car standing ahead",
+    ),
     ("on_track", "in the car, 0/1"),
     ("off_track", "0/1"),
     ("incidents", "points"),
+    ("incident_limit", "points at which the driver is out"),
+    ("rating_change", "rating if the race ended now, an estimate"),
+    ("ffb", "force on the steering, 0-100: 100 clips"),
     ("water", "degrees C"),
     ("oil", "degrees C"),
     ("track_temp", "degrees C"),
@@ -93,6 +104,7 @@ pub const LIVE_KEYS: &[(&str, &str)] = &[
     ("white", "last lap, 0/1"),
     ("racing", "a race under way, 0/1"),
     ("chequered", "the chequered flag is out, 0/1"),
+    ("start_lights", "0 none, 1 ready, 2 set, 3 go"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,6 +166,19 @@ fn values(state: &RaceState, f: &Frame) -> BTreeMap<&'static str, f64> {
     );
     put("caution", on(flag(&[Flag::Caution])));
     put("blue", on(flag(&[Flag::Blue])));
+    put(
+        "start_lights",
+        Some(if flag(&[Flag::StartGo]) {
+            3.0
+        } else if flag(&[Flag::StartSet]) {
+            2.0
+        } else if flag(&[Flag::StartReady]) {
+            1.0
+        } else {
+            0.0
+        }),
+    );
+    put("incident_limit", f.session.incident_limit.map(f64::from));
     put("white", on(flag(&[Flag::White])));
     put(
         "racing",
@@ -189,6 +214,7 @@ fn values(state: &RaceState, f: &Frame) -> BTreeMap<&'static str, f64> {
         put("delta_best", p.delta_to_best_s);
         put("fuel", p.fuel_l);
         put("incidents", p.incidents.map(f64::from));
+        put("ffb", c.ffb.map(|v| v * 100.0));
         put("water", p.water_temp_c);
         put("oil", p.oil_temp_c);
         put("p2p", c.p2p_count.map(f64::from));
@@ -233,6 +259,9 @@ fn values(state: &RaceState, f: &Frame) -> BTreeMap<&'static str, f64> {
         let same = f.cars.iter().filter(|c| c.class_id == car.class_id);
         put("cars", Some(same.count() as f64));
         put("on_pit", on(car.on_pit_road));
+        put("to_stall", RaceState::to_stall_m(f));
+        put("stopped_ahead_m", state.stopped_ahead_m(f));
+        put("rating_change", crate::rating::estimate(f));
         put("off_track", on(car.surface == TrackSurface::OffTrack));
         put("lap_invalid", car.extra.lap_invalidated.and_then(on));
         for (offset, gap, trend) in [

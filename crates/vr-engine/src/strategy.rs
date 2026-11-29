@@ -492,7 +492,7 @@ impl Stints {
                 .rev()
                 .take(AROUND_STOP)
                 .collect();
-            let caution = group.iter().any(|l| l.caution);
+            let caution = group.iter().any(|l| l.caution || l.invalid);
             let times: Vec<f64> = group.iter().filter_map(|l| l.time_s).collect();
             if came_out
                 && !caution
@@ -1158,6 +1158,7 @@ mod tests {
             caution: false,
             position: None,
             session_time_s: 0.0,
+            invalid: false,
         }
     }
 

@@ -606,6 +606,7 @@ struct Engine {
     gate: Arc<Gate>,
     lookout: Lookout,
     box_call: calls::BoxCall,
+    stall_call: calls::StallCall,
     plan: Option<String>,
     plan_due: bool,
     plan_lap: Option<f64>,
@@ -1716,6 +1717,10 @@ impl Engine {
             // Before pit road, whatever the car does: it cannot wait.
             self.call_out("ピットの合図".into(), text, true);
         }
+        let pits = self.proactive.enabled && self.proactive.get(Group::Pit);
+        if let Some(text) = self.stall_call.check(&v).filter(|_| pits) {
+            self.call_out("ピット枠".into(), text, true);
+        }
         let on = |k: &str| v.get(k).is_some_and(|x| *x > 0.0);
         if self.rules.planning > 0
             && on("racing")
@@ -2100,6 +2105,7 @@ pub async fn run(deps: Deps, mut cmds: UnboundedReceiver<Command>, events: Unbou
         gate,
         lookout: Lookout::default(),
         box_call: calls::BoxCall::default(),
+        stall_call: calls::StallCall::default(),
         plan: None,
         plan_due: false,
         plan_lap: None,
