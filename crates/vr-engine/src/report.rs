@@ -109,7 +109,7 @@ pub struct PlayerSummary {
     /// The place on the grid, in class in a multi-class race.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grid_position: Option<u32>,
-    /// Metres along pit road to the pit box; negative once past it.
+    /// Metres along pit road to the pit box; negative up to 100 m past it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_stall_m: Option<f64>,
     /// Behind the pace car: line and row, and `free pass`, `waved around`,

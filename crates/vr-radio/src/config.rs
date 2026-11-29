@@ -124,7 +124,7 @@ gap_ahead gap_behind(秒、順位が前後の車) trend_ahead trend_behind(秒/�
 near_ahead near_behind(秒、コース上で前後の車) lapping_behind(秒、周回上の後ろの車) near_ahead_m near_behind_m(m、コース上の距離) alongside(横に車 0/1) left right(横の台数) \
 live_position(走行順の順位) gap_leader(秒) leader_lap ahead_lap(トップ・前の車の前周、秒) \
 fuel(L) fuel_laps(周) fuel_spare(完走時に余るL、負は不足) stops tyre_age(周) stop_in(予定のピットまでの周、0はこの周) pit_entry(ピットロードの入口、周の何%) to_pit(入口まで周の何%) \
-on_pit in_stall on_track off_track(0/1) to_stall(ピット枠までm、過ぎると負) stopped_ahead_m(前方に止まった車までm) \
+on_pit in_stall on_track off_track(0/1) to_stall(ピット枠までm、過ぎて100mまでは負) stopped_ahead_m(前方に止まった車までm) \
 incidents incident_limit(失格になる点) rating_change(今終わったときのレーティング増減の目安) ffb(ハンドルの力 0〜100、100で頭打ち) \
 water oil(℃) track_temp rain(0〜100) p2p \
 yellow caution blue white racing(0/1) start_lights(0なし 1準備 2点灯 3スタート)";

@@ -844,6 +844,16 @@ fn drivers_taking_over_and_cars_dropping_out() {
     );
     assert_eq!(field_events(&st)[0]["reason"], "out");
 
+    // Another team in the slot: a new car, not a change of driver.
+    let mut st = state();
+    let mut cars = vec![car(0, 2, 3, 0.5), car(1, 1, 3, 0.6)];
+    cars[1].team = Some("Team A".into());
+    st.ingest(frame(SessionKind::Race, 1.0, cars.clone(), 0));
+    cars[1].team = Some("Team B".into());
+    cars[1].driver = "Someone else".into();
+    st.ingest(frame(SessionKind::Race, 2.0, cars, 0));
+    assert!(field_events(&st).is_empty());
+
     // Alone in a car, a new driver in the slot is a new car, not a change.
     let mut st = state();
     let mut solo = vec![car(0, 2, 3, 0.5), car(1, 1, 3, 0.6)];
@@ -916,6 +926,22 @@ fn ratings_limits_and_the_pit_box_in_the_brief() {
     assert_eq!((me.rating, me.grid_position), (Some(2000), Some(5)));
     // 2 % of 4000 m to the box.
     assert_eq!(me.to_stall_m, Some(80.0));
+    // Ahead however far along pit road; behind only up to 100 m past the
+    // box. 3200 m: 100 m is 1/32 of the lap, exact in binary.
+    let to_stall = |car_pct: f64, stall: f64| {
+        let mut f = frame(SessionKind::Race, 1.0, vec![car(0, 1, 3, car_pct)], 0);
+        f.cars[0].on_pit_road = true;
+        f.session.track.as_mut().unwrap().length_m = Some(3200.0);
+        f.player.as_mut().unwrap().car.pit.stall_pct = Some(stall);
+        let mut st = state();
+        st.ingest(f);
+        st.brief().unwrap().player.unwrap().to_stall_m
+    };
+    assert_eq!(to_stall(0.25, 0.96875), Some(2300.0));
+    assert_eq!(to_stall(0.96875, 0.03125), Some(200.0));
+    assert_eq!(to_stall(0.015625, 0.0), Some(-50.0));
+    assert_eq!(to_stall(0.03125, 0.0), Some(-100.0));
+    assert_eq!(to_stall(0.046875, 0.0), Some(3050.0));
     let text = b.to_text();
     for want in [
         " | pacing: double file restart | 2 caution(s), 6 lap(s) | SOF 2000",

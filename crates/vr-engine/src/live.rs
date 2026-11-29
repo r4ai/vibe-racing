@@ -77,7 +77,7 @@ pub const LIVE_KEYS: &[(&str, &str)] = &[
     ("in_stall", "0/1"),
     (
         "to_stall",
-        "m along pit road to the pit box, negative once past it",
+        "m along pit road to the pit box, negative up to 100 m past it",
     ),
     (
         "stopped_ahead_m",

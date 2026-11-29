@@ -63,7 +63,7 @@
 `brief`:
 
 - `session`: `kind`（`practice|qualify|warmup|race`）, `phase`, `track`, `lap`, `laps_total`, `laps_remaining`, `time_remaining_s`, `flags[]`, `pace_mode`（ペースカーの後ろの並び）, `incident_limit`（失格になる点）, `cautions`, `caution_laps`, `sof`（自クラスの強さ。iRacing の iRating から）
-- `player`: `car{number,driver,class_name,position,class_position}`, `cars_total`, `cars_in_class`, `last_lap_s`, `best_lap_s`, `avg_lap_s`, `incidents`, `on_pit_road`, `live_position`（走行順。レースだけ）, `rating`, `license`, `rating_change`（今終わったときの増減。コミュニティの式による目安）, `grid_position`（マルチクラスではクラス内）, `to_stall_m`（ピットロード上でピット枠まで。過ぎると負）, `pace_line`, `pace_row`, `pace_flags[]`
+- `player`: `car{number,driver,class_name,position,class_position}`, `cars_total`, `cars_in_class`, `last_lap_s`, `best_lap_s`, `avg_lap_s`, `incidents`, `on_pit_road`, `live_position`（走行順。レースだけ）, `rating`, `license`, `rating_change`（今終わったときの増減。コミュニティの式による目安）, `grid_position`（マルチクラスではクラス内）, `to_stall_m`（ピットロード上でピット枠まで。過ぎて 100 m までは負）, `pace_line`, `pace_row`, `pace_flags[]`
 - `ahead` / `behind`: `car`, `gap_s`（正の秒）, `laps`（周回差）, `mode`（`race_time|track_progress|best_lap`）, `trend_s_per_lap`（負 = 縮小）, `their_last_lap_s`, `last_lap_delta_s`（負 = 相手が速い）, `on_pit_road`, `live_s`（今この瞬間の差）, `live_change_s`（1 周前からの変化）, `live_ahead`（コース上で前にいるか）
 - `leader`: トップ（前の車がトップのときは無し）。`running_ahead` / `running_behind`: 走行順の前後（公式の順位と違うときだけ）
 - `nearby[]`: `car`, `rel_s`（正 = 前）, `same_class`, `lap_diff`（正 = 相手が周回で前）
@@ -78,7 +78,7 @@
 
 `strategy`: `missing[]`, `lap`, `laps_total`, `stops_done`, `tyre_age`, `fade{own_s_per_lap,field_s_per_lap,used_s_per_lap,basis,fresh_gain_s}`, `pit_loss{seconds,basis,stops}`, `fuel_window[開始,終了]`, `fuel_to_end`, `plans[]{stops[],behind_best_s}`, `rejoin_now{position,ahead,ahead_s,behind,behind_s,traffic}`, `rivals[]{car,gap_s,net_gap_s,stops,tyre_age,undercut_gain_s[],undercut_laps,threat_gain_s[],threat_laps,overcut_laps,...}`, `calls[]{call,...}`。
 
-`live`: `values{キー: 数値}`。キーの一覧と単位は `vr live`。`pit_entry` はピットロードの入口（周の %、車が入るのを見てから）、`to_pit` は入口までの残り（周の %）、`stop_in` は予定のピットまでの周（0 はこの周）、`to_stall` はピットロード上でピット枠までの m、`stopped_ahead_m` は前方に止まった車までの m、`start_lights` はスタートシグナル（0 なし・1 準備・2 点灯・3 スタート）。
+`live`: `values{キー: 数値}`。キーの一覧と単位は `vr live`。`pit_entry` はピットロードの入口（周の %、車が入るのを見てから）、`to_pit` は入口までの残り（周の %）、`stop_in` は予定のピットまでの周（0 はこの周）、`to_stall` はピットロード上でピット枠までの m（過ぎて 100 m までは負）、`stopped_ahead_m` は前方に止まった車までの m、`start_lights` はスタートシグナル（0 なし・1 準備・2 点灯・3 スタート）。
 
 `standings` の `rows[]` は `rating`, `license`, `grid_position`, `laps_led`, `out_reason`（リタイアの理由）も持つ。
 

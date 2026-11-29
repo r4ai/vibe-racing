@@ -61,6 +61,9 @@ const MOVING_MPS: f64 = 50.0 / 3.6;
 const STOPPED_AHEAD_M: f64 = 600.0;
 /// The player has to be driving.
 const PLAYER_MOVING_MPS: f64 = 60.0 / 3.6;
+/// Up to this far past the pit box it is behind; further, ahead again (round
+/// the lap).
+const STALL_PASSED_M: f64 = 100.0;
 
 /// From one part of the lap to the next, across the line too (-0.5..0.5).
 fn lap_step(from: f64, to: f64) -> f64 {
@@ -175,8 +178,9 @@ struct CarTracker {
     /// told of it.
     stopped_since: Option<f64>,
     stop_told: bool,
-    /// Who drove the car a frame ago, and whether it was out.
+    /// Who drove the car a frame ago, for which team, and whether it was out.
     driver: Option<String>,
+    team: Option<String>,
     out: Option<bool>,
     /// Gap samples taken when the player crosses the line:
     /// (player lap, seconds this car is ahead of the player).
@@ -1109,6 +1113,7 @@ impl RaceState {
             // A team's car keeps its team; a new car in an old slot does not.
             if let Some(from) = tr.driver.as_ref().filter(|d| **d != car.driver)
                 && car.team.is_some()
+                && car.team == tr.team
                 && car.team.as_deref() != Some(from.as_str())
                 && car.team.as_deref() != Some(car.driver.as_str())
                 && (is_player || neighbours.contains(&car.idx))
@@ -1125,6 +1130,7 @@ impl RaceState {
                 ));
             }
             tr.driver = Some(car.driver.clone());
+            tr.team.clone_from(&car.team);
             let out = car.extra.retired;
             if out == Some(true)
                 && tr.out == Some(false)
@@ -1325,12 +1331,18 @@ impl RaceState {
             .min_by(f64::total_cmp)
     }
 
-    /// Metres along the track to the player's pit box, while on pit road.
+    /// Metres along pit road to the player's pit box; negative just past it.
     pub(crate) fn to_stall_m(frame: &Frame) -> Option<f64> {
         let car = frame.player_car().filter(|c| c.on_pit_road)?;
         let stall = frame.player.as_ref()?.car.pit.stall_pct?;
         let length = frame.session.track.as_ref()?.length_m?;
-        Some(wrap_half(stall - car.lap_dist_pct?) * length)
+        // Pit road can be most of the lap ahead of the box, never behind it.
+        let ahead = (stall - car.lap_dist_pct?).rem_euclid(1.0) * length;
+        Some(if ahead >= length - STALL_PASSED_M {
+            ahead - length
+        } else {
+            ahead
+        })
     }
 
     pub(crate) fn player_summary(&self, frame: &Frame) -> Option<PlayerSummary> {
