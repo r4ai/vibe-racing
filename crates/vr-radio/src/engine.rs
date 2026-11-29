@@ -3274,6 +3274,39 @@ BB 54"
     }
 
     #[tokio::test]
+    async fn the_pit_box_is_counted_down_while_pit_calls_are_on() {
+        let mut h = start(&["了解。"], "x", 1.0);
+        h.until(|e| matches!(e, Event::AgentReady { .. })).await;
+        let at = |m: f64| values(&[("on_pit", 1.0), ("to_stall", m)]);
+        // Calls on, but not about the pits; then calls off.
+        for p in [
+            Proactive {
+                pit: false,
+                ..Default::default()
+            },
+            Proactive {
+                enabled: false,
+                ..Default::default()
+            },
+        ] {
+            h.cmds.send(Command::SetProactive(p)).unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            h.live.send(at(100.0)).unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(h.out.played.lock().unwrap().is_empty());
+            // Off pit road: the next visit counts again.
+            h.live.send(values(&[("on_pit", 0.0)])).unwrap();
+        }
+        h.cmds
+            .send(Command::SetProactive(Proactive::default()))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        h.live.send(at(50.0)).unwrap();
+        let played = h.played(1).await;
+        assert!(played.iter().any(|p| p.ends_with(":50。")), "{played:?}");
+    }
+
+    #[tokio::test]
     async fn a_question_in_a_fight_is_asked_with_the_fight() {
         let mut h = start_with(&["了解。"], Arc::new(FakeStt("x")), 1.0, "{radio}|{text}");
         h.until(|e| matches!(e, Event::AgentReady { .. })).await;

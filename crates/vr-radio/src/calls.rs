@@ -454,6 +454,8 @@ mod tests {
         assert_eq!(quick.check(&at(19.0)), Some("ここだ。"));
         assert_eq!(c.check(&at(20.0)), Some("ここだ。"));
         assert_eq!(c.check(&at(5.0)), None);
+        // At the box itself: still told.
+        assert_eq!(StallCall::default().check(&at(0.0)), Some("ここだ。"));
         // Past it, or stopped in it: nothing until the next visit.
         let mut past = StallCall::default();
         assert_eq!(past.check(&at(-1.0)), None);
