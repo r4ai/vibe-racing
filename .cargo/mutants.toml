@@ -22,6 +22,8 @@ exclude_re = [
     # Equivalent: CAUTION and CAUTION_WAVING are disjoint bits, so `|` and `^`
     # build the same mask.
     'replace \| with \^ in flags',
+    # The same: the personal flags are disjoint bits too.
+    'replace \| with \^ in personal_flags',
     # Log-only: whether "waiting for game" is warned once or on every retry.
     'delete ! in spawn_collector',
     # vr-replay/src/synth.rs internals: a demo/test-data generator, not product

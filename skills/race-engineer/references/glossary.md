@@ -33,3 +33,8 @@
   - `black and white`: 白黒旗（ドライビングへの警告）
   - `debris` / `slow car`: デブリ（落下物注意）／前に遅い車
   - `one lap to green` / `disqualify`: 次の周リスタート／失格
+  - `halfway` / `ten to go` / `five to go`: レースの半分／残り 10 周／残り 5 周
+  - `green held`: グリーン保留（スタート・リスタートを待つ）
+  - `start: ready` / `start: set` / `start: go`: スタートシグナル（準備・点灯・スタート）
+- **SOF / iR**: フィールドの強さ／iRating。`rating_change` はコミュニティの式による増減の目安で、公式の値ではない
+- **free pass / waved around / end of line**: ペースカーの後ろの扱い（周回が戻る／ペースカーを抜いて列の後ろへ／最後尾送り）

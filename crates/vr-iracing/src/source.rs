@@ -4,6 +4,7 @@ use vr_core::{Capabilities, Extras, Poll, SourceError, TelemetrySource};
 
 use crate::convert::build_frame;
 use crate::layout::{HEADER_LEN, Header, VAR_HEADER_LEN, VarTable};
+use crate::motion::Motion;
 use crate::session_info::{SessionInfo, decode};
 use crate::shm::SharedMemory;
 
@@ -16,6 +17,7 @@ pub struct IRacingSource<M: SharedMemory> {
     session_info_update: Option<i32>,
     last_tick: Option<i32>,
     last_data: Vec<u8>,
+    motion: Motion,
 }
 
 impl<M: SharedMemory> IRacingSource<M> {
@@ -28,6 +30,7 @@ impl<M: SharedMemory> IRacingSource<M> {
             session_info_update: None,
             last_tick: None,
             last_data: Vec::new(),
+            motion: Motion::default(),
         }
     }
 
@@ -114,12 +117,13 @@ impl<M: SharedMemory> TelemetrySource for IRacingSource<M> {
                     && after == buf.tick_count
                 {
                     self.last_tick = Some(buf.tick_count);
-                    let frame = build_frame(
+                    let mut frame = build_frame(
                         &self.vars.view(&data),
                         &self.session_info,
                         buf.tick_count as u64,
                         now_ms(),
                     );
+                    self.motion.apply(&mut frame);
                     self.last_data = data;
                     return Ok(Poll::Frame(Box::new(frame)));
                 }

@@ -86,6 +86,11 @@ impl Group {
             "phase_changed" | "session_changed" => Self::Session,
             "adjustment" => Self::Adjustment,
             "strategy" => Self::Strategy,
+            // A car standing in the way is told as a flag would be.
+            "stopped_ahead" | "pace" => Self::Flag,
+            "retired" => Self::Position,
+            "driver_changed" => Self::Pit,
+            "off_track" => Self::Incident,
             _ => return None,
         })
     }
@@ -250,7 +255,7 @@ impl RaceEvent {
     /// Does not wait for its turn.
     pub fn urgent(&self) -> bool {
         match self.kind.as_str() {
-            "incident" | "damage" | "fuel_low" | WATCH => true,
+            "incident" | "damage" | "fuel_low" | "stopped_ahead" | WATCH => true,
             "strategy" => matches!(
                 self.advice(),
                 "box_this_lap" | "stay_out" | "answer" | "fuel_stop"

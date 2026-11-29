@@ -19,13 +19,25 @@ const YELLOW: u32 = 0x0008;
 const RED: u32 = 0x0010;
 const BLUE: u32 = 0x0020;
 const DEBRIS: u32 = 0x0040;
+const CROSSED: u32 = 0x0080;
 const YELLOW_WAVING: u32 = 0x0100;
 const ONE_LAP_TO_GREEN: u32 = 0x0200;
+const GREEN_HELD: u32 = 0x0400;
+const TEN_TO_GO: u32 = 0x0800;
+const FIVE_TO_GO: u32 = 0x1000;
 const CAUTION: u32 = 0x4000;
 const CAUTION_WAVING: u32 = 0x8000;
 const BLACK: u32 = 0x0001_0000;
 const DISQUALIFY: u32 = 0x0002_0000;
+/// Black and white: a warning.
+const FURLED: u32 = 0x0008_0000;
 const REPAIR: u32 = 0x0010_0000;
+const START_READY: u32 = 0x2000_0000;
+const START_SET: u32 = 0x4000_0000;
+const START_GO: u32 = 0x8000_0000;
+// Not flags: `randomWaving` only animates the flag shown, `servicible` says
+// the car may be serviced (`PitsOpen` tells it), `startHidden` that no lights
+// are shown.
 
 pub fn flags(bits: u32) -> Vec<Flag> {
     let table = [
@@ -42,6 +54,14 @@ pub fn flags(bits: u32) -> Vec<Flag> {
         (DISQUALIFY, Flag::Disqualify),
         (DEBRIS, Flag::Debris),
         (ONE_LAP_TO_GREEN, Flag::OneLapToGreen),
+        (FURLED, Flag::BlackWhite),
+        (CROSSED, Flag::Halfway),
+        (GREEN_HELD, Flag::GreenHeld),
+        (TEN_TO_GO, Flag::TenToGo),
+        (FIVE_TO_GO, Flag::FiveToGo),
+        (START_READY, Flag::StartReady),
+        (START_SET, Flag::StartSet),
+        (START_GO, Flag::StartGo),
     ];
     table
         .iter()
@@ -170,6 +190,38 @@ fn skies(v: Option<i32>) -> Option<String> {
     )
 }
 
+/// irsdk_PaceMode; 4 is not pacing.
+fn pace_mode(v: Option<i32>) -> Option<String> {
+    Some(
+        match v? {
+            0 => "single file start",
+            1 => "double file start",
+            2 => "single file restart",
+            3 => "double file restart",
+            _ => return None,
+        }
+        .to_string(),
+    )
+}
+
+/// irsdk_PaceFlags.
+fn pace_flags(bits: u32) -> Vec<String> {
+    [
+        (0x01, "end of line"),
+        (0x02, "free pass"),
+        (0x04, "waved around"),
+    ]
+    .iter()
+    .filter(|(m, _)| bits & m != 0)
+    .map(|(_, s)| s.to_string())
+    .collect()
+}
+
+/// The pace line and row count from 0, and -1 is not pacing.
+fn from_one(v: Option<i32>) -> Option<i32> {
+    v.filter(|n| *n >= 0).map(|n| n + 1)
+}
+
 /// 255 stands for "unlimited".
 fn limited(v: Option<i32>) -> Option<i32> {
     v.filter(|n| (0..255).contains(n))
@@ -254,6 +306,7 @@ fn wheel(v: &VarView<'_>, corner: &str) -> Wheel {
             [r, m, l]
         },
         ride_height_m: of("rideHeight"),
+        travel_m: of("shockDefl").or_else(|| of("SHshockDefl")),
         // Some cars have third springs ("SH") instead.
         shock_mps: of("shockVel").or_else(|| of("SHshockVel")),
         brake_bar: of("brakeLinePress"),
@@ -317,6 +370,10 @@ fn car_telemetry(v: &VarView<'_>, si: &SessionInfo) -> CarTelemetry {
             fast_repairs_available: limited(v.i32("FastRepairAvailable")),
             requested: pit_request(v.u32("PitSvFlags").unwrap_or(0)),
             requested_fuel_l: v.f64("PitSvFuel"),
+            requested_kpa: ["PitSvLFP", "PitSvRFP", "PitSvLRP", "PitSvRRP"]
+                .map(|n| v.f64(n).filter(|p| *p > 0.0)),
+            requested_compound: compound(si, v.i32("PitSvTireCompound"), true),
+            stall_pct: si.pit_stall_pct,
             ..Default::default()
         },
         controls: controls(v),
@@ -332,6 +389,10 @@ fn car_telemetry(v: &VarView<'_>, si: &SessionInfo) -> CarTelemetry {
         alongside: alongside(v.i32("CarLeftRight")),
         team_incidents: v.i32("PlayerCarTeamIncidentCount"),
         wheels: wheels(v),
+        drivers_so_far: v.i32("DCDriversSoFar").filter(|n| *n > 0),
+        ffb: v.f64("SteeringWheelPctTorque"),
+        gear_grind: v.f64("ShiftGrindRPM").map(|r| r > 0.0),
+        redline_rpm: si.redline_rpm,
         ..Default::default()
     }
 }
@@ -347,7 +408,7 @@ fn compound(si: &SessionInfo, index: Option<i32>, same_car: bool) -> Option<Stri
 
 /// Flags for one car, not for everybody.
 fn personal_flags(bits: u32) -> Vec<Flag> {
-    flags(bits & (BLACK | REPAIR | DISQUALIFY | BLUE))
+    flags(bits & (BLACK | FURLED | REPAIR | DISQUALIFY | BLUE))
 }
 
 pub fn build_frame(v: &VarView<'_>, si: &SessionInfo, tick: u64, timestamp_ms: i64) -> Frame {
@@ -386,6 +447,12 @@ pub fn build_frame(v: &VarView<'_>, si: &SessionInfo, tick: u64, timestamp_ms: i
                 v.f64_at(array, i)
             }
         };
+        let grid = si
+            .grid
+            .iter()
+            .find(|g| g.car_idx == i)
+            .filter(|_| kind == SessionKind::Race);
+        let result = def.and_then(|d| d.results.iter().find(|r| r.car_idx == i));
         let pos = own_i32("CarIdxPosition", "PlayerCarPosition")
             .filter(|p| *p > 0)
             .map(|p| p as u32);
@@ -435,6 +502,17 @@ pub fn build_frame(v: &VarView<'_>, si: &SessionInfo, tick: u64, timestamp_ms: i
                 flags: personal_flags(v.i32_at("CarIdxSessionFlags", i).unwrap_or(0) as u32),
                 gear: v.i32_at("CarIdxGear", i),
                 rpm: v.f64_at("CarIdxRPM", i).filter(|r| *r >= 0.0),
+                // The others' follows from where they are (`motion`).
+                speed_mps: v.f64("Speed").filter(|_| is_player),
+                pace_line: from_one(v.i32_at("CarIdxPaceLine", i)),
+                pace_row: from_one(v.i32_at("CarIdxPaceRow", i)),
+                pace_flags: pace_flags(v.i32_at("CarIdxPaceFlags", i).unwrap_or(0) as u32),
+                license: d.license.clone(),
+                grid_position: grid.map(|g| g.position),
+                grid_class_position: grid.map(|g| g.class_position),
+                laps_led: result.and_then(|r| r.laps_led),
+                out_reason: result.and_then(|r| r.out_reason.clone()),
+                retired: result.map(|r| r.out_reason.is_some()),
                 ..Default::default()
             },
         });
@@ -493,6 +571,10 @@ pub fn build_frame(v: &VarView<'_>, si: &SessionInfo, tick: u64, timestamp_ms: i
             uid: v.i32("SessionUniqueID").map(i64::from),
             time_total_s: sane_time(v.f64("SessionTimeTotal")),
             time_of_day_s: v.f64("SessionTimeOfDay"),
+            pace_mode: pace_mode(v.i32("PaceMode")),
+            incident_limit: si.incident_limit,
+            cautions: def.and_then(|d| d.cautions),
+            caution_laps: def.and_then(|d| d.caution_laps),
         },
         player_car_idx: player_idx,
         player: Some(player),
@@ -509,6 +591,8 @@ pub fn build_frame(v: &VarView<'_>, si: &SessionInfo, tick: u64, timestamp_ms: i
             skies: skies(v.i32("Skies")),
             fog: v.f64("FogLevel"),
             track_grip: None,
+            rubber: def.and_then(|d| d.rubber),
+            sun_altitude_deg: v.f64("SolarAltitude").map(f64::to_degrees),
         }),
     }
 }
@@ -664,6 +748,44 @@ mod tests {
             [Flag::Blue, Flag::Black, Flag::Repair, Flag::Disqualify]
         );
         assert_eq!(personal_flags(GREEN), []);
+        assert_eq!(personal_flags(FURLED | TEN_TO_GO), [Flag::BlackWhite]);
+    }
+
+    #[test]
+    fn every_flag_bit_has_its_flag() {
+        let bits = [
+            (0x0000_0001, Flag::Checkered),
+            (0x0000_0002, Flag::White),
+            (0x0000_0004, Flag::Green),
+            (0x0000_0008, Flag::Yellow),
+            (0x0000_0010, Flag::Red),
+            (0x0000_0020, Flag::Blue),
+            (0x0000_0040, Flag::Debris),
+            (0x0000_0080, Flag::Halfway),
+            (0x0000_0100, Flag::YellowWaving),
+            (0x0000_0200, Flag::OneLapToGreen),
+            (0x0000_0400, Flag::GreenHeld),
+            (0x0000_0800, Flag::TenToGo),
+            (0x0000_1000, Flag::FiveToGo),
+            (0x0000_4000, Flag::Caution),
+            (0x0000_8000, Flag::Caution),
+            (0x0001_0000, Flag::Black),
+            (0x0002_0000, Flag::Disqualify),
+            (0x0008_0000, Flag::BlackWhite),
+            (0x0010_0000, Flag::Repair),
+            (0x2000_0000, Flag::StartReady),
+            (0x4000_0000, Flag::StartSet),
+            (0x8000_0000, Flag::StartGo),
+        ];
+        for (bit, flag) in bits {
+            assert_eq!(flags(bit), [flag], "{bit:#x}");
+        }
+        // Random waving, servicible, hidden start lights: no flag.
+        assert_eq!(flags(0x0000_2000 | 0x0004_0000 | 0x1000_0000), []);
+        assert_eq!(
+            flags(CAUTION | CAUTION_WAVING | GREEN),
+            [Flag::Green, Flag::Caution]
+        );
     }
 
     #[test]
@@ -807,6 +929,7 @@ DriverInfo:
             "RFtempR",
             "LFrideHeight",
             "LFSHshockVel",
+            "LRshockDefl",
             "LRshockVel",
             "LRbrakeLinePress",
         ];
@@ -824,7 +947,11 @@ DriverInfo:
         assert_eq!(w.lf.surface_c, [Some(3.0), None, Some(4.0)]);
         assert_eq!(w.rf.surface_c, [Some(6.0), None, Some(5.0)]);
         assert_eq!((w.lf.ride_height_m, w.lf.shock_mps), (Some(7.0), Some(8.0)));
-        assert_eq!((w.lr.shock_mps, w.lr.brake_bar), (Some(9.0), Some(10.0)));
+        assert_eq!(
+            (w.lr.travel_m, w.lr.shock_mps, w.lr.brake_bar),
+            (Some(9.0), Some(10.0), Some(11.0))
+        );
+        assert_eq!(w.lf.travel_m, None);
         assert_eq!(w.rr, Wheel::default());
         // Shared memory.
         let img = Image::new(&vars[1..], YAML);
@@ -1027,6 +1154,169 @@ DriverInfo:
         img.set_bool("LapDeltaToBestLap_OK", 0, true);
         let f = build(&img);
         assert!((f.player.unwrap().delta_to_best_s.unwrap() + 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pace_pit_plan_and_results_reach_the_frame() {
+        const RACE: &str = r#"
+WeekendInfo:
+ TrackDisplayName: Test Ring
+ TrackLength: 4.00 km
+ WeekendOptions:
+  IncidentLimit: 25
+SessionInfo:
+ Sessions:
+ - SessionNum: 0
+   SessionLaps: 10
+   SessionType: Race
+   SessionTrackRubberState: clean
+   ResultsPositions:
+   - Position: 1
+     ClassPosition: 0
+     CarIdx: 3
+     LapsLed: 2
+     ReasonOutId: 0
+   - Position: 2
+     ClassPosition: 1
+     CarIdx: 1
+     LapsLed: 0
+     ReasonOutId: 32
+     ReasonOutStr: Disconnected
+   ResultsNumCautionFlags: 1
+   ResultsNumCautionLaps: 3
+QualifyResultsInfo:
+ Results:
+ - Position: 1
+   ClassPosition: 1
+   CarIdx: 1
+DriverInfo:
+ DriverCarIdx: 1
+ DriverPitTrkPct: 0.95
+ DriverCarRedLine: 8000.0
+ DriverTires:
+ - TireIndex: 0
+   TireCompoundType: Hard
+ - TireIndex: 1
+   TireCompoundType: Wet
+ Drivers:
+ - CarIdx: 1
+   UserName: Me
+   LicString: B 3.10
+   CarScreenNameShort: GT3
+ - CarIdx: 3
+   UserName: Other
+   CarScreenNameShort: GT3
+"#;
+        let one = |name, ty| Var { name, ty, count: 1 };
+        let arr = |name, ty| Var {
+            name,
+            ty,
+            count: 64,
+        };
+        let vars = [
+            one("SessionNum", 2),
+            one("PlayerCarIdx", 2),
+            one("PaceMode", 2),
+            one("Speed", 4),
+            one("PitSvLFP", 4),
+            one("PitSvRFP", 4),
+            one("PitSvLRP", 4),
+            one("PitSvRRP", 4),
+            one("PitSvTireCompound", 2),
+            one("DCDriversSoFar", 2),
+            one("SteeringWheelPctTorque", 4),
+            one("ShiftGrindRPM", 4),
+            one("SolarAltitude", 4),
+            arr("CarIdxPaceLine", 2),
+            arr("CarIdxPaceRow", 2),
+            arr("CarIdxPaceFlags", 2),
+        ];
+        let mut img = Image::new(&vars, RACE);
+        img.set_i32("PlayerCarIdx", 0, 1);
+        img.set_i32("PaceMode", 0, 3);
+        img.set_f32("Speed", 0, 50.0);
+        for (n, kpa) in [("PitSvLFP", 160.0), ("PitSvRFP", 161.0), ("PitSvLRP", 0.0)] {
+            img.set_f32(n, 0, kpa);
+        }
+        img.set_f32("PitSvRRP", 0, 163.0);
+        img.set_i32("PitSvTireCompound", 0, 1);
+        img.set_i32("DCDriversSoFar", 0, 2);
+        img.set_f32("SteeringWheelPctTorque", 0, 1.0);
+        img.set_f32("ShiftGrindRPM", 0, 0.0);
+        img.set_f32("SolarAltitude", 0, std::f32::consts::FRAC_PI_6);
+        for (i, line, row, flags) in [(1, 0, 0, 0x02 | 0x04), (3, -1, -1, 0x01)] {
+            img.set_i32("CarIdxPaceLine", i, line);
+            img.set_i32("CarIdxPaceRow", i, row);
+            img.set_i32("CarIdxPaceFlags", i, flags);
+        }
+        let h = Header::parse(&img.bytes).unwrap();
+        let vt = VarTable::parse(
+            &img.bytes[h.var_header_offset as usize..],
+            h.num_vars as usize,
+        );
+        let si = SessionInfo::parse(RACE).unwrap();
+        let (_, b) = h.latest_buf().unwrap();
+        let data = &img.bytes[b.offset as usize..b.offset as usize + h.buf_len as usize];
+        let f = build_frame(&vt.view(data), &si, 1, 0);
+
+        assert_eq!(f.session.pace_mode.as_deref(), Some("double file restart"));
+        assert_eq!(f.session.incident_limit, Some(25));
+        assert_eq!(
+            (f.session.cautions, f.session.caution_laps),
+            (Some(1), Some(3))
+        );
+        let w = f.weather.as_ref().unwrap();
+        assert_eq!(w.rubber, Some(0.02));
+        assert!((w.sun_altitude_deg.unwrap() - 30.0).abs() < 1e-4);
+
+        let me = f.car(1).unwrap();
+        assert_eq!((me.extra.pace_line, me.extra.pace_row), (Some(1), Some(1)));
+        assert_eq!(me.extra.pace_flags, ["free pass", "waved around"]);
+        assert_eq!(me.extra.license.as_deref(), Some("B 3.10"));
+        assert_eq!(
+            (me.extra.grid_position, me.extra.grid_class_position),
+            (Some(2), Some(2))
+        );
+        assert_eq!(me.extra.retired, Some(true));
+        assert_eq!(me.extra.out_reason.as_deref(), Some("Disconnected"));
+        assert_eq!(me.extra.speed_mps, Some(50.0), "the player's own");
+        let other = f.car(3).unwrap();
+        assert_eq!((other.extra.pace_line, other.extra.pace_row), (None, None));
+        assert_eq!(other.extra.pace_flags, ["end of line"]);
+        assert_eq!(other.extra.speed_mps, None);
+        assert_eq!(other.extra.grid_position, None);
+        assert_eq!(
+            (other.extra.retired, other.extra.laps_led),
+            (Some(false), Some(2))
+        );
+
+        let car = &f.player.as_ref().unwrap().car;
+        assert_eq!(
+            car.pit.requested_kpa,
+            [Some(160.0), Some(161.0), None, Some(163.0)]
+        );
+        assert_eq!(car.pit.requested_compound.as_deref(), Some("Wet"));
+        assert_eq!(car.pit.stall_pct, Some(0.95));
+        assert_eq!(car.drivers_so_far, Some(2));
+        assert_eq!(car.ffb, Some(1.0));
+        assert_eq!(car.gear_grind, Some(false));
+        img.set_f32("ShiftGrindRPM", 0, 1500.0);
+        img.set_i32("DCDriversSoFar", 0, 0);
+        let data = &img.bytes[b.offset as usize..b.offset as usize + h.buf_len as usize];
+        let car = build_frame(&vt.view(data), &si, 2, 0).player.unwrap().car;
+        assert_eq!((car.gear_grind, car.drivers_so_far), (Some(true), None));
+        assert_eq!(car.redline_rpm, Some(8000.0));
+        assert_eq!(pace_mode(Some(4)), None);
+        for (i, want) in [
+            "single file start",
+            "double file start",
+            "single file restart",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(pace_mode(Some(i as i32)).as_deref(), Some(*want));
+        }
     }
 
     #[test]

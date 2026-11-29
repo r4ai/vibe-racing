@@ -50,6 +50,18 @@ pub struct SessionState {
     /// In-game time of day, seconds after midnight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_of_day_s: Option<f64>,
+    /// The field lines up behind the pace car: `single file start`,
+    /// `double file start`, `single file restart`, `double file restart`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace_mode: Option<String>,
+    /// Incident points at which the driver is out of the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incident_limit: Option<i32>,
+    /// Full course cautions so far, and the laps run under them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cautions: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caution_laps: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +116,16 @@ pub enum Flag {
     SlowCar,
     /// Black and white: a warning for the way the car is driven.
     BlackWhite,
+    /// Crossed flags: half of the race is run.
+    Halfway,
+    /// The start or restart is held: no green yet.
+    GreenHeld,
+    TenToGo,
+    FiveToGo,
+    /// Start lights: the cars are to get ready, the lights are set, go.
+    StartReady,
+    StartSet,
+    StartGo,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -198,6 +220,28 @@ pub struct CarExtra {
     /// The best of each sector this session.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub best_sector_s: Vec<Option<f64>>,
+    /// Behind the pace car: the line (1 inside) and the row (1 at the front).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pace_line: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pace_row: Option<i32>,
+    /// Under caution: `end of line`, `free pass` (gets a lap back),
+    /// `waved around`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pace_flags: Vec<String>,
+    /// The driver's licence and its safety rating, e.g. `"A 4.99"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    /// Where the car started the race, overall and in class.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_position: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_class_position: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub laps_led: Option<i32>,
+    /// Why the car is out, e.g. `"Disconnected"`, when it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub out_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -292,6 +336,17 @@ pub struct CarTelemetry {
     /// DRS may be opened now (or on the next zone).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drs_available: Option<bool>,
+    /// Drivers of the team who have driven a stint so far.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drivers_so_far: Option<i32>,
+    /// Force on the steering, 0..1 of what the wheel can give: at 1 it clips.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ffb: Option<f64>,
+    /// The gearbox grinds: a shift without the clutch, or too early.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gear_grind: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redline_rpm: Option<f64>,
 }
 
 /// How badly the car is hurt: each part from 0.0 (whole) to 1.0 (destroyed).
@@ -515,6 +570,14 @@ pub struct PitState {
     /// `fuel`, `windshield tearoff`, `fast repair`.
     pub requested: Vec<String>,
     pub requested_fuel_l: Option<f64>,
+    /// Pressures of the new tyres: LF, RF, LR, RR.
+    #[serde(skip_serializing_if = "all_none")]
+    pub requested_kpa: [Option<f64>; 4],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_compound: Option<String>,
+    /// Where the car's pit box is, as part of the lap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stall_pct: Option<f64>,
     /// Why the car is due in, e.g. `"player requested"`, `"drive through"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub planned: Option<String>,
@@ -621,6 +684,13 @@ pub struct Weather {
     /// Rubber laid down on the track, 0.0..1.0 (1 is fully grippy).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_grip: Option<f64>,
+    /// How much of the racing line is rubbered in, 0.0 (clean) .. 1.0, where
+    /// the game tells it in bands: the middle of the band.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rubber: Option<f64>,
+    /// Height of the sun above the horizon, degrees (negative at night).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun_altitude_deg: Option<f64>,
 }
 
 /// How wet the track is, from dry to under water.
@@ -809,6 +879,14 @@ mod ams2_tests {
         assert_eq!(
             serde_json::to_value(Flag::BlackWhite).unwrap(),
             serde_json::json!("black_white")
+        );
+        assert_eq!(
+            serde_json::to_value(Flag::TenToGo).unwrap(),
+            serde_json::json!("ten_to_go")
+        );
+        assert_eq!(
+            serde_json::to_value(Flag::StartGo).unwrap(),
+            serde_json::json!("start_go")
         );
         assert_eq!(
             serde_json::to_value(Warning::FlatTyre).unwrap(),

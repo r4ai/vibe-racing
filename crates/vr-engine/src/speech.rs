@@ -1173,6 +1173,13 @@ fn act_on(f: Flag) -> &'static str {
         Flag::OneLapToGreen => "次の周でグリーン",
         Flag::SlowCar => "前に遅い車、注意",
         Flag::BlackWhite => "白黒旗、走り方の警告だ",
+        Flag::Halfway => "レースの半分",
+        Flag::GreenHeld => "グリーンはまだ、待とう",
+        Flag::TenToGo => "残り10周",
+        Flag::FiveToGo => "残り5周",
+        Flag::StartReady => "スタートの準備",
+        Flag::StartSet => "シグナル点灯",
+        Flag::StartGo => "スタート",
     }
 }
 

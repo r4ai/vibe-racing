@@ -257,6 +257,7 @@ fn merge_laps(new: &mut Vec<LapRecord>, old: &[LapRecord]) {
             Some(n) => {
                 n.position = n.position.or(l.position);
                 n.caution |= l.caution;
+                n.invalid |= l.invalid;
                 n.fuel_used_l = n.fuel_used_l.or(l.fuel_used_l);
             }
             None => new.push(l.clone()),
