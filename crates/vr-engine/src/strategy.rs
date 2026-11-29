@@ -1204,6 +1204,10 @@ mod tests {
         // Still in the pits: not measured yet.
         let s = Stints::of(&laps[..8]);
         assert_eq!((s.stop_count, s.stops.len()), (1, 0));
+        // Off the track on the in-lap: the loss is not the stop's.
+        laps[7].invalid = true;
+        let s = Stints::of(&laps);
+        assert_eq!((s.stop_count, s.stops.len()), (1, 0));
     }
 
     fn pace(fade: f64, fresh: f64) -> Pace {
