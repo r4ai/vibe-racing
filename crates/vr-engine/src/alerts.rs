@@ -225,18 +225,18 @@ impl Alerts {
                 self.worn[i] = 0;
             }
             self.tread[i] = Some(left);
-            while self.worn[i] < WEAR_STEPS.len() && left <= WEAR_STEPS[self.worn[i]] {
-                self.worn[i] += 1;
-                // Only the step reached now, not every one passed on the way.
-                if self.worn[i] == WEAR_STEPS.len() || left > WEAR_STEPS[self.worn[i]] {
-                    out.push((
-                        EventKind::TyreWear {
-                            corner: CORNERS[i].to_string(),
-                            tread_pct: left,
-                        },
-                        format!("tyre wear {}: {left:.0}% left", CORNERS[i].to_uppercase()),
-                    ));
-                }
+            // The steps reached; only the last of them is told, not every
+            // one passed on the way.
+            let reached = WEAR_STEPS.iter().take_while(|s| left <= **s).count();
+            if reached > self.worn[i] {
+                self.worn[i] = reached;
+                out.push((
+                    EventKind::TyreWear {
+                        corner: CORNERS[i].to_string(),
+                        tread_pct: left,
+                    },
+                    format!("tyre wear {}: {left:.0}% left", CORNERS[i].to_uppercase()),
+                ));
             }
         }
         if let Some(w) = &car.wheels {
@@ -310,14 +310,15 @@ impl Alerts {
         }
         let mut marks: Vec<(String, bool)> = Vec::new();
         if let Some(left) = s.time_remaining_s.filter(|l| *l > 0.0) {
-            if let Some(total) = s.time_total_s.filter(|t| *t > 0.0) {
+            // A total of nought or less is never half done: `left` is above.
+            if let Some(total) = s.time_total_s {
                 marks.push(("half time".to_string(), left <= total / 2.0));
             }
             for m in [10, 5, 2] {
                 marks.push((format!("{m} minutes left"), left <= f64::from(m) * 60.0));
             }
         } else if let Some(left) = s.laps_remaining.filter(|l| *l > 0) {
-            if let Some(total) = s.laps_total.filter(|t| *t > 0) {
+            if let Some(total) = s.laps_total {
                 marks.push(("half distance".to_string(), left * 2 <= total));
             }
             for m in [5, 2] {
@@ -1016,5 +1017,146 @@ mod tests {
             e.ingest(&f, Some(&[near(&f, third, -0.5, true, 1)]))
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn cold_tyres_and_hot_brakes_at_their_exact_figures() {
+        let mut f = base();
+        f.player.as_mut().unwrap().on_track = true;
+        f.player.as_mut().unwrap().speed_mps = Some(RACING_MPS);
+        let mut a = Alerts::default();
+        let mut temp = |c: f64, t: f64| {
+            f.player.as_mut().unwrap().car.tyres = tyres(c, 1.0);
+            a.ingest(&at(&f, t), None).len()
+        };
+        // At the cold figure exactly: not cold.
+        temp(TYRE_COLD_C.0, 0.0);
+        assert_eq!(temp(TYRE_COLD_C.0, 5.0), 0);
+        temp(TYRE_COLD_C.0 - 0.1, 6.0);
+        assert_eq!(temp(TYRE_COLD_C.0 - 0.1, 9.0), 4);
+        // At the well figure exactly it is still cold: no second call.
+        temp(TYRE_COLD_C.1, 10.0);
+        temp(TYRE_COLD_C.0 - 0.1, 11.0);
+        assert_eq!(temp(TYRE_COLD_C.0 - 0.1, 15.0), 0);
+        // Just above, well: cold again is told again.
+        temp(TYRE_COLD_C.1 + 0.1, 16.0);
+        temp(TYRE_COLD_C.0 - 0.1, 17.0);
+        assert_eq!(temp(TYRE_COLD_C.0 - 0.1, 20.0), 4);
+
+        let mut a = Alerts::default();
+        f.player.as_mut().unwrap().car.tyres = tyres(80.0, 1.0);
+        let mut brake = |c: f64, t: f64| {
+            let mut w = Wheels::default();
+            w.rr.brake_temp_c = Some(c);
+            f.player.as_mut().unwrap().car.wheels = Some(w);
+            a.ingest(&at(&f, t), None).len()
+        };
+        brake(BRAKE_HOT_C.0 + 1.0, 0.0);
+        assert_eq!(brake(BRAKE_HOT_C.0 + 1.0, 3.0), 1);
+        // At the well figure exactly still hot.
+        brake(BRAKE_HOT_C.1, 4.0);
+        brake(BRAKE_HOT_C.0 + 1.0, 5.0);
+        assert_eq!(brake(BRAKE_HOT_C.0 + 1.0, 9.0), 0);
+        brake(BRAKE_HOT_C.1 - 0.1, 10.0);
+        brake(BRAKE_HOT_C.0 + 1.0, 11.0);
+        assert_eq!(brake(BRAKE_HOT_C.0 + 1.0, 14.0), 1);
+    }
+
+    #[test]
+    fn new_tyres_are_more_than_ten_points_of_tread_more() {
+        let mut a = Alerts::default();
+        let mut f = base();
+        let mut step = |tread: f64| {
+            f.player.as_mut().unwrap().car.tyres = tyres(80.0, tread);
+            f.player.as_mut().unwrap().car.tyres.live = false;
+            a.ingest(&f, None)
+                .into_iter()
+                .map(|(k, _)| match k {
+                    EventKind::TyreWear { tread_pct, .. } => (tread_pct * 10.0).round() / 10.0,
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<f64>>()
+        };
+        assert_eq!(step(0.15), [15.0; 4]);
+        // Ten points more exactly: the same tyres, nothing told, then or again.
+        assert!(step(0.25).is_empty());
+        assert!(step(0.25).is_empty());
+        // More: new tyres, their first step reached is told.
+        assert_eq!(step(0.351), [35.1; 4]);
+    }
+
+    #[test]
+    fn a_clock_or_count_at_nought_says_nothing_of_the_race() {
+        let race = || {
+            let mut f = base();
+            f.session.kind = SessionKind::Race;
+            f.session.phase = SessionPhase::Racing;
+            f
+        };
+        // Nothing left on the clock and no laps: nothing.
+        let mut f = race();
+        f.session.time_remaining_s = Some(0.0);
+        f.session.time_total_s = Some(3600.0);
+        f.session.laps_remaining = Some(0);
+        f.session.laps_total = Some(20);
+        assert!(Alerts::default().ingest(&f, None).is_empty());
+        // No clock: the laps tell, and no time is given.
+        f.session.laps_remaining = Some(4);
+        assert_eq!(
+            only(Alerts::default().ingest(&f, None)).0,
+            EventKind::RaceProgress {
+                label: "5 laps left".into(),
+                time_left_s: None,
+                laps_left: Some(4)
+            }
+        );
+        // A clock without laps: no laps are given.
+        let mut f = race();
+        f.session.time_remaining_s = Some(100.0);
+        f.session.laps_remaining = Some(0);
+        assert_eq!(
+            only(Alerts::default().ingest(&f, None)).0,
+            EventKind::RaceProgress {
+                label: "2 minutes left".into(),
+                time_left_s: Some(100.0),
+                laps_left: None
+            }
+        );
+    }
+
+    #[test]
+    fn traffic_at_its_edges() {
+        let mut f = base();
+        let me = f.cars.iter().position(|c| c.is_player).unwrap();
+        let other = (me + 1) % f.cars.len();
+        for c in &mut f.cars {
+            c.on_pit_road = false;
+        }
+        let kinds = |f: &Frame, r: RelativeCar| -> Vec<String> {
+            Alerts::default()
+                .ingest(f, Some(&[r]))
+                .into_iter()
+                .filter_map(|(k, _)| match k {
+                    EventKind::Traffic { kind, .. } => Some(kind),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Level on track is not behind: a car a lap down there is to pass.
+        assert_eq!(kinds(&f, near(&f, other, 0.0, true, -1)), ["lapping"]);
+        // Ahead on the same lap, or on the lap ahead: not to pass.
+        assert!(kinds(&f, near(&f, other, 0.5, true, 0)).is_empty());
+        assert!(kinds(&f, near(&f, other, 0.5, true, 1)).is_empty());
+        // Another class as fast as ours is no faster class.
+        f.cars[other].class_name = Some("GTP".into());
+        f.cars[other].best_lap_s = Some(90.0);
+        f.cars[me].best_lap_s = Some(90.0);
+        assert!(kinds(&f, near(&f, other, -1.0, false, 0)).is_empty());
+        // A best of nought is no time: theirs is the slower one set.
+        let third = (me + 2) % f.cars.len();
+        f.cars[third].class_name = Some("GTP".into());
+        f.cars[third].best_lap_s = Some(0.0);
+        f.cars[other].best_lap_s = Some(95.0);
+        assert!(kinds(&f, near(&f, other, -1.0, false, 0)).is_empty());
     }
 }
