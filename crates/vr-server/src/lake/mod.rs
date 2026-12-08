@@ -145,8 +145,9 @@ pub struct Writer {
     last_cars: Option<f64>,
     last_conditions: Option<f64>,
     last_flush: Instant,
-    /// Each in-car setting as it was last.
+    /// Each in-car setting as it was last, in the session it was seen in.
     settings: HashMap<String, f64>,
+    settings_session: Option<(String, i32)>,
     crossings: Vec<Crossing>,
     /// Each car's place on the lap at the last frame.
     was: HashMap<i32, (f64, f64)>,
@@ -180,6 +181,7 @@ impl Writer {
             last_conditions: None,
             last_flush: Instant::now(),
             settings: HashMap::new(),
+            settings_session: None,
             crossings: Vec::new(),
             was: HashMap::new(),
             marks: None,
@@ -189,6 +191,12 @@ impl Writer {
     pub fn push(&mut self, f: &Frame) {
         let t = f.session.time_s;
         self.first_ms.get_or_insert(f.timestamp_ms);
+        // Each session starts with every setting as it is, then its changes.
+        let session = (f.game.clone(), f.session.session_num);
+        if self.settings_session.as_ref() != Some(&session) {
+            self.settings.clear();
+            self.settings_session = Some(session);
+        }
         if let (Some(p), Some(car)) = (&f.player, f.player_car()) {
             self.telemetry.push(TELEMETRY.row(f));
             for c in &p.car.controls {

@@ -237,7 +237,7 @@ fn live_views(live: &Live) -> Result<(Scratch, String)> {
             serde_json::json!({
                 "name": c.name,
                 "unit": c.unit,
-                "value": c.value.to_string(),
+                "value": c.value,
                 "number": super::columns::number(&c.value),
             })
         })
@@ -558,9 +558,11 @@ CREATE VIEW pit_stops AS
     CASE WHEN count(speed_kmh) > 0 THEN 0.1 * count(*) FILTER (speed_kmh < 1) END AS stopped_s
   FROM g WHERE in_pits AND stop > 0 GROUP BY session, idx, number, stop;
 CREATE VIEW stints AS
-  WITH l AS (SELECT *, coalesce(sum(CAST(pit AS INTEGER)) OVER (PARTITION BY session, car_number ORDER BY lap
+  WITH v AS (SELECT *, pit AND NOT coalesce(lag(pit) OVER (PARTITION BY session, car_number ORDER BY lap), false)
+      AS visit FROM laps),
+  l AS (SELECT *, coalesce(sum(CAST(visit AS INTEGER)) OVER (PARTITION BY session, car_number ORDER BY lap
       ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) + 1 AS stint,
-      NOT pit AND NOT caution AND NOT invalid AND lap > 1 AND time_s > 0 AS clean FROM laps)
+      NOT pit AND NOT caution AND NOT invalid AND lap > 1 AND time_s > 0 AS clean FROM v)
   SELECT session, car_number, arg_max(driver, lap) AS driver, bool_or(is_player) AS is_player, stint,
     min(lap) AS first_lap, max(lap) AS last_lap, count(*) AS laps, min(time_s) FILTER (clean) AS best_s,
     median(time_s) FILTER (clean) AS median_s, regr_slope(time_s, lap) FILTER (clean) AS fade_per_lap_s,

@@ -500,3 +500,111 @@ fn the_race_as_it_is_now_can_be_asked_about() {
     assert!(!lake::mentions_now("SELECT nowhere FROM laps"));
     assert!(lake::mentions_now("select * from NOW_cars"));
 }
+
+#[test]
+fn a_stop_across_the_line_is_one_stop_between_two_stints() {
+    let dir = tempfile::tempdir().unwrap();
+    // Laps 3 and 4 are the in-lap and out-lap of one visit; lap 6 is a
+    // stop within one lap.
+    let pits = [false, false, true, true, false, true, false];
+    let laps: Vec<serde_json::Value> = pits
+        .iter()
+        .enumerate()
+        .map(|(i, pit)| {
+            serde_json::json!({
+                "lap": i + 1, "time_s": 90.0 + i as f64, "pit": pit,
+                "caution": false, "position": 3, "session_time_s": 0.0
+            })
+        })
+        .collect();
+    let s = serde_json::json!({
+        "id": "s1", "started_ms": 1, "kind": "race",
+        "player": {"car": {"number": "23", "driver": "You"}}, "laps": laps,
+    });
+    std::fs::write(dir.path().join("s1.json"), s.to_string()).unwrap();
+    let store = SessionStore::new(dir.path());
+    let r = ask(
+        &store,
+        "SELECT stint, first_lap, last_lap, laps FROM stints ORDER BY stint",
+    );
+    let rows: Vec<Vec<f64>> = r
+        .rows
+        .iter()
+        .map(|row| row.iter().map(|v| v.as_f64().unwrap()).collect())
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            vec![1.0, 1.0, 3.0, 3.0],
+            vec![2.0, 4.0, 6.0, 3.0],
+            vec![3.0, 7.0, 7.0, 1.0]
+        ]
+    );
+}
+
+#[test]
+fn values_the_game_publishes_keep_their_json_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path());
+    let channel = |name: &str, value: serde_json::Value| vr_core::Channel {
+        name: name.into(),
+        unit: String::new(),
+        description: String::new(),
+        value,
+    };
+    let live = lake::Live {
+        frame: None,
+        channels: vec![
+            channel("Arr", serde_json::json!([1.5, 2.5])),
+            channel("Flag", serde_json::json!(true)),
+            channel("Word", serde_json::json!("dry")),
+        ],
+    };
+    let r = lake::query_live(
+        store.dir(),
+        "SELECT CAST(value->1 AS DOUBLE), json_type(value) FROM now_channels ORDER BY name",
+        Some(live),
+    )
+    .unwrap();
+    assert_eq!(
+        r.rows,
+        vec![
+            vec![serde_json::json!(2.5), serde_json::json!("ARRAY")],
+            vec![serde_json::Value::Null, serde_json::json!("BOOLEAN")],
+            vec![serde_json::Value::Null, serde_json::json!("VARCHAR")],
+        ]
+    );
+}
+
+#[test]
+fn every_session_starts_with_the_settings_as_they_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut src = SynthSource::new(SynthConfig::default(), 0.0);
+    let mut w = lake::Writer::new().unwrap();
+    let mut frames = Vec::new();
+    while frames.len() < 3 {
+        if let Ok(vr_core::Poll::Frame(f)) = src.poll(std::time::Duration::ZERO) {
+            frames.push(*f);
+        }
+    }
+    w.push(&frames[0]);
+    w.push(&frames[1]);
+    w.flush(dir.path(), "a").unwrap();
+    // The same game goes on to its next session with nothing changed.
+    let mut next = frames[2].clone();
+    next.session.session_num += 1;
+    w.push(&next);
+    w.flush(dir.path(), "b").unwrap();
+    let store = SessionStore::new(dir.path());
+    let r = ask(
+        &store,
+        "SELECT session, count(*) FROM controls WHERE id = 'brake_bias' GROUP BY session ORDER BY session",
+    );
+    assert_eq!(
+        r.rows,
+        vec![
+            vec![serde_json::json!("a"), serde_json::json!(1)],
+            vec![serde_json::json!("b"), serde_json::json!(1)],
+        ]
+    );
+}
