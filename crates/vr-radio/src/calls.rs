@@ -1011,6 +1011,14 @@ mod tests {
         );
         let odd = r#"{"type":"brake_temp","text":"t","corner":"x","temp_c":960}"#;
         assert_eq!(said(odd, &v), "タイヤのブレーキが熱い、踏み方を抑えよう。");
+        // Brakes glow on the way into the pits too: only while driving.
+        assert_eq!(tell(&event(brakes), &parked), Told::Nothing);
+        let at = |kmh: f64| values(&[("speed", kmh)]);
+        assert!(matches!(
+            tell(&event(brakes), &at(DRIVING_KMH)),
+            Told::Say(_)
+        ));
+        assert_eq!(tell(&event(brakes), &at(DRIVING_KMH - 0.1)), Told::Nothing);
 
         let window = |o: &str| format!(r#"{{"type":"pit_window","text":"t","open":{o}}}"#);
         assert_eq!(said(&window("true"), &v), "ピットウィンドウ、オープン。");

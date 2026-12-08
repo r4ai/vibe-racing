@@ -249,6 +249,18 @@ mod tests {
         assert!(text.starts_with("$ rustc --version"), "{text}");
     }
 
+    /// Through `fetch` and its own time limit: quick enough off Windows.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_fetch_gives_what_answered() {
+        let text = commands(&["vr-no-such-program", "rustc --version"]).fetch();
+        assert!(
+            text.as_deref()
+                .is_some_and(|t| t.starts_with("$ rustc --version")),
+            "{text:?}"
+        );
+    }
+
     struct FakeDecide(anyhow::Result<topic::Found>);
     impl Decide for FakeDecide {
         fn decide(&self, _: &str) -> anyhow::Result<topic::Found> {
