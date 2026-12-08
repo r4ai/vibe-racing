@@ -83,11 +83,12 @@ pub fn spawn_collector(
                     st.set_source(src.game(), src.capabilities());
                 }
                 // Everything driven, for questions asked later (`lake`).
+                // Written on a thread of its own: the frames never wait on the disk.
                 let mut lake =
                     cfg.sessions
                         .as_ref()
                         .and_then(|_| match crate::lake::Writer::new() {
-                            Ok(w) => Some(w),
+                            Ok(w) => Some(LakeWorker::spawn(w)),
                             Err(e) => {
                                 tracing::warn!("telemetry is not kept: {e:#}");
                                 None
@@ -113,9 +114,9 @@ pub fn spawn_collector(
                                 .then(|| src.extras())
                                 .flatten();
                             if let Some(l) = lake.as_mut() {
-                                l.push(&f);
+                                l.push((*f).clone());
                                 if let Some(e) = &extras {
-                                    l.channels(f.session.time_s, &e.channels);
+                                    l.channels(f.session.time_s, e.channels.clone());
                                 }
                             }
                             let (new_events, finished, laps, at) = match state.write() {
@@ -150,7 +151,7 @@ pub fn spawn_collector(
                                     let id = keep(store, r);
                                     // What was collected belongs to the session that ended.
                                     if let (Some(l), Some(id)) = (lake.as_mut(), id.as_deref()) {
-                                        flush(l, store, id);
+                                        l.flush(store, id);
                                     }
                                     session_id = None;
                                 }
@@ -164,17 +165,15 @@ pub fn spawn_collector(
                                     for lap in laps {
                                         keep_lap(store, id.as_deref(), &lap);
                                         if let (Some(l), Some(id)) = (lake.as_mut(), id.as_deref())
-                                            && let Err(e) =
-                                                l.lap(store.dir(), id, &lap, track.as_deref())
                                         {
-                                            tracing::warn!("corners not kept: {e:#}");
+                                            l.lap(store, id, lap, track.clone());
                                         }
                                     }
                                 }
                                 if let (Some(l), Some(id)) = (lake.as_mut(), session_id.as_deref())
                                     && l.due()
                                 {
-                                    flush(l, store, id);
+                                    l.flush(store, id);
                                 }
                             }
                         }
@@ -197,9 +196,11 @@ pub fn spawn_collector(
                 if let Some(store) = &cfg.sessions {
                     let id = keep_current(store, &state).or(session_id.take());
                     if let (Some(l), Some(id)) = (lake.as_mut(), id.as_deref()) {
-                        flush(l, store, id);
+                        l.flush(store, id);
                     }
                 }
+                // All written before connecting again.
+                drop(lake);
                 if let Some(r) = recorder.as_mut() {
                     let _ = r.flush();
                 }
@@ -238,9 +239,102 @@ fn recall_pit_loss(store: SessionStore, place: (String, String), state: SharedSt
     });
 }
 
-fn flush(lake: &mut crate::lake::Writer, store: &SessionStore, id: &str) {
-    if let Err(e) = lake.flush(store.dir(), id) {
-        tracing::warn!("telemetry not kept: {e:#}");
+/// The lake's writer on a thread of its own, given its work in order. Dropped,
+/// it finishes what it was given.
+struct LakeWorker {
+    jobs: Option<std::sync::mpsc::Sender<LakeJob>>,
+    thread: Option<JoinHandle<()>>,
+    /// Frames given since the last write, when that was, and how often.
+    pending: bool,
+    last_flush: Instant,
+    every: Duration,
+}
+
+enum LakeJob {
+    Frame(Box<vr_core::Frame>),
+    Channels(f64, Vec<vr_core::Channel>),
+    Flush(PathBuf, String),
+    Lap(PathBuf, String, Box<LapTrace>, Option<String>),
+}
+
+impl LakeWorker {
+    fn spawn(mut w: crate::lake::Writer) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<LakeJob>();
+        let thread = std::thread::Builder::new()
+            .name("vr-lake".into())
+            .spawn(move || {
+                for job in rx {
+                    match job {
+                        LakeJob::Frame(f) => w.push(&f),
+                        LakeJob::Channels(t, c) => w.channels(t, &c),
+                        LakeJob::Flush(dir, id) => {
+                            if let Err(e) = w.flush(&dir, &id) {
+                                tracing::warn!("telemetry not kept: {e:#}");
+                            }
+                        }
+                        LakeJob::Lap(dir, id, lap, track) => {
+                            if let Err(e) = w.lap(&dir, &id, &lap, track.as_deref()) {
+                                tracing::warn!("corners not kept: {e:#}");
+                            }
+                        }
+                    }
+                }
+            })
+            .ok();
+        if thread.is_none() {
+            tracing::warn!("telemetry is not kept: no thread to write it");
+        }
+        Self {
+            jobs: thread.is_some().then_some(tx),
+            thread,
+            pending: false,
+            last_flush: Instant::now(),
+            every: crate::lake::FLUSH_EVERY,
+        }
+    }
+
+    fn send(&self, job: LakeJob) {
+        if let Some(tx) = &self.jobs {
+            let _ = tx.send(job);
+        }
+    }
+
+    fn push(&mut self, f: vr_core::Frame) {
+        self.pending = true;
+        self.send(LakeJob::Frame(Box::new(f)));
+    }
+
+    fn channels(&mut self, t: f64, c: Vec<vr_core::Channel>) {
+        self.send(LakeJob::Channels(t, c));
+    }
+
+    /// Time to write what was collected.
+    fn due(&self) -> bool {
+        self.pending && self.last_flush.elapsed() >= self.every
+    }
+
+    fn flush(&mut self, store: &SessionStore, id: &str) {
+        self.pending = false;
+        self.last_flush = Instant::now();
+        self.send(LakeJob::Flush(store.dir().to_path_buf(), id.to_string()));
+    }
+
+    fn lap(&mut self, store: &SessionStore, id: &str, lap: LapTrace, track: Option<String>) {
+        self.send(LakeJob::Lap(
+            store.dir().to_path_buf(),
+            id.to_string(),
+            Box::new(lap),
+            track,
+        ));
+    }
+}
+
+impl Drop for LakeWorker {
+    fn drop(&mut self) {
+        self.jobs = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
     }
 }
 
@@ -270,5 +364,36 @@ fn sleep_unless(stop: &AtomicBool, d: Duration) {
         let s = left.min(step);
         std::thread::sleep(s);
         left -= s;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame() -> vr_core::Frame {
+        vr_replay::synth_frames(Default::default(), Some(1.0))
+            .pop()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_lake_is_written_when_due_and_finished_when_let_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+        let mut l = LakeWorker::spawn(crate::lake::Writer::new().unwrap());
+        l.every = Duration::ZERO;
+        assert!(!l.due(), "nothing collected");
+        l.push(frame());
+        assert!(l.due());
+        l.flush(&store, "s1");
+        assert!(!l.due(), "just written");
+        l.push(frame());
+        l.every = Duration::from_secs(3600);
+        assert!(!l.due(), "not yet time");
+        // Let go, it has written what it was given.
+        drop(l);
+        let parts = crate::lake::folder(store.dir(), "s1").join("telemetry");
+        assert_eq!(std::fs::read_dir(&parts).unwrap().count(), 1, "{parts:?}");
     }
 }
