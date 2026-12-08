@@ -619,14 +619,16 @@ pub fn adjust(
             ));
         }
         let gap = (target - next).abs();
-        // Past the target: the step is coarser than asked; keep the nearer.
-        if gap > last_gap {
+        // Past the target: the step is coarser than asked; keep the nearer
+        // (the one there when both are as near).
+        let crossed = (target - now).signum() != (target - next).signum();
+        if gap > last_gap || crossed {
             let back = if target > next {
                 &binding.up
             } else {
                 &binding.down
             };
-            if (target - now).abs() <= gap {
+            if (target - now).abs() < gap {
                 keys.press(back).map_err(|e| e.to_string())?;
                 std::thread::sleep(settle);
                 now = value_now(id).unwrap_or(now);
@@ -805,6 +807,21 @@ mod tests {
             adjust(&mut k, &binding(), "bb", 56.6, &read, Duration::ZERO),
             Ok((55.0, 57.0))
         );
+        assert_eq!(pressed.get(), 5);
+        // Halfway between two steps: one press, and it stays there.
+        let value = Rc::new(Cell::new(54.0));
+        let pressed = Rc::new(Cell::new(0));
+        let mut k = Stepper {
+            value: value.clone(),
+            step: 0.5,
+            pressed: pressed.clone(),
+        };
+        let read = move |_: &str| Some(value.get());
+        assert_eq!(
+            adjust(&mut k, &binding(), "bb", 54.25, &read, Duration::ZERO),
+            Ok((54.0, 54.5))
+        );
+        assert_eq!(pressed.get(), 1);
     }
 
     #[test]

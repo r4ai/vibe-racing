@@ -229,12 +229,13 @@ impl RaceState {
             surface: Some(c.surface),
             speed_kmh: c.extra.speed_mps.map(|v| v * 3.6),
             last_lap_s: c.last_lap_s.filter(|t| *t > 0.0),
+            // The game may have seen laps from before we were reading.
             best_lap_s: laps
                 .iter()
                 .filter(|l| !l.invalid)
                 .filter_map(|l| l.time_s)
-                .min_by(f64::total_cmp)
-                .or(c.best_lap_s.filter(|t| *t > 0.0)),
+                .chain(c.best_lap_s.filter(|t| *t > 0.0))
+                .min_by(f64::total_cmp),
             avg_clean_lap_s: avg,
             trend: LapTrend::of(&laps),
             recent_laps,

@@ -129,3 +129,26 @@ fn nothing_to_tell_before_the_race() {
     let r = ask(&st, "leader").unwrap();
     assert_eq!((r.car, r.pit_stops, r.recent_laps.len()), (None, 0, 0));
 }
+
+#[test]
+fn the_best_lap_is_the_faster_of_the_laps_seen_and_the_games() {
+    let mut st = run(Some(400.0));
+    let seen = ask(&st, "me").unwrap().best_lap_s.unwrap();
+    let mut f = st.frame().unwrap().clone();
+    let me = f.cars.iter_mut().find(|c| c.is_player).unwrap();
+    // A best from before we were reading.
+    me.best_lap_s = Some(seen - 5.0);
+    f.session.time_s += 0.1;
+    f.timestamp_ms += 100;
+    let ts = f.timestamp_ms;
+    st.ingest_at(f.clone(), ts);
+    assert_eq!(ask(&st, "me").unwrap().best_lap_s, Some(seen - 5.0));
+    // A slower one from the game does not hide a lap seen.
+    let me = f.cars.iter_mut().find(|c| c.is_player).unwrap();
+    me.best_lap_s = Some(seen + 5.0);
+    f.session.time_s += 0.1;
+    f.timestamp_ms += 100;
+    let ts = f.timestamp_ms;
+    st.ingest_at(f, ts);
+    assert_eq!(ask(&st, "me").unwrap().best_lap_s, Some(seen));
+}

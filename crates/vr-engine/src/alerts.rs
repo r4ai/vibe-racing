@@ -108,11 +108,21 @@ impl Alerts {
     }
 
     fn fastest_laps(&mut self, f: &Frame, out: &mut Found) {
+        // The fastest of each class in this frame: the times already set
+        // when reading starts are no news, however many cars have one.
+        let mut quickest: std::collections::BTreeMap<Option<i32>, (f64, &vr_core::CarState)> =
+            Default::default();
         for c in &f.cars {
             let Some(best) = c.best_lap_s.filter(|b| *b > 0.0) else {
                 continue;
             };
-            match self.fastest.get(&c.class_id) {
+            let q = quickest.entry(c.class_id).or_insert((best, c));
+            if best < q.0 {
+                *q = (best, c);
+            }
+        }
+        for (class, (best, c)) in quickest {
+            match self.fastest.get(&class) {
                 // The first time of a class is no news; a better one is.
                 Some(old) if best < old - 1e-3 => {
                     let is_player = c.is_player || Some(c.idx) == f.player_car_idx;
@@ -136,11 +146,11 @@ impl Alerts {
                             crate::render::fmt_lap(best)
                         ),
                     ));
-                    self.fastest.insert(c.class_id, best);
+                    self.fastest.insert(class, best);
                 }
                 Some(_) => {}
                 None => {
-                    self.fastest.insert(c.class_id, best);
+                    self.fastest.insert(class, best);
                 }
             }
         }
@@ -502,6 +512,27 @@ mod tests {
         // Another class keeps its own.
         f.cars[2].class_id = Some(99);
         f.cars[2].best_lap_s = Some(100.0);
+        assert!(a.ingest(&f, None).is_empty());
+    }
+
+    #[test]
+    fn the_times_set_before_reading_are_no_news_and_one_frame_tells_its_fastest() {
+        let mut a = Alerts::default();
+        let mut f = base();
+        for (i, t) in [95.0, 92.0, 90.0].into_iter().enumerate() {
+            f.cars[i].best_lap_s = Some(t);
+        }
+        assert!(a.ingest(&f, None).is_empty());
+        // Two of the class better in one frame: only the fastest is told.
+        f.cars[0].best_lap_s = Some(89.0);
+        f.cars[1].best_lap_s = Some(88.0);
+        let (kind, _) = only(a.ingest(&f, None));
+        assert!(
+            matches!(kind, EventKind::FastestLap { car_idx, time_s, .. } if car_idx == f.cars[1].idx && time_s == 88.0),
+            "{kind:?}"
+        );
+        // Equal to the fastest: no news.
+        f.cars[0].best_lap_s = Some(88.0);
         assert!(a.ingest(&f, None).is_empty());
     }
 
