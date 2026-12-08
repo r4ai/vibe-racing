@@ -286,6 +286,17 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
             _ => Told::Nothing,
         },
         // Moving, by what it is: no need to ask the speed.
+        "race_start" => match (int(e, "from"), int(e, "to")) {
+            (Some(from), Some(to)) if from > to => {
+                Told::Say(format!("いいスタート、{}つ上げてP{to}。", from - to))
+            }
+            (Some(from), Some(to)) if from < to => Told::Say(format!(
+                "スタートで{}つ落としてP{to}、取り返そう。",
+                to - from
+            )),
+            (Some(_), Some(to)) => Told::Say(format!("スタートはポジションキープ、P{to}。")),
+            _ => Told::Nothing,
+        },
         "pit_speeding" => match e.rest.get("limit_kmh").and_then(Value::as_f64) {
             Some(limit) => Told::Say(format!(
                 "ピットレーン速度超過、{limit:.0}キロまで落として。"
@@ -1104,7 +1115,22 @@ mod tests {
         let no_limit = r#"{"type":"pit_speeding","text":"t"}"#;
         assert_eq!(said(no_limit, &v), "ピットレーン速度超過、落として。");
 
+        let start = |from: u32, to: u32| {
+            format!(r#"{{"type":"race_start","text":"t","from":{from},"to":{to}}}"#)
+        };
+        assert_eq!(said(&start(8, 5), &v), "いいスタート、3つ上げてP5。");
+        assert_eq!(
+            said(&start(4, 6), &v),
+            "スタートで2つ落としてP6、取り返そう。"
+        );
+        assert_eq!(said(&start(4, 4), &v), "スタートはポジションキープ、P4。");
+        assert_eq!(
+            tell(&event(r#"{"type":"race_start","text":"t"}"#), &v),
+            Told::Nothing
+        );
+
         for (kind, group) in [
+            ("race_start", Group::Position),
             ("pit_speeding", Group::Pit),
             ("session_clock", Group::Session),
             ("gap_trend", Group::Position),

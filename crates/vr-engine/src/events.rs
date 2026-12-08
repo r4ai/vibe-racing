@@ -198,6 +198,13 @@ pub enum EventKind {
         time_left_s: f64,
         lap_s: f64,
     },
+    /// Where the player came out of the start, told at the end of the first
+    /// lap of a race: from the grid (the game's, else the place at the green)
+    /// to the place now.
+    RaceStart {
+        from: u32,
+        to: u32,
+    },
     /// The player over the pit lane's speed limit for a moment, once a visit.
     PitSpeeding {
         speed_kmh: f64,
