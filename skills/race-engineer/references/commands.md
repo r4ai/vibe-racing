@@ -120,7 +120,7 @@
 
 - capability: `pit.fuel`・`pit.tyres`（交換・コンパウンド）・`pit.repair`・`pit.tearoff`・`pit.clear`・`chat`（マクロ含む）・`record`・`setup.install`・`adjust.<id>`。`pit.*`・`adjust.*`・`setup.*` で一括
 - `mode`: `auto`（即実行）・`ask`（`--yes` / `confirmed` のときだけ実行）・`deny`（実行しない）。`min`・`max` は給油量（L）・空気圧（kPa）・設定値の範囲
-- 既定: `pit.*`・`adjust.*`・`record`・`setup.*`（新しいファイルを置くだけで上書きしない）は `auto`、`chat` とそれ以外は `ask`。`per_minute` は全指示の上限（既定 30）。`vr serve` と単発の `vr control` で共通に数える（`control.json` の隣の `control-history.json`）
+- 既定: `pit.*`・`adjust.*`・`record`・`setup.*`（新しいファイルを置くだけで上書きしない）は `auto`、`chat` とそれ以外は `ask`。`per_minute` は全指示の上限（既定 30）。`vr serve` と単発の `vr control` で共通に数える（`control.json` の隣の `control-history.json`）。実行も拒否もすべて `control-log.jsonl`（同じ場所、1 行 1 件の JSON）に残る。範囲はゲームが実際に受け取る値で見る（iRacing は整数のリットル・kPa に丸める。`max: 32.6` で 32.6 L は 33 L になるので拒否）
 - `bypass: true` または `vr serve --control-bypass`: `deny` 以外をすべて `auto` にする（範囲と回数の上限は残る）。レース中に了承を取れないとき
 - `keys`: SDK で変えられない車内設定のキー割り当て（ゲームのコントロール設定と同じキー）。`F5`・`Ctrl+Shift+B`・`[`・`Num+` など。Windows のみ
 

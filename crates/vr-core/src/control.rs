@@ -167,6 +167,11 @@ pub trait Controller: Send {
     fn supports(&self, cmd: &Command) -> bool;
     /// Gives the command.
     fn send(&mut self, cmd: &Command) -> Result<Outcome, ControlError>;
+    /// The command as the game will take it (litres rounded to whole ones,
+    /// say), so limits are checked against what is really sent.
+    fn as_sent(&self, cmd: &Command) -> Command {
+        cmd.clone()
+    }
     /// Where the setups of the car being driven are, from the game's own
     /// description of the session; `None` if the game keeps none in files.
     fn setup_place(&self, _info: Option<&serde_json::Value>) -> Option<SetupPlace> {
@@ -327,6 +332,8 @@ mod tests {
         }
         let p = Plain;
         assert!(!p.keeps_setups());
+        let fuel = Command::PitFuel { litres: Some(32.6) };
+        assert_eq!(p.as_sent(&fuel), fuel);
         assert_eq!(p.setup_place(Some(&serde_json::json!({}))), None);
         assert_eq!(file_name("a/b\\c.sto"), "c.sto");
         assert_eq!(file_name("plain.sto"), "plain.sto");

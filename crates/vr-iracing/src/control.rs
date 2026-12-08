@@ -55,6 +55,23 @@ fn pit(var1: u16, var2: i32) -> Broadcast {
     }
 }
 
+/// A command as iRacing takes it: litres and kPa are whole numbers.
+pub fn as_sent(cmd: &Command) -> Command {
+    match cmd {
+        Command::PitFuel { litres: Some(l) } => Command::PitFuel {
+            litres: Some(l.round()),
+        },
+        Command::PitTyres {
+            corners,
+            kpa: Some(k),
+        } => Command::PitTyres {
+            corners: corners.clone(),
+            kpa: Some(k.round()),
+        },
+        other => other.clone(),
+    }
+}
+
 /// The messages that give a command, or why it cannot be given.
 pub fn encode(cmd: &Command) -> Result<Vec<Broadcast>, ControlError> {
     let invalid = |s: &str| Err(ControlError::Invalid(s.to_string()));
@@ -156,6 +173,10 @@ impl Controller for IracingController {
         true
     }
 
+    fn as_sent(&self, cmd: &Command) -> Command {
+        as_sent(cmd)
+    }
+
     fn send(&mut self, cmd: &Command) -> Result<Outcome, ControlError> {
         for b in encode(cmd)? {
             (self.send)(b)?;
@@ -252,6 +273,27 @@ fn post(_: Broadcast) -> Result<(), ControlError> {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn litres_and_kpa_are_sent_whole() {
+        assert_eq!(
+            as_sent(&Command::PitFuel { litres: Some(32.6) }),
+            Command::PitFuel { litres: Some(33.0) }
+        );
+        assert_eq!(
+            as_sent(&Command::PitFuel { litres: None }),
+            Command::PitFuel { litres: None }
+        );
+        let tyres = |kpa| Command::PitTyres {
+            corners: vec![Corner::Lf],
+            kpa,
+        };
+        assert_eq!(as_sent(&tyres(Some(165.4))), tyres(Some(165.0)));
+        assert_eq!(as_sent(&tyres(None)), tyres(None));
+        assert_eq!(as_sent(&Command::PitClear), Command::PitClear);
+        let c = IracingController::with(Box::new(|_| Ok(())));
+        assert_eq!(c.as_sent(&tyres(Some(165.5))), tyres(Some(166.0)));
+    }
 
     #[test]
     fn pit_requests_become_broadcast_messages() {

@@ -218,7 +218,7 @@ flowchart BT
 - **共通形式の意味**: `Frame` の値は単位・範囲・語彙をゲームに依らず定義（損傷は 0〜1、路面は `Wetness`、車内設定は同じ調整に同じ id）。ゲームの尺度のままの値は `Control.value` と `Extras` だけ
 - **問い合わせ面の一本化**: フロントエンドは `RaceApi` 経由でのみ状態を読む（`HttpClient` と `RaceState` が実装）
 - **JSON 互換**: `report.rs` の型は HTTP と `-f json` の契約。フィールドの削除・意味変更は禁止
-- **指示は権限の内側で**: ゲームへの指示（`vr_core::Command`）は `vr-server` の `Control` だけが送る。権限（`auto`・`ask`・`deny`、範囲、回数）を通ったものだけを送り、実行も拒否も `control` イベントに残す。ゲームごとの変換は入力アダプタの `Controller`
+- **指示は権限の内側で**: ゲームへの指示（`vr_core::Command`）は `vr-server` の `Control` だけが送る。権限（`auto`・`ask`・`deny`、範囲、回数）を通ったものだけを送る。範囲はゲームが実際に受け取る値（`Controller::as_sent`、iRacing なら整数のリットルと kPa）にも当てる。実行も拒否も `control.json` の隣の `control-log.jsonl` に 1 行ずつ残し（サーバー経由でもその場の実行でも）、サーバーでは `control` イベントにもする。ゲームごとの変換は入力アダプタの `Controller`
 - **推定の明示**: 推定値には根拠（`FuelBasis`・`GapMode`・`history`・`age_ms`）を付け、欠損は 0 で埋めず `None`
 - **収集を止めない**: 収集スレッドは、コンソールやパイプへの書き込みを待たない（ログは専用スレッドが書き、溢れた行は捨てる）
 - **共有メモリの整合性**: バッファ複製後に tick（AMS2 は書込番号）を再確認し、変化していれば破棄

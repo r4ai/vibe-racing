@@ -215,6 +215,12 @@ pub fn history_path(policy: &Path) -> PathBuf {
     policy.with_file_name("control-history.json")
 }
 
+/// Where every command given or refused is written down, one JSON line
+/// each, whichever process gave it.
+pub fn log_path(policy: &Path) -> PathBuf {
+    policy.with_file_name("control-log.jsonl")
+}
+
 /// Where the capabilities are written: `VR_CONTROL`, else next to the
 /// discovery file.
 pub fn policy_path() -> PathBuf {
@@ -400,6 +406,8 @@ pub struct Control {
     sent: Vec<i64>,
     /// Where `sent` is kept between processes (none: only in memory).
     history: Option<PathBuf>,
+    /// Where outcomes are written down (`log_path`; none: not written).
+    log: Option<PathBuf>,
 }
 
 const MINUTE_MS: i64 = 60_000;
@@ -476,7 +484,38 @@ impl Control {
             keys,
             sent: Vec::new(),
             history: None,
+            log: None,
         }
+    }
+
+    /// Writes every outcome (done or not; dry runs aside) to `path`.
+    pub fn logged(mut self, path: PathBuf) -> Self {
+        self.log = Some(path);
+        self
+    }
+
+    fn write_down(&self, req: &ControlRequest, result: &Result<ControlReport, ControlFailure>) {
+        let Some(path) = &self.log else { return };
+        let (done, detail) = match result {
+            Ok(r) => (r.done, r.detail.clone()),
+            Err(e) => (false, e.to_string()),
+        };
+        let line = serde_json::json!({
+            "at_ms": now_ms(),
+            "capability": req.command.capability(),
+            "command": req.command,
+            "done": done,
+            "detail": detail,
+        });
+        // A log that cannot be written does not stop the car being told.
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut f| {
+                use std::io::Write;
+                writeln!(f, "{line}")
+            });
     }
 
     /// Counts the commands of every process that keeps its history in
@@ -528,9 +567,29 @@ impl Control {
         value_now: &dyn Fn(&str) -> Option<f64>,
         info: Option<&serde_json::Value>,
     ) -> Result<ControlReport, ControlFailure> {
+        let result = self.run_unwritten(req, value_now, info);
+        if !req.dry_run {
+            self.write_down(req, &result);
+        }
+        result
+    }
+
+    fn run_unwritten(
+        &mut self,
+        req: &ControlRequest,
+        value_now: &dyn Fn(&str) -> Option<f64>,
+        info: Option<&serde_json::Value>,
+    ) -> Result<ControlReport, ControlFailure> {
         let cmd = &req.command;
         let cap = cmd.capability();
         self.policy.allows(cmd, req.confirmed)?;
+        // The limits hold for what the game is really sent, once rounded.
+        if let Some(c) = self.controller.as_ref().filter(|c| c.supports(cmd)) {
+            let sent = c.as_sent(cmd);
+            if sent != *cmd {
+                self.policy.allows(&sent, true)?;
+            }
+        }
         let unable = ControlFailure::Unable;
         if let Command::SetupInstall { from, name } = cmd {
             let place = self.setup_place(info).map_err(unable)?;
@@ -1110,6 +1169,104 @@ mod tests {
                 detail: "done".into(),
             })
         }
+    }
+
+    /// A game that takes whole litres.
+    struct Whole(Rc<Cell<usize>>);
+    unsafe impl Send for Whole {}
+    impl Controller for Whole {
+        fn game(&self) -> &str {
+            "whole"
+        }
+        fn supports(&self, _: &Command) -> bool {
+            true
+        }
+        fn send(&mut self, _: &Command) -> Result<Outcome, ControlError> {
+            self.0.set(self.0.get() + 1);
+            Ok(Outcome {
+                sent: true,
+                detail: "done".into(),
+            })
+        }
+        fn as_sent(&self, cmd: &Command) -> Command {
+            match cmd {
+                Command::PitFuel { litres } => Command::PitFuel {
+                    litres: litres.map(f64::round),
+                },
+                other => other.clone(),
+            }
+        }
+    }
+
+    #[test]
+    fn limits_hold_for_the_value_the_game_is_sent() {
+        let sent = Rc::new(Cell::new(0));
+        let p =
+            policy(r#"{"default": "auto", "grants": {"pit.fuel": {"mode": "auto", "max": 32.6}}}"#);
+        let mut c = Control::new(p, Some(Box::new(Whole(sent.clone()))), None);
+        let fuel = |l| ControlRequest {
+            command: Command::PitFuel { litres: Some(l) },
+            confirmed: false,
+            dry_run: false,
+        };
+        let none = |_: &str| None;
+        // 32.6 is allowed, but the game would be sent 33.
+        let e = c.run(&fuel(32.6), &none, None).unwrap_err();
+        assert_eq!(
+            e,
+            ControlFailure::Refused(Refusal::OutOfRange {
+                cap: "pit.fuel".into(),
+                value: 33.0,
+                min: None,
+                max: Some(32.6),
+            })
+        );
+        assert_eq!(sent.get(), 0);
+        // 32.4 goes as 32: inside.
+        assert!(c.run(&fuel(32.4), &none, None).unwrap().done);
+        assert_eq!(sent.get(), 1);
+        // A command the game does not take is not rounded by it.
+        let mut c = Control::new(
+            policy(r#"{"default": "auto", "grants": {"pit.fuel": {"mode": "auto", "max": 32.6}}}"#),
+            Some(Box::new(Fake(sent.clone()))),
+            None,
+        );
+        assert!(c.run(&fuel(32.6), &none, None).unwrap().done);
+    }
+
+    #[test]
+    fn every_outcome_but_a_dry_run_is_written_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_path(&dir.path().join("control.json"));
+        assert_eq!(log, dir.path().join("control-log.jsonl"));
+        let p = policy(r#"{"default": "auto", "grants": {"chat": "deny"}}"#);
+        let mut c =
+            Control::new(p, Some(Box::new(Fake(Rc::new(Cell::new(0))))), None).logged(log.clone());
+        let req = |command, dry_run| ControlRequest {
+            command,
+            confirmed: false,
+            dry_run,
+        };
+        let none = |_: &str| None;
+        c.run(&req(Command::PitClear, true), &none, None).unwrap();
+        assert!(!log.exists());
+        c.run(&req(Command::PitClear, false), &none, None).unwrap();
+        let chat = Command::Chat { text: "hi".into() };
+        c.run(&req(chat, false), &none, None).unwrap_err();
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["capability"], "pit.clear");
+        assert_eq!(lines[0]["done"], true);
+        assert_eq!(lines[0]["detail"], "done");
+        assert!(lines[0]["at_ms"].as_i64().unwrap() > 1_700_000_000_000);
+        assert_eq!(lines[1]["capability"], "chat");
+        assert_eq!(lines[1]["done"], false);
+        assert_eq!(lines[1]["command"]["text"], "hi");
+        assert!(lines[1]["detail"].as_str().unwrap().contains("chat"));
     }
 
     #[test]

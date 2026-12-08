@@ -253,7 +253,8 @@ pub fn run(
     let here = || -> anyhow::Result<Control> {
         let path = vr_server::control::policy_path();
         Ok(Control::new(Policy::load(&path)?, src.controller(), None)
-            .shared(vr_server::control::history_path(&path)))
+            .shared(vr_server::control::history_path(&path))
+            .logged(vr_server::control::log_path(&path)))
     };
     // Where the car's setups are comes from the game's own session info.
     let info = || {
