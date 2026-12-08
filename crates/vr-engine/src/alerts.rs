@@ -902,8 +902,8 @@ mod tests {
         assert!(
             matches!(only(run(&f)).0, EventKind::SessionClock { ref kind, .. } if kind == "last_lap")
         );
-        // Without a best, the last lap's time.
-        set(&mut f, 8, 100.0, None, Some(101.0));
+        // Without a best (nought is none), the last lap's time.
+        set(&mut f, 8, 100.0, Some(0.0), Some(101.0));
         assert!(matches!(only(run(&f)).0, EventKind::SessionClock { lap_s, .. } if lap_s == 101.0));
         // No time at all, the clock run out, or in the pits: nothing.
         set(&mut f, 9, 50.0, None, None);
@@ -1024,6 +1024,24 @@ mod tests {
         let mut f = base();
         f.player.as_mut().unwrap().on_track = true;
         f.player.as_mut().unwrap().speed_mps = Some(RACING_MPS);
+        let mut a = Alerts::default();
+        let mut temp = |c: f64, t: f64| {
+            f.player.as_mut().unwrap().car.tyres = tyres(c, 1.0);
+            a.ingest(&at(&f, t), None).len()
+        };
+        // At the hot figure exactly: not hot.
+        temp(TYRE_HOT_C.0, 0.0);
+        assert_eq!(temp(TYRE_HOT_C.0, 4.0), 0);
+        temp(TYRE_HOT_C.0 + 1.0, 5.0);
+        assert_eq!(temp(TYRE_HOT_C.0 + 1.0, 8.0), 4);
+        // At the well figure exactly still hot: no second call.
+        temp(TYRE_HOT_C.1, 9.0);
+        temp(TYRE_HOT_C.0 + 1.0, 10.0);
+        assert_eq!(temp(TYRE_HOT_C.0 + 1.0, 14.0), 0);
+        // Just below, well: hot again is told again.
+        temp(TYRE_HOT_C.1 - 0.1, 15.0);
+        temp(TYRE_HOT_C.0 + 1.0, 16.0);
+        assert_eq!(temp(TYRE_HOT_C.0 + 1.0, 19.0), 4);
         let mut a = Alerts::default();
         let mut temp = |c: f64, t: f64| {
             f.player.as_mut().unwrap().car.tyres = tyres(c, 1.0);
