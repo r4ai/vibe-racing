@@ -365,5 +365,7 @@ mod tests {
             vec![0, 1]
         );
         assert_eq!(passed(&[], 0.5, 0.1).count(), 0);
+        // A gate right where the car was is not passed again.
+        assert_eq!(passed(&[0.5], 0.5, 0.1).count(), 0);
     }
 }

@@ -30,6 +30,12 @@ exclude_re = [
     'replace \| with \^ in flags',
     # The same: the personal flags are disjoint bits too.
     'replace \| with \^ in personal_flags',
+    # Equivalent: the message and its parameter are disjoint bits of wparam.
+    'replace \| with \^ in Broadcast::wparam',
+    # vr-iracing/src/control.rs `post`: the Win32 broadcast to a running
+    # iRacing, and its non-Windows stub. The messages it sends are pinned by
+    # `encode` and the controller's tests through `IracingController::with`.
+    'vr-iracing/src/control\.rs:.*(replace post |in post$)',
     # Log-only: whether "waiting for game" is warned once or on every retry.
     'delete ! in spawn_collector',
     # vr-replay/src/synth.rs internals: a demo/test-data generator, not product

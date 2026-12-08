@@ -251,11 +251,9 @@ pub fn run(
         .flatten()
         .map(|c| HttpClient::new(c.base().to_string(), Some(CONTROL_TIMEOUT)));
     let here = || -> anyhow::Result<Control> {
-        Ok(Control::new(
-            Policy::load(&vr_server::control::policy_path())?,
-            src.controller(),
-            None,
-        ))
+        let path = vr_server::control::policy_path();
+        Ok(Control::new(Policy::load(&path)?, src.controller(), None)
+            .shared(vr_server::control::history_path(&path)))
     };
     // Where the car's setups are comes from the game's own session info.
     let info = || {

@@ -310,4 +310,25 @@ mod tests {
             "not connected to the game: y"
         );
     }
+
+    #[test]
+    fn a_game_keeps_no_setup_files_unless_it_says() {
+        struct Plain;
+        impl Controller for Plain {
+            fn game(&self) -> &str {
+                "plain"
+            }
+            fn supports(&self, _: &Command) -> bool {
+                false
+            }
+            fn send(&mut self, _: &Command) -> Result<Outcome, ControlError> {
+                Err(ControlError::Unsupported("plain".into()))
+            }
+        }
+        let p = Plain;
+        assert!(!p.keeps_setups());
+        assert_eq!(p.setup_place(Some(&serde_json::json!({}))), None);
+        assert_eq!(file_name("a/b\\c.sto"), "c.sto");
+        assert_eq!(file_name("plain.sto"), "plain.sto");
+    }
 }

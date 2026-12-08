@@ -510,7 +510,8 @@ fn serve(
         policy_path.display()
     );
     let control =
-        vr_server::control::Control::new(policy, src.controller(), keys::for_this_computer());
+        vr_server::control::Control::new(policy, src.controller(), keys::for_this_computer())
+            .shared(vr_server::control::history_path(&policy_path));
     let state: SharedState = Arc::new(RwLock::new(RaceState::new(
         src.game_id(),
         src.source_kind(true),

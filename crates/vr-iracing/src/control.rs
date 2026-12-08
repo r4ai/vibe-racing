@@ -170,12 +170,18 @@ impl Controller for IracingController {
 /// iRacing's folder among the driver's documents: `VR_IRACING_DIR`, else
 /// `Documents/iRacing` (or OneDrive's) in the driver's home.
 fn documents() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os("VR_IRACING_DIR").filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(d));
-    }
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)?;
+        .map(PathBuf::from);
+    documents_in(std::env::var_os("VR_IRACING_DIR"), home)
+}
+
+/// `documents` from the values it reads.
+fn documents_in(set: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(d) = set.filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(d));
+    }
+    let home = home?;
     let tries = [
         home.join("Documents").join("iRacing"),
         home.join("OneDrive").join("Documents").join("iRacing"),
@@ -486,6 +492,11 @@ mod tests {
         }));
         assert_eq!(c.setup_place(None), None);
         assert!(c.keeps_setups());
+        // With the session's info, under the driver's documents.
+        if documents().is_some() {
+            let place = c.setup_place(Some(&info)).unwrap();
+            assert!(place.dir.ends_with("setups/mx5 mx52016"), "{place:?}");
+        }
         for bad in ["", "../x", "a/b", ".hidden"] {
             let mut i = info.clone();
             i["DriverInfo"]["Drivers"][1]["CarPath"] = bad.into();
@@ -497,5 +508,28 @@ mod tests {
         let mut i = info;
         i["DriverInfo"]["DriverCarIdx"] = 7.into();
         assert_eq!(setup_place_in(docs, &i), None, "no such car");
+    }
+
+    #[test]
+    fn the_documents_are_where_set_else_in_the_home_or_onedrive() {
+        use std::ffi::OsString;
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path().to_path_buf();
+        assert_eq!(
+            documents_in(Some(OsString::from("/ir")), Some(h.clone())),
+            Some(PathBuf::from("/ir"))
+        );
+        // Neither there: the usual place.
+        let usual = h.join("Documents").join("iRacing");
+        assert_eq!(
+            documents_in(Some(OsString::new()), Some(h.clone())),
+            Some(usual.clone())
+        );
+        let onedrive = h.join("OneDrive").join("Documents").join("iRacing");
+        std::fs::create_dir_all(&onedrive).unwrap();
+        assert_eq!(documents_in(None, Some(h.clone())), Some(onedrive));
+        std::fs::create_dir_all(&usual).unwrap();
+        assert_eq!(documents_in(None, Some(h)), Some(usual));
+        assert_eq!(documents_in(None, None), None);
     }
 }

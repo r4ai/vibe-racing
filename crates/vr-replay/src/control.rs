@@ -26,12 +26,10 @@ impl Controller for SynthController {
 
     fn setup_place(&self, _info: Option<&serde_json::Value>) -> Option<SetupPlace> {
         Some(SetupPlace {
-            dir: self.setups.clone().unwrap_or_else(|| {
-                std::env::var_os("VR_SYNTH_SETUPS")
-                    .filter(|d| !d.is_empty())
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| std::env::temp_dir().join("vr-synthetic-setups"))
-            }),
+            dir: self
+                .setups
+                .clone()
+                .unwrap_or_else(|| setups_in(std::env::var_os("VR_SYNTH_SETUPS"))),
             extension: "sto".into(),
             loaded: None,
         })
@@ -53,6 +51,13 @@ impl Controller for SynthController {
             detail: cmd.describe(),
         })
     }
+}
+
+/// The demo's setup folder: `set` (`VR_SYNTH_SETUPS`), else a temporary one.
+fn setups_in(set: Option<std::ffi::OsString>) -> PathBuf {
+    set.filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("vr-synthetic-setups"))
 }
 
 #[cfg(test)]
@@ -78,6 +83,10 @@ mod tests {
         };
         assert!(!c.supports(&adjust));
         assert!(c.keeps_setups());
+        let temp = std::env::temp_dir().join("vr-synthetic-setups");
+        assert_eq!(setups_in(None), temp);
+        assert_eq!(setups_in(Some("".into())), temp);
+        assert_eq!(setups_in(Some("/s".into())), PathBuf::from("/s"));
         let here = SynthController {
             setups: Some("/x".into()),
             ..Default::default()

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use vr_core::{Command, ControlError, Controller, SetupPlace};
@@ -208,6 +208,13 @@ fn value_of(cmd: &Command) -> Option<f64> {
     }
 }
 
+/// Where the commands of the last minute are kept, so the limit holds
+/// across one-shot `vr control` calls and the server alike: next to the
+/// capabilities file.
+pub fn history_path(policy: &Path) -> PathBuf {
+    policy.with_file_name("control-history.json")
+}
+
 /// Where the capabilities are written: `VR_CONTROL`, else next to the
 /// discovery file.
 pub fn policy_path() -> PathBuf {
@@ -386,7 +393,19 @@ pub struct Control {
     pub policy: Policy,
     controller: Option<Box<dyn Controller>>,
     keys: Option<Box<dyn Keys>>,
-    sent: Vec<Instant>,
+    /// When the commands of the last minute were given, ms since the epoch.
+    sent: Vec<i64>,
+    /// Where `sent` is kept between processes (none: only in memory).
+    history: Option<PathBuf>,
+}
+
+const MINUTE_MS: i64 = 60_000;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
 }
 
 /// Presses at the most for one setting change.
@@ -405,17 +424,40 @@ impl Control {
             controller,
             keys,
             sent: Vec::new(),
+            history: None,
         }
     }
 
+    /// Counts the commands of every process that keeps its history in
+    /// `path` (`history_path`), not just this one's.
+    pub fn shared(mut self, path: PathBuf) -> Self {
+        self.history = Some(path);
+        self
+    }
+
     fn throttle(&mut self) -> Result<(), Refusal> {
-        let now = Instant::now();
-        self.sent
-            .retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+        self.throttle_at(now_ms())
+    }
+
+    fn throttle_at(&mut self, now: i64) -> Result<(), Refusal> {
+        if let Some(path) = &self.history {
+            // Another process may have given commands since.
+            self.sent = std::fs::read(path)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+        }
+        self.sent.retain(|t| (0..MINUTE_MS).contains(&(now - t)));
         if self.sent.len() >= self.policy.per_minute as usize {
             return Err(Refusal::TooMany(self.policy.per_minute));
         }
         self.sent.push(now);
+        if let Some(path) = &self.history
+            && let Ok(json) = serde_json::to_vec(&self.sent)
+        {
+            // Best effort: a limit that cannot be kept still holds here.
+            let _ = std::fs::write(path, json);
+        }
         Ok(())
     }
 
@@ -601,8 +643,10 @@ pub fn adjust(
     let from = value_now(id).ok_or_else(|| format!("the game does not show `{id}`"))?;
     let mut now = from;
     let mut last_gap = (target - now).abs();
+    let mut there = false;
     for _ in 0..MAX_PRESSES {
         if (target - now).abs() < 1e-6 {
+            there = true;
             break;
         }
         let key = if target > now {
@@ -635,10 +679,16 @@ pub fn adjust(
             } else {
                 now = next;
             }
+            there = true;
             break;
         }
         now = next;
         last_gap = gap;
+    }
+    if !there && (target - now).abs() >= 1e-6 {
+        return Err(format!(
+            "`{id}` went from {from} to {now}, not {target}: {MAX_PRESSES} presses at the most"
+        ));
     }
     Ok((from, now))
 }
@@ -822,6 +872,20 @@ mod tests {
             Ok((54.0, 54.5))
         );
         assert_eq!(pressed.get(), 1);
+        // Too far for the presses allowed: said, not done.
+        let value = Rc::new(Cell::new(50.0));
+        let mut k = Stepper {
+            value: value.clone(),
+            step: 0.1,
+            pressed: Rc::new(Cell::new(0)),
+        };
+        let read = move |_: &str| Some(value.get());
+        let e = adjust(&mut k, &binding(), "bb", 55.0, &read, Duration::ZERO).unwrap_err();
+        assert!(
+            e.starts_with("`bb` went from 50 to 54")
+                && e.ends_with("not 55: 40 presses at the most"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -907,6 +971,34 @@ mod tests {
             e,
             ControlFailure::Unable("this game cannot do `pit.clear`".into())
         );
+    }
+
+    #[test]
+    fn the_limit_holds_across_processes_sharing_the_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("control.json");
+        let path = history_path(&file);
+        assert_eq!(path, dir.path().join("control-history.json"));
+        let p = policy(r#"{"per_minute": 2}"#);
+        let mut a = Control::new(p.clone(), None, None).shared(path.clone());
+        let mut b = Control::new(p.clone(), None, None).shared(path.clone());
+        assert_eq!(a.throttle_at(1_000_000), Ok(()));
+        assert_eq!(b.throttle_at(1_000_100), Ok(()));
+        assert_eq!(a.throttle_at(1_000_200), Err(Refusal::TooMany(2)));
+        // A minute after the first, one more.
+        assert_eq!(
+            b.throttle_at(1_000_000 + MINUTE_MS - 1),
+            Err(Refusal::TooMany(2))
+        );
+        assert_eq!(b.throttle_at(1_000_000 + MINUTE_MS), Ok(()));
+        let kept: Vec<i64> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(kept, [1_000_100, 1_000_000 + MINUTE_MS]);
+        // Unshared, each counts its own.
+        let mut c = Control::new(p, None, None);
+        assert_eq!(c.throttle_at(1_000_200), Ok(()));
+        // A broken history counts as none.
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(a.throttle_at(2_000_000), Ok(()));
     }
 
     #[test]
