@@ -384,6 +384,16 @@ mod tests {
     }
 
     #[test]
+    fn the_host_is_passed_on_only_when_not_the_default() {
+        assert!(!parse(&[]).to_args().contains(&"--host".to_string()));
+        let a = parse(&["--host", "gamepc:9000"]).to_args();
+        assert!(
+            a.windows(2).any(|w| w == ["--host", "gamepc:9000"]),
+            "{a:?}"
+        );
+    }
+
+    #[test]
     fn neither_game_running() {
         #[cfg(not(windows))]
         {

@@ -577,6 +577,17 @@ mod tests {
         // Equal to the fastest: no news.
         f.cars[0].best_lap_s = Some(88.0);
         assert!(a.ingest(&f, None).is_empty());
+        // Level in one frame: the first in the list is told; the frame's
+        // player car is the player's, whatever the car says.
+        f.cars[0].best_lap_s = Some(87.0);
+        f.cars[1].best_lap_s = Some(87.0);
+        f.cars[0].is_player = false;
+        f.player_car_idx = Some(f.cars[0].idx);
+        let (kind, _) = only(a.ingest(&f, None));
+        assert!(
+            matches!(kind, EventKind::FastestLap { car_idx, is_player: true, .. } if car_idx == f.cars[0].idx),
+            "{kind:?}"
+        );
     }
 
     #[test]
@@ -622,6 +633,21 @@ mod tests {
         assert!(a.ingest(&f, None).is_empty());
         // Served: no news.
         f.player.as_mut().unwrap().car.penalty_s = Some(0.0);
+        assert!(a.ingest(&f, None).is_empty());
+        // More on top: what was added and the total.
+        f.player.as_mut().unwrap().car.penalty_s = Some(5.0);
+        a.ingest(&f, None);
+        f.player.as_mut().unwrap().car.penalty_s = Some(12.0);
+        let (kind, _) = only(a.ingest(&f, None));
+        assert_eq!(
+            kind,
+            EventKind::Penalty {
+                added_s: 7.0,
+                total_s: 12.0
+            }
+        );
+        // A millionth of a second is not a penalty.
+        f.player.as_mut().unwrap().car.penalty_s = Some(12.0 + 1e-6);
         assert!(a.ingest(&f, None).is_empty());
 
         let me = f.cars.iter().position(|c| c.is_player).unwrap();

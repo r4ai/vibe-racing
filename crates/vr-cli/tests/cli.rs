@@ -410,6 +410,7 @@ fn serve_then_query_through_discovery() {
             "0",
             "--port",
             &port,
+            "--control-bypass",
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -498,6 +499,23 @@ fn serve_then_query_through_discovery() {
         .unwrap();
     assert!(
         stdout(&o).starts_with("[synthetic synthetic"),
+        "{}",
+        stdout(&o)
+    );
+
+    // SQL over the race as it is, from the server.
+    let q = json(&run(
+        &disc,
+        &["query", "select count(*) as n from now_cars", "-f", "json"],
+    ));
+    assert_eq!(q["columns"], serde_json::json!(["n"]));
+    assert!(q["rows"][0][0].as_i64().unwrap() > 1, "{q}");
+    let o = run(&disc, &["query", "select 7 as seven"]);
+    assert_eq!(stdout(&o), "seven\n7\n");
+    // Commands go through the server, which was told to bypass asking.
+    let o = run(&disc, &["control", "status"]);
+    assert!(
+        stdout(&o).starts_with("game: synthetic\n") && stdout(&o).contains("bypass (all auto)"),
         "{}",
         stdout(&o)
     );

@@ -621,6 +621,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_scratch_folder_goes_with_it() {
+        let dir = std::env::temp_dir().join(format!("vr-scratch-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("inner")).unwrap();
+        drop(Scratch(dir.clone()));
+        assert!(!dir.exists());
+    }
+
+    #[test]
     fn a_question_over_every_session_is_noted() {
         assert!(every_session(
             "SELECT corner, lost_s FROM corner_stats ORDER BY lost_s DESC"

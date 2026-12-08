@@ -139,64 +139,73 @@ impl Keys for WinKeys {
 }
 
 #[cfg(windows)]
-fn send(chord: &Chord) -> Result<(), ControlError> {
-    use std::time::Duration;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-        KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
-    };
-    // Games read scan codes; send those.
-    let input = |vk: u16, up: bool| {
-        // SAFETY: a pure lookup.
-        let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) } as u16;
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: 0,
-                    wScan: scan,
-                    dwFlags: KEYEVENTF_SCANCODE
-                        | if up { KEYEVENTF_KEYUP } else { 0 }
-                        | if extended(vk) {
-                            KEYEVENTF_EXTENDEDKEY
-                        } else {
-                            0
-                        },
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        }
-    };
-    let send = |inputs: &[INPUT]| {
-        // SAFETY: a slice of initialized inputs and its true length and size.
-        let n = unsafe {
-            SendInput(
-                inputs.len() as u32,
-                inputs.as_ptr(),
-                std::mem::size_of::<INPUT>() as i32,
-            )
+use imp::send;
+
+/// `SendInput`: only testable at a Windows desktop with a game to see it.
+#[cfg(windows)]
+mod imp {
+    use super::{Chord, extended};
+    use vr_core::ControlError;
+
+    pub fn send(chord: &Chord) -> Result<(), ControlError> {
+        use std::time::Duration;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+            KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
         };
-        if n as usize == inputs.len() {
-            Ok(())
-        } else {
-            Err(ControlError::Failed("SendInput was blocked".into()))
-        }
-    };
-    let down: Vec<INPUT> = chord
-        .mods
-        .iter()
-        .chain(std::iter::once(&chord.key))
-        .map(|k| input(*k, false))
-        .collect();
-    send(&down)?;
-    // Held for a frame or two: games poll the keyboard.
-    std::thread::sleep(Duration::from_millis(40));
-    let up: Vec<INPUT> = std::iter::once(&chord.key)
-        .chain(chord.mods.iter().rev())
-        .map(|k| input(*k, true))
-        .collect();
-    send(&up)
+        // Games read scan codes; send those.
+        let input = |vk: u16, up: bool| {
+            // SAFETY: a pure lookup.
+            let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) } as u16;
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: 0,
+                        wScan: scan,
+                        dwFlags: KEYEVENTF_SCANCODE
+                            | if up { KEYEVENTF_KEYUP } else { 0 }
+                            | if extended(vk) {
+                                KEYEVENTF_EXTENDEDKEY
+                            } else {
+                                0
+                            },
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            }
+        };
+        let send = |inputs: &[INPUT]| {
+            // SAFETY: a slice of initialized inputs and its true length and size.
+            let n = unsafe {
+                SendInput(
+                    inputs.len() as u32,
+                    inputs.as_ptr(),
+                    std::mem::size_of::<INPUT>() as i32,
+                )
+            };
+            if n as usize == inputs.len() {
+                Ok(())
+            } else {
+                Err(ControlError::Failed("SendInput was blocked".into()))
+            }
+        };
+        let down: Vec<INPUT> = chord
+            .mods
+            .iter()
+            .chain(std::iter::once(&chord.key))
+            .map(|k| input(*k, false))
+            .collect();
+        send(&down)?;
+        // Held for a frame or two: games poll the keyboard.
+        std::thread::sleep(Duration::from_millis(40));
+        let up: Vec<INPUT> = std::iter::once(&chord.key)
+            .chain(chord.mods.iter().rev())
+            .map(|k| input(*k, true))
+            .collect();
+        send(&up)
+    }
 }
 
 #[cfg(not(windows))]
@@ -236,6 +245,47 @@ mod tests {
         assert_eq!(parse("+").unwrap(), chord(&[SHIFT], 0xBB));
         assert_eq!(parse("PgUp").unwrap(), chord(&[], 0x21));
         assert_eq!(parse("Up").unwrap(), chord(&[], 0x26));
+        for (name, vk) in [
+            ("Enter", 0x0D),
+            ("return", 0x0D),
+            ("Tab", 0x09),
+            ("Esc", 0x1B),
+            ("escape", 0x1B),
+            ("Backspace", 0x08),
+            (";", 0xBA),
+            (",", 0xBC),
+            ("-", 0xBD),
+            (".", 0xBE),
+            ("/", 0xBF),
+            ("`", 0xC0),
+            ("\\", 0xDC),
+            ("'", 0xDE),
+        ] {
+            assert_eq!(parse(name).unwrap(), chord(&[], vk), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_plus_at_the_end_is_the_plus_key_only_when_doubled_or_alone() {
+        // `Ctrl++`: Ctrl with `+`, which is Shift+`=`.
+        assert_eq!(parse("Ctrl++").unwrap(), chord(&[CTRL, SHIFT], 0xBB));
+        // A lone trailing `+` joins nothing.
+        assert_eq!(parse("A+").unwrap(), chord(&[], 0x41));
+        assert_eq!(parse("Ctrl+").unwrap(), chord(&[], CTRL));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn keys_are_pressed_only_on_windows() {
+        assert!(for_this_computer().is_none());
+        assert!(matches!(
+            WinKeys.press("F5"),
+            Err(ControlError::Unsupported(_))
+        ));
+        assert!(matches!(
+            WinKeys.press("Hyper"),
+            Err(ControlError::Invalid(_))
+        ));
     }
 
     #[test]

@@ -519,6 +519,22 @@ mod tests {
     }
 
     #[test]
+    fn many_values_hidden_choices_and_single_values() {
+        use clap::builder::PossibleValue;
+        let kind = |a: Arg| tool_arg(&a).kind;
+        let set = || Arg::new("x").long("x").action(ArgAction::Set);
+        assert!(matches!(kind(set().num_args(1..)), Kind::Many));
+        assert!(matches!(kind(set().num_args(2)), Kind::Many));
+        assert!(matches!(kind(set().num_args(1)), Kind::Text));
+        assert!(matches!(kind(set()), Kind::Text));
+        let c = tool_arg(&set().value_parser([
+            PossibleValue::new("shown"),
+            PossibleValue::new("hidden").hide(true),
+        ]));
+        assert_eq!(c.choices, ["shown"]);
+    }
+
+    #[test]
     fn a_call_is_a_command_line() {
         let d = tool("driver");
         assert_eq!(
@@ -597,6 +613,15 @@ mod tests {
                 &json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
             ),
             None
+        );
+        assert_eq!(
+            handle(
+                &all(),
+                &r,
+                &json!({"jsonrpc": "2.0", "id": 9, "method": "notifications/cancelled"})
+            ),
+            None,
+            "a notification is not answered, even with an id"
         );
         let list = call(
             &r,

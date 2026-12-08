@@ -189,6 +189,7 @@ fn a_cars_values_are_given_as_the_game_has_them() {
                 // Level with the player: not ahead.
                 c.position = me_pos;
                 c.number = "72".into();
+                c.last_lap_s = Some(91.5);
             } else if c.is_player {
                 // Known as the player by the frame, whatever the car says.
                 c.is_player = false;
@@ -200,7 +201,9 @@ fn a_cars_values_are_given_as_the_game_has_them() {
     assert_eq!(r.last_lap_s, None, "nought is no lap");
     assert!(r.best_lap_s.is_some_and(|b| b > 0.0), "{:?}", r.best_lap_s);
     assert_eq!(r.places_gained, Some(3));
-    assert_eq!(ask(&st, "72").unwrap().ahead_of_you, Some(false));
+    let level = ask(&st, "72").unwrap();
+    assert_eq!(level.ahead_of_you, Some(false));
+    assert_eq!(level.last_lap_s, Some(91.5));
     assert!(ask(&st, "me").unwrap().is_player);
 }
 

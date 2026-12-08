@@ -141,6 +141,12 @@ fn only_questions_are_answered_and_answers_are_bounded() {
     );
     assert_eq!(r.columns, ["a", "s", "n", "t"]);
     assert_eq!(r.to_text(), "a | s | n | t\n1.5 | b |  | true\n");
+    // Fractions to three places; whole numbers exactly, however large.
+    let r = ask(
+        &store,
+        "SELECT 1.23456::DOUBLE f, 12345678901234567::BIGINT i",
+    );
+    assert_eq!(r.to_text(), "f | i\n1.235 | 12345678901234567\n");
     // A `;` in a string is no second statement.
     let r = ask(&store, "SELECT 'a; b' s, \"x;y\" FROM (SELECT 1 \"x;y\")");
     assert_eq!(r.rows[0][0], "a; b");

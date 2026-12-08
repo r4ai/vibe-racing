@@ -36,6 +36,14 @@ exclude_re = [
     # iRacing, and its non-Windows stub. The messages it sends are pinned by
     # `encode` and the controller's tests through `IracingController::with`.
     'vr-iracing/src/control\.rs:.*(replace post |in post$)',
+    # vr-cli/src/main.rs `run`: `--no-import` passed on to `serve`. Reading the
+    # game's telemetry files only happens for iRacing on Windows (the folder
+    # rules are tested in `SourceArgs::inbox`), so no test here can see it.
+    'vr-cli/src/main\.rs:.*delete ! in run$',
+    # vr-cli/src/mcp.rs `kill`: ends a `vr` that did not answer in time. The
+    # tool's answer is already given without it (tested); only a stray process
+    # would show, outside what a test can watch portably.
+    'vr-cli/src/mcp\.rs:.*replace kill with \(\)',
     # Log-only: whether "waiting for game" is warned once or on every retry.
     'delete ! in spawn_collector',
     # vr-replay/src/synth.rs internals: a demo/test-data generator, not product
