@@ -7,8 +7,10 @@
 //! Units are SI unless the field name says otherwise: seconds, metres, litres,
 //! degrees Celsius, metres per second.
 
+mod control;
 mod frame;
 mod source;
 
+pub use control::*;
 pub use frame::*;
 pub use source::*;

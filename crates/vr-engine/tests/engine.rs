@@ -101,7 +101,11 @@ fn emits_flag_incident_pit_and_lap_events() {
     )));
     assert!(has(&|k| matches!(
         k,
-        EventKind::Incident { added: 2, total: 2 }
+        EventKind::Incident {
+            added: 2,
+            total: 2,
+            limit: None
+        }
     )));
     assert!(has(&|k| matches!(
         k,

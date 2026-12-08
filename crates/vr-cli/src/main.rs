@@ -1,9 +1,13 @@
 //! `vr` — race-engineer telemetry CLI for AI agents.
 
 mod client;
+mod control;
 mod doctor;
 mod inbox;
+mod keys;
 mod logging;
+mod mcp;
+mod out;
 mod sessions;
 mod skill;
 mod sources;
@@ -52,6 +56,11 @@ struct Cli {
     /// Output format.
     #[arg(long, short, value_enum, default_value_t = Format::Text, global = true)]
     format: Format,
+    /// Only these values of the JSON answer, e.g. `ahead.gap_s`,
+    /// `rows[0].car.number`, `frame.cars[number=23].extra`, `laps[*].time_s`,
+    /// `laps[-1]`; several separated by commas. Implies `-f json`.
+    #[arg(long, global = true)]
+    select: Option<String>,
     /// URL of a running `vr serve` (default: $VR_SERVER or auto-discovered).
     #[arg(long, global = true, env = "VR_SERVER")]
     server: Option<String>,
@@ -81,6 +90,10 @@ enum Cmd {
         /// Do not read the telemetry files the game leaves behind.
         #[arg(long)]
         no_import: bool,
+        /// Do every command `control.json` does not deny without asking the
+        /// driver (its limits still hold): for a race with no time to ask.
+        #[arg(long)]
+        control_bypass: bool,
     },
     /// Everything a race engineer needs in one call: position, gaps, pace, fuel, flags, events.
     Brief,
@@ -119,6 +132,15 @@ enum Cmd {
         /// Only the last N laps.
         #[arg(long, default_value_t = 10)]
         last: usize,
+    },
+    /// One car in detail: pace, pit stops, stint, tyres, sectors and the gap to you.
+    Driver {
+        /// The car: number, `#23`, `ahead`, `behind`, `leader`, `p3`, `me`,
+        /// or part of the driver's name (default: the car ahead).
+        car: Option<String>,
+        /// Laps the pace is averaged over.
+        #[arg(long, default_value_t = 5)]
+        laps: usize,
     },
     /// Sector times of you and the cars around, and where the lap is lost.
     Sectors {
@@ -189,8 +211,21 @@ enum Cmd {
         #[arg(long, default_value_t = 10.0)]
         hz: f64,
     },
+    /// Tell the game: the pit crew's list, chat, recording, in-car settings
+    /// (under the capabilities in control.json).
+    Control {
+        #[command(subcommand)]
+        cmd: control::ControlCmd,
+    },
     /// Diagnose game connection, server and skill installation.
     Doctor,
+    /// Serve every question as a tool of an MCP server on stdin/stdout
+    /// (Model Context Protocol), for agents that call tools.
+    Mcp {
+        /// Longest a tool call may take, in seconds.
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+    },
     /// Manage the bundled agent skill.
     Skill {
         #[command(subcommand)]
@@ -254,6 +289,7 @@ render! {
     Speech => |r| !r.text.is_empty(),
     EventsReport => |_| true,
     CarReport => |r| r.car.is_some(),
+    DriverReport => |r| r.car.is_some(),
     ChannelsReport => |r| r.total > 0,
     InfoReport => |r| r.value.is_some(),
     SetupReport => |r| r.setup.is_some() || !r.controls.is_empty(),
@@ -272,18 +308,37 @@ impl Render for SnapshotReport {
     }
 }
 
-fn query(sql: Option<String>, schema: bool, fmt: Format) -> anyhow::Result<ExitCode> {
+/// The race as it is, for the `now_*` tables: only from a running server.
+fn live_tables(server: Option<&str>) -> Option<vr_server::lake::Live> {
+    let c = client::find_server(server)?;
+    let frame = c.snapshot().ok()?.frame;
+    let channels = c
+        .channels(&ChannelsParams::default())
+        .map(|r| r.channels)
+        .unwrap_or_default();
+    Some(vr_server::lake::Live { frame, channels })
+}
+
+fn query(
+    sql: Option<String>,
+    schema: bool,
+    server: Option<&str>,
+    fmt: Format,
+) -> anyhow::Result<ExitCode> {
     let sql = match sql {
         Some(s) if !schema => s,
         _ => {
-            println!("{}", vr_server::lake::SCHEMA);
+            println!("{}", *vr_server::lake::SCHEMA);
             return Ok(ExitCode::SUCCESS);
         }
     };
-    match vr_server::lake::query(&vr_server::sessions_dir(), &sql) {
+    let live = vr_server::lake::mentions_now(&sql)
+        .then(|| live_tables(server))
+        .flatten();
+    match vr_server::lake::query_live(&vr_server::sessions_dir(), &sql, live) {
         Ok(r) => {
             match fmt {
-                Format::Json => println!("{}", serde_json::to_string(&r)?),
+                Format::Json => crate::out::json(&r)?,
                 _ => print!("{}", r.to_text()),
             }
             Ok(ExitCode::SUCCESS)
@@ -299,7 +354,7 @@ fn emit<T: Render>(fmt: Format, v: ApiResult<T>) -> anyhow::Result<ExitCode> {
     let v = v?;
     match fmt {
         Format::Text => print!("{}", v.text()),
-        Format::Json => println!("{}", serde_json::to_string(&v)?),
+        Format::Json => crate::out::json(&v)?,
     }
     Ok(if v.has_data() {
         ExitCode::SUCCESS
@@ -309,7 +364,13 @@ fn emit<T: Render>(fmt: Format, v: ApiResult<T>) -> anyhow::Result<ExitCode> {
 }
 
 fn run(cli: Cli) -> anyhow::Result<ExitCode> {
-    let fmt = cli.format;
+    // A selection reads JSON: `--select` implies `-f json`.
+    let fmt = if cli.select.is_some() {
+        Format::Json
+    } else {
+        cli.format
+    };
+    crate::out::set_select(cli.select.clone());
     let server = cli.server.as_deref();
     match cli.cmd {
         Cmd::Serve {
@@ -319,6 +380,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             if_needed,
             no_sessions,
             no_import,
+            control_bypass,
         } => {
             if if_needed && let Some(c) = client::find_server(server) {
                 eprintln!("already served by {}", c.base());
@@ -327,15 +389,30 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             // Demo races are not the driver's.
             let keep = cli.src.keeps_sessions(no_sessions);
             let record = record.map(|p| (p, record_hz));
-            serve(&cli.src, port, record, keep, !no_import)
+            serve(&cli.src, port, record, keep, !no_import, control_bypass)
         }
         Cmd::Record { out, hz } => record(&cli.src, out, hz),
         Cmd::Watch => watch(&cli.src, server, fmt),
         Cmd::Live { hz: Some(hz) } => live(&cli.src, server, hz),
         Cmd::Doctor => doctor::run(server, fmt),
+        Cmd::Control { cmd } => control::run(cmd, &cli.src, server, fmt),
+        Cmd::Mcp { timeout } => {
+            let tools = mcp::tools(&<Cli as clap::CommandFactory>::command());
+            let mut globals = cli.src.to_args();
+            if let Some(s) = server {
+                globals.extend(["--server".to_string(), s.to_string()]);
+            }
+            let runner = mcp::SelfRunner {
+                exe: std::env::current_exe()?,
+                globals,
+                timeout: std::time::Duration::from_secs(timeout),
+            };
+            mcp::serve(&tools, &runner, std::io::stdin().lock(), std::io::stdout())?;
+            Ok(ExitCode::SUCCESS)
+        }
         Cmd::Skill { cmd } => skill::run(cmd),
         Cmd::Sessions { cmd } => sessions::run(cmd, fmt),
-        Cmd::Query { sql, schema } => query(sql, schema, fmt),
+        Cmd::Query { sql, schema } => query(sql, schema, server, fmt),
         cmd => {
             let backend = client::resolve(&cli.src, server)?;
             let api = backend.api();
@@ -369,6 +446,13 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     api.laps(&LapsParams {
                         car,
                         last: Some(last),
+                    }),
+                ),
+                Cmd::Driver { car, laps } => emit(
+                    fmt,
+                    api.driver(&DriverParams {
+                        car,
+                        laps: Some(laps),
                     }),
                 ),
                 Cmd::Sectors { car } => emit(fmt, api.sectors(&SectorsParams { car })),
@@ -410,8 +494,25 @@ fn serve(
     record: Option<(PathBuf, f64)>,
     keep: bool,
     import: bool,
+    control_bypass: bool,
 ) -> anyhow::Result<ExitCode> {
     let factory = src.factory(1.0)?;
+    let policy_path = vr_server::control::policy_path();
+    let mut policy = vr_server::control::Policy::load(&policy_path)?;
+    policy.bypass |= control_bypass;
+    tracing::info!(
+        "commands to the game: {} ({})",
+        if policy.bypass {
+            "bypass"
+        } else {
+            "as control.json says"
+        },
+        policy_path.display()
+    );
+    let control =
+        vr_server::control::Control::new(policy, src.controller(), keys::for_this_computer())
+            .shared(vr_server::control::history_path(&policy_path))
+            .logged(vr_server::control::log_path(&policy_path));
     let state: SharedState = Arc::new(RwLock::new(RaceState::new(
         src.game_id(),
         src.source_kind(true),
@@ -441,6 +542,7 @@ fn serve(
         state,
         events: tx,
         sessions: Some(store),
+        control: Arc::new(std::sync::Mutex::new(control)),
     };
     let result = rt.block_on(vr_server::serve(
         app,
@@ -519,7 +621,10 @@ fn record(src: &SourceArgs, out: PathBuf, hz: f64) -> anyhow::Result<ExitCode> {
 fn print_event(fmt: Format, e: &Event) {
     match fmt {
         Format::Text => println!("{}", render::event_to_text(e)),
-        Format::Json => println!("{}", serde_json::to_string(e).unwrap_or_default()),
+        Format::Json => match crate::out::render(e) {
+            Ok(line) => println!("{line}"),
+            Err(err) => eprintln!("error: {err:#}"),
+        },
     }
 }
 

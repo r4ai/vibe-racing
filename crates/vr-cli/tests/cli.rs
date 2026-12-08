@@ -188,6 +188,81 @@ fn every_query_command_emits_json() {
 }
 
 #[test]
+fn any_value_can_be_selected_from_any_answer() {
+    let (_d, disc) = tmp();
+    let full = json(&run(&disc, &with_syn(&["standings", "-f", "json"])));
+    let line = |args: &[&str]| {
+        let o = run(&disc, &with_syn(args));
+        assert!(o.status.success(), "{args:?}: {}", stderr(&o));
+        stdout(&o)
+    };
+    // Text bare, numbers bare, the rest as JSON; `--select` implies JSON.
+    assert_eq!(
+        line(&["standings", "--select", "rows[0].car.driver"]),
+        format!("{}\n", full["rows"][0]["car"]["driver"].as_str().unwrap())
+    );
+    assert_eq!(
+        line(&["standings", "--select", "rows[-1].car.position"]),
+        format!("{}\n", full["rows"].as_array().unwrap().len())
+    );
+    let v: serde_json::Value = serde_json::from_str(&line(&[
+        "standings",
+        "--select",
+        "rows[*].car.number,class_only",
+    ]))
+    .unwrap();
+    assert_eq!(v["class_only"], full["class_only"]);
+    assert_eq!(
+        v["rows[*].car.number"].as_array().unwrap().len(),
+        full["rows"].as_array().unwrap().len()
+    );
+    let me: serde_json::Value = serde_json::from_str(&line(&[
+        "standings",
+        "--select",
+        "rows[is_player=true].car",
+    ]))
+    .unwrap();
+    assert_eq!(me["driver"], "You");
+
+    // A value the answer does not have is null; a path that does not read is an error.
+    assert_eq!(line(&["fuel", "--select", "fuel.nope"]), "null\n");
+    let o = run(&disc, &with_syn(&["fuel", "--select", "fuel["]));
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    assert!(stderr(&o).contains("not closed"), "{}", stderr(&o));
+}
+
+#[test]
+fn any_car_in_detail() {
+    let (_d, disc) = tmp();
+    let ahead = json(&run(&disc, &with_syn(&["driver", "-f", "json"])));
+    assert_eq!(ahead["car"]["position"], 3);
+    assert_eq!(ahead["is_player"], false);
+    assert!(ahead["to_you"]["gap_s"].as_f64().unwrap() > 0.0, "{ahead}");
+    let by_number = json(&run(
+        &disc,
+        &with_syn(&[
+            "driver",
+            ahead["car"]["number"].as_str().unwrap(),
+            "-f",
+            "json",
+        ]),
+    ));
+    assert_eq!(by_number["car"], ahead["car"]);
+    let p3 = json(&run(&disc, &with_syn(&["driver", "p3", "-f", "json"])));
+    assert_eq!(p3["car"], ahead["car"]);
+    let behind = json(&run(&disc, &with_syn(&["driver", "behind", "-f", "json"])));
+    assert_eq!(behind["car"]["position"], 5);
+
+    let o = run(&disc, &with_syn(&["driver", "leader", "--laps", "3"]));
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("P1"), "{}", stdout(&o));
+
+    let o = run(&disc, &with_syn(&["driver", "999"]));
+    assert_eq!(o.status.code(), Some(4), "{}", stderr(&o));
+    assert!(stderr(&o).contains("not found: car #999"), "{}", stderr(&o));
+}
+
+#[test]
 fn text_forms_of_other_commands() {
     let (_d, disc) = tmp();
     let checks: &[(&[&str], &str)] = &[
@@ -335,6 +410,7 @@ fn serve_then_query_through_discovery() {
             "0",
             "--port",
             &port,
+            "--control-bypass",
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -423,6 +499,23 @@ fn serve_then_query_through_discovery() {
         .unwrap();
     assert!(
         stdout(&o).starts_with("[synthetic synthetic"),
+        "{}",
+        stdout(&o)
+    );
+
+    // SQL over the race as it is, from the server.
+    let q = json(&run(
+        &disc,
+        &["query", "select count(*) as n from now_cars", "-f", "json"],
+    ));
+    assert_eq!(q["columns"], serde_json::json!(["n"]));
+    assert!(q["rows"][0][0].as_i64().unwrap() > 1, "{q}");
+    let o = run(&disc, &["query", "select 7 as seven"]);
+    assert_eq!(stdout(&o), "seven\n7\n");
+    // Commands go through the server, which was told to bypass asking.
+    let o = run(&disc, &["control", "status"]);
+    assert!(
+        stdout(&o).starts_with("game: synthetic\n") && stdout(&o).contains("bypass (all auto)"),
         "{}",
         stdout(&o)
     );
@@ -833,4 +926,170 @@ fn f1_25_without_the_game() {
     let host = format!("127.0.0.1:{port}");
     let o = run(&disc, &["brief", "--game", "f1-25", "--host", &host]);
     assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
+}
+
+#[test]
+fn every_question_is_a_tool_of_an_mcp_server() {
+    use std::io::Write;
+    let (_d, disc) = tmp();
+    let mut child = vr(&disc)
+        .args([
+            "mcp",
+            "--game",
+            "synthetic",
+            "--until",
+            "400",
+            "--speed",
+            "0",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let requests = [
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                           "params": {"protocolVersion": "2025-06-18"}}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                           "params": {"name": "driver",
+                                      "arguments": {"car": "leader", "select": "car.position"}}}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                           "params": {"name": "gap", "arguments": {"car": "999"}}}),
+    ];
+    let mut stdin = child.stdin.take().unwrap();
+    for r in &requests {
+        writeln!(stdin, "{r}").unwrap();
+    }
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let answers: Vec<serde_json::Value> = stdout(&out)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(answers.len(), 4, "{answers:?}");
+    assert_eq!(answers[0]["result"]["serverInfo"]["name"], "vibe-racing");
+    let names: Vec<&str> = answers[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for want in ["brief", "driver", "query", "sessions_corners", "channels"] {
+        assert!(names.contains(&want), "{want} missing: {names:?}");
+    }
+    for not in ["serve", "record", "mcp", "skill_install", "sessions_delete"] {
+        assert!(!names.contains(&not), "{not} is not a question");
+    }
+    assert_eq!(
+        answers[2]["result"],
+        serde_json::json!({"content": [{"type": "text", "text": "1\n"}], "isError": false})
+    );
+    assert_eq!(answers[3]["result"]["isError"], true);
+    let text = answers[3]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("not found: car #999"), "{text}");
+}
+
+#[test]
+fn the_game_is_told_under_the_capabilities() {
+    let (d, disc) = tmp();
+    let policy = d.path().join("control.json");
+    std::fs::write(
+        &policy,
+        r#"{"grants": {"pit.fuel": {"mode": "auto", "max": 60}, "record": "deny"}}"#,
+    )
+    .unwrap();
+    let ctl = |args: &[&str]| {
+        vr(&disc)
+            .env("VR_CONTROL", &policy)
+            .args(["control"])
+            .args(args)
+            .args(["--game", "synthetic"])
+            .output()
+            .unwrap()
+    };
+    let o = ctl(&["pit", "fuel", "30"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "done: fuel 30 L at the stop\n");
+    let o = ctl(&["pit", "tyres", "rear", "--kpa", "170", "-f", "json"]);
+    assert_eq!(
+        json(&o),
+        serde_json::json!({"capability": "pit.tyres", "done": true, "detail": "change LR RR at 170 kPa"})
+    );
+    let o = ctl(&["pit", "fuel", "61"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("outside"), "{}", stderr(&o));
+    let o = ctl(&["record"]);
+    assert!(stderr(&o).contains("`record` is denied"), "{}", stderr(&o));
+    let o = ctl(&["chat", "box", "now"]);
+    assert!(stderr(&o).contains("--yes"), "{}", stderr(&o));
+    let o = ctl(&["chat", "box", "now", "--yes"]);
+    assert_eq!(stdout(&o), "done: chat: box now\n");
+    let o = ctl(&["pit", "tyres", "middle"]);
+    assert!(stderr(&o).contains("unknown tyre"), "{}", stderr(&o));
+    let o = ctl(&["status"]);
+    assert!(
+        stdout(&o).starts_with("game: synthetic\n"),
+        "{}",
+        stdout(&o)
+    );
+    assert!(
+        stdout(&o).contains("  pit.fuel: Auto (..60)\n"),
+        "{}",
+        stdout(&o)
+    );
+    let o = ctl(&["pit", "fuel", "--select", "detail"]);
+    assert_eq!(stdout(&o), "fuel at the stop\n");
+}
+
+#[test]
+fn a_setup_is_put_among_the_cars_for_the_garage() {
+    let (d, disc) = tmp();
+    let setups = d.path().join("setups");
+    let file = d.path().join("sprint.sto");
+    std::fs::write(&file, "sprint").unwrap();
+    let ctl = |args: &[&str]| {
+        vr(&disc)
+            .env("VR_CONTROL", d.path().join("none.json"))
+            .env("VR_SYNTH_SETUPS", &setups)
+            .args(["control"])
+            .args(args)
+            .args(["--game", "synthetic"])
+            .output()
+            .unwrap()
+    };
+    let o = ctl(&["setup", "list"]);
+    assert_eq!(
+        stdout(&o),
+        format!("synthetic setups in {}\n(none)\n", setups.display())
+    );
+    let o = ctl(&[
+        "setup",
+        "install",
+        file.to_str().unwrap(),
+        "--name",
+        "vr/s.sto",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        format!(
+            "done: setup put in {}\n",
+            setups.join("vr").join("s.sto").display()
+        )
+    );
+    let o = ctl(&[
+        "setup",
+        "install",
+        file.to_str().unwrap(),
+        "--name",
+        "vr/s.sto",
+    ]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("never overwritten"), "{}", stderr(&o));
+    let o = ctl(&["setup", "list", "--select", "files[*].name"]);
+    assert_eq!(stdout(&o), "[\"vr/s.sto\"]\n");
+    let o = ctl(&["status"]);
+    assert!(stdout(&o).contains("setup.install"), "{}", stdout(&o));
 }

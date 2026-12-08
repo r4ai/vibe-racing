@@ -114,7 +114,7 @@ pub fn run(server: Option<&str>, fmt: Format) -> anyhow::Result<ExitCode> {
     r.hints = hints(&r);
 
     match fmt {
-        Format::Json => println!("{}", serde_json::to_string(&r)?),
+        Format::Json => crate::out::json(&r)?,
         Format::Text => {
             let mark = |c: &Check| if c.ok { "ok " } else { "-- " };
             println!("vr {} ({})", r.version, r.platform);

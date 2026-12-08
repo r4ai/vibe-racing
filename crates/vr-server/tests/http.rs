@@ -67,11 +67,20 @@ impl Server {
     }
 
     fn start_with(state: SharedState, sessions: Option<SessionStore>) -> Self {
+        Self::start_full(state, sessions, Default::default())
+    }
+
+    fn start_full(
+        state: SharedState,
+        sessions: Option<SessionStore>,
+        control: vr_server::control::Control,
+    ) -> Self {
         let (tx, _) = broadcast::channel(64);
         let app = AppState {
             state,
             events: tx.clone(),
             sessions,
+            control: Arc::new(std::sync::Mutex::new(control)),
         };
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let (addr_tx, addr_rx) = std::sync::mpsc::channel::<SocketAddr>();
@@ -379,6 +388,209 @@ fn laps_of_past_sessions() {
 }
 
 #[test]
+fn any_answer_can_be_narrowed_to_the_values_asked() {
+    let (state, _) = collected(None);
+    let s = Server::start(state.clone());
+    let full = state.standings(&StandingsParams::default()).unwrap();
+
+    let (code, v) = s.get("/v1/standings?select=rows%5B0%5D.car.number");
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v, serde_json::json!(full.rows[0].car.number));
+    let (_, v) = s.get("/v1/standings?select=rows%5B0%5D.car.number,class_only");
+    assert_eq!(
+        v,
+        serde_json::json!({
+            "rows[0].car.number": full.rows[0].car.number,
+            "class_only": full.class_only,
+        })
+    );
+    // An empty selection is the whole answer.
+    let (_, v) = s.get("/v1/standings?select=");
+    assert_eq!(v["rows"].as_array().unwrap().len(), full.rows.len());
+
+    let (code, v) = s.get("/v1/brief?select=nope.deeper");
+    assert_eq!((code, v), (200, serde_json::Value::Null));
+    let (code, v) = s.get("/v1/brief?select=rows%5B");
+    assert_eq!(code, 400, "{v}");
+    assert_eq!(v["kind"], "bad_request");
+    // Errors stay errors.
+    let (code, v) = s.get("/v1/gaps?car=999&select=target");
+    assert_eq!((code, v["kind"].as_str()), (404, Some("not_found")));
+}
+
+#[test]
+fn any_car_can_be_asked_about_in_detail() {
+    let (state, _) = collected(None);
+    let s = Server::start(state.clone());
+    let leader = state
+        .standings(&StandingsParams {
+            top: Some(1),
+            ..Default::default()
+        })
+        .unwrap()
+        .rows[0]
+        .car
+        .clone();
+
+    let (code, v) = s.get("/v1/driver?car=leader&laps=3");
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["car"]["number"], leader.number.as_str());
+    assert_eq!(v["car"]["position"], 1);
+    let (_, by_number) = s.get(&format!("/v1/driver?car={}", leader.number));
+    assert_eq!(by_number["car"], v["car"]);
+    let (_, by_place) = s.get("/v1/driver?car=p1");
+    assert_eq!(by_place["car"], v["car"]);
+    let (_, me) = s.get("/v1/driver?car=me");
+    assert_eq!(me["is_player"], true);
+    let (code, v) = s.get("/v1/driver?car=nobody-at-all");
+    assert_eq!((code, v["kind"].as_str()), (404, Some("not_found")));
+}
+
+fn post(s: &Server, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut r = agent
+        .post(format!("{}{}", s.url, path))
+        .send_json(body)
+        .unwrap();
+    (r.status().as_u16(), r.body_mut().read_json().unwrap())
+}
+
+#[test]
+fn the_game_is_told_what_the_policy_allows_and_every_outcome_is_an_event() {
+    let (state, _) = collected(None);
+    let game = vr_replay::SynthController::default();
+    let told = game.told.clone();
+    let policy: vr_server::control::Policy =
+        serde_json::from_str(r#"{"grants": {"pit.fuel": {"mode": "auto", "max": 60}}}"#).unwrap();
+    let s = Server::start_full(
+        state.clone(),
+        None,
+        vr_server::control::Control::new(policy, Some(Box::new(game)), None),
+    );
+    let (code, v) = s.get("/v1/control");
+    assert_eq!(code, 200);
+    assert_eq!(v["game"], "synthetic");
+    assert_eq!(v["policy"]["grants"]["pit.fuel"]["max"], 60.0);
+    assert_eq!(v["policy"]["grants"]["pit.*"]["mode"], "auto");
+
+    let before = state.read().unwrap().event_log().last_seq();
+    let (code, v) = post(
+        &s,
+        "/v1/control",
+        serde_json::json!({"command": "pit_fuel", "litres": 30}),
+    );
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(
+        v,
+        serde_json::json!({"capability": "pit.fuel", "done": true, "detail": "fuel 30 L at the stop"})
+    );
+    let (code, v) = post(
+        &s,
+        "/v1/control",
+        serde_json::json!({"command": "pit_fuel", "litres": 61}),
+    );
+    assert_eq!((code, v["kind"].as_str()), (403, Some("refused")), "{v}");
+    let (code, v) = post(
+        &s,
+        "/v1/control",
+        serde_json::json!({"command": "chat", "text": "hi"}),
+    );
+    assert_eq!((code, v["kind"].as_str()), (403, Some("refused")));
+    assert!(v["error"].as_str().unwrap().contains("--yes"), "{v}");
+    let (code, _) = post(
+        &s,
+        "/v1/control",
+        serde_json::json!({"command": "chat", "text": "hi", "confirmed": true}),
+    );
+    assert_eq!(code, 200);
+    let (code, v) = post(
+        &s,
+        "/v1/control",
+        serde_json::json!({"command": "adjust", "id": "brake_bias", "value": 55}),
+    );
+    assert_eq!((code, v["kind"].as_str()), (422, Some("unable")), "{v}");
+    let (code, v) = post(
+        &s,
+        "/v1/control",
+        serde_json::json!({"command": "pit_clear", "dry_run": true}),
+    );
+    assert_eq!(
+        (code, v["detail"].as_str()),
+        (200, Some("would: pit requests cleared"))
+    );
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec![
+            vr_core::Command::PitFuel { litres: Some(30.0) },
+            vr_core::Command::Chat { text: "hi".into() }
+        ]
+    );
+    // Done and refused alike are events; a dry run is not.
+    let events = state.read().unwrap().event_log().since(before, 100);
+    let control: Vec<(bool, String)> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Control {
+                done, capability, ..
+            } => Some((*done, capability.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        control,
+        [
+            (true, "pit.fuel".to_string()),
+            (false, "pit.fuel".to_string()),
+            (false, "chat".to_string()),
+            (true, "chat".to_string()),
+            (false, "adjust.brake_bias".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn commands_do_not_go_to_a_game_that_is_not_read() {
+    let (state, _) = collected(None);
+    let s = Server::start_full(
+        state,
+        None,
+        vr_server::control::Control::new(
+            Default::default(),
+            Some(Box::new(vr_iracing_like::Other)),
+            None,
+        ),
+    );
+    let (code, v) = post(
+        &s,
+        "/v1/control",
+        serde_json::json!({"command": "pit_clear"}),
+    );
+    assert_eq!((code, v["kind"].as_str()), (422, Some("unable")));
+    assert_eq!(v["error"], "reading synthetic, but commands go to other");
+}
+
+mod vr_iracing_like {
+    use vr_core::{Command, ControlError, Controller, Outcome};
+
+    pub struct Other;
+
+    impl Controller for Other {
+        fn game(&self) -> &str {
+            "other"
+        }
+        fn supports(&self, _: &Command) -> bool {
+            true
+        }
+        fn send(&mut self, _: &Command) -> Result<Outcome, ControlError> {
+            unreachable!("never sent")
+        }
+    }
+}
+
+#[test]
 fn sse_streams_published_events() {
     let s = Server::start(new_state());
     let url = format!("{}/v1/events/stream", s.url);
@@ -396,7 +608,11 @@ fn sse_streams_published_events() {
         seq: 42,
         session_time_s: 1.0,
         timestamp_ms: 0,
-        kind: EventKind::Incident { added: 1, total: 1 },
+        kind: EventKind::Incident {
+            added: 1,
+            total: 1,
+            limit: None,
+        },
         text: "incident".into(),
     };
     // Keep publishing until the subscriber is attached and receives one.
@@ -501,4 +717,231 @@ impl WithAge for Brief {
         b.meta.age_ms = age;
         b
     }
+}
+
+#[test]
+fn the_cars_setups_are_listed_and_a_new_one_put_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let setups = dir.path().join("car");
+    let file = dir.path().join("sprint.sto");
+    std::fs::write(&file, "sprint").unwrap();
+    let (state, _) = collected(None);
+    let game = vr_replay::SynthController {
+        setups: Some(setups.clone()),
+        ..Default::default()
+    };
+    let s = Server::start_full(
+        state.clone(),
+        None,
+        vr_server::control::Control::new(Default::default(), Some(Box::new(game)), None),
+    );
+    let (code, v) = s.get("/v1/control/setups");
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(
+        v,
+        serde_json::json!({"game": "synthetic", "dir": setups.display().to_string(), "files": []})
+    );
+    let (code, v) = post(
+        &s,
+        "/v1/control",
+        serde_json::json!({"command": "setup_install", "from": file.display().to_string()}),
+    );
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["capability"], "setup.install");
+    assert_eq!(v["done"], true);
+    let last = state.read().unwrap().event_log().last(1).pop().unwrap();
+    assert_eq!(
+        last.kind,
+        vr_engine::EventKind::Control {
+            capability: "setup.install".into(),
+            done: true,
+            detail: format!("setup put in {}", setups.join("sprint.sto").display()),
+        }
+    );
+    let (code, v) = s.get("/v1/control/setups?select=files[0].bytes");
+    assert_eq!((code, v), (200, serde_json::json!(6)));
+    let (code, v) = post(
+        &s,
+        "/v1/control",
+        serde_json::json!({"command": "setup_install", "from": file.display().to_string()}),
+    );
+    assert_eq!((code, v["kind"].as_str()), (422, Some("unable")), "{v}");
+
+    let none = Server::start_full(state, None, vr_server::control::Control::default());
+    let (code, v) = none.get("/v1/control/setups");
+    assert_eq!(
+        (code, v),
+        (
+            422,
+            serde_json::json!({"error": "no game that takes commands", "kind": "unable"})
+        )
+    );
+}
+
+/// A game slow to take a command: the control lock is held meanwhile.
+struct Slow;
+
+impl vr_core::Controller for Slow {
+    fn game(&self) -> &str {
+        "synthetic"
+    }
+    fn supports(&self, _: &vr_core::Command) -> bool {
+        true
+    }
+    fn send(&mut self, _: &vr_core::Command) -> Result<vr_core::Outcome, vr_core::ControlError> {
+        std::thread::sleep(Duration::from_millis(1500));
+        Ok(vr_core::Outcome {
+            sent: true,
+            detail: "slowly".into(),
+        })
+    }
+}
+
+#[test]
+fn asking_about_control_while_the_game_is_told_stalls_nothing_else() {
+    let s = Arc::new(Server::start_full(
+        new_state(),
+        None,
+        vr_server::control::Control::new(
+            serde_json::from_str(r#"{"default": "auto"}"#).unwrap(),
+            Some(Box::new(Slow)),
+            None,
+        ),
+    ));
+    let told = {
+        let s = s.clone();
+        std::thread::spawn(move || {
+            post(
+                &s,
+                "/v1/control",
+                serde_json::json!({"command": "pit_clear"}),
+            )
+        })
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    // More waiting questions than the server has workers.
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let waiting: Vec<_> = (0..workers * 2 + 4)
+        .map(|i| {
+            let s = s.clone();
+            let path = if i % 2 == 0 {
+                "/v1/control"
+            } else {
+                "/v1/control/setups"
+            };
+            std::thread::spawn(move || {
+                let agent: ureq::Agent = ureq::Agent::config_builder()
+                    .http_status_as_error(false)
+                    .build()
+                    .into();
+                let mut r = agent.get(format!("{}{}", s.url, path)).call().unwrap();
+                let code = r.status().as_u16();
+                (
+                    code,
+                    path,
+                    r.body_mut().read_to_string().unwrap_or_default(),
+                )
+            })
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(100));
+    let t = Instant::now();
+    let (code, _) = s.get("/v1/health");
+    assert_eq!(code, 200);
+    assert!(
+        t.elapsed() < Duration::from_millis(800),
+        "{:?}",
+        t.elapsed()
+    );
+    let (code, v) = told.join().unwrap();
+    assert_eq!((code, v["detail"].as_str()), (200, Some("slowly")));
+    for w in waiting {
+        let (code, path, body) = w.join().unwrap();
+        assert!(code == 200 || code == 422, "{code} {path} {body}");
+    }
+}
+
+/// Keys that only count how often they are pressed.
+struct CountKeys(Arc<AtomicUsize>);
+
+impl vr_server::control::Keys for CountKeys {
+    fn press(&mut self, _: &str) -> Result<(), vr_core::ControlError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_setting_is_read_by_its_own_id_while_its_keys_are_pressed() {
+    let (state, _) = collected(None);
+    let reading = |id: &str| {
+        let st = state.read().unwrap();
+        let p = st.frame().unwrap().player.as_ref().unwrap();
+        p.car.controls.iter().find(|c| c.id == id).unwrap().value
+    };
+    let bias = reading("brake_bias");
+    assert_ne!(bias, reading("traction_control"));
+    let pressed = Arc::new(AtomicUsize::new(0));
+    let policy: vr_server::control::Policy =
+        serde_json::from_str(r#"{"keys": {"brake_bias": {"up": "Up", "down": "Down"}}}"#).unwrap();
+    let s = Server::start_full(
+        state.clone(),
+        None,
+        vr_server::control::Control::new(policy, None, Some(Box::new(CountKeys(pressed.clone())))),
+    );
+    // Already there: done without a press.
+    let (code, v) = post(
+        &s,
+        "/v1/control",
+        serde_json::json!({"command": "adjust", "id": "brake_bias", "value": bias}),
+    );
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(
+        (v["from"].as_f64(), v["to"].as_f64()),
+        (Some(bias), Some(bias))
+    );
+    assert_eq!(pressed.load(Ordering::SeqCst), 0);
+}
+
+/// A game whose setups depend on the car its session description names.
+struct ByCar(std::path::PathBuf);
+
+impl vr_core::Controller for ByCar {
+    fn game(&self) -> &str {
+        "bycar"
+    }
+    fn supports(&self, _: &vr_core::Command) -> bool {
+        false
+    }
+    fn send(&mut self, _: &vr_core::Command) -> Result<vr_core::Outcome, vr_core::ControlError> {
+        unreachable!()
+    }
+    fn setup_place(&self, info: Option<&serde_json::Value>) -> Option<vr_core::SetupPlace> {
+        Some(vr_core::SetupPlace {
+            dir: self.0.clone(),
+            extension: "sto".into(),
+            loaded: info.and_then(|i| i["car"].as_str()).map(String::from),
+        })
+    }
+}
+
+#[test]
+fn the_setups_are_found_from_the_game_s_own_description() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _) = collected(None);
+    state.write().unwrap().set_extras(vr_core::Extras {
+        info: Some(serde_json::json!({"car": "mx5"})),
+        ..Default::default()
+    });
+    let s = Server::start_full(
+        state,
+        None,
+        vr_server::control::Control::new(
+            Default::default(),
+            Some(Box::new(ByCar(dir.path().to_path_buf()))),
+            None,
+        ),
+    );
+    let (code, v) = s.get("/v1/control/setups?select=loaded");
+    assert_eq!((code, v), (200, serde_json::json!("mx5")));
 }

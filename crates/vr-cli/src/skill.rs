@@ -71,6 +71,16 @@ pub enum SkillCmd {
     },
 }
 
+/// The whole skill as one text: its instructions, then each reference.
+pub fn text() -> String {
+    FILES
+        .iter()
+        .filter(|(path, _)| path.ends_with(".md"))
+        .map(|(path, body)| format!("<!-- {path} -->\n{body}"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 pub fn skills_dirs(target: Target, project: bool) -> Vec<(&'static str, PathBuf)> {
     let base = if project {
         std::env::current_dir().unwrap_or_default()

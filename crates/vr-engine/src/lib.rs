@@ -6,9 +6,11 @@
 //! every frontend (CLI, HTTP server, future MCP server).
 
 mod advice;
+mod alerts;
 mod api;
 mod archive;
 mod chassis;
+mod driver;
 mod events;
 mod forecast;
 mod garage;
@@ -19,6 +21,7 @@ mod rating;
 pub mod render;
 mod render_car;
 mod report;
+pub mod select;
 mod speech;
 mod state;
 mod strategy;
@@ -32,6 +35,7 @@ pub use advice::{Advice, MIN_LAPS as ADVICE_MIN_LAPS, Place};
 pub use api::*;
 pub use archive::{CarLaps, SessionRecord, fmt_utc};
 pub use chassis::{Chassis, Corners, Damper, Ride};
+pub use driver::{DriverParams, DriverReport, find_car};
 pub use events::*;
 pub use forecast::{ForecastCar, ForecastReport};
 pub use garage::{

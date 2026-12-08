@@ -30,6 +30,23 @@ exclude_re = [
     'replace \| with \^ in flags',
     # The same: the personal flags are disjoint bits too.
     'replace \| with \^ in personal_flags',
+    # Equivalent: the message and its parameter are disjoint bits of wparam.
+    'replace \| with \^ in Broadcast::wparam',
+    # vr-iracing/src/control.rs `post`: the Win32 broadcast to a running
+    # iRacing, and its non-Windows stub. The messages it sends are pinned by
+    # `encode` and the controller's tests through `IracingController::with`.
+    'vr-iracing/src/control\.rs:.*(replace post |in post$)',
+    # vr-cli/src/main.rs `run`: `--no-import` passed on to `serve`. Reading the
+    # game's telemetry files only happens for iRacing on Windows (the folder
+    # rules are tested in `SourceArgs::inbox`), so no test here can see it.
+    'vr-cli/src/main\.rs:.*delete ! in run$',
+    # vr-cli/src/keys.rs `for_this_computer`: `None` off Windows already, and
+    # mutants run on Linux; the Windows tests check it gives keys there.
+    'vr-cli/src/keys\.rs:.*replace for_this_computer -> .* with None',
+    # vr-cli/src/mcp.rs `kill`: ends a `vr` that did not answer in time. The
+    # tool's answer is already given without it (tested); only a stray process
+    # would show, outside what a test can watch portably.
+    'vr-cli/src/mcp\.rs:.*replace kill with \(\)',
     # Log-only: whether "waiting for game" is warned once or on every retry.
     'delete ! in spawn_collector',
     # vr-replay/src/synth.rs internals: a demo/test-data generator, not product
@@ -120,4 +137,16 @@ exclude_re = [
     # for its channel timeout, hitting cargo-mutants's aggregate timeout; every
     # branch inside `Engine::command` is still mutated individually.
     'replace Engine::command with \(\)',
+    # Equivalent: a lock exactly STALE old, or the wait ending on the very
+    # instant, is a nanosecond-wide case no test can hit or tell apart.
+    'replace > with >= in Lock::take',
+    # Equivalent: `adjust` only gets here when target and now differ by a
+    # millionth or more, so `target >= now` is `target > now`.
+    'vr-server/src/control\.rs:.*replace > with >= in adjust',
+    # Equivalent: going back exactly half a lap wraps to half a lap forward,
+    # which is a jump either way, so nothing is passed.
+    'replace < with <= in passed',
+    # A first corner starting on the line itself would only add an empty
+    # stretch before it; no track's first mark is a corner at 0.
+    'vr-server/src/lake/mod\.rs:.*replace > with >= in Writer::lap',
 ]

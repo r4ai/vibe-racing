@@ -5,9 +5,11 @@
 //! * [`SynthSource`]: a deterministic generated race (pit stops, a yellow,
 //!   an incident) for demos and tests.
 
+mod control;
 mod replay;
 mod synth;
 
+pub use control::SynthController;
 pub use replay::*;
 pub use synth::*;
 

@@ -55,6 +55,30 @@ pub struct SourceArgs {
 }
 
 impl SourceArgs {
+    /// These choices as `vr` arguments, for running `vr` again with them.
+    pub fn to_args(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(g) = self
+            .game
+            .and_then(|g| clap::ValueEnum::to_possible_value(&g))
+        {
+            out.extend(["--game".to_string(), g.get_name().to_string()]);
+        }
+        if self.host != "127.0.0.1" {
+            out.extend(["--host".to_string(), self.host.clone()]);
+        }
+        if let Some(f) = &self.file {
+            out.extend(["--file".to_string(), f.to_string_lossy().into_owned()]);
+        }
+        if let Some(s) = self.speed {
+            out.extend(["--speed".to_string(), s.to_string()]);
+        }
+        if let Some(u) = self.until {
+            out.extend(["--until".to_string(), u.to_string()]);
+        }
+        out
+    }
+
     pub fn explicit(&self) -> bool {
         self.game.is_some() || self.file.is_some()
     }
@@ -122,6 +146,15 @@ impl SourceArgs {
             Game::F125 => vr_f1::GAME,
             Game::Replay => "replay",
             Game::Synthetic => "synthetic",
+        }
+    }
+
+    /// What takes commands for the game being read, if it takes any.
+    pub fn controller(&self) -> Option<Box<dyn vr_core::Controller>> {
+        match self.game() {
+            Game::Iracing => Some(Box::new(vr_iracing::IracingController::new())),
+            Game::Synthetic => Some(Box::new(vr_replay::SynthController::default())),
+            Game::Ams2 | Game::Ac | Game::AcUdp | Game::F125 | Game::Replay => None,
         }
     }
 
@@ -347,6 +380,16 @@ mod tests {
         assert_eq!(
             (s.game(), s.host.as_str(), s.explicit()),
             (Game::Iracing, "127.0.0.1", false)
+        );
+    }
+
+    #[test]
+    fn the_host_is_passed_on_only_when_not_the_default() {
+        assert!(!parse(&[]).to_args().contains(&"--host".to_string()));
+        let a = parse(&["--host", "gamepc:9000"]).to_args();
+        assert!(
+            a.windows(2).any(|w| w == ["--host", "gamepc:9000"]),
+            "{a:?}"
         );
     }
 

@@ -79,14 +79,24 @@ flowchart LR
 ### イベント
 
 - フラッグ、順位変動、ピットイン・アウト、インシデント、周回、自己ベスト
+- ファステストラップ、ペナルティ、トラックリミット、タイヤ・ブレーキの温度、摩耗、ピットウィンドウ、路面温度、レースの残り、周回遅れ・速いクラスの接近
 - 燃料不足、損傷、路面の変化、車内設定の変更、作戦の助言
 - 差分取得（`vr events --since`）とストリーム（`vr watch`）
 
 ### 出力
 
 - 簡潔なテキスト（既定）と JSON（`-f json`）
+- 値を 1 つだけ（`--select ahead.gap_s`、HTTP は `?select=`）
+- MCP サーバー（`vr mcp`）: 問い合わせのコマンドがすべてツールになる
 - データの出所と鮮度（`live`・`oneshot`、`age_ms`）
 - 終了コード: ゲーム未接続 `3`、対象無し `4`
+
+### ゲームの操作
+
+- ピット指示（給油・タイヤ交換と空気圧・コンパウンド・ファストリペア・ティアオフ・取り消し）、チャットマクロ、ゲームの記録（iRacing）
+- 車内設定（ブレーキバランス・TC・ABS など）をドライバーのキー割り当てで目標値まで（Windows）
+- capability 方式の権限（`control.json`: 即実行・了承が要る・禁止、範囲、回数の上限）。`vr serve --control-bypass` でレース中は了承なしに
+- `vr control pit fuel 32` のように CLI・HTTP・MCP から
 
 ### 音声無線（`vr-radio`）
 
@@ -135,6 +145,12 @@ cargo install --path crates/vr-cli
 
 ```powershell
 vr skill install
+```
+
+ツールを呼ぶエージェントには MCP サーバーとして登録してもよい（例: Claude Code）。
+
+```powershell
+claude mcp add vibe-racing -- vr mcp
 ```
 
 ### ゲーム無しで試す

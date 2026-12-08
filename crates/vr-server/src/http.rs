@@ -21,6 +21,8 @@ pub struct AppState {
     pub events: broadcast::Sender<Event>,
     /// Past sessions, for the page and `/v1/sessions`.
     pub sessions: Option<SessionStore>,
+    /// What may be told to the game, and telling it.
+    pub control: std::sync::Arc<std::sync::Mutex<crate::control::Control>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72,6 +74,8 @@ pub fn router(app: AppState) -> Router {
         .route("/v1/sessions/{id}/laps/{lap}", get(lap))
         .route("/v1/sessions/{id}/laps/{lap}/compare", get(compare))
         .route("/v1/health", get(health))
+        .route("/v1/control", get(control_status).post(control))
+        .route("/v1/control/setups", get(control_setups))
         .route(
             "/v1/brief",
             get(|State(a): State<AppState>| async move { r(a.state.brief()) }),
@@ -163,6 +167,14 @@ pub fn router(app: AppState) -> Router {
             get(|State(a): State<AppState>| async move { r(a.state.setup()) }),
         )
         .route(
+            "/v1/driver",
+            get(
+                |State(a): State<AppState>, Query(p): Query<DriverParams>| async move {
+                    r(a.state.driver(&p))
+                },
+            ),
+        )
+        .route(
             "/v1/handling",
             get(
                 |State(a): State<AppState>, Query(p): Query<HandlingParams>| async move {
@@ -170,7 +182,179 @@ pub fn router(app: AppState) -> Router {
                 },
             ),
         )
+        .layer(axum::middleware::from_fn(select))
         .with_state(app)
+}
+
+/// Off the async workers: the lock is held while keys are pressed, which
+/// takes seconds, and must not stall the telemetry being served meanwhile.
+async fn control_status(State(a): State<AppState>) -> Response {
+    let status = tokio::task::spawn_blocking(move || a.control.lock().map(|c| c.status()).ok())
+        .await
+        .ok()
+        .flatten();
+    match status {
+        Some(s) => Json(s).into_response(),
+        None => AppError(ApiError::Other("control is broken".into())).into_response(),
+    }
+}
+
+/// The game's own description of the session, if it gave one.
+fn game_info(a: &AppState) -> Option<serde_json::Value> {
+    a.state.read().ok()?.extras()?.info.clone()
+}
+
+/// The setups of the car being driven.
+async fn control_setups(State(a): State<AppState>) -> Response {
+    let info = game_info(&a);
+    // Off the async workers, as for the status; listing reads the disk too.
+    let listed = tokio::task::spawn_blocking(move || match a.control.lock() {
+        Ok(c) => c.setups(info.as_ref()),
+        Err(_) => Err("control is broken".into()),
+    })
+    .await
+    .unwrap_or_else(|_| Err("control is broken".into()));
+    match listed {
+        Ok(l) => Json(l).into_response(),
+        Err(e) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ErrorBody {
+                error: e,
+                kind: "unable".into(),
+            }),
+        )
+            .into_response(),
+    }
+}
+
+/// Tells the game something, under the policy; every outcome is an event.
+async fn control(
+    State(a): State<AppState>,
+    Json(req): Json<crate::control::ControlRequest>,
+) -> Response {
+    let joined = tokio::task::spawn_blocking(move || {
+        let state = a.state.clone();
+        // Read fresh each time: a setting moves while keys are pressed.
+        let value_now = |id: &str| {
+            let st = state.read().ok()?;
+            let p = st.frame()?.player.as_ref()?;
+            p.car.controls.iter().find(|c| c.id == id).map(|c| c.value)
+        };
+        let reading = state
+            .read()
+            .ok()
+            .and_then(|st| st.frame().map(|f| f.game.clone()));
+        let result = match a.control.lock() {
+            // Commands to one game while another is read would go nowhere.
+            Ok(c)
+                if !matches!(req.command, vr_core::Command::Adjust { .. })
+                    && c.game()
+                        .zip(reading.as_deref())
+                        .is_some_and(|(g, r)| g != r) =>
+            {
+                Err(crate::control::ControlFailure::Unable(format!(
+                    "reading {}, but commands go to {}",
+                    reading.as_deref().unwrap_or("?"),
+                    c.game().unwrap_or("?")
+                )))
+            }
+            Ok(mut c) => c.run(&req, &value_now, game_info(&a).as_ref()),
+            Err(_) => Err(crate::control::ControlFailure::Unable(
+                "control is broken".into(),
+            )),
+        };
+        if !req.dry_run {
+            let cap = req.command.capability();
+            let (kind, text) = match &result {
+                Ok(r) => (
+                    EventKind::Control {
+                        capability: cap,
+                        done: r.done,
+                        detail: r.detail.clone(),
+                    },
+                    format!("told the game: {}", r.detail),
+                ),
+                Err(e) => (
+                    EventKind::Control {
+                        capability: cap.clone(),
+                        done: false,
+                        detail: e.to_string(),
+                    },
+                    format!("not done ({cap}): {e}"),
+                ),
+            };
+            let ev = a.state.write().ok().and_then(|mut st| st.note(kind, text));
+            if let Some(ev) = ev {
+                let _ = a.events.send(ev);
+            }
+        }
+        result
+    })
+    .await;
+    let failure = |code: StatusCode, kind: &str, e: String| {
+        (
+            code,
+            Json(ErrorBody {
+                error: e,
+                kind: kind.into(),
+            }),
+        )
+            .into_response()
+    };
+    match joined {
+        Ok(Ok(r)) => Json(r).into_response(),
+        Ok(Err(crate::control::ControlFailure::Refused(e))) => {
+            failure(StatusCode::FORBIDDEN, "refused", e.to_string())
+        }
+        Ok(Err(crate::control::ControlFailure::Unable(e))) => {
+            failure(StatusCode::UNPROCESSABLE_ENTITY, "unable", e)
+        }
+        Err(e) => failure(StatusCode::INTERNAL_SERVER_ERROR, "other", e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct Select {
+    select: Option<String>,
+}
+
+/// `?select=ahead.gap_s,fuel.laps_left` on any answer: only those values.
+async fn select(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let path = Query::<Select>::try_from_uri(req.uri())
+        .ok()
+        .and_then(|q| q.0.select)
+        .filter(|s| !s.trim().is_empty());
+    let resp = next.run(req).await;
+    let Some(path) = path else {
+        return resp;
+    };
+    let json = resp
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    // Errors, text and event streams pass as they are.
+    if !resp.status().is_success() || !json {
+        return resp;
+    }
+    let bytes = match axum::body::to_bytes(resp.into_body(), usize::MAX).await {
+        Ok(b) => b,
+        Err(e) => return AppError(ApiError::Other(e.to_string())).into_response(),
+    };
+    let picked = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .map_err(|e| e.to_string())
+        .and_then(|v| vr_engine::select::select(&v, &path).map_err(|e| e.to_string()));
+    match picked {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody {
+                error: e,
+                kind: "bad_request".into(),
+            }),
+        )
+            .into_response(),
+    }
 }
 
 fn r<T>(v: ApiResult<T>) -> R<T> {

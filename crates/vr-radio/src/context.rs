@@ -127,10 +127,14 @@ impl ContextSource for Commands {
 
 impl Commands {
     fn output(&self, commands: &[String]) -> Option<String> {
+        self.output_within(commands, TIMEOUT)
+    }
+
+    fn output_within(&self, commands: &[String], timeout: Duration) -> Option<String> {
         let parts: Vec<String> = std::thread::scope(|s| {
             let threads: Vec<_> = commands
                 .iter()
-                .map(|c| s.spawn(move || run(c, &self.cwd, TIMEOUT)))
+                .map(|c| s.spawn(move || run(c, &self.cwd, timeout)))
                 .collect();
             threads
                 .into_iter()
@@ -222,8 +226,10 @@ mod tests {
     // `rustc` is there wherever the tests are built.
     #[test]
     fn output_is_labelled_and_joined_in_order() {
-        let text = commands(&["rustc --version", "cargo --version"])
-            .fetch()
+        // Time enough for a busy machine: what is checked is the order.
+        let list = ["rustc --version", "cargo --version"];
+        let text = commands(&list)
+            .output_within(&list.map(String::from), Duration::from_secs(60))
             .unwrap();
         assert!(text.starts_with("$ rustc --version\nrustc "), "{text}");
         assert!(text.contains("\n\n$ cargo --version\ncargo "), "{text}");
@@ -235,8 +241,24 @@ mod tests {
         assert_eq!(commands(&["rustc --no-such-option"]).fetch(), None);
         assert_eq!(commands(&[""]).fetch(), None);
         assert_eq!(commands(&[]).fetch(), None);
+        // The failure left out, the rest kept; time enough for a busy machine.
+        let list = ["vr-no-such-program", "rustc --version"];
+        let text = commands(&list)
+            .output_within(&list.map(String::from), Duration::from_secs(60))
+            .unwrap();
+        assert!(text.starts_with("$ rustc --version"), "{text}");
+    }
+
+    /// Through `fetch` and its own time limit: quick enough off Windows.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_fetch_gives_what_answered() {
         let text = commands(&["vr-no-such-program", "rustc --version"]).fetch();
-        assert!(text.unwrap().starts_with("$ rustc --version"));
+        assert!(
+            text.as_deref()
+                .is_some_and(|t| t.starts_with("$ rustc --version")),
+            "{text:?}"
+        );
     }
 
     struct FakeDecide(anyhow::Result<topic::Found>);

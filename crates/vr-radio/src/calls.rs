@@ -25,6 +25,8 @@ pub enum Told {
 
 /// An incident of fewer points is not news to who had it.
 const INCIDENT: i64 = 4;
+/// Points left before the session's limit at which the driver is warned.
+pub const INCIDENTS_LEFT: i64 = 5;
 /// Slower than this the car stands, is towed or lines up.
 const DRIVING_KMH: f64 = 30.0;
 
@@ -37,6 +39,25 @@ fn text(e: &RaceEvent, key: &str) -> String {
         Some(Value::String(s)) => s.clone(),
         Some(v) => v.to_string(),
         None => String::new(),
+    }
+}
+
+/// A lap time as it is said: 1分32秒4.
+fn lap_words(t: f64) -> String {
+    let tenths = (t * 10.0).round() as i64;
+    let (m, rest) = (tenths / 600, tenths % 600);
+    let s = format!("{}秒{}", rest / 10, rest % 10);
+    if m > 0 { format!("{m}分{s}") } else { s }
+}
+
+/// A corner of the car as it is said.
+fn corner_words(c: &str) -> &'static str {
+    match c.to_lowercase().as_str() {
+        "lf" => "左フロント",
+        "rf" => "右フロント",
+        "lr" => "左リア",
+        "rr" => "右リア",
+        _ => "タイヤ",
     }
 }
 
@@ -122,6 +143,16 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
             }
             Told::Say(format!("{}号車がピットイン。", text(e, "number")))
         }
+        // Near the points that end the session: that first, before the damage
+        // of a crash that brought it there (asked about when the driver asks).
+        "incident"
+            if int(e, "limit")
+                .zip(int(e, "total"))
+                .is_some_and(|(l, t)| l - t > 0 && l - t <= INCIDENTS_LEFT) =>
+        {
+            let (l, t) = (int(e, "limit").unwrap_or(0), int(e, "total").unwrap_or(0));
+            Told::Say(format!("インシデント{t}、失格まであと{}。慎重に。", l - t))
+        }
         // What has become of the car, not how many points it was.
         "incident" if int(e, "added").is_some_and(|n| n >= INCIDENT) => Told::Topic("damage"),
         "damage" => match text(e, "warning").as_str() {
@@ -173,6 +204,115 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
         }
         "driver_changed" if e.rest.get("is_player").and_then(Value::as_bool) == Some(false) => {
             Told::Say(format!("{}号車がドライバー交代。", text(e, "number")))
+        }
+        "fastest_lap" => {
+            let time = e.rest.get("time_s").and_then(Value::as_f64);
+            if e.rest.get("is_player").and_then(Value::as_bool) == Some(true) {
+                return Told::Say(match time {
+                    Some(t) => format!("ファステストラップ、{}。", lap_words(t)),
+                    None => "ファステストラップ。".into(),
+                });
+            }
+            // Others' only in a race: in practice the best moves all the time.
+            if !is(v, "racing") {
+                return Told::Nothing;
+            }
+            Told::Say(format!("{}号車がファステストラップ。", text(e, "number")))
+        }
+        "penalty" => match e.rest.get("added_s").and_then(Value::as_f64) {
+            Some(s) if s >= 1.0 => Told::Say(format!("ペナルティ、{s:.0}秒加算。")),
+            _ => say("ペナルティが出た。"),
+        },
+        "lap_invalidated" if driving => say("この周はトラックリミットで無効。"),
+        "tyre_temp" if driving => {
+            let corner = corner_words(&text(e, "corner"));
+            match text(e, "state").as_str() {
+                "hot" => Told::Say(format!("{corner}が熱い、少しいたわろう。")),
+                "cold" => Told::Say(format!("{corner}が冷えてる、温めていこう。")),
+                _ => Told::Nothing,
+            }
+        }
+        "tyre_wear" => match e.rest.get("tread_pct").and_then(Value::as_f64) {
+            Some(p) => Told::Say(format!(
+                "{}の残り溝{p:.0}パーセント。",
+                corner_words(&text(e, "corner"))
+            )),
+            None => Told::Nothing,
+        },
+        "brake_temp" if driving => Told::Say(format!(
+            "{}のブレーキが熱い、踏み方を抑えよう。",
+            corner_words(&text(e, "corner"))
+        )),
+        "pit_window" => match e.rest.get("open").and_then(Value::as_bool) {
+            Some(true) => say("ピットウィンドウ、オープン。"),
+            Some(false) => say("ピットウィンドウ、クローズ。"),
+            None => Told::Nothing,
+        },
+        "track_temp" => {
+            let (Some(from), Some(to)) = (
+                e.rest.get("from_c").and_then(Value::as_f64),
+                e.rest.get("to_c").and_then(Value::as_f64),
+            ) else {
+                return Told::Nothing;
+            };
+            Told::Say(format!(
+                "路面温度が{to:.0}度に{}。",
+                if to > from {
+                    "上がった"
+                } else {
+                    "下がった"
+                }
+            ))
+        }
+        "race_progress" => match text(e, "label").as_str() {
+            "half time" => say("レース折り返し。"),
+            "half distance" => say("レース折り返し。"),
+            "10 minutes left" => say("残り10分。"),
+            "5 minutes left" => say("残り5分。"),
+            "2 minutes left" => say("残り2分。"),
+            "5 laps left" => say("残り5周。"),
+            "2 laps left" => say("残り2周。"),
+            _ => Told::Nothing,
+        },
+        "traffic" if driving => match text(e, "kind").as_str() {
+            "faster_class" => Told::Say(format!("後ろから速いクラス、{}号車。", text(e, "number"))),
+            "being_lapped" => say("後ろからトップが来る、ブルーだ。"),
+            "lapping" => Told::Say(format!("前に周回遅れ、{}号車。", text(e, "number"))),
+            _ => Told::Nothing,
+        },
+        "session_clock" if driving => match text(e, "kind").as_str() {
+            "last_lap" => say("これがラストラップ、決めよう。"),
+            "one_more" => say("このあともう1周いける。"),
+            _ => Told::Nothing,
+        },
+        // Moving, by what it is: no need to ask the speed.
+        "pit_speeding" => match e.rest.get("limit_kmh").and_then(Value::as_f64) {
+            Some(limit) => Told::Say(format!(
+                "ピットレーン速度超過、{limit:.0}キロまで落として。"
+            )),
+            None => say("ピットレーン速度超過、落として。"),
+        },
+        "gap_trend" if driving => {
+            let (Some(gap), Some(trend)) = (
+                e.rest.get("gap_s").and_then(Value::as_f64),
+                e.rest.get("trend_s_per_lap").and_then(Value::as_f64),
+            ) else {
+                return Told::Nothing;
+            };
+            let n = text(e, "number");
+            let by = trend.abs();
+            match text(e, "kind").as_str() {
+                "catching" => {
+                    Told::Say(format!("前の{n}号車まで{gap:.1}秒、1周{by:.1}秒詰めてる。"))
+                }
+                "caught" => Told::Say(format!(
+                    "後ろの{n}号車、{gap:.1}秒差で1周{by:.1}秒詰めてきてる。"
+                )),
+                "pulling_away" => {
+                    Told::Say(format!("後ろとの差{gap:.1}秒、1周{by:.1}秒ずつ広げてる。"))
+                }
+                _ => Told::Nothing,
+            }
         }
         _ => Told::Nothing,
     }
@@ -554,6 +694,19 @@ mod tests {
             |n: i32| format!(r#"{{"type":"incident","text":"t","added":{n},"total":9}}"#);
         assert_eq!(tell(&event(&incident(3)), &v), Told::Nothing);
         assert_eq!(tell(&event(&incident(4)), &v), Told::Topic("damage"));
+        let near = |total: i32| {
+            format!(r#"{{"type":"incident","text":"t","added":1,"total":{total},"limit":17}}"#)
+        };
+        assert_eq!(
+            said(&near(12), &v),
+            "インシデント12、失格まであと5。慎重に。"
+        );
+        assert_eq!(
+            said(&near(16), &v),
+            "インシデント16、失格まであと1。慎重に。"
+        );
+        assert_eq!(tell(&event(&near(11)), &v), Told::Nothing, "6 left");
+        assert_eq!(tell(&event(&near(17)), &v), Told::Nothing, "already out");
         for kind in ["phase_changed", "session_changed", "pit_exit", "later"] {
             let e = event(&format!(r#"{{"type":"{kind}","text":"t"}}"#));
             assert_eq!(tell(&e, &v), Told::Nothing, "{kind}");
@@ -803,5 +956,170 @@ mod tests {
         assert!(spotters(["left", "right"]));
         assert!(!spotters(["alongside", "lap"]));
         assert!(!spotters([]));
+    }
+
+    #[test]
+    fn what_crew_chief_calls_is_called_too() {
+        let v = racing();
+        let fl = |me: bool, t: f64| {
+            format!(
+                r#"{{"type":"fastest_lap","text":"t","number":"7","time_s":{t},"is_player":{me}}}"#
+            )
+        };
+        assert_eq!(said(&fl(true, 92.44), &v), "ファステストラップ、1分32秒4。");
+        assert_eq!(said(&fl(true, 59.96), &v), "ファステストラップ、1分0秒0。");
+        assert_eq!(said(&fl(true, 41.25), &v), "ファステストラップ、41秒3。");
+        assert_eq!(
+            said(r#"{"type":"fastest_lap","text":"t","is_player":true}"#, &v),
+            "ファステストラップ。"
+        );
+        assert_eq!(said(&fl(false, 90.0), &v), "7号車がファステストラップ。");
+        let practice = values(&[("on_track", 1.0), ("speed", 180.0)]);
+        assert_eq!(tell(&event(&fl(false, 90.0)), &practice), Told::Nothing);
+
+        let pen = |s: f64| format!(r#"{{"type":"penalty","text":"t","added_s":{s}}}"#);
+        assert_eq!(said(&pen(5.0), &v), "ペナルティ、5秒加算。");
+        assert_eq!(said(&pen(0.5), &v), "ペナルティが出た。");
+        let inv = r#"{"type":"lap_invalidated","text":"t","lap":4}"#;
+        assert_eq!(said(inv, &v), "この周はトラックリミットで無効。");
+        let parked = values(&[("speed", 0.0)]);
+        assert_eq!(tell(&event(inv), &parked), Told::Nothing);
+
+        let temp = |c: &str, st: &str| {
+            format!(
+                r#"{{"type":"tyre_temp","text":"t","corner":"{c}","temp_c":111,"state":"{st}"}}"#
+            )
+        };
+        assert_eq!(
+            said(&temp("lf", "hot"), &v),
+            "左フロントが熱い、少しいたわろう。"
+        );
+        assert_eq!(
+            said(&temp("RR", "cold"), &v),
+            "右リアが冷えてる、温めていこう。"
+        );
+        assert_eq!(tell(&event(&temp("lr", "odd")), &v), Told::Nothing);
+        assert_eq!(tell(&event(&temp("lf", "hot")), &parked), Told::Nothing);
+        let wear = r#"{"type":"tyre_wear","text":"t","corner":"rf","tread_pct":29.6}"#;
+        assert_eq!(said(wear, &v), "右フロントの残り溝30パーセント。");
+        let no_wear = r#"{"type":"tyre_wear","text":"t","corner":"rf"}"#;
+        assert_eq!(tell(&event(no_wear), &v), Told::Nothing);
+        let brakes = r#"{"type":"brake_temp","text":"t","corner":"lr","temp_c":960}"#;
+        assert_eq!(
+            said(brakes, &v),
+            "左リアのブレーキが熱い、踏み方を抑えよう。"
+        );
+        let odd = r#"{"type":"brake_temp","text":"t","corner":"x","temp_c":960}"#;
+        assert_eq!(said(odd, &v), "タイヤのブレーキが熱い、踏み方を抑えよう。");
+        // Brakes glow on the way into the pits too: only while driving.
+        assert_eq!(tell(&event(brakes), &parked), Told::Nothing);
+        let at = |kmh: f64| values(&[("speed", kmh)]);
+        assert!(matches!(
+            tell(&event(brakes), &at(DRIVING_KMH)),
+            Told::Say(_)
+        ));
+        assert_eq!(tell(&event(brakes), &at(DRIVING_KMH - 0.1)), Told::Nothing);
+
+        let window = |o: &str| format!(r#"{{"type":"pit_window","text":"t","open":{o}}}"#);
+        assert_eq!(said(&window("true"), &v), "ピットウィンドウ、オープン。");
+        assert_eq!(said(&window("false"), &v), "ピットウィンドウ、クローズ。");
+        assert_eq!(tell(&event(&window("null")), &v), Told::Nothing);
+        let track = |a: f64, b: f64| {
+            format!(r#"{{"type":"track_temp","text":"t","from_c":{a},"to_c":{b}}}"#)
+        };
+        assert_eq!(said(&track(30.0, 33.4), &v), "路面温度が33度に上がった。");
+        assert_eq!(said(&track(33.0, 30.0), &v), "路面温度が30度に下がった。");
+        assert_eq!(
+            tell(&event(r#"{"type":"track_temp","text":"t","to_c":30}"#), &v),
+            Told::Nothing
+        );
+        let left = |l: &str| format!(r#"{{"type":"race_progress","text":"t","label":"{l}"}}"#);
+        for (label, words) in [
+            ("half time", "レース折り返し。"),
+            ("half distance", "レース折り返し。"),
+            ("10 minutes left", "残り10分。"),
+            ("5 minutes left", "残り5分。"),
+            ("2 minutes left", "残り2分。"),
+            ("5 laps left", "残り5周。"),
+            ("2 laps left", "残り2周。"),
+        ] {
+            assert_eq!(said(&left(label), &v), words);
+        }
+        assert_eq!(tell(&event(&left("soon")), &v), Told::Nothing);
+
+        let traffic = |k: &str| {
+            format!(r#"{{"type":"traffic","text":"t","number":"51","kind":"{k}","gap_s":1.2}}"#)
+        };
+        assert_eq!(
+            said(&traffic("faster_class"), &v),
+            "後ろから速いクラス、51号車。"
+        );
+        assert_eq!(
+            said(&traffic("being_lapped"), &v),
+            "後ろからトップが来る、ブルーだ。"
+        );
+        assert_eq!(said(&traffic("lapping"), &v), "前に周回遅れ、51号車。");
+        assert_eq!(tell(&event(&traffic("other")), &v), Told::Nothing);
+        assert_eq!(tell(&event(&traffic("lapping")), &parked), Told::Nothing);
+
+        let gap = |k: &str| {
+            format!(
+                r#"{{"type":"gap_trend","text":"t","number":"7","kind":"{k}","gap_s":1.24,"trend_s_per_lap":-0.31}}"#
+            )
+        };
+        assert_eq!(
+            said(&gap("catching"), &v),
+            "前の7号車まで1.2秒、1周0.3秒詰めてる。"
+        );
+        assert_eq!(
+            said(&gap("caught"), &v),
+            "後ろの7号車、1.2秒差で1周0.3秒詰めてきてる。"
+        );
+        let away = r#"{"type":"gap_trend","text":"t","number":"7","kind":"pulling_away","gap_s":2.06,"trend_s_per_lap":0.27}"#;
+        assert_eq!(said(away, &v), "後ろとの差2.1秒、1周0.3秒ずつ広げてる。");
+        assert_eq!(tell(&event(&gap("other")), &v), Told::Nothing);
+        assert_eq!(tell(&event(&gap("catching")), &parked), Told::Nothing);
+        let no_trend =
+            r#"{"type":"gap_trend","text":"t","number":"7","kind":"caught","gap_s":1.0}"#;
+        assert_eq!(tell(&event(no_trend), &v), Told::Nothing);
+
+        let clock = |k: &str| {
+            format!(
+                r#"{{"type":"session_clock","text":"t","kind":"{k}","time_left_s":80.0,"lap_s":90.0}}"#
+            )
+        };
+        assert_eq!(
+            said(&clock("last_lap"), &v),
+            "これがラストラップ、決めよう。"
+        );
+        assert_eq!(said(&clock("one_more"), &v), "このあともう1周いける。");
+        assert_eq!(tell(&event(&clock("other")), &v), Told::Nothing);
+        assert_eq!(tell(&event(&clock("last_lap")), &parked), Told::Nothing);
+
+        let fast = r#"{"type":"pit_speeding","text":"t","speed_kmh":74.2,"limit_kmh":72.0}"#;
+        assert_eq!(
+            said(fast, &parked),
+            "ピットレーン速度超過、72キロまで落として。"
+        );
+        let no_limit = r#"{"type":"pit_speeding","text":"t"}"#;
+        assert_eq!(said(no_limit, &v), "ピットレーン速度超過、落として。");
+
+        for (kind, group) in [
+            ("pit_speeding", Group::Pit),
+            ("session_clock", Group::Session),
+            ("gap_trend", Group::Position),
+            ("fastest_lap", Group::Lap),
+            ("penalty", Group::Incident),
+            ("lap_invalidated", Group::Incident),
+            ("tyre_temp", Group::Incident),
+            ("tyre_wear", Group::Incident),
+            ("brake_temp", Group::Incident),
+            ("pit_window", Group::Pit),
+            ("track_temp", Group::Weather),
+            ("race_progress", Group::Session),
+            ("traffic", Group::Flag),
+        ] {
+            assert_eq!(Group::of(kind), Some(group), "{kind}");
+        }
     }
 }

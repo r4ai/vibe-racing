@@ -185,6 +185,12 @@ struct CarTracker {
     /// Gap samples taken when the player crosses the line:
     /// (player lap, seconds this car is ahead of the player).
     gap_samples: VecDeque<(i32, f64)>,
+    /// Stops this session and the lap of the last: kept apart from `laps`,
+    /// which forgets the oldest.
+    stops: u32,
+    last_stop_lap: Option<i32>,
+    /// The last lap pushed went through the pits.
+    last_lap_pit: bool,
 }
 
 impl CarTracker {
@@ -203,6 +209,12 @@ impl CarTracker {
     }
 
     fn push_lap(&mut self, lap: LapRecord) {
+        // Each run of laps through the pits is one stop.
+        if lap.pit && !self.last_lap_pit {
+            self.stops += 1;
+            self.last_stop_lap = Some(lap.lap);
+        }
+        self.last_lap_pit = lap.pit;
         if self.laps.len() == MAX_LAPS_PER_CAR {
             self.laps.pop_front();
         }
@@ -214,6 +226,8 @@ impl CarTracker {
 /// the methods in `api.rs` (via [`crate::RaceApi`]).
 #[derive(Debug, Clone)]
 pub struct RaceState {
+    /// What is called without being asked, beyond flags, places and stops.
+    alerts: crate::alerts::Alerts,
     game: String,
     source: SourceKind,
     capabilities: Capabilities,
@@ -264,9 +278,23 @@ pub struct RaceState {
     wetness: Option<vr_core::Wetness>,
     fuel_warned: Option<u32>,
     fuel_checked_s: Option<f64>,
+    /// The car and the player's lap when the gap ahead (0) and behind (1)
+    /// was last told.
+    gap_told: [Option<(usize, i32)>; 2],
     /// Sessions that ended and were not taken away yet.
     finished: Vec<SessionRecord>,
 }
+
+/// The gap to one side is told at most every this many laps.
+const GAP_CALL_LAPS: i32 = 3;
+/// Closing in on a car ahead nearer than this is told.
+const GAP_AHEAD_CALL_S: f64 = 5.0;
+/// A car behind nearer than this is told closing in or dropping back.
+const GAP_BEHIND_CALL_S: f64 = 3.0;
+/// Shrinking by this much a lap is closing in.
+const GAP_CLOSING_S: f64 = 0.1;
+/// Growing by this much a lap is pulling away.
+const GAP_AWAY_S: f64 = 0.2;
 
 /// How far back the rain trend looks, in seconds of session time.
 const RAIN_WINDOW_S: f64 = 120.0;
@@ -302,11 +330,13 @@ impl RaceState {
             traces: TraceRecorder::default(),
             timing: Timing::default(),
             chassis: ChassisTracker::default(),
+            alerts: Default::default(),
             prior_pit_loss: None,
             strategy_calls: BTreeMap::new(),
             strategy_at: 0.0,
             plan: None,
             box_told: None,
+            gap_told: [None; 2],
             pit_entries: (None, VecDeque::new()),
             adjustments: Vec::new(),
             controls: BTreeMap::new(),
@@ -431,6 +461,17 @@ impl RaceState {
         &self.events
     }
 
+    /// Notes something that happened outside the telemetry (a command to the
+    /// game), at the race's time, and returns it to publish.
+    pub fn note(&mut self, kind: EventKind, text: String) -> Option<Event> {
+        let (t, ts) = self
+            .frame
+            .as_ref()
+            .map_or((0.0, now_ms()), |f| (f.session.time_s, f.timestamp_ms));
+        self.events.push(t, ts, kind, text);
+        self.events.last(1).pop()
+    }
+
     pub fn frames_ingested(&self) -> u64 {
         self.frames_ingested
     }
@@ -482,6 +523,14 @@ impl RaceState {
         self.traces.ingest(&frame);
         self.timing.ingest(&frame);
         self.detect_car_events(&frame);
+        // Traffic needs the cars around, which costs a little: not every frame.
+        let traffic = self
+            .alerts
+            .wants_traffic(t)
+            .then(|| self.nearby(&frame, Some(crate::alerts::FASTER_CLASS_S)));
+        for (kind, text) in self.alerts.ingest(&frame, traffic.as_deref()) {
+            self.events.push(t, ts, kind, text);
+        }
 
         self.frame = Some(frame);
         self.ingested_at_ms = Some(now_ms);
@@ -737,6 +786,7 @@ impl RaceState {
         self.traces.restart();
         self.timing.restart();
         self.chassis = ChassisTracker::default();
+        self.alerts = Default::default();
         self.strategy_calls.clear();
         self.plan = None;
         self.box_told = None;
@@ -747,6 +797,7 @@ impl RaceState {
         self.wetness = None;
         self.fuel_warned = None;
         self.fuel_checked_s = None;
+        self.gap_told = [None; 2];
     }
 
     fn detect_session_events(&mut self, frame: &Frame) {
@@ -986,6 +1037,7 @@ impl RaceState {
             && frame.session.kind == SessionKind::Race
         {
             self.sample_gaps(frame, lap);
+            new_events.extend(self.gap_trends(frame, lap));
         }
 
         for (kind, text) in new_events {
@@ -1005,6 +1057,56 @@ impl RaceState {
     /// Where pit road begins, as part of the lap, once a car was seen to enter it.
     pub(crate) fn pit_entry(&self) -> Option<f64> {
         circular_median(&self.pit_entries.1)
+    }
+
+    /// The gaps worth telling at the line: closing in on the car ahead, the
+    /// car behind closing or dropping back; each side every few laps.
+    fn gap_trends(&mut self, frame: &Frame, lap: i32) -> Vec<(EventKind, String)> {
+        let mut out = Vec::new();
+        for (side, offset) in [(0, -1), (1, 1)] {
+            let Some(g) = self.adjacent(frame, offset) else {
+                continue;
+            };
+            // Each car every few laps; a new car there, or the race gone
+            // back, is told at once.
+            if self.gap_told[side]
+                .is_some_and(|(car, l)| car == g.car.idx && (0..GAP_CALL_LAPS).contains(&(lap - l)))
+            {
+                continue;
+            }
+            let (Some(gap), Some(trend)) = (g.gap_s, g.trend_s_per_lap) else {
+                continue;
+            };
+            if g.laps != 0 || g.on_pit_road {
+                continue;
+            }
+            // The limits count as reached: gaps are sums of floats.
+            let within = |limit: f64| gap <= limit + 1e-9;
+            let closing = trend <= -GAP_CLOSING_S + 1e-9;
+            let kind = match side {
+                0 if within(GAP_AHEAD_CALL_S) && closing => "catching",
+                1 if within(GAP_BEHIND_CALL_S) && closing => "caught",
+                1 if within(GAP_BEHIND_CALL_S) && trend >= GAP_AWAY_S - 1e-9 => "pulling_away",
+                _ => continue,
+            };
+            self.gap_told[side] = Some((g.car.idx, lap));
+            let text = format!(
+                "{kind}: #{} {} {gap:.1}s, {trend:+.2}s/lap",
+                g.car.number, g.car.driver
+            );
+            out.push((
+                EventKind::GapTrend {
+                    car_idx: g.car.idx,
+                    number: g.car.number.clone(),
+                    driver: g.car.driver.clone(),
+                    kind: kind.into(),
+                    gap_s: gap,
+                    trend_s_per_lap: trend,
+                },
+                text,
+            ));
+        }
+        out
     }
 
     fn sample_gaps(&mut self, frame: &Frame, lap: i32) {
@@ -1083,14 +1185,19 @@ impl RaceState {
             if let Some(prev) = self.prev_incidents
                 && inc > prev
             {
+                let limit = frame.session.incident_limit.filter(|l| *l > 0);
                 self.events.push(
                     t,
                     ts,
                     EventKind::Incident {
                         added: inc - prev,
                         total: inc,
+                        limit,
                     },
-                    format!("incident +{}x (total {}x)", inc - prev, inc),
+                    match limit {
+                        Some(l) => format!("incident +{}x (total {}x of {l}x)", inc - prev, inc),
+                        None => format!("incident +{}x (total {}x)", inc - prev, inc),
+                    },
                 );
             }
             self.prev_incidents = Some(inc);
@@ -1271,6 +1378,13 @@ impl RaceState {
             session_time_s: self.frame.as_ref().map(|f| f.session.time_s),
             capabilities: self.capabilities,
         }
+    }
+
+    /// Stops this session and the lap of the last, however many laps ago.
+    pub(crate) fn car_stops(&self, idx: usize) -> (u32, Option<i32>) {
+        self.cars
+            .get(&idx)
+            .map_or((0, None), |t| (t.stops, t.last_stop_lap))
     }
 
     pub(crate) fn car_laps(&self, idx: usize) -> Vec<LapRecord> {
@@ -1825,6 +1939,58 @@ pub(crate) fn phase_label(p: SessionPhase) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_note_is_kept_and_given_back() {
+        let mut st = super::RaceState::new(
+            "synthetic",
+            crate::report::SourceKind::Replay,
+            vr_core::Capabilities::ALL,
+        );
+        let kind = crate::events::EventKind::Control {
+            capability: "pit.clear".into(),
+            done: true,
+            detail: "cleared".into(),
+        };
+        let ev = st.note(kind.clone(), "told".into()).unwrap();
+        assert_eq!((ev.kind, ev.text.as_str()), (kind, "told"));
+        assert_eq!(st.event_log().last(1).pop().unwrap().text, "told");
+    }
+
+    #[test]
+    fn stops_are_counted_for_the_session_beyond_the_laps_kept() {
+        let lap = |n: i32, pit: bool| crate::report::LapRecord {
+            lap: n,
+            time_s: Some(90.0),
+            fuel_used_l: None,
+            pit,
+            caution: false,
+            position: None,
+            session_time_s: 0.0,
+            invalid: false,
+        };
+        let mut t = super::CarTracker::default();
+        // In-lap and out-lap: one stop; then another on lap 5.
+        for (n, pit) in [(1, false), (2, true), (3, true), (4, false), (5, true)] {
+            t.push_lap(lap(n, pit));
+        }
+        assert_eq!((t.stops, t.last_stop_lap), (2, Some(5)));
+        // Far more laps than are kept: the stops stay.
+        for n in 6..=300 {
+            t.push_lap(lap(n, false));
+        }
+        assert_eq!(t.laps.len(), super::MAX_LAPS_PER_CAR);
+        assert!(t.laps.iter().all(|l| !l.pit));
+        assert_eq!((t.stops, t.last_stop_lap), (2, Some(5)));
+        let mut st = super::RaceState::new(
+            "synthetic",
+            crate::report::SourceKind::Replay,
+            vr_core::Capabilities::ALL,
+        );
+        assert_eq!(st.car_stops(7), (0, None));
+        st.cars.insert(7, t);
+        assert_eq!(st.car_stops(7), (2, Some(5)));
+    }
+
     use super::*;
 
     #[test]

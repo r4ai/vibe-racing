@@ -62,6 +62,9 @@ pub enum EventKind {
     Incident {
         added: i32,
         total: i32,
+        /// The points at which the driver is out, where the session has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<i32>,
     },
     /// The fuel lasts for about this many more laps, and not to the finish.
     FuelLow {
@@ -118,6 +121,99 @@ pub enum EventKind {
         driver: String,
         reason: String,
         is_player: bool,
+    },
+    /// A new fastest lap of a class, by anyone.
+    FastestLap {
+        car_idx: usize,
+        number: String,
+        driver: String,
+        time_s: f64,
+        is_player: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        class_name: Option<String>,
+    },
+    /// The player was given time.
+    Penalty {
+        added_s: f64,
+        total_s: f64,
+    },
+    /// The player's lap will not count (track limits).
+    LapInvalidated {
+        lap: Option<i32>,
+    },
+    /// A tyre of the player's car is too hot or too cold, for a while
+    /// (`corner`: lf, rf, lr, rr; `state`: hot, cold).
+    TyreTemp {
+        corner: String,
+        temp_c: f64,
+        state: String,
+    },
+    /// A tyre is worn down to a step (50, 30, 15 % of tread left).
+    TyreWear {
+        corner: String,
+        tread_pct: f64,
+    },
+    /// The brakes of a corner glow, for a while.
+    BrakeTemp {
+        corner: String,
+        temp_c: f64,
+    },
+    /// The pit window opened or closed.
+    PitWindow {
+        open: bool,
+    },
+    /// The track warmed or cooled by a few degrees.
+    TrackTemp {
+        from_c: f64,
+        to_c: f64,
+    },
+    /// How much of the race is left: `half time`, `10 minutes left`,
+    /// `5 laps left`...
+    RaceProgress {
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_left_s: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        laps_left: Option<i32>,
+    },
+    /// The game was told something (`done`), or a command was refused.
+    Control {
+        capability: String,
+        done: bool,
+        detail: String,
+    },
+    /// A car to let by or to pass: `being_lapped`, `lapping`, `faster_class`.
+    Traffic {
+        car_idx: usize,
+        number: String,
+        driver: String,
+        kind: String,
+        gap_s: f64,
+    },
+    /// Out of a race, at the player's line, with the clock running out:
+    /// `one_more` (time for another lap after this one) or `last_lap` (this
+    /// is the last one that starts in time), by the player's lap time.
+    SessionClock {
+        kind: String,
+        time_left_s: f64,
+        lap_s: f64,
+    },
+    /// The player over the pit lane's speed limit for a moment, once a visit.
+    PitSpeeding {
+        speed_kmh: f64,
+        limit_kmh: f64,
+    },
+    /// How the gap to the car ahead or behind goes, told every few laps of a
+    /// race: `catching` (ahead, closing), `caught` (behind, closing),
+    /// `pulling_away` (behind, growing).
+    GapTrend {
+        car_idx: usize,
+        number: String,
+        driver: String,
+        kind: String,
+        gap_s: f64,
+        /// Change of the gap per lap; negative: shrinking.
+        trend_s_per_lap: f64,
     },
 }
 

@@ -299,6 +299,7 @@ impl World {
             state: state.clone(),
             events,
             sessions: store,
+            control: Default::default(),
         };
         let (shutdown, rx) = tokio::sync::oneshot::channel::<()>();
         let (bound_tx, bound_rx) = tokio::sync::oneshot::channel();

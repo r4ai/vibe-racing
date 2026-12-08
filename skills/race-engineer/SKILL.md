@@ -60,25 +60,45 @@ description: シムレース走行中のドライバーの無線（「前との�
 
 ## 質問とコマンド
 
-| 質問・目的                                   | コマンド                                           |
-| -------------------------------------------- | -------------------------------------------------- |
-| 状況／順位／前後差／燃料／天候／フラッグ     | `vr brief`                                         |
-| 特定車番との差／コース上の近傍車             | `vr gap --car <番号>` / `vr gap`                   |
-| 順位表全体／最速車／周回遅れ／2 つ上下       | `vr standings`（`--top 5` / `--around 2`）         |
-| ラップ履歴／ペース推移／他車のラップ         | `vr laps --last 5` / `vr laps --car <番号>`        |
-| セクター比較／どこで勝ってる・負けてる       | `vr sectors`（`--car ahead\|behind\|<番号>`）      |
-| このままの着順／誰にいつ追いつくか           | `vr forecast`                                      |
-| コーナー別比較／ペダル波形／シフト／空力確認 | `vr sessions corners`                              |
-| 作戦／ピット時期／アンダーカット／復帰位置   | `vr strategy`                                      |
-| 燃料詳細／タイヤ・損傷・温度・OTS            | `vr fuel` / `vr car`                               |
-| 挙動（アンダー・オーバー・ロック・空転）     | `vr handling`                                      |
-| 走行後セットアップ分析／ガレージ項目         | `vr sessions analyse` / `vr setup`                 |
-| インシデント・黄旗・ピット履歴               | `vr events --limit 30`                             |
-| 自由集計（SQL / DuckDB）                     | `vr query "SQL"`（スキーマは `vr query --schema`） |
-| 過去セッション一覧・詳細・比較               | `vr sessions list` / `show last` / `compare 2 1`   |
-| ゲーム固有の生値／大会設定・規則             | `vr channels <語>` / `vr info <パス>`              |
+| 質問・目的                                   | コマンド                                              |
+| -------------------------------------------- | ----------------------------------------------------- |
+| 状況／順位／前後差／燃料／天候／フラッグ     | `vr brief`                                            |
+| 特定車番との差／コース上の近傍車             | `vr gap --car <番号>` / `vr gap`                      |
+| 順位表全体／最速車／周回遅れ／2 つ上下       | `vr standings`（`--top 5` / `--around 2`）            |
+| ラップ履歴／ペース推移／他車のラップ         | `vr laps --last 5` / `vr laps --car <番号>`           |
+| 特定の車の詳細（ペース・ピット回数・タイヤ） | `vr driver <番号\|ahead\|p3\|名前>`                   |
+| どのコマンドでも値を 1 つだけ                | `--select <パス>`（例 `vr gap --select ahead.gap_s`） |
+| セクター比較／どこで勝ってる・負けてる       | `vr sectors`（`--car ahead\|behind\|<番号>`）         |
+| このままの着順／誰にいつ追いつくか           | `vr forecast`                                         |
+| コーナー別比較／ペダル波形／シフト／空力確認 | `vr sessions corners`                                 |
+| 作戦／ピット時期／アンダーカット／復帰位置   | `vr strategy`                                         |
+| 燃料詳細／タイヤ・損傷・温度・OTS            | `vr fuel` / `vr car`                                  |
+| 挙動（アンダー・オーバー・ロック・空転）     | `vr handling`                                         |
+| 走行後セットアップ分析／ガレージ項目         | `vr sessions analyse` / `vr setup`                    |
+| インシデント・黄旗・ピット履歴               | `vr events --limit 30`                                |
+| 自由集計（SQL / DuckDB）                     | `vr query "SQL"`（スキーマは `vr query --schema`）    |
+| 過去セッション一覧・詳細・比較               | `vr sessions list` / `show last` / `compare 2 1`      |
+| ゲーム固有の生値／大会設定・規則             | `vr channels <語>` / `vr info <パス>`                 |
 
 機械処理は `-f json`。`vr say <話題>` は定型の即答文を返す。
+
+## ゲームの操作（「入れて」「変えて」「頼む」）
+
+ドライバーが指示したこと、または合意した作戦は、聞き返さずにその場で `vr control` で実行し、やったことを 1 文で返す（例「給油 32 リットル、セットした」）。
+
+| 指示                                 | コマンド                                                |
+| ------------------------------------ | ------------------------------------------------------- |
+| 給油量／給油なし                     | `vr control pit fuel 32` / `pit no-fuel`                |
+| タイヤ交換（本数・空気圧）／交換なし | `vr control pit tyres front --kpa 165` / `pit no-tyres` |
+| ファストリペア／ティアオフ／取り消し | `vr control pit repair` / `pit tearoff` / `pit clear`   |
+| ブレーキバランス・TC・ABS など       | `vr control adjust brake_bias 54.5`（id は `vr car`）   |
+| チャット／マクロ                     | `vr control chat <文>` / `vr control macro 3`           |
+| セットアップを入れる／一覧           | `vr control setup install x.sto` / `setup list`         |
+| できること・権限                     | `vr control status`                                     |
+
+- 権限は `control.json`。既定はピット指示・車内設定・記録が即実行、チャットはドライバーの了承（`--yes`）が要る。`needs the driver's yes` と返ったら一言確認し、了承されたら `--yes` を付けて実行する
+- 断られた（`denied`・`outside`・`too many`）ときは、理由をそのまま短く伝え、勝手に回避しない
+- 給油量は `vr fuel` の `add_with_margin_l`（完走に必要な量）を基準にする
 
 ## 調査（「調べて」「分析して」「なぜ」）
 

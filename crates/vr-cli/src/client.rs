@@ -66,6 +66,40 @@ impl HttpClient {
         }
     }
 
+    fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> ApiResult<T> {
+        let mut resp = self
+            .agent
+            .post(format!("{}{}", self.base, path))
+            .send_json(body)
+            .map_err(|e| ApiError::Other(format!("vr serve unreachable at {}: {e}", self.base)))?;
+        if resp.status().is_success() {
+            return resp
+                .body_mut()
+                .read_json::<T>()
+                .map_err(|e| ApiError::Other(format!("bad response: {e}")));
+        }
+        let body: ErrorBody = resp.body_mut().read_json().unwrap_or(ErrorBody {
+            error: format!("HTTP {}", resp.status()),
+            kind: "other".into(),
+        });
+        Err(ApiError::Other(body.error))
+    }
+
+    pub fn control_status(&self) -> ApiResult<vr_server::control::ControlStatus> {
+        self.get("/v1/control", &())
+    }
+
+    pub fn control_setups(&self) -> ApiResult<vr_server::control::SetupList> {
+        self.get("/v1/control/setups", &())
+    }
+
+    pub fn control(
+        &self,
+        req: &vr_server::control::ControlRequest,
+    ) -> ApiResult<vr_server::control::ControlReport> {
+        self.post("/v1/control", req)
+    }
+
     pub fn health(&self) -> ApiResult<Health> {
         self.get("/v1/health", &())
     }
@@ -160,6 +194,9 @@ impl RaceApi for HttpClient {
     }
     fn handling(&self, p: &HandlingParams) -> ApiResult<HandlingReport> {
         self.get("/v1/handling", p)
+    }
+    fn driver(&self, p: &DriverParams) -> ApiResult<DriverReport> {
+        self.get("/v1/driver", p)
     }
 }
 

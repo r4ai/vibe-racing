@@ -85,7 +85,7 @@ pub enum SessionsCmd {
 fn print(fmt: Format, r: &SessionRecord) -> anyhow::Result<()> {
     match fmt {
         Format::Text => print!("{}", r.to_text()),
-        Format::Json => println!("{}", serde_json::to_string(r)?),
+        Format::Json => crate::out::json(r)?,
     }
     Ok(())
 }
@@ -129,7 +129,7 @@ fn dispatch(store: &SessionStore, cmd: SessionsCmd, fmt: Format) -> anyhow::Resu
                 .take(limit)
                 .collect();
             match fmt {
-                Format::Json => println!("{}", serde_json::to_string(&rows)?),
+                Format::Json => crate::out::json(&rows)?,
                 Format::Text if rows.is_empty() => println!("no sessions"),
                 Format::Text => {
                     for (i, r) in rows.iter().enumerate() {
@@ -142,7 +142,7 @@ fn dispatch(store: &SessionStore, cmd: SessionsCmd, fmt: Format) -> anyhow::Resu
         SessionsCmd::Setup { session } => {
             let r = store.find(&session)?;
             match (fmt, &r.setup) {
-                (Format::Json, s) => println!("{}", serde_json::to_string(s)?),
+                (Format::Json, s) => crate::out::json(s)?,
                 (Format::Text, None) => println!("no setup was kept"),
                 (Format::Text, Some(s)) => {
                     println!("{}", s.name.as_deref().unwrap_or("--"));
@@ -162,7 +162,7 @@ fn dispatch(store: &SessionStore, cmd: SessionsCmd, fmt: Format) -> anyhow::Resu
             };
             let a = vr_engine::analyse(&r, &all);
             match fmt {
-                Format::Json => println!("{}", serde_json::to_string(&a)?),
+                Format::Json => crate::out::json(&a)?,
                 Format::Text => print!("{}", a.to_text()),
             }
         }
@@ -192,14 +192,14 @@ fn dispatch(store: &SessionStore, cmd: SessionsCmd, fmt: Format) -> anyhow::Resu
         } => {
             let c = corners(store, session, lap, against)?;
             match fmt {
-                Format::Json => println!("{}", serde_json::to_string(&c)?),
+                Format::Json => crate::out::json(&c)?,
                 Format::Text => print!("{}", c.to_text()),
             }
         }
         SessionsCmd::Compare { a, b } => {
             let (a, b) = (store.find(&a)?, store.find(&b)?);
             match fmt {
-                Format::Json => println!("{}", serde_json::to_string(&[&a, &b])?),
+                Format::Json => crate::out::json(&[&a, &b])?,
                 Format::Text => print!("{}", compare(&a, &b)),
             }
         }
