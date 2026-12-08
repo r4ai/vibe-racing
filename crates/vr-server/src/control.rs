@@ -404,6 +404,54 @@ pub struct Control {
 
 const MINUTE_MS: i64 = 60_000;
 
+/// A lock between processes: a file that only one can create. Without it
+/// (none can be made) the history is used unlocked.
+struct Lock(Option<PathBuf>);
+
+impl Lock {
+    /// Waiting for another process at the most.
+    const WAIT: Duration = Duration::from_secs(2);
+    /// A lock older than this was left by a process that died.
+    const STALE: Duration = Duration::from_secs(10);
+
+    fn take(of: &Path) -> Self {
+        let path = of.with_extension("lock");
+        let until = std::time::Instant::now() + Self::WAIT;
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Self(Some(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = std::fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|m| m.elapsed().ok())
+                        .is_some_and(|age| age > Self::STALE);
+                    if stale {
+                        let _ = std::fs::remove_file(&path);
+                    } else if std::time::Instant::now() > until {
+                        return Self(None);
+                    } else {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+                Err(_) => return Self(None),
+            }
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -443,24 +491,31 @@ impl Control {
     }
 
     fn throttle_at(&mut self, now: i64) -> Result<(), Refusal> {
-        if let Some(path) = &self.history {
-            // Another process may have given commands since.
-            self.sent = std::fs::read(path)
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
-                .unwrap_or_default();
+        let Some(path) = self.history.clone() else {
+            return self.count(now);
+        };
+        // Read, check and write under one lock: other processes may be
+        // giving commands at the same moment.
+        let _lock = Lock::take(&path);
+        self.sent = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        self.count(now)?;
+        if let Ok(json) = serde_json::to_vec(&self.sent) {
+            // Best effort: a limit that cannot be shared still holds here.
+            let _ = std::fs::write(&path, json);
         }
+        Ok(())
+    }
+
+    /// Counts a command against the last minute's.
+    fn count(&mut self, now: i64) -> Result<(), Refusal> {
         self.sent.retain(|t| (0..MINUTE_MS).contains(&(now - t)));
         if self.sent.len() >= self.policy.per_minute as usize {
             return Err(Refusal::TooMany(self.policy.per_minute));
         }
         self.sent.push(now);
-        if let Some(path) = &self.history
-            && let Ok(json) = serde_json::to_vec(&self.sent)
-        {
-            // Best effort: a limit that cannot be kept still holds here.
-            let _ = std::fs::write(path, json);
-        }
         Ok(())
     }
 
@@ -1002,6 +1057,35 @@ mod tests {
         // A broken history counts as none.
         std::fs::write(&path, "not json").unwrap();
         assert_eq!(a.throttle_at(2_000_000), Ok(()));
+        // A lock left by a process that died is taken over; one held is
+        // waited for.
+        let lock = path.with_extension("lock");
+        std::fs::write(&lock, "").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&lock)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert_eq!(a.throttle_at(4_000_000), Ok(()));
+        assert!(!lock.exists(), "released");
+        // Many at once: exactly the limit gets through.
+        std::fs::remove_file(&path).unwrap();
+        let p = policy(r#"{"per_minute": 5}"#);
+        let passed: usize = std::thread::scope(|s| {
+            let all: Vec<_> = (0..16)
+                .map(|_| {
+                    let (p, path) = (p.clone(), path.clone());
+                    s.spawn(move || {
+                        let mut c = Control::new(p, None, None).shared(path);
+                        usize::from(c.throttle_at(3_000_000).is_ok())
+                    })
+                })
+                .collect();
+            all.into_iter().map(|h| h.join().unwrap()).sum()
+        });
+        assert_eq!(passed, 5);
     }
 
     #[test]
