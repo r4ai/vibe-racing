@@ -268,6 +268,11 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
             "lapping" => Told::Say(format!("前に周回遅れ、{}号車。", text(e, "number"))),
             _ => Told::Nothing,
         },
+        "session_clock" if driving => match text(e, "kind").as_str() {
+            "last_lap" => say("これがラストラップ、決めよう。"),
+            "one_more" => say("このあともう1周いける。"),
+            _ => Told::Nothing,
+        },
         "gap_trend" if driving => {
             let (Some(gap), Some(trend)) = (
                 e.rest.get("gap_s").and_then(Value::as_f64),
@@ -1038,7 +1043,21 @@ mod tests {
             r#"{"type":"gap_trend","text":"t","number":"7","kind":"caught","gap_s":1.0}"#;
         assert_eq!(tell(&event(no_trend), &v), Told::Nothing);
 
+        let clock = |k: &str| {
+            format!(
+                r#"{{"type":"session_clock","text":"t","kind":"{k}","time_left_s":80.0,"lap_s":90.0}}"#
+            )
+        };
+        assert_eq!(
+            said(&clock("last_lap"), &v),
+            "これがラストラップ、決めよう。"
+        );
+        assert_eq!(said(&clock("one_more"), &v), "このあともう1周いける。");
+        assert_eq!(tell(&event(&clock("other")), &v), Told::Nothing);
+        assert_eq!(tell(&event(&clock("last_lap")), &parked), Told::Nothing);
+
         for (kind, group) in [
+            ("session_clock", Group::Session),
             ("gap_trend", Group::Position),
             ("fastest_lap", Group::Lap),
             ("penalty", Group::Incident),

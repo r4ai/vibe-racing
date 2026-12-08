@@ -97,7 +97,7 @@ impl Group {
             "tyre_temp" | "tyre_wear" | "brake_temp" => Self::Incident,
             "pit_window" => Self::Pit,
             "track_temp" => Self::Weather,
-            "race_progress" => Self::Session,
+            "race_progress" | "session_clock" => Self::Session,
             // Let by or pass: a blue flag's work.
             "traffic" => Self::Flag,
             _ => return None,

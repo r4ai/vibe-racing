@@ -187,6 +187,14 @@ pub enum EventKind {
         kind: String,
         gap_s: f64,
     },
+    /// Out of a race, at the player's line, with the clock running out:
+    /// `one_more` (time for another lap after this one) or `last_lap` (this
+    /// is the last one that starts in time), by the player's lap time.
+    SessionClock {
+        kind: String,
+        time_left_s: f64,
+        lap_s: f64,
+    },
     /// How the gap to the car ahead or behind goes, told every few laps of a
     /// race: `catching` (ahead, closing), `caught` (behind, closing),
     /// `pulling_away` (behind, growing).

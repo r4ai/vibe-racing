@@ -1,8 +1,9 @@
 //! What a race engineer calls without being asked, besides flags, places and
 //! stops: the fastest lap of the class, a penalty, a lap that will not count,
 //! tyres or brakes too hot or too cold, worn tyres, the pit window, traffic
-//! (being lapped, lapping, a faster class), the track warming or cooling, and
-//! how much of the race is left.
+//! (being lapped, lapping, a faster class), the track warming or cooling,
+//! how much of the race is left, and out of a race how many laps the clock
+//! still allows.
 
 use std::collections::{HashMap, HashSet};
 
@@ -81,6 +82,8 @@ pub(crate) struct Alerts {
     said: HashSet<String>,
     traffic_at: HashMap<usize, f64>,
     traffic_looked: Option<f64>,
+    /// The player's laps a frame ago.
+    laps_done: Option<i32>,
 }
 
 type Found = Vec<(EventKind, String)>;
@@ -100,6 +103,7 @@ impl Alerts {
         self.pit_window(f, &mut out);
         self.track(f, &mut out);
         self.progress(f, &mut out);
+        self.clock(f, &mut out);
         if let Some(near) = traffic {
             self.traffic_looked = Some(f.session.time_s);
             self.traffic(f, near, &mut out);
@@ -337,6 +341,44 @@ impl Alerts {
             ));
         }
         self.said.extend(fresh);
+    }
+
+    /// At the player's line in practice or qualifying: whether the clock
+    /// allows another lap after this one, or this is the last.
+    fn clock(&mut self, f: &Frame, out: &mut Found) {
+        let Some(p) = f.player_car() else {
+            return;
+        };
+        let before = std::mem::replace(&mut self.laps_done, p.laps_completed);
+        let crossed = before.zip(p.laps_completed).is_some_and(|(a, b)| b > a);
+        if !crossed || f.session.kind == SessionKind::Race || p.on_pit_road {
+            return;
+        }
+        let Some(left) = f.session.time_remaining_s.filter(|l| *l > 0.0) else {
+            return;
+        };
+        let Some(lap_s) = [p.best_lap_s, p.last_lap_s]
+            .into_iter()
+            .flatten()
+            .find(|l| *l > 0.0)
+        else {
+            return;
+        };
+        let kind = if left < lap_s {
+            "last_lap"
+        } else if left < 2.0 * lap_s {
+            "one_more"
+        } else {
+            return;
+        };
+        out.push((
+            EventKind::SessionClock {
+                kind: kind.into(),
+                time_left_s: left,
+                lap_s,
+            },
+            format!("{kind}: {left:.0}s left, laps of {lap_s:.1}s"),
+        ));
     }
 
     fn traffic(&mut self, f: &Frame, near: &[RelativeCar], out: &mut Found) {
@@ -814,6 +856,74 @@ mod tests {
         f.session.kind = SessionKind::Practice;
         f.session.laps_remaining = Some(1);
         f.session.laps_total = Some(20);
+        assert!(a.ingest(&f, None).is_empty());
+    }
+
+    #[test]
+    fn the_clock_out_of_a_race_allows_one_more_lap_or_this_is_the_last() {
+        let mut f = base();
+        f.session.kind = SessionKind::Qualify;
+        let idx = f.player_car().unwrap().idx;
+        let set = |f: &mut Frame, laps: i32, left: f64, best: Option<f64>, last: Option<f64>| {
+            f.session.time_remaining_s = Some(left);
+            let c = f.cars.iter_mut().find(|c| c.idx == idx).unwrap();
+            c.laps_completed = Some(laps);
+            c.best_lap_s = best;
+            c.last_lap_s = last;
+            c.on_pit_road = false;
+        };
+        let mut a = Alerts::default();
+        let mut run = |f: &Frame| a.ingest(f, None);
+        set(&mut f, 3, 500.0, Some(90.0), Some(91.0));
+        assert!(run(&f).is_empty(), "the first frame only sets the count");
+        // Plenty of time: nothing.
+        set(&mut f, 4, 180.0, Some(90.0), Some(91.0));
+        assert!(run(&f).is_empty());
+        // Not at the line: nothing.
+        set(&mut f, 4, 179.9, Some(90.0), Some(91.0));
+        assert!(run(&f).is_empty());
+        // Just under two laps of the best: one more.
+        set(&mut f, 5, 179.9, Some(90.0), Some(91.0));
+        assert_eq!(
+            only(run(&f)).0,
+            EventKind::SessionClock {
+                kind: "one_more".into(),
+                time_left_s: 179.9,
+                lap_s: 90.0
+            }
+        );
+        // A lap exactly: still one more after it; under: the last.
+        set(&mut f, 6, 90.0, Some(90.0), None);
+        assert!(
+            matches!(only(run(&f)).0, EventKind::SessionClock { ref kind, .. } if kind == "one_more")
+        );
+        set(&mut f, 7, 89.9, Some(90.0), None);
+        assert!(
+            matches!(only(run(&f)).0, EventKind::SessionClock { ref kind, .. } if kind == "last_lap")
+        );
+        // Without a best, the last lap's time.
+        set(&mut f, 8, 100.0, None, Some(101.0));
+        assert!(matches!(only(run(&f)).0, EventKind::SessionClock { lap_s, .. } if lap_s == 101.0));
+        // No time at all, the clock run out, or in the pits: nothing.
+        set(&mut f, 9, 50.0, None, None);
+        assert!(run(&f).is_empty());
+        set(&mut f, 10, 0.0, Some(90.0), None);
+        assert!(run(&f).is_empty());
+        set(&mut f, 11, 50.0, Some(90.0), None);
+        f.cars
+            .iter_mut()
+            .find(|c| c.idx == idx)
+            .unwrap()
+            .on_pit_road = true;
+        assert!(run(&f).is_empty());
+        // In a race the race's own marks are told instead.
+        let mut f = base();
+        f.session.kind = SessionKind::Race;
+        f.session.phase = SessionPhase::Checkered;
+        let mut a = Alerts::default();
+        set(&mut f, 3, 500.0, Some(90.0), None);
+        a.ingest(&f, None);
+        set(&mut f, 4, 50.0, Some(90.0), None);
         assert!(a.ingest(&f, None).is_empty());
     }
 
