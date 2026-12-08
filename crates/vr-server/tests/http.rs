@@ -773,3 +773,86 @@ fn the_cars_setups_are_listed_and_a_new_one_put_there() {
         )
     );
 }
+
+/// A game slow to take a command: the control lock is held meanwhile.
+struct Slow;
+
+impl vr_core::Controller for Slow {
+    fn game(&self) -> &str {
+        "synthetic"
+    }
+    fn supports(&self, _: &vr_core::Command) -> bool {
+        true
+    }
+    fn send(&mut self, _: &vr_core::Command) -> Result<vr_core::Outcome, vr_core::ControlError> {
+        std::thread::sleep(Duration::from_millis(1500));
+        Ok(vr_core::Outcome {
+            sent: true,
+            detail: "slowly".into(),
+        })
+    }
+}
+
+#[test]
+fn asking_about_control_while_the_game_is_told_stalls_nothing_else() {
+    let s = Arc::new(Server::start_full(
+        new_state(),
+        None,
+        vr_server::control::Control::new(
+            serde_json::from_str(r#"{"default": "auto"}"#).unwrap(),
+            Some(Box::new(Slow)),
+            None,
+        ),
+    ));
+    let told = {
+        let s = s.clone();
+        std::thread::spawn(move || {
+            post(
+                &s,
+                "/v1/control",
+                serde_json::json!({"command": "pit_clear"}),
+            )
+        })
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    // More waiting questions than the server has workers.
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let waiting: Vec<_> = (0..workers * 2 + 4)
+        .map(|i| {
+            let s = s.clone();
+            let path = if i % 2 == 0 {
+                "/v1/control"
+            } else {
+                "/v1/control/setups"
+            };
+            std::thread::spawn(move || {
+                let agent: ureq::Agent = ureq::Agent::config_builder()
+                    .http_status_as_error(false)
+                    .build()
+                    .into();
+                let mut r = agent.get(format!("{}{}", s.url, path)).call().unwrap();
+                let code = r.status().as_u16();
+                (
+                    code,
+                    path,
+                    r.body_mut().read_to_string().unwrap_or_default(),
+                )
+            })
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(100));
+    let t = Instant::now();
+    let (code, _) = s.get("/v1/health");
+    assert_eq!(code, 200);
+    assert!(
+        t.elapsed() < Duration::from_millis(800),
+        "{:?}",
+        t.elapsed()
+    );
+    let (code, v) = told.join().unwrap();
+    assert_eq!((code, v["detail"].as_str()), (200, Some("slowly")));
+    for w in waiting {
+        let (code, path, body) = w.join().unwrap();
+        assert!(code == 200 || code == 422, "{code} {path} {body}");
+    }
+}

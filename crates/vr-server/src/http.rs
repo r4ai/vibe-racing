@@ -186,10 +186,16 @@ pub fn router(app: AppState) -> Router {
         .with_state(app)
 }
 
+/// Off the async workers: the lock is held while keys are pressed, which
+/// takes seconds, and must not stall the telemetry being served meanwhile.
 async fn control_status(State(a): State<AppState>) -> Response {
-    match a.control.lock() {
-        Ok(c) => Json(c.status()).into_response(),
-        Err(_) => AppError(ApiError::Other("control is broken".into())).into_response(),
+    let status = tokio::task::spawn_blocking(move || a.control.lock().map(|c| c.status()).ok())
+        .await
+        .ok()
+        .flatten();
+    match status {
+        Some(s) => Json(s).into_response(),
+        None => AppError(ApiError::Other("control is broken".into())).into_response(),
     }
 }
 
@@ -201,10 +207,13 @@ fn game_info(a: &AppState) -> Option<serde_json::Value> {
 /// The setups of the car being driven.
 async fn control_setups(State(a): State<AppState>) -> Response {
     let info = game_info(&a);
-    let listed = match a.control.lock() {
+    // Off the async workers, as for the status; listing reads the disk too.
+    let listed = tokio::task::spawn_blocking(move || match a.control.lock() {
         Ok(c) => c.setups(info.as_ref()),
         Err(_) => Err("control is broken".into()),
-    };
+    })
+    .await
+    .unwrap_or_else(|_| Err("control is broken".into()));
     match listed {
         Ok(l) => Json(l).into_response(),
         Err(e) => (
