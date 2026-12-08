@@ -268,6 +268,28 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
             "lapping" => Told::Say(format!("前に周回遅れ、{}号車。", text(e, "number"))),
             _ => Told::Nothing,
         },
+        "gap_trend" if driving => {
+            let (Some(gap), Some(trend)) = (
+                e.rest.get("gap_s").and_then(Value::as_f64),
+                e.rest.get("trend_s_per_lap").and_then(Value::as_f64),
+            ) else {
+                return Told::Nothing;
+            };
+            let n = text(e, "number");
+            let by = trend.abs();
+            match text(e, "kind").as_str() {
+                "catching" => {
+                    Told::Say(format!("前の{n}号車まで{gap:.1}秒、1周{by:.1}秒詰めてる。"))
+                }
+                "caught" => Told::Say(format!(
+                    "後ろの{n}号車、{gap:.1}秒差で1周{by:.1}秒詰めてきてる。"
+                )),
+                "pulling_away" => {
+                    Told::Say(format!("後ろとの差{gap:.1}秒、1周{by:.1}秒ずつ広げてる。"))
+                }
+                _ => Told::Nothing,
+            }
+        }
         _ => Told::Nothing,
     }
 }
@@ -995,7 +1017,29 @@ mod tests {
         assert_eq!(tell(&event(&traffic("other")), &v), Told::Nothing);
         assert_eq!(tell(&event(&traffic("lapping")), &parked), Told::Nothing);
 
+        let gap = |k: &str| {
+            format!(
+                r#"{{"type":"gap_trend","text":"t","number":"7","kind":"{k}","gap_s":1.24,"trend_s_per_lap":-0.31}}"#
+            )
+        };
+        assert_eq!(
+            said(&gap("catching"), &v),
+            "前の7号車まで1.2秒、1周0.3秒詰めてる。"
+        );
+        assert_eq!(
+            said(&gap("caught"), &v),
+            "後ろの7号車、1.2秒差で1周0.3秒詰めてきてる。"
+        );
+        let away = r#"{"type":"gap_trend","text":"t","number":"7","kind":"pulling_away","gap_s":2.06,"trend_s_per_lap":0.27}"#;
+        assert_eq!(said(away, &v), "後ろとの差2.1秒、1周0.3秒ずつ広げてる。");
+        assert_eq!(tell(&event(&gap("other")), &v), Told::Nothing);
+        assert_eq!(tell(&event(&gap("catching")), &parked), Told::Nothing);
+        let no_trend =
+            r#"{"type":"gap_trend","text":"t","number":"7","kind":"caught","gap_s":1.0}"#;
+        assert_eq!(tell(&event(no_trend), &v), Told::Nothing);
+
         for (kind, group) in [
+            ("gap_trend", Group::Position),
             ("fastest_lap", Group::Lap),
             ("penalty", Group::Incident),
             ("lap_invalidated", Group::Incident),

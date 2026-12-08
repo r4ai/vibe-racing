@@ -1889,3 +1889,79 @@ fn rain_trend_needs_two_minutes_and_a_clear_change() {
         "{text}"
     );
 }
+
+/// The gap calls of a race: (player lap, kind, number, gap, trend) of each.
+fn gap_calls(ahead: &[f64], behind: &[f64]) -> Vec<(i32, String, String, f64, f64)> {
+    let mut st = state();
+    let mut a = car(0, 1, 0, 0.95);
+    a.gap_to_leader_s = Some(0.0);
+    let mut me = car(1, 2, 0, 0.8);
+    let mut b = car(2, 3, 0, 0.7);
+    for (i, (ga, gb)) in ahead.iter().zip(behind).enumerate() {
+        let lap = i as i32 + 1;
+        me.gap_to_leader_s = Some(*ga);
+        b.gap_to_leader_s = Some(ga + gb);
+        st.ingest(frame(
+            SessionKind::Race,
+            lap as f64 * 100.0 - 1.0,
+            vec![a.clone(), me.clone(), b.clone()],
+            1,
+        ));
+        me.laps_completed = Some(lap);
+        // All on the same lap.
+        a.laps_completed = Some(lap);
+        b.laps_completed = Some(lap);
+        st.ingest(frame(
+            SessionKind::Race,
+            lap as f64 * 100.0,
+            vec![a.clone(), me.clone(), b.clone()],
+            1,
+        ));
+    }
+    st.event_log()
+        .last(500)
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::GapTrend {
+                number,
+                kind,
+                gap_s,
+                trend_s_per_lap,
+                ..
+            } => Some((
+                e.session_time_s as i32 / 100,
+                kind,
+                number,
+                (gap_s * 100.0).round() / 100.0,
+                (trend_s_per_lap * 100.0).round() / 100.0,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn closing_in_and_being_caught_are_told_every_few_laps() {
+    // Closing on the leader 0.3 s a lap from 3 s; the car behind steady.
+    let ahead: Vec<f64> = (0..8).map(|k| 3.0 - 0.3 * f64::from(k)).collect();
+    let calls = gap_calls(&ahead, &[2.0; 8]);
+    let c = |lap, gap| (lap, "catching".to_string(), "10".to_string(), gap, -0.3);
+    // First at the second line (a trend needs two), then every three laps.
+    assert_eq!(calls, vec![c(2, 2.7), c(5, 1.8), c(8, 0.9)]);
+
+    // The car behind closing 0.1 s a lap: told; 0.09: not.
+    let calls = gap_calls(&[10.0; 3], &[3.0, 2.9, 2.8]);
+    assert_eq!(calls, vec![(2, "caught".into(), "12".into(), 2.9, -0.1)]);
+    assert!(gap_calls(&[10.0; 3], &[3.0, 2.91, 2.82]).is_empty());
+    // Dropping it 0.2 s a lap, within 3 s: told; from further back: not.
+    let calls = gap_calls(&[10.0; 2], &[2.8, 3.0]);
+    assert_eq!(
+        calls,
+        vec![(2, "pulling_away".into(), "12".into(), 3.0, 0.2)]
+    );
+    assert!(gap_calls(&[10.0; 2], &[2.9, 3.1]).is_empty());
+    assert!(gap_calls(&[10.0; 2], &[2.8, 2.99]).is_empty());
+    // Ahead: within 5 s only.
+    assert_eq!(gap_calls(&[5.3, 5.0], &[9.0; 2]).len(), 1);
+    assert!(gap_calls(&[5.4, 5.1], &[9.0; 2]).is_empty());
+}

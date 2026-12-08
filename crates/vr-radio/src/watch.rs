@@ -88,7 +88,7 @@ impl Group {
             "strategy" => Self::Strategy,
             // A car standing in the way is told as a flag would be.
             "stopped_ahead" | "pace" => Self::Flag,
-            "retired" => Self::Position,
+            "retired" | "gap_trend" => Self::Position,
             "driver_changed" => Self::Pit,
             "off_track" => Self::Incident,
             "fastest_lap" => Self::Lap,

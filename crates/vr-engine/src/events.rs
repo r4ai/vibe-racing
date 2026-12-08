@@ -187,6 +187,18 @@ pub enum EventKind {
         kind: String,
         gap_s: f64,
     },
+    /// How the gap to the car ahead or behind goes, told every few laps of a
+    /// race: `catching` (ahead, closing), `caught` (behind, closing),
+    /// `pulling_away` (behind, growing).
+    GapTrend {
+        car_idx: usize,
+        number: String,
+        driver: String,
+        kind: String,
+        gap_s: f64,
+        /// Change of the gap per lap; negative: shrinking.
+        trend_s_per_lap: f64,
+    },
 }
 
 #[derive(Debug, Clone)]

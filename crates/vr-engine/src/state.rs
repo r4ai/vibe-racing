@@ -278,9 +278,22 @@ pub struct RaceState {
     wetness: Option<vr_core::Wetness>,
     fuel_warned: Option<u32>,
     fuel_checked_s: Option<f64>,
+    /// The player's lap when the gap ahead (0) and behind (1) was last told.
+    gap_told: [Option<i32>; 2],
     /// Sessions that ended and were not taken away yet.
     finished: Vec<SessionRecord>,
 }
+
+/// The gap to one side is told at most every this many laps.
+const GAP_CALL_LAPS: i32 = 3;
+/// Closing in on a car ahead nearer than this is told.
+const GAP_AHEAD_CALL_S: f64 = 5.0;
+/// A car behind nearer than this is told closing in or dropping back.
+const GAP_BEHIND_CALL_S: f64 = 3.0;
+/// Shrinking by this much a lap is closing in.
+const GAP_CLOSING_S: f64 = 0.1;
+/// Growing by this much a lap is pulling away.
+const GAP_AWAY_S: f64 = 0.2;
 
 /// How far back the rain trend looks, in seconds of session time.
 const RAIN_WINDOW_S: f64 = 120.0;
@@ -322,6 +335,7 @@ impl RaceState {
             strategy_at: 0.0,
             plan: None,
             box_told: None,
+            gap_told: [None; 2],
             pit_entries: (None, VecDeque::new()),
             adjustments: Vec::new(),
             controls: BTreeMap::new(),
@@ -782,6 +796,7 @@ impl RaceState {
         self.wetness = None;
         self.fuel_warned = None;
         self.fuel_checked_s = None;
+        self.gap_told = [None; 2];
     }
 
     fn detect_session_events(&mut self, frame: &Frame) {
@@ -1021,6 +1036,7 @@ impl RaceState {
             && frame.session.kind == SessionKind::Race
         {
             self.sample_gaps(frame, lap);
+            new_events.extend(self.gap_trends(frame, lap));
         }
 
         for (kind, text) in new_events {
@@ -1040,6 +1056,52 @@ impl RaceState {
     /// Where pit road begins, as part of the lap, once a car was seen to enter it.
     pub(crate) fn pit_entry(&self) -> Option<f64> {
         circular_median(&self.pit_entries.1)
+    }
+
+    /// The gaps worth telling at the line: closing in on the car ahead, the
+    /// car behind closing or dropping back; each side every few laps.
+    fn gap_trends(&mut self, frame: &Frame, lap: i32) -> Vec<(EventKind, String)> {
+        let mut out = Vec::new();
+        for (side, offset) in [(0, -1), (1, 1)] {
+            if self.gap_told[side].is_some_and(|l| lap - l < GAP_CALL_LAPS) {
+                continue;
+            }
+            let Some(g) = self.adjacent(frame, offset) else {
+                continue;
+            };
+            let (Some(gap), Some(trend)) = (g.gap_s, g.trend_s_per_lap) else {
+                continue;
+            };
+            if g.laps != 0 || g.on_pit_road {
+                continue;
+            }
+            // The limits count as reached: gaps are sums of floats.
+            let within = |limit: f64| gap <= limit + 1e-9;
+            let closing = trend <= -GAP_CLOSING_S + 1e-9;
+            let kind = match side {
+                0 if within(GAP_AHEAD_CALL_S) && closing => "catching",
+                1 if within(GAP_BEHIND_CALL_S) && closing => "caught",
+                1 if within(GAP_BEHIND_CALL_S) && trend >= GAP_AWAY_S - 1e-9 => "pulling_away",
+                _ => continue,
+            };
+            self.gap_told[side] = Some(lap);
+            let text = format!(
+                "{kind}: #{} {} {gap:.1}s, {trend:+.2}s/lap",
+                g.car.number, g.car.driver
+            );
+            out.push((
+                EventKind::GapTrend {
+                    car_idx: g.car.idx,
+                    number: g.car.number.clone(),
+                    driver: g.car.driver.clone(),
+                    kind: kind.into(),
+                    gap_s: gap,
+                    trend_s_per_lap: trend,
+                },
+                text,
+            ));
+        }
+        out
     }
 
     fn sample_gaps(&mut self, frame: &Frame, lap: i32) {
