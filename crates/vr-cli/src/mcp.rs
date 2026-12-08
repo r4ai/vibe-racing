@@ -377,7 +377,7 @@ pub fn serve(
                     .iter()
                     .filter_map(|r| handle(tools, runner, r))
                     .collect();
-                (!all.is_empty()).then(|| Value::Array(all))
+                (!all.is_empty()).then_some(Value::Array(all))
             }
             Ok(req) => handle(tools, runner, &req),
             Err(e) => Some(json!({
