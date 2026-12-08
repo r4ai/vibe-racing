@@ -40,6 +40,9 @@ exclude_re = [
     # game's telemetry files only happens for iRacing on Windows (the folder
     # rules are tested in `SourceArgs::inbox`), so no test here can see it.
     'vr-cli/src/main\.rs:.*delete ! in run$',
+    # vr-cli/src/keys.rs `for_this_computer`: `None` off Windows already, and
+    # mutants run on Linux; the Windows tests check it gives keys there.
+    'vr-cli/src/keys\.rs:.*replace for_this_computer -> .* with None',
     # vr-cli/src/mcp.rs `kill`: ends a `vr` that did not answer in time. The
     # tool's answer is already given without it (tested); only a stray process
     # would show, outside what a test can watch portably.

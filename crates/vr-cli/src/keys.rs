@@ -274,6 +274,12 @@ mod tests {
         assert_eq!(parse("Ctrl+").unwrap(), chord(&[], CTRL));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_has_keys_to_press() {
+        assert!(for_this_computer().is_some());
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn keys_are_pressed_only_on_windows() {
