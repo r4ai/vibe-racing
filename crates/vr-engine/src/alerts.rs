@@ -3,11 +3,12 @@
 //! tyres or brakes too hot or too cold, worn tyres, the pit window, traffic
 //! (being lapped, lapping, a faster class), the track warming or cooling,
 //! how much of the race is left, out of a race how many laps the clock
-//! still allows, and speeding in the pit lane.
+//! still allows, speeding in the pit lane, and water or oil running hotter
+//! than the car's usual where the game has no warning light for it.
 
 use std::collections::{HashMap, HashSet};
 
-use vr_core::{Frame, SessionKind, SessionPhase, WindowUnit};
+use vr_core::{Frame, SessionKind, SessionPhase, Warning, WindowUnit};
 
 use crate::events::EventKind;
 use crate::report::RelativeCar;
@@ -42,6 +43,13 @@ pub const PIT_SPEED_MARGIN_MPS: f64 = 0.3;
 /// Speeding for this long, not a moment at the line.
 pub const PIT_SPEEDING_S: f64 = 0.5;
 
+/// The car's usual water and oil temperatures are learnt from this many
+/// samples, one a second at racing speed.
+pub const ENGINE_USUAL_SAMPLES: u32 = 60;
+/// Hotter than its usual by this much is too hot, and well again within the
+/// second figure.
+pub const ENGINE_HOT_OVER_C: (f64, f64) = (15.0, 10.0);
+
 const CORNERS: [&str; 4] = ["lf", "rf", "lr", "rr"];
 
 /// A state that holds for a while before it is said.
@@ -71,6 +79,40 @@ impl Spell {
     }
 }
 
+/// A temperature against the car's usual one, learnt while racing.
+#[derive(Debug, Clone, Default)]
+struct Usual {
+    sum: f64,
+    samples: u32,
+    sampled_at: Option<f64>,
+    hot: Spell,
+}
+
+impl Usual {
+    /// The usual temperature, once learnt.
+    fn value(&self) -> Option<f64> {
+        (self.samples >= ENGINE_USUAL_SAMPLES).then(|| self.sum / f64::from(self.samples))
+    }
+
+    /// `true` once, when `c` has been too hot for a while.
+    fn update(&mut self, t: f64, c: f64, racing: bool) -> bool {
+        let Some(usual) = self.value() else {
+            // A second since the last sample, or the race went back.
+            if racing && self.sampled_at.is_none_or(|s| t - s >= 1.0 || t < s) {
+                self.sum += c;
+                self.samples += 1;
+                self.sampled_at = Some(t);
+            }
+            return false;
+        };
+        self.hot.update(
+            t,
+            c > usual + ENGINE_HOT_OVER_C.0,
+            c < usual + ENGINE_HOT_OVER_C.1,
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Alerts {
     /// The fastest lap of each class (by class id).
@@ -94,6 +136,8 @@ pub(crate) struct Alerts {
     /// it was told this visit.
     pit_fast_since: Option<f64>,
     pit_fast_told: bool,
+    /// Water and oil.
+    engine: [Usual; 2],
 }
 
 type Found = Vec<(EventKind, String)>;
@@ -115,6 +159,7 @@ impl Alerts {
         self.progress(f, &mut out);
         self.clock(f, &mut out);
         self.pit_speed(f, &mut out);
+        self.engine(f, &mut out);
         if let Some(near) = traffic {
             self.traffic_looked = Some(f.session.time_s);
             self.traffic(f, near, &mut out);
@@ -330,6 +375,32 @@ impl Alerts {
             },
             format!("pit lane speeding: {speed_kmh:.0} km/h, limit {limit_kmh:.0}"),
         ));
+    }
+
+    /// Water or oil hotter than the car's usual, where the game does not
+    /// light its own warning for it (that is told as it lights).
+    fn engine(&mut self, f: &Frame, out: &mut Found) {
+        let Some(p) = &f.player else {
+            return;
+        };
+        let t = f.session.time_s;
+        let racing = p.on_track && p.speed_mps.is_some_and(|v| v >= RACING_MPS);
+        let temps = [
+            (p.water_temp_c, Warning::WaterTemp, "water"),
+            (p.oil_temp_c, Warning::OilTemp, "oil"),
+        ];
+        for (i, (temp, warning, name)) in temps.into_iter().enumerate() {
+            let Some(c) = temp else {
+                continue;
+            };
+            if self.engine[i].update(t, c, racing) && !p.car.warnings.contains(&warning) {
+                let usual = self.engine[i].value().unwrap_or(c);
+                out.push((
+                    EventKind::Damage { warning },
+                    format!("car warning: {name} {c:.0}C, usually {usual:.0}C"),
+                ));
+            }
+        }
     }
 
     fn track(&mut self, f: &Frame, out: &mut Found) {
@@ -737,6 +808,107 @@ mod tests {
         f.player = None;
         for t in [14.0, 15.0] {
             assert!(!types(&a.ingest(&at(&f, t), None)).contains(&"pit_speeding".into()));
+        }
+    }
+
+    /// What the engine monitor tells of a frame at `t` with these water and
+    /// oil temperatures.
+    fn engine_at(a: &mut Alerts, t: f64, water: f64, oil: f64) -> Vec<String> {
+        let mut f = at(&base(), t);
+        let p = f.player.as_mut().unwrap();
+        p.water_temp_c = Some(water);
+        p.oil_temp_c = Some(oil);
+        p.speed_mps = Some(RACING_MPS);
+        p.on_track = true;
+        a.ingest(&f, None)
+            .into_iter()
+            .filter(|(k, _)| matches!(k, EventKind::Damage { .. }))
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    #[test]
+    fn water_or_oil_hotter_than_usual_for_a_while_is_told_once() {
+        let mut a = Alerts::default();
+        // Learnt a sample a second: 90 C water, 110 C oil.
+        for i in 0..ENGINE_USUAL_SAMPLES {
+            let t = f64::from(i);
+            assert!(engine_at(&mut a, t, 90.0, 110.0).is_empty());
+            // In between: not a sample, however hot.
+            assert!(engine_at(&mut a, t + 0.5, 200.0, 200.0).is_empty());
+        }
+        assert_eq!(a.engine[0].value(), Some(90.0));
+        assert_eq!(a.engine[1].value(), Some(110.0));
+        // At the margin: not too hot, however long.
+        assert!(engine_at(&mut a, 100.0, 105.0, 125.0).is_empty());
+        assert!(engine_at(&mut a, 110.0, 105.0, 125.0).is_empty());
+        // Over it for three seconds: told once.
+        assert!(engine_at(&mut a, 120.0, 105.5, 110.0).is_empty());
+        assert!(engine_at(&mut a, 122.9, 105.5, 110.0).is_empty());
+        assert_eq!(
+            engine_at(&mut a, 123.0, 105.5, 110.0),
+            vec!["car warning: water 106C, usually 90C"]
+        );
+        assert!(engine_at(&mut a, 130.0, 105.5, 110.0).is_empty());
+        // Cooled to within ten of the usual, and hot again: told again.
+        assert!(engine_at(&mut a, 140.0, 100.5, 110.0).is_empty());
+        assert!(engine_at(&mut a, 141.0, 106.0, 110.0).is_empty());
+        assert!(engine_at(&mut a, 145.0, 106.0, 110.0).is_empty());
+        assert!(engine_at(&mut a, 146.0, 99.9, 110.0).is_empty());
+        assert!(engine_at(&mut a, 147.0, 106.0, 110.0).is_empty());
+        assert_eq!(engine_at(&mut a, 150.0, 106.0, 110.0).len(), 1);
+        // Exactly ten over is not cooled yet: not told again.
+        assert!(engine_at(&mut a, 151.0, 100.0, 110.0).is_empty());
+        assert!(engine_at(&mut a, 152.0, 106.0, 110.0).is_empty());
+        assert!(engine_at(&mut a, 156.0, 106.0, 110.0).is_empty());
+        assert!(engine_at(&mut a, 157.0, 90.0, 110.0).is_empty());
+        // The oil the same way.
+        assert!(engine_at(&mut a, 160.0, 90.0, 126.0).is_empty());
+        assert_eq!(
+            engine_at(&mut a, 163.0, 90.0, 126.0),
+            vec!["car warning: oil 126C, usually 110C"]
+        );
+    }
+
+    #[test]
+    fn the_usual_is_learnt_only_at_racing_speed_and_the_game_s_light_goes_first() {
+        let mut a = Alerts::default();
+        let mut f = base();
+        let p = f.player.as_mut().unwrap();
+        p.water_temp_c = Some(90.0);
+        p.oil_temp_c = None;
+        p.speed_mps = Some(RACING_MPS - 0.1);
+        for i in 0..100 {
+            a.ingest(&at(&f, f64::from(i)), None);
+        }
+        assert_eq!(a.engine[0].samples, 0, "too slow to learn");
+        assert_eq!(a.engine[1].samples, 0, "no oil temperature");
+        let p = f.player.as_mut().unwrap();
+        p.speed_mps = Some(RACING_MPS);
+        p.on_track = false;
+        a.ingest(&at(&f, 100.0), None);
+        assert_eq!(a.engine[0].samples, 0, "off the track");
+        // The race went back: sampled from then.
+        let mut a = Alerts::default();
+        engine_at(&mut a, 50.0, 90.0, 110.0);
+        engine_at(&mut a, 50.0, 90.0, 110.0);
+        assert_eq!(a.engine[0].samples, 1, "the same moment twice");
+        engine_at(&mut a, 10.0, 90.0, 110.0);
+        engine_at(&mut a, 10.5, 90.0, 110.0);
+        engine_at(&mut a, 11.0, 90.0, 110.0);
+        assert_eq!(a.engine[0].samples, 3);
+        // With the game's own light on, the light tells it, not this.
+        let mut a = Alerts::default();
+        for i in 0..ENGINE_USUAL_SAMPLES {
+            engine_at(&mut a, f64::from(i), 90.0, 110.0);
+        }
+        let mut f = at(&base(), 100.0);
+        let p = f.player.as_mut().unwrap();
+        p.water_temp_c = Some(120.0);
+        p.speed_mps = Some(RACING_MPS);
+        p.car.warnings = vec![Warning::WaterTemp];
+        for t in [100.0, 104.0] {
+            assert!(!types(&a.ingest(&at(&f, t), None)).contains(&"damage".into()));
         }
     }
 
