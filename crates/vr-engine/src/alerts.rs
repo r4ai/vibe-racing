@@ -1,0 +1,855 @@
+//! What a race engineer calls without being asked, besides flags, places and
+//! stops: the fastest lap of the class, a penalty, a lap that will not count,
+//! tyres or brakes too hot or too cold, worn tyres, the pit window, traffic
+//! (being lapped, lapping, a faster class), the track warming or cooling, and
+//! how much of the race is left.
+
+use std::collections::{HashMap, HashSet};
+
+use vr_core::{Frame, SessionKind, SessionPhase, WindowUnit};
+
+use crate::events::EventKind;
+use crate::report::RelativeCar;
+
+/// The tyre is too hot above this (mean across it), and well again below the
+/// second figure.
+pub const TYRE_HOT_C: (f64, f64) = (110.0, 100.0);
+/// The tyre is too cold below this at racing speed, and well again above.
+pub const TYRE_COLD_C: (f64, f64) = (55.0, 65.0);
+/// Brakes glowing above this, and well again below.
+pub const BRAKE_HOT_C: (f64, f64) = (950.0, 800.0);
+/// Hot or cold for this long, not a moment.
+const LASTS_S: f64 = 3.0;
+/// Racing speed: slower than this the tyres cool anyway.
+const RACING_MPS: f64 = 25.0;
+/// Tread left at which it is said, in percent.
+pub const WEAR_STEPS: [f64; 3] = [50.0, 30.0, 15.0];
+/// The track changed this much since it was last said.
+pub const TRACK_TEMP_STEP_C: f64 = 3.0;
+/// A car this close (seconds on track) is traffic.
+pub const TRAFFIC_S: f64 = 1.5;
+/// A faster class is called from further back.
+pub const FASTER_CLASS_S: f64 = 3.0;
+/// The same car is called again only after this long.
+const TRAFFIC_AGAIN_S: f64 = 60.0;
+/// Traffic is looked at this often.
+pub const TRAFFIC_EVERY_S: f64 = 0.5;
+
+const CORNERS: [&str; 4] = ["lf", "rf", "lr", "rr"];
+
+/// A state that holds for a while before it is said.
+#[derive(Debug, Clone, Default)]
+struct Spell {
+    since: Option<f64>,
+    on: bool,
+}
+
+impl Spell {
+    /// `true` once, when `bad` has held for long enough.
+    fn update(&mut self, t: f64, bad: bool, well: bool) -> bool {
+        if well {
+            *self = Self::default();
+            return false;
+        }
+        if !bad {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(t);
+        if !self.on && t - since >= LASTS_S {
+            self.on = true;
+            return true;
+        }
+        false
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Alerts {
+    /// The fastest lap of each class (by class id).
+    fastest: HashMap<Option<i32>, f64>,
+    penalty_s: Option<f64>,
+    invalid: Option<bool>,
+    hot: [Spell; 4],
+    cold: [Spell; 4],
+    brakes: [Spell; 4],
+    /// Tread left at the last frame, and the steps said on this set.
+    tread: [Option<f64>; 4],
+    worn: [usize; 4],
+    in_window: Option<bool>,
+    track_c: Option<f64>,
+    said: HashSet<String>,
+    traffic_at: HashMap<usize, f64>,
+    traffic_looked: Option<f64>,
+}
+
+type Found = Vec<(EventKind, String)>;
+
+impl Alerts {
+    /// Whether traffic should be looked at this frame (it costs a little).
+    pub fn wants_traffic(&self, t: f64) -> bool {
+        self.traffic_looked
+            .is_none_or(|l| t - l >= TRAFFIC_EVERY_S || t < l)
+    }
+
+    pub fn ingest(&mut self, f: &Frame, traffic: Option<&[RelativeCar]>) -> Found {
+        let mut out = Vec::new();
+        self.fastest_laps(f, &mut out);
+        self.penalties(f, &mut out);
+        self.tyres_and_brakes(f, &mut out);
+        self.pit_window(f, &mut out);
+        self.track(f, &mut out);
+        self.progress(f, &mut out);
+        if let Some(near) = traffic {
+            self.traffic_looked = Some(f.session.time_s);
+            self.traffic(f, near, &mut out);
+        }
+        out
+    }
+
+    fn fastest_laps(&mut self, f: &Frame, out: &mut Found) {
+        for c in &f.cars {
+            let Some(best) = c.best_lap_s.filter(|b| *b > 0.0) else {
+                continue;
+            };
+            match self.fastest.get(&c.class_id) {
+                // The first time of a class is no news; a better one is.
+                Some(old) if best < old - 1e-3 => {
+                    let is_player = c.is_player || Some(c.idx) == f.player_car_idx;
+                    out.push((
+                        EventKind::FastestLap {
+                            car_idx: c.idx,
+                            number: c.number.clone(),
+                            driver: c.driver.clone(),
+                            time_s: best,
+                            is_player,
+                            class_name: c.class_name.clone(),
+                        },
+                        format!(
+                            "fastest lap{}: #{} {} {}",
+                            c.class_name
+                                .as_ref()
+                                .map(|k| format!(" ({k})"))
+                                .unwrap_or_default(),
+                            c.number,
+                            c.driver,
+                            crate::render::fmt_lap(best)
+                        ),
+                    ));
+                    self.fastest.insert(c.class_id, best);
+                }
+                Some(_) => {}
+                None => {
+                    self.fastest.insert(c.class_id, best);
+                }
+            }
+        }
+    }
+
+    fn penalties(&mut self, f: &Frame, out: &mut Found) {
+        let Some(p) = &f.player else {
+            return;
+        };
+        if let Some(now) = p.car.penalty_s {
+            if let Some(was) = self.penalty_s
+                && now > was + 1e-6
+            {
+                out.push((
+                    EventKind::Penalty {
+                        added_s: now - was,
+                        total_s: now,
+                    },
+                    format!("penalty: +{:.0}s (total {:.0}s)", now - was, now),
+                ));
+            }
+            self.penalty_s = Some(now);
+        }
+        let car = f.player_car();
+        if let Some(inv) = car.and_then(|c| c.extra.lap_invalidated) {
+            if inv && self.invalid == Some(false) {
+                let lap = car.and_then(|c| c.lap);
+                out.push((
+                    EventKind::LapInvalidated { lap },
+                    format!(
+                        "lap{} will not count (track limits)",
+                        lap.map(|l| format!(" {l}")).unwrap_or_default()
+                    ),
+                ));
+            }
+            self.invalid = Some(inv);
+        }
+    }
+
+    fn tyres_and_brakes(&mut self, f: &Frame, out: &mut Found) {
+        let Some(p) = &f.player else {
+            return;
+        };
+        let t = f.session.time_s;
+        let car = &p.car;
+        let racing = p.on_track && p.speed_mps.is_some_and(|v| v >= RACING_MPS);
+        if car.tyres.live {
+            for (i, (_, tyre)) in car.tyres.all().into_iter().enumerate() {
+                let Some(c) = tyre.mean_temp_c() else {
+                    continue;
+                };
+                if self.hot[i].update(t, c > TYRE_HOT_C.0, c < TYRE_HOT_C.1) {
+                    out.push(tyre_temp(CORNERS[i], c, "hot"));
+                }
+                let cold = racing && c < TYRE_COLD_C.0;
+                if self.cold[i].update(t, cold, c > TYRE_COLD_C.1) {
+                    out.push(tyre_temp(CORNERS[i], c, "cold"));
+                }
+            }
+        }
+        let tyres = car.tyres.all();
+        for i in 0..4 {
+            let Some(left) = tyres[i].1.min_tread().map(|v| v * 100.0) else {
+                continue;
+            };
+            // New tyres start the steps again.
+            if self.tread[i].is_some_and(|was| left > was + 10.0) {
+                self.worn[i] = 0;
+            }
+            self.tread[i] = Some(left);
+            while self.worn[i] < WEAR_STEPS.len() && left <= WEAR_STEPS[self.worn[i]] {
+                self.worn[i] += 1;
+                // Only the step reached now, not every one passed on the way.
+                if self.worn[i] == WEAR_STEPS.len() || left > WEAR_STEPS[self.worn[i]] {
+                    out.push((
+                        EventKind::TyreWear {
+                            corner: CORNERS[i].to_string(),
+                            tread_pct: left,
+                        },
+                        format!("tyre wear {}: {left:.0}% left", CORNERS[i].to_uppercase()),
+                    ));
+                }
+            }
+        }
+        if let Some(w) = &car.wheels {
+            for (i, wheel) in [&w.lf, &w.rf, &w.lr, &w.rr].into_iter().enumerate() {
+                let Some(c) = wheel.brake_temp_c else {
+                    continue;
+                };
+                if self.brakes[i].update(t, c > BRAKE_HOT_C.0, c < BRAKE_HOT_C.1) {
+                    out.push((
+                        EventKind::BrakeTemp {
+                            corner: CORNERS[i].to_string(),
+                            temp_c: c,
+                        },
+                        format!("brakes hot {}: {c:.0}C", CORNERS[i].to_uppercase()),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn pit_window(&mut self, f: &Frame, out: &mut Found) {
+        let Some(w) = f.player.as_ref().and_then(|p| p.car.pit.window.as_ref()) else {
+            return;
+        };
+        let now = match w.unit {
+            WindowUnit::Lap => f.player_car().and_then(|c| c.lap).map(f64::from),
+            WindowUnit::Minute => Some(f.session.time_s / 60.0),
+        };
+        let Some(now) = now else {
+            return;
+        };
+        let open = (w.from..=w.to).contains(&now);
+        let was = self.in_window.replace(open);
+        // The window as it was when first seen is no news, unless open.
+        if was != Some(open) && (was.is_some() || open) {
+            out.push((
+                EventKind::PitWindow { open },
+                if open {
+                    "pit window open".to_string()
+                } else {
+                    "pit window closed".to_string()
+                },
+            ));
+        }
+    }
+
+    fn track(&mut self, f: &Frame, out: &mut Found) {
+        let Some(now) = f.weather.as_ref().and_then(|w| w.track_temp_c) else {
+            return;
+        };
+        match self.track_c {
+            Some(was) if (now - was).abs() >= TRACK_TEMP_STEP_C => {
+                out.push((
+                    EventKind::TrackTemp {
+                        from_c: was,
+                        to_c: now,
+                    },
+                    format!("track temperature {was:.0}C -> {now:.0}C"),
+                ));
+                self.track_c = Some(now);
+            }
+            Some(_) => {}
+            None => self.track_c = Some(now),
+        }
+    }
+
+    fn progress(&mut self, f: &Frame, out: &mut Found) {
+        let s = &f.session;
+        if s.kind != SessionKind::Race || s.phase != SessionPhase::Racing {
+            return;
+        }
+        let mut marks: Vec<(String, bool)> = Vec::new();
+        if let Some(left) = s.time_remaining_s.filter(|l| *l > 0.0) {
+            if let Some(total) = s.time_total_s.filter(|t| *t > 0.0) {
+                marks.push(("half time".to_string(), left <= total / 2.0));
+            }
+            for m in [10, 5, 2] {
+                marks.push((format!("{m} minutes left"), left <= f64::from(m) * 60.0));
+            }
+        } else if let Some(left) = s.laps_remaining.filter(|l| *l > 0) {
+            if let Some(total) = s.laps_total.filter(|t| *t > 0) {
+                marks.push(("half distance".to_string(), left * 2 <= total));
+            }
+            for m in [5, 2] {
+                marks.push((format!("{m} laps left"), left <= m));
+            }
+        }
+        // Only the newest mark reached: a server started late says one thing.
+        let fresh: Vec<String> = marks
+            .into_iter()
+            .filter(|(m, reached)| *reached && !self.said.contains(m))
+            .map(|(m, _)| m)
+            .collect();
+        if let Some(last) = fresh.last() {
+            out.push((
+                EventKind::RaceProgress {
+                    label: last.clone(),
+                    time_left_s: s.time_remaining_s.filter(|l| *l > 0.0),
+                    laps_left: s.laps_remaining.filter(|l| *l > 0),
+                },
+                format!("race: {last}"),
+            ));
+        }
+        self.said.extend(fresh);
+    }
+
+    fn traffic(&mut self, f: &Frame, near: &[RelativeCar], out: &mut Found) {
+        let t = f.session.time_s;
+        let best = |class: &Option<String>| {
+            f.cars
+                .iter()
+                .filter(|c| c.class_name == *class)
+                .filter_map(|c| c.best_lap_s.filter(|b| *b > 0.0))
+                .min_by(f64::total_cmp)
+        };
+        let mine = f.player_car().map(|c| c.class_name.clone());
+        for r in near {
+            let Some(car) = f.cars.iter().find(|c| c.idx == r.car.idx) else {
+                continue;
+            };
+            if car.on_pit_road {
+                continue;
+            }
+            let behind = r.rel_s < 0.0;
+            let gap = r.rel_s.abs();
+            let faster_class = !r.same_class
+                && behind
+                && gap <= FASTER_CLASS_S
+                && match (best(&car.class_name), mine.as_ref().and_then(best)) {
+                    (Some(theirs), Some(ours)) => theirs < ours,
+                    _ => false,
+                };
+            let kind = if faster_class {
+                "faster_class"
+            } else if r.same_class && behind && r.lap_diff > 0 && gap <= TRAFFIC_S {
+                "being_lapped"
+            } else if r.same_class && !behind && r.lap_diff < 0 && gap <= TRAFFIC_S {
+                "lapping"
+            } else {
+                continue;
+            };
+            if self
+                .traffic_at
+                .get(&car.idx)
+                .is_some_and(|at| (0.0..TRAFFIC_AGAIN_S).contains(&(t - at)))
+            {
+                continue;
+            }
+            self.traffic_at.insert(car.idx, t);
+            let what = match kind {
+                "faster_class" => format!(
+                    "faster class behind: #{} {} ({}) {gap:.1}s",
+                    car.number,
+                    car.driver,
+                    car.class_name.as_deref().unwrap_or("?")
+                ),
+                "being_lapped" => {
+                    format!(
+                        "blue: leader-lap car #{} {} {gap:.1}s behind",
+                        car.number, car.driver
+                    )
+                }
+                _ => format!("lapping #{} {} {gap:.1}s ahead", car.number, car.driver),
+            };
+            out.push((
+                EventKind::Traffic {
+                    car_idx: car.idx,
+                    number: car.number.clone(),
+                    driver: car.driver.clone(),
+                    kind: kind.to_string(),
+                    gap_s: gap,
+                },
+                what,
+            ));
+        }
+    }
+}
+
+fn tyre_temp(corner: &str, temp_c: f64, state: &str) -> (EventKind, String) {
+    (
+        EventKind::TyreTemp {
+            corner: corner.to_string(),
+            temp_c,
+            state: state.to_string(),
+        },
+        format!("tyre {state} {}: {temp_c:.0}C", corner.to_uppercase()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::report::CarRef;
+    use vr_core::{PitWindow, Tyre, Tyres, Wheels};
+
+    fn base() -> Frame {
+        let mut f = vr_replay::synth_frames(vr_replay::SynthConfig::default(), Some(400.0))
+            .pop()
+            .unwrap();
+        // Nothing of the race's own unless a test sets it.
+        for c in &mut f.cars {
+            c.best_lap_s = None;
+            c.extra.lap_invalidated = None;
+        }
+        let p = f.player.as_mut().unwrap();
+        p.car.tyres = Tyres::default();
+        p.car.wheels = None;
+        p.car.penalty_s = None;
+        p.car.pit.window = None;
+        f.weather = None;
+        f.session.time_remaining_s = None;
+        f.session.laps_remaining = None;
+        f
+    }
+
+    fn at(f: &Frame, t: f64) -> Frame {
+        let mut f = f.clone();
+        f.session.time_s = t;
+        f
+    }
+
+    fn types(found: &Found) -> Vec<String> {
+        found
+            .iter()
+            .map(|(k, _)| {
+                serde_json::to_value(k).unwrap()["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    fn only(found: Found) -> (EventKind, String) {
+        assert_eq!(found.len(), 1, "{found:?}");
+        found.into_iter().next().unwrap()
+    }
+
+    fn tyres(temp: f64, tread: f64) -> Tyres {
+        let t = Tyre {
+            temp_c: [Some(temp); 3],
+            tread: [Some(tread); 3],
+            ..Default::default()
+        };
+        Tyres {
+            lf: t.clone(),
+            rf: t.clone(),
+            lr: t.clone(),
+            rr: t,
+            live: true,
+        }
+    }
+
+    #[test]
+    fn a_better_lap_of_the_class_is_news_the_first_is_not() {
+        let mut a = Alerts::default();
+        let mut f = base();
+        f.cars[0].best_lap_s = Some(90.0);
+        assert!(a.ingest(&f, None).is_empty());
+        f.cars[1].best_lap_s = Some(90.0 - 1e-3);
+        assert!(a.ingest(&f, None).is_empty(), "not better by a thousandth");
+        f.cars[1].best_lap_s = Some(89.5);
+        let (kind, text) = only(a.ingest(&f, None));
+        assert_eq!(
+            kind,
+            EventKind::FastestLap {
+                car_idx: f.cars[1].idx,
+                number: f.cars[1].number.clone(),
+                driver: f.cars[1].driver.clone(),
+                time_s: 89.5,
+                is_player: f.cars[1].is_player,
+                class_name: f.cars[1].class_name.clone(),
+            }
+        );
+        assert!(text.starts_with("fastest lap (GT3): #"), "{text}");
+        assert!(a.ingest(&f, None).is_empty(), "told once");
+        // Another class keeps its own.
+        f.cars[2].class_id = Some(99);
+        f.cars[2].best_lap_s = Some(100.0);
+        assert!(a.ingest(&f, None).is_empty());
+    }
+
+    #[test]
+    fn penalties_and_laps_that_will_not_count() {
+        let mut a = Alerts::default();
+        let mut f = base();
+        f.player.as_mut().unwrap().car.penalty_s = Some(0.0);
+        assert!(a.ingest(&f, None).is_empty());
+        f.player.as_mut().unwrap().car.penalty_s = Some(5.0);
+        let (kind, text) = only(a.ingest(&f, None));
+        assert_eq!(
+            kind,
+            EventKind::Penalty {
+                added_s: 5.0,
+                total_s: 5.0
+            }
+        );
+        assert_eq!(text, "penalty: +5s (total 5s)");
+        assert!(a.ingest(&f, None).is_empty());
+        // Served: no news.
+        f.player.as_mut().unwrap().car.penalty_s = Some(0.0);
+        assert!(a.ingest(&f, None).is_empty());
+
+        let me = f.cars.iter().position(|c| c.is_player).unwrap();
+        f.cars[me].extra.lap_invalidated = Some(true);
+        assert!(a.ingest(&f, None).is_empty(), "invalid when first seen");
+        f.cars[me].extra.lap_invalidated = Some(false);
+        assert!(a.ingest(&f, None).is_empty());
+        f.cars[me].extra.lap_invalidated = Some(true);
+        let lap = f.cars[me].lap;
+        let (kind, text) = only(a.ingest(&f, None));
+        assert_eq!(kind, EventKind::LapInvalidated { lap });
+        assert_eq!(
+            text,
+            format!("lap {} will not count (track limits)", lap.unwrap())
+        );
+        assert!(a.ingest(&f, None).is_empty());
+    }
+
+    #[test]
+    fn tyres_too_hot_or_cold_for_a_while_are_told_once() {
+        let mut a = Alerts::default();
+        let mut f = base();
+        f.player.as_mut().unwrap().on_track = true;
+        f.player.as_mut().unwrap().speed_mps = Some(RACING_MPS);
+        f.player.as_mut().unwrap().car.tyres = tyres(TYRE_HOT_C.0 + 1.0, 1.0);
+        assert!(a.ingest(&at(&f, 10.0), None).is_empty());
+        assert!(a.ingest(&at(&f, 12.9), None).is_empty());
+        let found = a.ingest(&at(&f, 13.0), None);
+        assert_eq!(types(&found), ["tyre_temp"; 4]);
+        assert_eq!(
+            found[0].0,
+            EventKind::TyreTemp {
+                corner: "lf".into(),
+                temp_c: TYRE_HOT_C.0 + 1.0,
+                state: "hot".into()
+            }
+        );
+        assert_eq!(found[3].1, "tyre hot RR: 111C");
+        assert!(a.ingest(&at(&f, 20.0), None).is_empty(), "once");
+        // Between the two figures it stays hot; below the second it is well.
+        f.player.as_mut().unwrap().car.tyres = tyres(TYRE_HOT_C.1, 1.0);
+        assert!(a.ingest(&at(&f, 21.0), None).is_empty());
+        f.player.as_mut().unwrap().car.tyres = tyres(TYRE_HOT_C.0 + 1.0, 1.0);
+        assert!(
+            a.ingest(&at(&f, 25.0), None).is_empty(),
+            "still the same spell"
+        );
+        f.player.as_mut().unwrap().car.tyres = tyres(TYRE_HOT_C.1 - 0.1, 1.0);
+        assert!(a.ingest(&at(&f, 26.0), None).is_empty());
+        f.player.as_mut().unwrap().car.tyres = tyres(TYRE_HOT_C.0 + 1.0, 1.0);
+        a.ingest(&at(&f, 27.0), None);
+        assert_eq!(types(&a.ingest(&at(&f, 30.0), None)), ["tyre_temp"; 4]);
+
+        // Cold only at racing speed.
+        let mut a = Alerts::default();
+        f.player.as_mut().unwrap().car.tyres = tyres(TYRE_COLD_C.0 - 0.1, 1.0);
+        f.player.as_mut().unwrap().speed_mps = Some(RACING_MPS - 0.1);
+        a.ingest(&at(&f, 0.0), None);
+        assert!(
+            a.ingest(&at(&f, 5.0), None).is_empty(),
+            "slow: cools anyway"
+        );
+        f.player.as_mut().unwrap().speed_mps = Some(RACING_MPS);
+        a.ingest(&at(&f, 6.0), None);
+        let found = a.ingest(&at(&f, 9.0), None);
+        assert_eq!(types(&found), ["tyre_temp"; 4]);
+        assert!(found[0].1.starts_with("tyre cold LF"), "{}", found[0].1);
+        // Not live: temperatures only change at the stops.
+        let mut a = Alerts::default();
+        f.player.as_mut().unwrap().car.tyres.live = false;
+        a.ingest(&at(&f, 0.0), None);
+        assert!(a.ingest(&at(&f, 9.0), None).is_empty());
+    }
+
+    #[test]
+    fn wear_is_told_at_each_step_and_again_on_new_tyres() {
+        let mut a = Alerts::default();
+        let mut f = base();
+        let mut step = |tread: f64| {
+            f.player.as_mut().unwrap().car.tyres = tyres(80.0, tread);
+            f.player.as_mut().unwrap().car.tyres.live = false;
+            a.ingest(&f, None)
+                .into_iter()
+                .map(|(k, _)| match k {
+                    EventKind::TyreWear { tread_pct, .. } => tread_pct,
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<f64>>()
+        };
+        assert!(step(0.501).is_empty());
+        assert_eq!(step(0.5), [50.0; 4]);
+        assert!(step(0.31).is_empty());
+        // Past two steps at once: only the one reached.
+        assert_eq!(step(0.15), [15.0; 4]);
+        assert!(step(0.05).is_empty());
+        // New tyres.
+        assert!(step(0.99).is_empty());
+        assert_eq!(step(0.3), [30.0; 4]);
+    }
+
+    #[test]
+    fn glowing_brakes_for_a_while() {
+        let mut a = Alerts::default();
+        let mut f = base();
+        let mut w = Wheels::default();
+        w.rr.brake_temp_c = Some(BRAKE_HOT_C.0 + 1.0);
+        w.lf.brake_temp_c = Some(BRAKE_HOT_C.0);
+        f.player.as_mut().unwrap().car.wheels = Some(w);
+        assert!(a.ingest(&at(&f, 0.0), None).is_empty());
+        let (kind, text) = only(a.ingest(&at(&f, 3.0), None));
+        assert_eq!(
+            kind,
+            EventKind::BrakeTemp {
+                corner: "rr".into(),
+                temp_c: BRAKE_HOT_C.0 + 1.0
+            }
+        );
+        assert_eq!(text, "brakes hot RR: 951C");
+    }
+
+    #[test]
+    fn the_pit_window_opens_and_closes() {
+        let mut a = Alerts::default();
+        let mut f = base();
+        let me = f.cars.iter().position(|c| c.is_player).unwrap();
+        f.player.as_mut().unwrap().car.pit.window = Some(PitWindow {
+            from: 5.0,
+            to: 10.0,
+            unit: WindowUnit::Lap,
+        });
+        let mut on = |lap: i32| {
+            f.cars[me].lap = Some(lap);
+            a.ingest(&f, None)
+        };
+        assert!(on(4).is_empty(), "closed when first seen: no news");
+        let (kind, text) = only(on(5));
+        assert_eq!(
+            (kind, text.as_str()),
+            (EventKind::PitWindow { open: true }, "pit window open")
+        );
+        assert!(on(10).is_empty());
+        let (kind, text) = only(on(11));
+        assert_eq!(
+            (kind, text.as_str()),
+            (EventKind::PitWindow { open: false }, "pit window closed")
+        );
+        // Open when first seen is news; in minutes too.
+        let mut a = Alerts::default();
+        let mut f = base();
+        f.player.as_mut().unwrap().car.pit.window = Some(PitWindow {
+            from: 20.0,
+            to: 30.0,
+            unit: WindowUnit::Minute,
+        });
+        assert!(a.ingest(&at(&f, 20.0 * 60.0 - 1.0), None).is_empty());
+        assert_eq!(types(&a.ingest(&at(&f, 20.0 * 60.0), None)), ["pit_window"]);
+        let mut b = Alerts::default();
+        assert_eq!(types(&b.ingest(&at(&f, 25.0 * 60.0), None)), ["pit_window"]);
+    }
+
+    #[test]
+    fn the_track_warming_by_a_few_degrees() {
+        let mut a = Alerts::default();
+        let mut f = base();
+        let mut track = |c: f64| {
+            f.weather = Some(vr_core::Weather {
+                track_temp_c: Some(c),
+                ..Default::default()
+            });
+            a.ingest(&f, None)
+        };
+        assert!(track(30.0).is_empty());
+        assert!(track(32.9).is_empty());
+        let (kind, text) = only(track(33.0));
+        assert_eq!(
+            kind,
+            EventKind::TrackTemp {
+                from_c: 30.0,
+                to_c: 33.0
+            }
+        );
+        assert_eq!(text, "track temperature 30C -> 33C");
+        assert!(track(30.1).is_empty(), "from the last told");
+        assert_eq!(types(&track(30.0)), ["track_temp"]);
+    }
+
+    #[test]
+    fn how_much_of_the_race_is_left() {
+        let mut a = Alerts::default();
+        let mut f = base();
+        f.session.kind = SessionKind::Race;
+        f.session.phase = SessionPhase::Racing;
+        f.session.time_total_s = Some(3600.0);
+        let mut left = |s: f64| {
+            f.session.time_remaining_s = Some(s);
+            a.ingest(&f, None)
+                .into_iter()
+                .map(|(_, t)| t)
+                .collect::<Vec<_>>()
+        };
+        assert!(left(1800.1).is_empty());
+        assert_eq!(left(1800.0), ["race: half time"]);
+        assert!(left(1700.0).is_empty());
+        assert_eq!(left(600.0), ["race: 10 minutes left"]);
+        // Two marks at once: the latest.
+        assert_eq!(left(119.0), ["race: 2 minutes left"]);
+        assert!(left(60.0).is_empty());
+
+        let mut a = Alerts::default();
+        let mut f = base();
+        f.session.kind = SessionKind::Race;
+        f.session.phase = SessionPhase::Racing;
+        f.session.laps_total = Some(20);
+        let mut laps = |n: i32| {
+            f.session.laps_remaining = Some(n);
+            a.ingest(&f, None)
+        };
+        assert!(laps(11).is_empty());
+        let (kind, _) = only(laps(10));
+        assert_eq!(
+            kind,
+            EventKind::RaceProgress {
+                label: "half distance".into(),
+                time_left_s: None,
+                laps_left: Some(10)
+            }
+        );
+        assert_eq!(types(&laps(5)), ["race_progress"]);
+        assert_eq!(types(&laps(2)), ["race_progress"]);
+        // Not in practice.
+        let mut a = Alerts::default();
+        let mut f = base();
+        f.session.kind = SessionKind::Practice;
+        f.session.laps_remaining = Some(1);
+        f.session.laps_total = Some(20);
+        assert!(a.ingest(&f, None).is_empty());
+    }
+
+    fn near(f: &Frame, i: usize, rel_s: f64, same_class: bool, lap_diff: i32) -> RelativeCar {
+        let c = &f.cars[i];
+        RelativeCar {
+            car: CarRef {
+                idx: c.idx,
+                number: c.number.clone(),
+                driver: c.driver.clone(),
+                class_name: c.class_name.clone(),
+                position: c.position,
+                class_position: c.class_position,
+            },
+            rel_s,
+            same_class,
+            lap_diff,
+        }
+    }
+
+    #[test]
+    fn cars_to_let_by_and_to_pass() {
+        let mut a = Alerts::default();
+        let mut f = base();
+        let me = f.cars.iter().position(|c| c.is_player).unwrap();
+        let other = (me + 1) % f.cars.len();
+        let third = (me + 2) % f.cars.len();
+        f.cars[other].on_pit_road = false;
+        let lapped = near(&f, other, -TRAFFIC_S, true, 1);
+        assert!(a.wants_traffic(10.0));
+        let (kind, text) = only(a.ingest(&at(&f, 10.0), Some(std::slice::from_ref(&lapped))));
+        assert_eq!(
+            kind,
+            EventKind::Traffic {
+                car_idx: f.cars[other].idx,
+                number: f.cars[other].number.clone(),
+                driver: f.cars[other].driver.clone(),
+                kind: "being_lapped".into(),
+                gap_s: TRAFFIC_S,
+            }
+        );
+        assert!(text.starts_with("blue: leader-lap car #"), "{text}");
+        assert!(!a.wants_traffic(10.4));
+        assert!(a.wants_traffic(10.5));
+        // The same car again only after a while.
+        assert!(
+            a.ingest(&at(&f, 69.9), Some(std::slice::from_ref(&lapped)))
+                .is_empty()
+        );
+        assert_eq!(
+            types(&a.ingest(&at(&f, 70.0), Some(&[lapped]))),
+            ["traffic"]
+        );
+
+        let ahead = near(&f, third, TRAFFIC_S, true, -1);
+        let (kind, _) = only(a.ingest(&at(&f, 80.0), Some(&[ahead])));
+        assert!(matches!(kind, EventKind::Traffic { ref kind, .. } if kind == "lapping"));
+        // Too far, or the same lap: nothing.
+        let mut b = Alerts::default();
+        let far = near(&f, other, -(TRAFFIC_S + 0.1), true, 1);
+        let same = near(&f, third, -0.5, true, 0);
+        assert!(b.ingest(&f, Some(&[far, same])).is_empty());
+
+        // A faster class from further back; a slower one is no news.
+        let mut c = Alerts::default();
+        f.cars[other].class_name = Some("GTP".into());
+        f.cars[other].best_lap_s = Some(80.0);
+        f.cars[me].best_lap_s = Some(90.0);
+        let fast = near(&f, other, -FASTER_CLASS_S, false, 0);
+        let found = c.ingest(&f, Some(&[fast]));
+        let traffic: Vec<_> = found
+            .into_iter()
+            .filter(|(k, _)| matches!(k, EventKind::Traffic { .. }))
+            .collect();
+        let (kind, text) = only(traffic);
+        assert!(matches!(kind, EventKind::Traffic { ref kind, .. } if kind == "faster_class"));
+        assert!(text.contains("(GTP) 3.0s"), "{text}");
+        let mut d = Alerts::default();
+        f.cars[other].best_lap_s = Some(95.0);
+        let slow = near(&f, other, -1.0, false, 0);
+        assert!(
+            d.ingest(&f, Some(&[slow]))
+                .iter()
+                .all(|(k, _)| !matches!(k, EventKind::Traffic { .. }))
+        );
+        // A car in the pits is not traffic.
+        let mut e = Alerts::default();
+        f.cars[third].on_pit_road = true;
+        assert!(
+            e.ingest(&f, Some(&[near(&f, third, -0.5, true, 1)]))
+                .is_empty()
+        );
+    }
+}

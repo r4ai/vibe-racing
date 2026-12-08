@@ -195,6 +195,7 @@ flowchart BT
 | 解析   | [`crates/vr-engine/src/forecast.rs`](../crates/vr-engine/src/forecast.rs) | このままの着順、誰といつ会うか（`vr forecast`）                                                                            | 中       |
 | 解析   | [`crates/vr-engine/src/speech.rs`](../crates/vr-engine/src/speech.rs)     | 決まった質問への日本語の結論（`vr say`）                                                                                   | 中       |
 | 解析   | [`crates/vr-engine/src/live.rs`](../crates/vr-engine/src/live.rs)         | ライブ値                                                                                                                   | 低       |
+| 解析   | [`crates/vr-engine/src/alerts.rs`](../crates/vr-engine/src/alerts.rs)     | 聞かれずに伝えること（ファステストラップ、ペナルティ、タイヤ・ブレーキ温度、摩耗、ピットウィンドウ、トラフィック、残り）   | 中       |
 | 解析   | [`crates/vr-engine/src/driver.rs`](../crates/vr-engine/src/driver.rs)     | 1 台の詳細、車の指し方（番号・`ahead`・`p3`・名前）（`vr driver`）                                                         | 中       |
 | 解析   | [`crates/vr-engine/src/select.rs`](../crates/vr-engine/src/select.rs)     | 答えから値を選ぶパス（`--select`、`?select=`）                                                                             | 低       |
 | 解析   | [`crates/vr-engine/src/chassis.rs`](../crates/vr-engine/src/chassis.rs)   | 四輪の実測の集計                                                                                                           | 中       |

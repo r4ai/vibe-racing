@@ -91,6 +91,15 @@ impl Group {
             "retired" => Self::Position,
             "driver_changed" => Self::Pit,
             "off_track" => Self::Incident,
+            "fastest_lap" => Self::Lap,
+            "penalty" | "lap_invalidated" => Self::Incident,
+            // The car itself: told with its damage.
+            "tyre_temp" | "tyre_wear" | "brake_temp" => Self::Incident,
+            "pit_window" => Self::Pit,
+            "track_temp" => Self::Weather,
+            "race_progress" => Self::Session,
+            // Let by or pass: a blue flag's work.
+            "traffic" => Self::Flag,
             _ => return None,
         })
     }

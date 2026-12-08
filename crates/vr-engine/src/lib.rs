@@ -6,6 +6,7 @@
 //! every frontend (CLI, HTTP server, future MCP server).
 
 mod advice;
+mod alerts;
 mod api;
 mod archive;
 mod chassis;

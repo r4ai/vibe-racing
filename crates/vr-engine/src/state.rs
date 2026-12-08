@@ -214,6 +214,8 @@ impl CarTracker {
 /// the methods in `api.rs` (via [`crate::RaceApi`]).
 #[derive(Debug, Clone)]
 pub struct RaceState {
+    /// What is called without being asked, beyond flags, places and stops.
+    alerts: crate::alerts::Alerts,
     game: String,
     source: SourceKind,
     capabilities: Capabilities,
@@ -302,6 +304,7 @@ impl RaceState {
             traces: TraceRecorder::default(),
             timing: Timing::default(),
             chassis: ChassisTracker::default(),
+            alerts: Default::default(),
             prior_pit_loss: None,
             strategy_calls: BTreeMap::new(),
             strategy_at: 0.0,
@@ -482,6 +485,14 @@ impl RaceState {
         self.traces.ingest(&frame);
         self.timing.ingest(&frame);
         self.detect_car_events(&frame);
+        // Traffic needs the cars around, which costs a little: not every frame.
+        let traffic = self
+            .alerts
+            .wants_traffic(t)
+            .then(|| self.nearby(&frame, Some(crate::alerts::FASTER_CLASS_S)));
+        for (kind, text) in self.alerts.ingest(&frame, traffic.as_deref()) {
+            self.events.push(t, ts, kind, text);
+        }
 
         self.frame = Some(frame);
         self.ingested_at_ms = Some(now_ms);
@@ -737,6 +748,7 @@ impl RaceState {
         self.traces.restart();
         self.timing.restart();
         self.chassis = ChassisTracker::default();
+        self.alerts = Default::default();
         self.strategy_calls.clear();
         self.plan = None;
         self.box_told = None;
