@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand};
 use vr_core::{Command, Corner};
-use vr_server::control::{Control, ControlReport, ControlRequest, ControlStatus, Policy};
+use vr_server::control::{
+    Control, ControlReport, ControlRequest, ControlStatus, Policy, SetupList,
+};
 
 use crate::Format;
 use crate::client::{self, HttpClient};
@@ -59,6 +61,31 @@ pub enum ControlCmd {
     Record {
         #[arg(long)]
         off: bool,
+        #[command(flatten)]
+        ask: Ask,
+    },
+    /// The car's setup files: what there is, and putting new ones there for
+    /// the garage to offer.
+    Setup {
+        #[command(subcommand)]
+        cmd: SetupCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SetupCmd {
+    /// The setups of the car being driven, and the one loaded.
+    List,
+    /// Put a setup file among the car's setups (never over one there). The
+    /// driver loads it in the garage.
+    Install {
+        /// The setup file.
+        #[arg(value_name = "FILE")]
+        setup: String,
+        /// Its name among the car's setups (`sprint.sto`, `vr/sprint.sto`);
+        /// the file's own by default.
+        #[arg(long)]
+        name: Option<String>,
         #[command(flatten)]
         ask: Ask,
     },
@@ -147,10 +174,23 @@ pub fn corners(names: &[String]) -> anyhow::Result<Vec<Corner>> {
     Ok(out)
 }
 
-/// The request a command makes; none for `status`.
+/// The request a command makes; none for `status` and `setup list`.
 pub fn request(cmd: ControlCmd) -> anyhow::Result<Option<ControlRequest>> {
     let (command, ask) = match cmd {
-        ControlCmd::Status => return Ok(None),
+        ControlCmd::Status
+        | ControlCmd::Setup {
+            cmd: SetupCmd::List,
+        } => return Ok(None),
+        ControlCmd::Setup {
+            cmd: SetupCmd::Install { setup, name, ask },
+        } => {
+            // The server may run elsewhere in the folder tree: send it the
+            // whole path.
+            let from = std::path::absolute(&setup)
+                .map(|p| p.display().to_string())
+                .unwrap_or(setup);
+            (Command::SetupInstall { from, name }, ask)
+        }
         ControlCmd::Chat { text, ask } => (
             Command::Chat {
                 text: text.join(" "),
@@ -197,6 +237,13 @@ pub fn run(
     server: Option<&str>,
     fmt: Format,
 ) -> anyhow::Result<ExitCode> {
+    let listing = matches!(
+        cmd,
+        ControlCmd::Setup {
+            cmd: SetupCmd::List
+        }
+    );
+    let setups = matches!(cmd, ControlCmd::Setup { .. });
     let req = request(cmd)?;
     // A running server tells the game it reads; `--game` asks it here.
     let http = (!src.explicit())
@@ -210,6 +257,23 @@ pub fn run(
             None,
         ))
     };
+    // Where the car's setups are comes from the game's own session info.
+    let info = || {
+        setups
+            .then(|| client::load_local(src).ok())
+            .flatten()
+            .and_then(|st| st.extras().and_then(|e| e.info.clone()))
+    };
+    if listing {
+        let list = match &http {
+            Some(c) => c.control_setups()?,
+            None => here()?
+                .setups(info().as_ref())
+                .map_err(|e| anyhow::anyhow!("{e}"))?,
+        };
+        print(fmt, &list, setups_text(&list))?;
+        return Ok(ExitCode::SUCCESS);
+    }
     match req {
         None => {
             let status = match &http {
@@ -222,7 +286,7 @@ pub fn run(
             let report = match &http {
                 Some(c) => c.control(&req)?,
                 None => here()?
-                    .run(&req, &|_| None)
+                    .run(&req, &|_| None, info().as_ref())
                     .map_err(|e| anyhow::anyhow!("{e}"))?,
             };
             print(fmt, &report, report_text(&report))?;
@@ -239,6 +303,20 @@ fn print<T: serde::Serialize>(fmt: Format, v: &T, text: String) -> anyhow::Resul
             Ok(())
         }
     }
+}
+
+pub fn setups_text(l: &SetupList) -> String {
+    let mut out = format!("{} setups in {}", l.game, l.dir);
+    if let Some(n) = &l.loaded {
+        out.push_str(&format!("\nloaded: {n}"));
+    }
+    if l.files.is_empty() {
+        out.push_str("\n(none)");
+    }
+    for f in &l.files {
+        out.push_str(&format!("\n  {} ({} bytes)", f.name, f.bytes));
+    }
+    out
 }
 
 pub fn report_text(r: &ControlReport) -> String {

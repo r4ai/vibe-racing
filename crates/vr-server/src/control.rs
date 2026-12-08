@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use vr_core::{Command, ControlError, Controller};
+use vr_core::{Command, ControlError, Controller, SetupPlace};
 
 /// How a capability is granted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -68,7 +68,8 @@ pub struct Policy {
     /// For capabilities not named. `ask` unless set.
     pub default: Mode,
     /// `pit.fuel`, `pit.tyres`, `pit.repair`, `pit.tearoff`, `pit.clear`,
-    /// `chat`, `record`, `adjust.<id>`, or `adjust.*` for every setting.
+    /// `chat`, `record`, `setup.install`, `adjust.<id>`, or `adjust.*` for
+    /// every setting.
     #[serde(deserialize_with = "grants")]
     pub grants: BTreeMap<String, Grant>,
     /// Commands a minute at the most, whatever they are.
@@ -87,9 +88,10 @@ fn grants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Gra
     Ok(all)
 }
 
-/// Without `control.json`: the pit crew's list, the in-car settings and the
-/// recording are done at once (there is no time to ask in a race); what
-/// others read (chat) waits for the driver's yes.
+/// Without `control.json`: the pit crew's list, the in-car settings, the
+/// recording and new setup files (never over one) are done at once (there
+/// is no time to ask in a race); what others read (chat) waits for the
+/// driver's yes.
 fn default_grants() -> BTreeMap<String, Grant> {
     let auto = |cap: &str| {
         (
@@ -104,6 +106,7 @@ fn default_grants() -> BTreeMap<String, Grant> {
         auto("pit.*"),
         auto("adjust.*"),
         auto("record"),
+        auto("setup.*"),
         ("chat".to_string(), Grant::default()),
     ]
     .into_iter()
@@ -262,6 +265,122 @@ pub struct ControlReport {
     pub to: Option<f64>,
 }
 
+impl ControlReport {
+    fn said(capability: String, detail: String) -> Self {
+        Self {
+            capability,
+            done: false,
+            detail,
+            from: None,
+            to: None,
+        }
+    }
+}
+
+/// The setups of the car being driven.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupList {
+    pub game: String,
+    /// The car's setup folder.
+    pub dir: String,
+    /// The setup the car has now, as the game names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loaded: Option<String>,
+    pub files: Vec<SetupFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupFile {
+    /// Path under the car's folder, with `/` between folders.
+    pub name: String,
+    pub bytes: u64,
+    /// Last changed, ms since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_ms: Option<i64>,
+}
+
+/// Folders below the car's that are looked in.
+const SETUP_DEPTH: usize = 3;
+
+fn list(root: &Path, dir: &Path, ext: &str, depth: usize, out: &mut Vec<SetupFile>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let path = e.path();
+        let Ok(meta) = e.metadata() else { continue };
+        if meta.is_dir() {
+            if depth < SETUP_DEPTH {
+                list(root, &path, ext, depth + 1, out);
+            }
+        } else if has_extension(&path, ext) {
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            out.push(SetupFile {
+                name: rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/"),
+                bytes: meta.len(),
+                modified_ms: meta
+                    .modified()
+                    .ok()
+                    .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64),
+            });
+        }
+    }
+}
+
+fn has_extension(path: &Path, ext: &str) -> bool {
+    path.extension()
+        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(ext))
+}
+
+/// Where a setup goes: `name` (the source's file name by default) under the
+/// car's folder, never outside it, with the game's extension.
+fn target(place: &SetupPlace, from: &str, name: Option<&str>) -> Result<PathBuf, String> {
+    let name = name.unwrap_or_else(|| vr_core::file_name(from));
+    let rel = Path::new(name);
+    let plain = rel
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if name.is_empty() || !plain || name.contains('\\') {
+        return Err(format!(
+            "`{name}`: a name under the car's folder (`sprint.{0}`, `vr/sprint.{0}`)",
+            place.extension
+        ));
+    }
+    if !has_extension(rel, &place.extension) {
+        return Err(format!("`{name}`: setups are .{} files", place.extension));
+    }
+    Ok(place.dir.join(rel))
+}
+
+/// Copies `from` to `to`, which must not be there yet.
+fn copy_new(from: &Path, to: &Path) -> Result<(), String> {
+    if !from.is_file() {
+        return Err(format!("no file {}", from.display()));
+    }
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => format!(
+                "{} is there already: give another name (setups are never overwritten)",
+                to.display()
+            ),
+            _ => format!("{}: {e}", to.display()),
+        })?;
+    let mut src = std::fs::File::open(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    std::io::copy(&mut src, &mut out).map_err(|e| format!("{}: {e}", to.display()))?;
+    Ok(())
+}
+
 /// Everything the game can be told, under the policy.
 pub struct Control {
     pub policy: Policy,
@@ -301,16 +420,34 @@ impl Control {
     }
 
     /// Gives a command. `value_now` reads an in-car setting from the latest
-    /// telemetry (for settings changed with keys).
+    /// telemetry (for settings changed with keys); `info` is the game's own
+    /// description of the session (for where the car's setups are).
     pub fn run(
         &mut self,
         req: &ControlRequest,
         value_now: &dyn Fn(&str) -> Option<f64>,
+        info: Option<&serde_json::Value>,
     ) -> Result<ControlReport, ControlFailure> {
         let cmd = &req.command;
         let cap = cmd.capability();
         self.policy.allows(cmd, req.confirmed)?;
         let unable = ControlFailure::Unable;
+        if let Command::SetupInstall { from, name } = cmd {
+            let place = self.setup_place(info).map_err(unable)?;
+            let to = target(&place, from, name.as_deref()).map_err(unable)?;
+            if req.dry_run {
+                return Ok(ControlReport::said(
+                    cap,
+                    format!("would: {}", cmd.describe()),
+                ));
+            }
+            self.throttle()?;
+            copy_new(Path::new(from), &to).map_err(unable)?;
+            return Ok(ControlReport {
+                done: true,
+                ..ControlReport::said(cap, format!("setup put in {}", to.display()))
+            });
+        }
         let by_game = self.controller.as_ref().is_some_and(|c| c.supports(cmd));
         let by_keys = matches!(cmd, Command::Adjust { id, .. } if self.keys.is_some() && self.policy.keys.contains_key(id));
         if !by_game && !by_keys {
@@ -365,6 +502,33 @@ impl Control {
             .map_err(unable)
     }
 
+    fn setup_place(&self, info: Option<&serde_json::Value>) -> Result<SetupPlace, String> {
+        let c = self
+            .controller
+            .as_ref()
+            .ok_or("no game that takes commands")?;
+        c.setup_place(info).ok_or_else(|| {
+            format!(
+                "{}: no setup folder (it keeps none, or the car is not known yet)",
+                c.game()
+            )
+        })
+    }
+
+    /// The setups of the car being driven, as files.
+    pub fn setups(&self, info: Option<&serde_json::Value>) -> Result<SetupList, String> {
+        let place = self.setup_place(info)?;
+        let mut files = Vec::new();
+        list(&place.dir, &place.dir, &place.extension, 0, &mut files);
+        files.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(SetupList {
+            game: self.game().unwrap_or_default().to_string(),
+            dir: place.dir.display().to_string(),
+            loaded: place.loaded,
+            files,
+        })
+    }
+
     /// The game commands go to.
     pub fn game(&self) -> Option<&str> {
         self.controller.as_ref().map(|c| c.game())
@@ -393,6 +557,9 @@ impl Control {
             .map(Command::capability)
             .collect();
         can.dedup();
+        if self.controller.as_ref().is_some_and(|c| c.keeps_setups()) {
+            can.push("setup.install".into());
+        }
         if self.keys.is_some() {
             can.extend(self.policy.keys.keys().map(|id| format!("adjust.{id}")));
         }
@@ -503,6 +670,7 @@ mod tests {
         assert_eq!(d.grant("pit.fuel").mode, Mode::Auto);
         assert_eq!(d.grant("adjust.brake_bias").mode, Mode::Auto);
         assert_eq!(d.grant("record").mode, Mode::Auto);
+        assert_eq!(d.grant("setup.install").mode, Mode::Auto);
         assert_eq!(d.grant("chat").mode, Mode::Ask);
         assert_eq!(d.grant("anything").mode, Mode::Ask);
         assert_eq!(p.per_minute, 30);
@@ -684,16 +852,18 @@ mod tests {
             dry_run,
         };
         let none = |_: &str| None;
-        let r = c.run(&req(Command::PitClear, true), &none).unwrap();
+        let r = c.run(&req(Command::PitClear, true), &none, None).unwrap();
         assert_eq!(
             (r.done, r.detail.as_str()),
             (false, "would: pit requests cleared")
         );
         assert_eq!(sent.get(), 0);
-        let r = c.run(&req(Command::PitClear, false), &none).unwrap();
+        let r = c.run(&req(Command::PitClear, false), &none, None).unwrap();
         assert_eq!((r.done, r.capability.as_str()), (true, "pit.clear"));
-        c.run(&req(Command::PitNoFuel, false), &none).unwrap();
-        let e = c.run(&req(Command::PitNoFuel, false), &none).unwrap_err();
+        c.run(&req(Command::PitNoFuel, false), &none, None).unwrap();
+        let e = c
+            .run(&req(Command::PitNoFuel, false), &none, None)
+            .unwrap_err();
         assert_eq!(e, ControlFailure::Refused(Refusal::TooMany(2)));
         assert_eq!(e.to_string(), "too many commands: 2 a minute at the most");
         assert_eq!(sent.get(), 2);
@@ -707,13 +877,14 @@ mod tests {
                     false,
                 ),
                 &none,
+                None,
             )
             .unwrap_err()
             .to_string();
         assert!(e.contains("no key binding for `abs`"), "{e}");
         let mut none_game = Control::new(policy(r#"{"default": "auto"}"#), None, None);
         let e = none_game
-            .run(&req(Command::PitClear, false), &none)
+            .run(&req(Command::PitClear, false), &none, None)
             .unwrap_err();
         assert_eq!(
             e,
@@ -746,8 +917,127 @@ mod tests {
                     dry_run: false,
                 },
                 &read,
+                None,
             )
             .unwrap();
         assert_eq!((r.from, r.to), (Some(2.0), Some(4.0)));
+    }
+
+    #[test]
+    fn setups_are_listed_and_new_ones_put_beside_them_never_over_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let car = dir.path().join("car");
+        std::fs::create_dir_all(car.join("vr/deep/er/est")).unwrap();
+        std::fs::write(car.join("race.sto"), "race").unwrap();
+        std::fs::write(car.join("notes.txt"), "no").unwrap();
+        std::fs::write(car.join("vr/quali.STO"), "q").unwrap();
+        std::fs::write(car.join("vr/deep/er/est/far.sto"), "far").unwrap();
+        let src = dir.path().join("sprint.sto");
+        std::fs::write(&src, "sprint").unwrap();
+        let synth = vr_replay::SynthController {
+            setups: Some(car.clone()),
+            ..Default::default()
+        };
+        let mut c = Control::new(Policy::default(), Some(Box::new(synth)), None);
+        let names = |c: &Control| {
+            let l = c.setups(None).unwrap();
+            l.files.iter().map(|f| f.name.clone()).collect::<Vec<_>>()
+        };
+        let l = c.setups(None).unwrap();
+        assert_eq!((l.game.as_str(), l.loaded.as_deref()), ("synthetic", None));
+        assert_eq!(l.dir, car.display().to_string());
+        assert_eq!(
+            names(&c),
+            ["race.sto", "vr/quali.STO"],
+            "3 folders down at most"
+        );
+        assert_eq!(l.files[0].bytes, 4);
+        assert!(l.files[0].modified_ms.is_some_and(|m| m > 0));
+
+        let none = |_: &str| None;
+        let install = |name: Option<&str>, dry_run| ControlRequest {
+            command: Command::SetupInstall {
+                from: src.display().to_string(),
+                name: name.map(str::to_string),
+            },
+            confirmed: false,
+            dry_run,
+        };
+        let r = c.run(&install(None, true), &none, None).unwrap();
+        assert_eq!(
+            (r.done, r.detail.as_str(), r.capability.as_str()),
+            (
+                false,
+                "would: setup sprint.sto among the car's setups",
+                "setup.install"
+            )
+        );
+        assert_eq!(names(&c).len(), 2, "a dry run puts nothing");
+        let r = c.run(&install(None, false), &none, None).unwrap();
+        assert!(r.done);
+        assert_eq!(
+            r.detail,
+            format!("setup put in {}", car.join("sprint.sto").display())
+        );
+        assert_eq!(
+            std::fs::read_to_string(car.join("sprint.sto")).unwrap(),
+            "sprint"
+        );
+        let r = c
+            .run(&install(Some("vr/new/b.sto"), false), &none, None)
+            .unwrap();
+        assert!(r.done);
+        assert_eq!(
+            names(&c),
+            ["race.sto", "sprint.sto", "vr/new/b.sto", "vr/quali.STO"]
+        );
+        let e = c
+            .run(&install(None, false), &none, None)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("is there already"), "{e}");
+        assert_eq!(
+            std::fs::read_to_string(car.join("sprint.sto")).unwrap(),
+            "sprint"
+        );
+        for (bad, why) in [
+            ("../out.sto", "a name under the car's folder"),
+            ("/abs.sto", "a name under the car's folder"),
+            ("a\\b.sto", "a name under the car's folder"),
+            ("x.txt", "setups are .sto files"),
+        ] {
+            let e = c
+                .run(&install(Some(bad), false), &none, None)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+        let missing = ControlRequest {
+            command: Command::SetupInstall {
+                from: dir.path().join("nope.sto").display().to_string(),
+                name: None,
+            },
+            confirmed: false,
+            dry_run: false,
+        };
+        let e = c.run(&missing, &none, None).unwrap_err().to_string();
+        assert!(e.starts_with("no file "), "{e}");
+
+        // Denied, or no game with setup files.
+        let mut denied = Control::new(
+            policy(r#"{"grants": {"setup.*": "deny"}}"#),
+            Some(Box::new(vr_replay::SynthController::default())),
+            None,
+        );
+        let e = denied.run(&install(None, false), &none, None).unwrap_err();
+        assert_eq!(
+            e,
+            ControlFailure::Refused(Refusal::Denied("setup.install".into()))
+        );
+        let nothing = Control::default();
+        assert_eq!(
+            nothing.setups(None).unwrap_err(),
+            "no game that takes commands"
+        );
     }
 }

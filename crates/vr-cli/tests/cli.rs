@@ -1024,3 +1024,54 @@ fn the_game_is_told_under_the_capabilities() {
     let o = ctl(&["pit", "fuel", "--select", "detail"]);
     assert_eq!(stdout(&o), "fuel at the stop\n");
 }
+
+#[test]
+fn a_setup_is_put_among_the_cars_for_the_garage() {
+    let (d, disc) = tmp();
+    let setups = d.path().join("setups");
+    let file = d.path().join("sprint.sto");
+    std::fs::write(&file, "sprint").unwrap();
+    let ctl = |args: &[&str]| {
+        vr(&disc)
+            .env("VR_CONTROL", d.path().join("none.json"))
+            .env("VR_SYNTH_SETUPS", &setups)
+            .args(["control"])
+            .args(args)
+            .args(["--game", "synthetic"])
+            .output()
+            .unwrap()
+    };
+    let o = ctl(&["setup", "list"]);
+    assert_eq!(
+        stdout(&o),
+        format!("synthetic setups in {}\n(none)\n", setups.display())
+    );
+    let o = ctl(&[
+        "setup",
+        "install",
+        file.to_str().unwrap(),
+        "--name",
+        "vr/s.sto",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        format!(
+            "done: setup put in {}\n",
+            setups.join("vr").join("s.sto").display()
+        )
+    );
+    let o = ctl(&[
+        "setup",
+        "install",
+        file.to_str().unwrap(),
+        "--name",
+        "vr/s.sto",
+    ]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("never overwritten"), "{}", stderr(&o));
+    let o = ctl(&["setup", "list", "--select", "files[*].name"]);
+    assert_eq!(stdout(&o), "[\"vr/s.sto\"]\n");
+    let o = ctl(&["status"]);
+    assert!(stdout(&o).contains("setup.install"), "{}", stdout(&o));
+}

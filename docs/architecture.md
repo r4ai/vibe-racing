@@ -204,8 +204,8 @@ flowchart BT
 | 解析   | [`crates/vr-engine/src/archive.rs`](../crates/vr-engine/src/archive.rs)   | `SessionRecord` の作成と結合                                                                                               | 低       |
 | 配信   | [`crates/vr-server`](../crates/vr-server)                                 | コレクター、HTTP・SSE、discovery、セッションの保存                                                                         | 低       |
 | 配信   | [`crates/vr-server/src/lake`](../crates/vr-server/src/lake)               | 走行の全記録（Parquet）と SQL の問い合わせ（`vr query`、DuckDB）                                                           | 中       |
-| 配信   | [`crates/vr-server/src/control.rs`](../crates/vr-server/src/control.rs)   | ゲームへの指示の権限（`control.json`）、キー操作での設定変更、`POST /v1/control`                                           | 中       |
-| 入力   | [`crates/vr-iracing/src/control.rs`](../crates/vr-iracing/src/control.rs) | iRacing のブロードキャストメッセージ（ピット指示・マクロ・記録）                                                           | 中       |
+| 配信   | [`crates/vr-server/src/control.rs`](../crates/vr-server/src/control.rs)   | ゲームへの指示の権限（`control.json`）、キー操作での設定変更、セットアップファイルを車のフォルダへ、`POST /v1/control`     | 中       |
+| 入力   | [`crates/vr-iracing/src/control.rs`](../crates/vr-iracing/src/control.rs) | iRacing のブロードキャストメッセージ（ピット指示・マクロ・記録）、車のセットアップフォルダ                                 | 中       |
 | CLI    | [`crates/vr-cli`](../crates/vr-cli)                                       | コマンド定義、ソース登録、バックエンド選択、`doctor`、スキル同梱                                                           | 中       |
 | CLI    | [`crates/vr-cli/src/mcp.rs`](../crates/vr-cli/src/mcp.rs)                 | MCP サーバー（`vr mcp`）: コマンドからツール、呼び出しを `vr` の実行に                                                     | 中       |
 | スキル | [`skills/race-engineer`](../skills/race-engineer)                         | エージェントの手順と返答規範（`vr` バイナリに埋め込み）                                                                    | 中       |

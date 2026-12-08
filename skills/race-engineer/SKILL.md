@@ -93,6 +93,7 @@ description: シムレース走行中のドライバーの無線（「前との�
 | ファストリペア／ティアオフ／取り消し | `vr control pit repair` / `pit tearoff` / `pit clear`   |
 | ブレーキバランス・TC・ABS など       | `vr control adjust brake_bias 54.5`（id は `vr car`）   |
 | チャット／マクロ                     | `vr control chat <文>` / `vr control macro 3`           |
+| セットアップを入れる／一覧           | `vr control setup install x.sto` / `setup list`         |
 | できること・権限                     | `vr control status`                                     |
 
 - 権限は `control.json`。既定はピット指示・車内設定・記録が即実行、チャットはドライバーの了承（`--yes`）が要る。`needs the driver's yes` と返ったら一言確認し、了承されたら `--yes` を付けて実行する

@@ -714,3 +714,62 @@ impl WithAge for Brief {
         b
     }
 }
+
+#[test]
+fn the_cars_setups_are_listed_and_a_new_one_put_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let setups = dir.path().join("car");
+    let file = dir.path().join("sprint.sto");
+    std::fs::write(&file, "sprint").unwrap();
+    let (state, _) = collected(None);
+    let game = vr_replay::SynthController {
+        setups: Some(setups.clone()),
+        ..Default::default()
+    };
+    let s = Server::start_full(
+        state.clone(),
+        None,
+        vr_server::control::Control::new(Default::default(), Some(Box::new(game)), None),
+    );
+    let (code, v) = s.get("/v1/control/setups");
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(
+        v,
+        serde_json::json!({"game": "synthetic", "dir": setups.display().to_string(), "files": []})
+    );
+    let (code, v) = post(
+        &s,
+        "/v1/control",
+        serde_json::json!({"command": "setup_install", "from": file.display().to_string()}),
+    );
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["capability"], "setup.install");
+    assert_eq!(v["done"], true);
+    let last = state.read().unwrap().event_log().last(1).pop().unwrap();
+    assert_eq!(
+        last.kind,
+        vr_engine::EventKind::Control {
+            capability: "setup.install".into(),
+            done: true,
+            detail: format!("setup put in {}", setups.join("sprint.sto").display()),
+        }
+    );
+    let (code, v) = s.get("/v1/control/setups?select=files[0].bytes");
+    assert_eq!((code, v), (200, serde_json::json!(6)));
+    let (code, v) = post(
+        &s,
+        "/v1/control",
+        serde_json::json!({"command": "setup_install", "from": file.display().to_string()}),
+    );
+    assert_eq!((code, v["kind"].as_str()), (422, Some("unable")), "{v}");
+
+    let none = Server::start_full(state, None, vr_server::control::Control::default());
+    let (code, v) = none.get("/v1/control/setups");
+    assert_eq!(
+        (code, v),
+        (
+            422,
+            serde_json::json!({"error": "no game that takes commands", "kind": "unable"})
+        )
+    );
+}

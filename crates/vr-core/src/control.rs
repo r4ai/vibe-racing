@@ -61,6 +61,13 @@ pub enum Command {
     Adjust { id: String, value: f64 },
     /// Start or stop the game's own telemetry recording.
     Record { on: bool },
+    /// Put a setup file among the car's setups, so the game offers it in the
+    /// garage (`name`: the file name there; the source's by default).
+    SetupInstall {
+        from: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
 }
 
 impl Command {
@@ -77,6 +84,7 @@ impl Command {
             Command::Chat { .. } | Command::ChatMacro { .. } => "chat".into(),
             Command::Adjust { id, .. } => format!("adjust.{id}"),
             Command::Record { .. } => "record".into(),
+            Command::SetupInstall { .. } => "setup.install".into(),
         }
     }
 
@@ -106,8 +114,28 @@ impl Command {
             Command::Record { on } => format!("recording {}", if *on { "on" } else { "off" }),
             Command::Chat { text } => format!("chat: {text}"),
             Command::Adjust { id, value } => format!("{id} to {value}"),
+            Command::SetupInstall { from, name } => format!(
+                "setup {} among the car's setups",
+                name.as_deref().unwrap_or_else(|| file_name(from))
+            ),
         }
     }
+}
+
+/// The last part of a path, whichever separator it uses.
+pub fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// Where the game keeps the setups of the car being driven.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupPlace {
+    pub dir: std::path::PathBuf,
+    /// The extension of the game's setup files, without the dot.
+    pub extension: String,
+    /// The setup the car has now, as the game names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loaded: Option<String>,
 }
 
 /// What came of a command.
@@ -139,6 +167,15 @@ pub trait Controller: Send {
     fn supports(&self, cmd: &Command) -> bool;
     /// Gives the command.
     fn send(&mut self, cmd: &Command) -> Result<Outcome, ControlError>;
+    /// Where the setups of the car being driven are, from the game's own
+    /// description of the session; `None` if the game keeps none in files.
+    fn setup_place(&self, _info: Option<&serde_json::Value>) -> Option<SetupPlace> {
+        None
+    }
+    /// Whether the game keeps setups in files at all (see `setup_place`).
+    fn keeps_setups(&self) -> bool {
+        false
+    }
 }
 
 /// Makes a controller for the game being read, if it takes commands.
@@ -219,6 +256,22 @@ mod tests {
             ),
             (Command::Record { on: true }, "record", "recording on"),
             (Command::Record { on: false }, "record", "recording off"),
+            (
+                Command::SetupInstall {
+                    from: r"C:\Users\me\Downloads\race.sto".into(),
+                    name: None,
+                },
+                "setup.install",
+                "setup race.sto among the car's setups",
+            ),
+            (
+                Command::SetupInstall {
+                    from: "/tmp/a/race.sto".into(),
+                    name: Some("vr/sprint.sto".into()),
+                },
+                "setup.install",
+                "setup vr/sprint.sto among the car's setups",
+            ),
         ];
         for (cmd, cap, said) in all {
             assert_eq!(

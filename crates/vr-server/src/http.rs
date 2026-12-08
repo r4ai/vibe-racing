@@ -75,6 +75,7 @@ pub fn router(app: AppState) -> Router {
         .route("/v1/sessions/{id}/laps/{lap}/compare", get(compare))
         .route("/v1/health", get(health))
         .route("/v1/control", get(control_status).post(control))
+        .route("/v1/control/setups", get(control_setups))
         .route(
             "/v1/brief",
             get(|State(a): State<AppState>| async move { r(a.state.brief()) }),
@@ -192,6 +193,31 @@ async fn control_status(State(a): State<AppState>) -> Response {
     }
 }
 
+/// The game's own description of the session, if it gave one.
+fn game_info(a: &AppState) -> Option<serde_json::Value> {
+    a.state.read().ok()?.extras()?.info.clone()
+}
+
+/// The setups of the car being driven.
+async fn control_setups(State(a): State<AppState>) -> Response {
+    let info = game_info(&a);
+    let listed = match a.control.lock() {
+        Ok(c) => c.setups(info.as_ref()),
+        Err(_) => Err("control is broken".into()),
+    };
+    match listed {
+        Ok(l) => Json(l).into_response(),
+        Err(e) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ErrorBody {
+                error: e,
+                kind: "unable".into(),
+            }),
+        )
+            .into_response(),
+    }
+}
+
 /// Tells the game something, under the policy; every outcome is an event.
 async fn control(
     State(a): State<AppState>,
@@ -223,7 +249,7 @@ async fn control(
                     c.game().unwrap_or("?")
                 )))
             }
-            Ok(mut c) => c.run(&req, &value_now),
+            Ok(mut c) => c.run(&req, &value_now, game_info(&a).as_ref()),
             Err(_) => Err(crate::control::ControlFailure::Unable(
                 "control is broken".into(),
             )),

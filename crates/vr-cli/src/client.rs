@@ -89,6 +89,10 @@ impl HttpClient {
         self.get("/v1/control", &())
     }
 
+    pub fn control_setups(&self) -> ApiResult<vr_server::control::SetupList> {
+        self.get("/v1/control/setups", &())
+    }
+
     pub fn control(
         &self,
         req: &vr_server::control::ControlRequest,

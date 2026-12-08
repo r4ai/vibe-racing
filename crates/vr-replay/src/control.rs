@@ -1,15 +1,18 @@
 //! The demo race takes the pit crew's commands as a game would, so the
 //! commands can be tried, and tested, without one.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use vr_core::{Command, ControlError, Controller, Outcome};
+use vr_core::{Command, ControlError, Controller, Outcome, SetupPlace};
 
 /// Takes every command but the in-car settings (the demo car has no keys)
-/// and keeps what it was told.
+/// and keeps what it was told. Its setups are in `setups`, by default
+/// `VR_SYNTH_SETUPS` or `vr-synthetic-setups` in the temporary folder.
 #[derive(Debug, Clone, Default)]
 pub struct SynthController {
     pub told: Arc<Mutex<Vec<Command>>>,
+    pub setups: Option<PathBuf>,
 }
 
 impl Controller for SynthController {
@@ -18,7 +21,24 @@ impl Controller for SynthController {
     }
 
     fn supports(&self, cmd: &Command) -> bool {
-        !matches!(cmd, Command::Adjust { .. })
+        !matches!(cmd, Command::Adjust { .. } | Command::SetupInstall { .. })
+    }
+
+    fn setup_place(&self, _info: Option<&serde_json::Value>) -> Option<SetupPlace> {
+        Some(SetupPlace {
+            dir: self.setups.clone().unwrap_or_else(|| {
+                std::env::var_os("VR_SYNTH_SETUPS")
+                    .filter(|d| !d.is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| std::env::temp_dir().join("vr-synthetic-setups"))
+            }),
+            extension: "sto".into(),
+            loaded: None,
+        })
+    }
+
+    fn keeps_setups(&self) -> bool {
+        true
     }
 
     fn send(&mut self, cmd: &Command) -> Result<Outcome, ControlError> {
@@ -57,6 +77,12 @@ mod tests {
             value: 55.0,
         };
         assert!(!c.supports(&adjust));
+        assert!(c.keeps_setups());
+        let here = SynthController {
+            setups: Some("/x".into()),
+            ..Default::default()
+        };
+        assert_eq!(here.setup_place(None).unwrap().dir, PathBuf::from("/x"));
         assert_eq!(
             c.send(&adjust),
             Err(ControlError::Unsupported("the demo race".into()))

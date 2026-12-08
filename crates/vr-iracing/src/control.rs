@@ -1,9 +1,12 @@
 //! Commands to iRacing through its broadcast messages: the pit crew's list
 //! (fuel, tyres and pressures, fast repair, tear-off), chat macros and the
 //! game's own telemetry recording. In-car settings are not among them: the
-//! server turns those into the driver's key bindings.
+//! server turns those into the driver's key bindings. Setups are files in the
+//! car's folder under `Documents/iRacing/setups`, which the garage offers.
 
-use vr_core::{Command, ControlError, Controller, Corner, Outcome};
+use std::path::{Path, PathBuf};
+
+use vr_core::{Command, ControlError, Controller, Corner, Outcome, SetupPlace};
 
 /// One broadcast message: `msg` and `var1` go in the low and high halves of
 /// the first parameter, `var2` is the second.
@@ -104,7 +107,7 @@ pub fn encode(cmd: &Command) -> Result<Vec<Broadcast>, ControlError> {
             var1: u16::from(*on),
             var2: 0,
         }],
-        Command::Chat { .. } | Command::Adjust { .. } => {
+        Command::Chat { .. } | Command::Adjust { .. } | Command::SetupInstall { .. } => {
             return Err(ControlError::Unsupported("iRacing's SDK".into()));
         }
     })
@@ -139,7 +142,18 @@ impl Controller for IracingController {
     }
 
     fn supports(&self, cmd: &Command) -> bool {
-        !matches!(cmd, Command::Chat { .. } | Command::Adjust { .. })
+        !matches!(
+            cmd,
+            Command::Chat { .. } | Command::Adjust { .. } | Command::SetupInstall { .. }
+        )
+    }
+
+    fn setup_place(&self, info: Option<&serde_json::Value>) -> Option<SetupPlace> {
+        setup_place_in(&documents()?, info?)
+    }
+
+    fn keeps_setups(&self) -> bool {
+        true
     }
 
     fn send(&mut self, cmd: &Command) -> Result<Outcome, ControlError> {
@@ -151,6 +165,54 @@ impl Controller for IracingController {
             detail: cmd.describe(),
         })
     }
+}
+
+/// iRacing's folder among the driver's documents: `VR_IRACING_DIR`, else
+/// `Documents/iRacing` (or OneDrive's) in the driver's home.
+fn documents() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("VR_IRACING_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(d));
+    }
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)?;
+    let tries = [
+        home.join("Documents").join("iRacing"),
+        home.join("OneDrive").join("Documents").join("iRacing"),
+    ];
+    tries
+        .iter()
+        .find(|d| d.is_dir())
+        .cloned()
+        .or_else(|| tries.into_iter().next())
+}
+
+/// The setups of the driver's car under iRacing's folder `docs`: the car's
+/// `CarPath` in the session info names its folder.
+pub fn setup_place_in(docs: &Path, info: &serde_json::Value) -> Option<SetupPlace> {
+    let d = info.get("DriverInfo")?;
+    let me = d.get("DriverCarIdx")?.as_i64()?;
+    let car = d
+        .get("Drivers")?
+        .as_array()?
+        .iter()
+        .find(|c| c.get("CarIdx").and_then(|i| i.as_i64()) == Some(me))?
+        .get("CarPath")?
+        .as_str()?
+        .trim();
+    // A folder name, not a way out of the setups folder.
+    if car.is_empty() || car.contains(['/', '\\']) || car.starts_with('.') {
+        return None;
+    }
+    Some(SetupPlace {
+        dir: docs.join("setups").join(car),
+        extension: "sto".into(),
+        loaded: d
+            .get("DriverSetupName")
+            .and_then(|n| n.as_str())
+            .map(str::to_string)
+            .filter(|n| !n.is_empty()),
+    })
 }
 
 #[cfg(windows)]
@@ -396,5 +458,44 @@ mod tests {
         }));
         assert_eq!(c.game(), "iracing");
         assert!(c.send(&Command::Chat { text: "hi".into() }).is_err());
+    }
+
+    #[test]
+    fn the_setups_are_in_the_folder_of_the_car_driven() {
+        let info = serde_json::json!({"DriverInfo": {
+            "DriverCarIdx": 1,
+            "DriverSetupName": "wet: v2 #3.sto",
+            "Drivers": [
+                {"CarIdx": 0, "CarPath": "porsche992cup"},
+                {"CarIdx": 1, "CarPath": "mx5 mx52016"},
+            ],
+        }});
+        let docs = Path::new("/docs/iRacing");
+        assert_eq!(
+            setup_place_in(docs, &info),
+            Some(SetupPlace {
+                dir: docs.join("setups").join("mx5 mx52016"),
+                extension: "sto".into(),
+                loaded: Some("wet: v2 #3.sto".into()),
+            })
+        );
+        let c = IracingController::with(Box::new(|_| Ok(())));
+        assert!(!c.supports(&Command::SetupInstall {
+            from: "a.sto".into(),
+            name: None
+        }));
+        assert_eq!(c.setup_place(None), None);
+        assert!(c.keeps_setups());
+        for bad in ["", "../x", "a/b", ".hidden"] {
+            let mut i = info.clone();
+            i["DriverInfo"]["Drivers"][1]["CarPath"] = bad.into();
+            assert_eq!(setup_place_in(docs, &i), None, "{bad:?}");
+        }
+        let mut i = info.clone();
+        i["DriverInfo"]["DriverSetupName"] = "".into();
+        assert_eq!(setup_place_in(docs, &i).unwrap().loaded, None);
+        let mut i = info;
+        i["DriverInfo"]["DriverCarIdx"] = 7.into();
+        assert_eq!(setup_place_in(docs, &i), None, "no such car");
     }
 }
