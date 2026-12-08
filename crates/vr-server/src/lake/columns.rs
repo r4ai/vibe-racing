@@ -557,6 +557,29 @@ mod tests {
     }
 
     #[test]
+    fn a_car_has_lap_times_only_once_set_and_its_speed_in_kmh() {
+        let mut car = full().cars.remove(0);
+        let at = |car: &CarState, name: &str| {
+            let i = CARS.cols.iter().position(|c| c.name == name).unwrap();
+            CARS.row(car).swap_remove(i)
+        };
+        car.extra.speed_mps = Some(10.0);
+        assert_eq!(at(&car, "speed_kmh"), Db::Double(36.0));
+        for (t, want) in [
+            (Some(0.0), Db::Null),
+            (Some(-1.0), Db::Null),
+            (None, Db::Null),
+            (Some(0.5), Db::Double(0.5)),
+            (Some(90.25), Db::Double(90.25)),
+        ] {
+            car.last_lap_s = t;
+            car.best_lap_s = t;
+            assert_eq!(at(&car, "last_lap_s"), want, "last {t:?}");
+            assert_eq!(at(&car, "best_lap_s"), want, "best {t:?}");
+        }
+    }
+
+    #[test]
     fn every_column_reads_its_own_value_in_its_own_unit() {
         let f = full();
         let t = &*TELEMETRY;
