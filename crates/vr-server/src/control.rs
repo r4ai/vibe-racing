@@ -590,16 +590,29 @@ impl Control {
             unreachable!("only settings go by keys")
         };
         let binding = self.policy.keys[id].clone();
+        let grant = self.policy.grant(&cap);
+        let range = (
+            grant.min.unwrap_or(f64::NEG_INFINITY),
+            grant.max.unwrap_or(f64::INFINITY),
+        );
         let keys = self.keys.as_mut().ok_or_else(|| unable("no keys".into()))?;
-        adjust(keys.as_mut(), &binding, id, *value, value_now, SETTLE)
-            .map(|(from, to)| ControlReport {
-                capability: cap,
-                done: true,
-                detail: format!("{id} {from} -> {to}"),
-                from: Some(from),
-                to: Some(to),
-            })
-            .map_err(unable)
+        adjust(
+            keys.as_mut(),
+            &binding,
+            id,
+            *value,
+            range,
+            value_now,
+            SETTLE,
+        )
+        .map(|(from, to)| ControlReport {
+            capability: cap,
+            done: true,
+            detail: format!("{id} {from} -> {to}"),
+            from: Some(from),
+            to: Some(to),
+        })
+        .map_err(unable)
     }
 
     fn setup_place(&self, info: Option<&serde_json::Value>) -> Result<SetupPlace, String> {
@@ -689,16 +702,19 @@ impl Default for Control {
 }
 
 /// Presses up or down until the setting reads `target` (or the nearest it
-/// steps to), watching the telemetry after each press.
+/// steps to within the granted `range`), watching the telemetry after each
+/// press. A setting left outside `range` is an error, not done.
 pub fn adjust(
     keys: &mut dyn Keys,
     binding: &Binding,
     id: &str,
     target: f64,
+    (lo, hi): (f64, f64),
     value_now: &dyn Fn(&str) -> Option<f64>,
     settle: Duration,
 ) -> Result<(f64, f64), String> {
     let from = value_now(id).ok_or_else(|| format!("the game does not show `{id}`"))?;
+    let inside = |v: f64| v >= lo - 1e-9 && v <= hi + 1e-9;
     let mut now = from;
     let mut last_gap = (target - now).abs();
     let mut there = false;
@@ -728,7 +744,8 @@ pub fn adjust(
         }
         let gap = (target - next).abs();
         // Past the target: the step is coarser than asked; keep the nearer
-        // (the one there when both are as near).
+        // (the one there when both are as near), but never one outside the
+        // range granted when the other is inside.
         let crossed = (target - now).signum() != (target - next).signum();
         if gap > last_gap || crossed {
             let back = if target > next {
@@ -736,7 +753,12 @@ pub fn adjust(
             } else {
                 &binding.down
             };
-            if (target - now).abs() < gap {
+            let go_back = if inside(now) == inside(next) {
+                (target - now).abs() < gap
+            } else {
+                inside(now)
+            };
+            if go_back {
                 keys.press(back).map_err(|e| e.to_string())?;
                 std::thread::sleep(settle);
                 now = value_now(id).unwrap_or(now);
@@ -752,6 +774,11 @@ pub fn adjust(
     if !there && (target - now).abs() >= 1e-6 {
         return Err(format!(
             "`{id}` went from {from} to {now}, not {target}: {MAX_PRESSES} presses at the most"
+        ));
+    }
+    if !inside(now) {
+        return Err(format!(
+            "`{id}` stops at {now}, outside {lo}..{hi} granted in control.json: no setting there is {target}"
         ));
     }
     Ok((from, now))
@@ -864,6 +891,80 @@ mod tests {
     // Keys hold `Rc`: tests run them on one thread.
     unsafe impl Send for Stepper {}
 
+    const ANY: (f64, f64) = (f64::NEG_INFINITY, f64::INFINITY);
+
+    #[test]
+    fn a_rounded_setting_stays_within_the_range_granted() {
+        let stepper = |at: f64, step: f64| {
+            let value = Rc::new(Cell::new(at));
+            let k = Stepper {
+                value: value.clone(),
+                step,
+                pressed: Rc::new(Cell::new(0)),
+            };
+            (k, value)
+        };
+        // 55 lies between 54.5 and 55.5; 55.5 is past the max, so 54.5 stays.
+        let (mut k, value) = stepper(54.5, 1.0);
+        let v = value.clone();
+        let read = move |_: &str| Some(v.get());
+        assert_eq!(
+            adjust(
+                &mut k,
+                &binding(),
+                "bb",
+                55.0,
+                (50.0, 55.0),
+                &read,
+                Duration::ZERO
+            ),
+            Ok((54.5, 54.5))
+        );
+        assert_eq!(value.get(), 54.5);
+        // Without the max, the tie keeps the one there too...
+        assert_eq!(
+            adjust(&mut k, &binding(), "bb", 55.0, ANY, &read, Duration::ZERO),
+            Ok((54.5, 55.5))
+        );
+        // ...and from below the min, the one inside wins though farther.
+        let (mut k, value) = stepper(49.8, 1.0);
+        let read = move |_: &str| Some(value.get());
+        assert_eq!(
+            adjust(
+                &mut k,
+                &binding(),
+                "bb",
+                50.1,
+                (50.0, 55.0),
+                &read,
+                Duration::ZERO
+            ),
+            Ok((49.8, 50.8))
+        );
+        // Exactly on the bounds counts as inside.
+        let (mut k, value) = stepper(54.0, 1.0);
+        let read = move |_: &str| Some(value.get());
+        assert_eq!(
+            adjust(
+                &mut k,
+                &binding(),
+                "bb",
+                55.0,
+                (50.0, 55.0),
+                &read,
+                Duration::ZERO
+            ),
+            Ok((54.0, 55.0))
+        );
+        // Nothing inside to stop at: said, not done.
+        let (mut k, value) = stepper(56.0, 2.0);
+        let read = move |_: &str| Some(value.get());
+        assert_eq!(
+            adjust(&mut k, &binding(), "bb", 55.0, (54.5, 55.5), &read, Duration::ZERO),
+            Err("`bb` stops at 54, outside 54.5..55.5 granted in control.json: no setting there is 55".into())
+        );
+    }
+
     fn binding() -> Binding {
         Binding {
             up: "up".into(),
@@ -883,18 +984,18 @@ mod tests {
         let v = value.clone();
         let read = move |_: &str| Some(v.get());
         assert_eq!(
-            adjust(&mut k, &binding(), "bb", 55.5, &read, Duration::ZERO),
+            adjust(&mut k, &binding(), "bb", 55.5, ANY, &read, Duration::ZERO),
             Ok((54.0, 55.5))
         );
         assert_eq!(pressed.get(), 3);
         assert_eq!(
-            adjust(&mut k, &binding(), "bb", 54.5, &read, Duration::ZERO),
+            adjust(&mut k, &binding(), "bb", 54.5, ANY, &read, Duration::ZERO),
             Ok((55.5, 54.5))
         );
         assert_eq!(pressed.get(), 5);
         // Already there: nothing pressed.
         assert_eq!(
-            adjust(&mut k, &binding(), "bb", 54.5, &read, Duration::ZERO),
+            adjust(&mut k, &binding(), "bb", 54.5, ANY, &read, Duration::ZERO),
             Ok((54.5, 54.5))
         );
         assert_eq!(pressed.get(), 5);
@@ -913,12 +1014,12 @@ mod tests {
         let read = move |_: &str| Some(v.get());
         // 55.4 is nearer 55 than 56.
         assert_eq!(
-            adjust(&mut k, &binding(), "bb", 55.4, &read, Duration::ZERO),
+            adjust(&mut k, &binding(), "bb", 55.4, ANY, &read, Duration::ZERO),
             Ok((54.0, 55.0))
         );
         // 56.6 is nearer 57 than 56.
         assert_eq!(
-            adjust(&mut k, &binding(), "bb", 56.6, &read, Duration::ZERO),
+            adjust(&mut k, &binding(), "bb", 56.6, ANY, &read, Duration::ZERO),
             Ok((55.0, 57.0))
         );
         assert_eq!(pressed.get(), 5);
@@ -932,7 +1033,7 @@ mod tests {
         };
         let read = move |_: &str| Some(value.get());
         assert_eq!(
-            adjust(&mut k, &binding(), "bb", 54.25, &read, Duration::ZERO),
+            adjust(&mut k, &binding(), "bb", 54.25, ANY, &read, Duration::ZERO),
             Ok((54.0, 54.5))
         );
         assert_eq!(pressed.get(), 1);
@@ -946,7 +1047,7 @@ mod tests {
         };
         let v = value.clone();
         let read = move |_: &str| Some(v.get());
-        let e = adjust(&mut k, &binding(), "bb", 55.0, &read, Duration::ZERO).unwrap_err();
+        let e = adjust(&mut k, &binding(), "bb", 55.0, ANY, &read, Duration::ZERO).unwrap_err();
         assert_eq!(
             e,
             "`bb` moved away from 55 on `up` (54 -> 53.5): are up and down swapped in control.json?"
@@ -960,7 +1061,7 @@ mod tests {
             pressed: Rc::new(Cell::new(0)),
         };
         let read = move |_: &str| Some(value.get());
-        let e = adjust(&mut k, &binding(), "bb", 55.0, &read, Duration::ZERO).unwrap_err();
+        let e = adjust(&mut k, &binding(), "bb", 55.0, ANY, &read, Duration::ZERO).unwrap_err();
         assert!(
             e.starts_with("`bb` went from 50 to 54")
                 && e.ends_with("not 55: 40 presses at the most"),
@@ -978,9 +1079,18 @@ mod tests {
         };
         let v = value.clone();
         let read = move |_: &str| Some(v.get());
-        let e = adjust(&mut k, &binding(), "tc", 5.0, &read, Duration::ZERO).unwrap_err();
+        let e = adjust(&mut k, &binding(), "tc", 5.0, ANY, &read, Duration::ZERO).unwrap_err();
         assert!(e.contains("did not move"), "{e}");
-        let e = adjust(&mut k, &binding(), "tc", 5.0, &|_| None, Duration::ZERO).unwrap_err();
+        let e = adjust(
+            &mut k,
+            &binding(),
+            "tc",
+            5.0,
+            ANY,
+            &|_| None,
+            Duration::ZERO,
+        )
+        .unwrap_err();
         assert!(e.contains("does not show"), "{e}");
     }
 

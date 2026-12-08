@@ -114,6 +114,15 @@ pub fn parse(name: &str) -> Result<Chord, ControlError> {
     })
 }
 
+/// Whether a virtual key sits on the extended part of the keyboard: its scan
+/// code is the numpad's twin (Up is keypad 8) unless sent with
+/// `KEYEVENTF_EXTENDEDKEY`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn extended(vk: u16) -> bool {
+    // PgUp, PgDn, End, Home, the arrows; Insert, Delete; Num/.
+    matches!(vk, 0x21..=0x28 | 0x2D | 0x2E | 0x6F)
+}
+
 /// Presses keys with `SendInput`, held long enough for a game to see them.
 pub struct WinKeys;
 
@@ -133,8 +142,8 @@ impl Keys for WinKeys {
 fn send(chord: &Chord) -> Result<(), ControlError> {
     use std::time::Duration;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
-        MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+        KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
     };
     // Games read scan codes; send those.
     let input = |vk: u16, up: bool| {
@@ -146,7 +155,13 @@ fn send(chord: &Chord) -> Result<(), ControlError> {
                 ki: KEYBDINPUT {
                     wVk: 0,
                     wScan: scan,
-                    dwFlags: KEYEVENTF_SCANCODE | if up { KEYEVENTF_KEYUP } else { 0 },
+                    dwFlags: KEYEVENTF_SCANCODE
+                        | if up { KEYEVENTF_KEYUP } else { 0 }
+                        | if extended(vk) {
+                            KEYEVENTF_EXTENDEDKEY
+                        } else {
+                            0
+                        },
                     time: 0,
                     dwExtraInfo: 0,
                 },
@@ -221,6 +236,27 @@ mod tests {
         assert_eq!(parse("+").unwrap(), chord(&[SHIFT], 0xBB));
         assert_eq!(parse("PgUp").unwrap(), chord(&[], 0x21));
         assert_eq!(parse("Up").unwrap(), chord(&[], 0x26));
+    }
+
+    #[test]
+    fn the_keys_beside_the_numpad_are_sent_as_extended() {
+        for name in [
+            "Up", "Down", "Left", "Right", "PgUp", "PgDn", "Home", "End", "Insert", "Delete",
+            "Num/",
+        ] {
+            assert!(extended(parse(name).unwrap().key), "{name}");
+        }
+        for name in [
+            "Num8", "Num2", "Num+", "Num*", "Space", "F5", "b", "[", "Ctrl", "Shift",
+        ] {
+            assert!(!extended(code(name).unwrap()), "{name}");
+        }
+        assert!(!extended(0x20));
+        assert!(!extended(0x29));
+        assert!(!extended(0x2C));
+        assert!(!extended(0x2F));
+        assert!(!extended(0x6E));
+        assert!(!extended(0x70));
     }
 
     #[test]
