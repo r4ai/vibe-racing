@@ -84,7 +84,8 @@ impl State {
             self.events = Events::default();
             self.log.clear();
         }
-        self.player = h.u8("playerCarIndex").filter(|i| usize::from(*i) < CARS);
+        // 255 when spectating: no slot has that index.
+        self.player = h.u8("playerCarIndex");
         self.session_time = h.f64("sessionTime").unwrap_or(0.0);
         self.version = h.u8("gameMajorVersion").zip(h.u8("gameMinorVersion"));
         let body = &packet[HEADER.size..];
@@ -703,7 +704,8 @@ fn lap_history(h: &View<'_>) -> History {
         .rev()
         .filter_map(lap)
         .find(|l| l.f64("lapTimeInMS").is_some_and(|t| t > 0.0));
-    let best_num = h.u8("bestLapTimeLapNum").filter(|n| *n > 0);
+    // 0 for none: `lap` finds no entry before the first.
+    let best_num = h.u8("bestLapTimeLapNum");
     let best = best_num
         .and_then(lap)
         .and_then(|l| ms(l.f64("lapTimeInMS")));

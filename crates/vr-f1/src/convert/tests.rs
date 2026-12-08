@@ -1,6 +1,6 @@
 use super::*;
 use crate::fake::{Car, Session};
-use crate::layout::{LAP, LAP_DATA, Writer, packet};
+use crate::layout::{LAP, LAP_DATA, Layout, Writer, packet};
 
 fn field() -> Session {
     let mut ada = Car::new("Ada Lovelace", 44, 2);
@@ -136,6 +136,7 @@ fn a_race_comes_out_whole() {
     assert_eq!(wh.lf.camber_rad, Some(f64::from(-0.05f32)));
     assert_eq!(wh.lf.speed_mps, Some(f64::from((250.0 / 3.6) as f32)));
     assert_eq!(wh.lf.pressure_kpa, c.tyres.lf.hot_kpa);
+    assert_eq!(wh.lf.surface_c, [None, Some(100.0), None]);
     let ids: Vec<(&str, f64)> = c
         .controls
         .iter()
@@ -317,9 +318,15 @@ fn flags_and_phases_follow_the_events() {
     ftlp[0] = 1;
     ftlp[1..5].copy_from_slice(&89.5f32.to_le_bytes());
     st.ingest(&s.event("FTLP", &ftlp), 0);
-    for code in ["RTMT", "DRSD", "TMPT", "SGSV", "OVTK", "COLL", "DRSE"] {
+    for code in [
+        "RTMT", "DRSD", "TMPT", "RCWN", "DTSV", "OVTK", "COLL", "DRSE",
+    ] {
         st.ingest(&s.event(code, &[2, 1, 0, 0, 0]), 0);
     }
+    let mut sgsv = [0u8; 12];
+    sgsv[0] = 3;
+    sgsv[1..5].copy_from_slice(&10.5f32.to_le_bytes());
+    st.ingest(&s.event("SGSV", &sgsv), 0);
     let info = st.extras().unwrap().info.unwrap();
     let log = info["events"].as_array().unwrap();
     let codes: Vec<&str> = log.iter().map(|e| e["code"].as_str().unwrap()).collect();
@@ -337,7 +344,25 @@ fn flags_and_phases_follow_the_events() {
         ov["details"],
         json!({"overtakingVehicleIdx": 2, "beingOvertakenVehicleIdx": 1})
     );
-    assert_eq!(log.last().unwrap()["details"], json!({}));
+    let details = |code: &str| {
+        log.iter()
+            .find(|e| e["code"] == code)
+            .map(|e| e["details"].clone())
+    };
+    assert_eq!(details("RTMT"), Some(json!({"vehicleIdx": 2, "reason": 1})));
+    assert_eq!(details("DRSD"), Some(json!({"reason": 2})));
+    for code in ["TMPT", "RCWN", "DTSV"] {
+        assert_eq!(details(code), Some(json!({"vehicleIdx": 2})), "{code}");
+    }
+    assert_eq!(
+        details("SGSV"),
+        Some(json!({"vehicleIdx": 3, "stopTime": 10.5}))
+    );
+    assert_eq!(
+        details("COLL"),
+        Some(json!({"vehicle1Idx": 2, "vehicle2Idx": 1}))
+    );
+    assert_eq!(details("DRSE"), Some(json!({})), "no details known");
     // The log keeps the latest only.
     for _ in 0..40 {
         st.ingest(&s.event("COLL", &[0, 1]), 0);
@@ -522,4 +547,191 @@ fn hurt_cars_and_off_track() {
     assert_eq!(p.car.tyres.lf.temp_c, [None, None, None]);
     assert_eq!(p.car.tyres.lf.hot_kpa, None);
     assert_eq!(p.water_temp_c, None);
+}
+
+/// `packet` with car `i`'s slot of `array` edited.
+fn edit_car(
+    packet_bytes: &[u8],
+    all: &'static Layout,
+    one: &'static Layout,
+    array: &str,
+    i: usize,
+    edit: impl Fn(&mut Writer),
+) -> Vec<u8> {
+    let (head, body) = packet_bytes.split_at(29);
+    let mut w = Writer::new(all);
+    w.bytes.copy_from_slice(body);
+    let mut c = Writer::new(one);
+    c.bytes
+        .copy_from_slice(&View::new(all, body).bytes(array).unwrap()[i * one.size..][..one.size]);
+    edit(&mut c);
+    w.sub(array, i, &c);
+    [head, &w.bytes].concat()
+}
+
+/// The session packet, edited.
+fn edit_session(s: &Session, edit: impl Fn(&mut Writer)) -> Vec<u8> {
+    let p = s.session();
+    let (head, body) = p.split_at(29);
+    let mut w = Writer::new(&crate::layout::SESSION);
+    w.bytes.copy_from_slice(body);
+    edit(&mut w);
+    [head, &w.bytes].concat()
+}
+
+#[test]
+fn zero_means_not_known() {
+    use crate::layout::{CAR_STATUS, CAR_TELEMETRY, PARTICIPANT, PARTICIPANTS, STATUS, TELEMETRY};
+    let s = field();
+    let session = |edit: &dyn Fn(&mut Writer)| {
+        let mut st = State::default();
+        run(&mut st, &s);
+        st.ingest(&edit_session(&s, edit), 0);
+        st.ingest(&s.lap_data(), 0).unwrap()
+    };
+    let f = session(&|w| {
+        w.set("trackLength", 0.0)
+            .set("totalLaps", 0.0)
+            .set("sessionDuration", 0.0)
+            .set("pitSpeedLimit", 0.0);
+    });
+    assert_eq!(f.session.track.as_ref().unwrap().length_m, None);
+    assert_eq!(f.car(0).unwrap().lap_dist_pct, None);
+    assert_eq!(
+        (f.session.laps_total, f.session.laps_remaining),
+        (None, None)
+    );
+    assert_eq!(f.session.time_total_s, None);
+    assert_eq!(f.player.unwrap().car.pit.speed_limit_mps, None);
+
+    // The pit window needs both laps.
+    let window = |ideal: f64, latest: f64| {
+        session(&|w| {
+            w.set("pitStopWindowIdealLap", ideal)
+                .set("pitStopWindowLatestLap", latest);
+        })
+        .player
+        .unwrap()
+        .car
+        .pit
+        .window
+    };
+    assert_eq!(
+        window(20.0, 25.0),
+        Some(PitWindow {
+            from: 20.0,
+            to: 25.0,
+            unit: WindowUnit::Lap
+        })
+    );
+    assert_eq!(window(0.0, 25.0), None);
+    assert_eq!(window(20.0, 0.0), None);
+
+    // Sector lines on the start line, at the end or out of order are none.
+    let sectors = |s2: f64, s3: f64| {
+        session(&|w| {
+            w.set("sector2LapDistanceStart", s2)
+                .set("sector3LapDistanceStart", s3);
+        })
+        .session
+        .track
+        .unwrap()
+        .sectors
+    };
+    assert_eq!(
+        sectors(1900.0, 3900.0),
+        [0.0, 1900.0 / 5807.0, 3900.0 / 5807.0]
+    );
+    for (s2, s3) in [
+        (0.0, 3900.0),
+        (1900.0, 5807.0),
+        (1900.0, 1900.0),
+        (3900.0, 1900.0),
+    ] {
+        assert!(sectors(s2, s3).is_empty(), "{s2} {s3}");
+    }
+
+    // A yellow in any marshal zone, only a yellow.
+    let zones = |flags: [i8; 2]| {
+        session(&|w| {
+            w.set("numMarshalZones", 2.0);
+            let mut b = [0u8; 10];
+            b[4] = flags[0] as u8;
+            b[9] = flags[1] as u8;
+            w.raw("marshalZones", &b);
+        })
+        .session
+        .flags
+    };
+    assert_eq!(zones([0, 3]), [Flag::Yellow]);
+    assert!(zones([1, 2]).is_empty());
+
+    // The player's lap and place unknown; Katherine without a number.
+    let mut st = State::default();
+    run(&mut st, &s);
+    let parts = edit_car(
+        &s.participants(),
+        &PARTICIPANTS,
+        &PARTICIPANT,
+        "participants",
+        2,
+        |p| {
+            p.set("raceNumber", 0.0);
+        },
+    );
+    st.ingest(&parts, 0);
+    let status = edit_car(&s.status(), &CAR_STATUS, &STATUS, "carStatusData", 0, |c| {
+        c.set("vehicleFIAFlags", 2.0).set("fuelCapacity", 0.0);
+    });
+    st.ingest(&status, 0);
+    let tel = edit_car(
+        &s.telemetry(),
+        &CAR_TELEMETRY,
+        &TELEMETRY,
+        "carTelemetryData",
+        0,
+        |t| {
+            t.set_all("tyresPressure", &[0.0; 4]).set("clutch", 50.0);
+        },
+    );
+    st.ingest(&tel, 0);
+    let f = st
+        .ingest(
+            &with_player_lap(&s, |l| {
+                l.set("currentLapNum", 0.0).set("carPosition", 0.0);
+            }),
+            0,
+        )
+        .unwrap();
+    let me = f.player_car().unwrap();
+    assert_eq!((me.lap, me.laps_completed, me.position), (None, None, None));
+    assert_eq!(me.extra.flags, [Flag::Blue]);
+    assert_eq!(f.car(2).unwrap().number, "2", "the slot instead");
+    let p = f.player.unwrap();
+    assert_eq!(p.fuel_capacity_l, None);
+    assert_eq!(p.car.clutch, Some(0.5));
+    assert_eq!(p.car.wheels.unwrap().lf.pressure_kpa, None);
+}
+
+#[test]
+fn the_last_lap_is_the_last_timed_one() {
+    let mut s = field();
+    // Lap 2 has no time (yet): the sectors are lap 1's.
+    s.cars[0].laps_ms = vec![92_000, 0];
+    let mut st = State::default();
+    let f = run(&mut st, &s).unwrap();
+    assert_eq!(
+        f.player_car().unwrap().extra.sector_s,
+        [Some(30.666), Some(30.666), Some(30.668)]
+    );
+}
+
+#[test]
+fn laps_left_count_from_the_leader() {
+    let mut s = field();
+    // Ada, in second, is two laps further on than Grace, who leads.
+    s.cars[0].lap = 5;
+    let mut st = State::default();
+    let f = run(&mut st, &s).unwrap();
+    assert_eq!(f.session.laps_remaining, Some(8));
 }

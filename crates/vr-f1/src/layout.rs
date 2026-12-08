@@ -917,5 +917,6 @@ mod tests {
         );
         assert_eq!(round_sig(0.0), 0.0);
         assert_eq!(round_sig(f64::from(0.3f32)), 0.3);
+        assert_eq!(round_sig(f64::from(1234.5677f32)), 1234.568);
     }
 }

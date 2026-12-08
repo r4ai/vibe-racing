@@ -129,4 +129,88 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn every_track_and_team() {
+        let tracks: Vec<_> = (i8::MIN..=i8::MAX)
+            .filter_map(|i| track(i).map(|n| (i, n)))
+            .collect();
+        assert_eq!(
+            tracks,
+            [
+                (0, "Melbourne"),
+                (2, "Shanghai"),
+                (3, "Sakhir (Bahrain)"),
+                (4, "Catalunya"),
+                (5, "Monaco"),
+                (6, "Montreal"),
+                (7, "Silverstone"),
+                (9, "Hungaroring"),
+                (10, "Spa"),
+                (11, "Monza"),
+                (12, "Singapore"),
+                (13, "Suzuka"),
+                (14, "Abu Dhabi"),
+                (15, "Texas"),
+                (16, "Brazil"),
+                (17, "Austria"),
+                (19, "Mexico"),
+                (20, "Baku (Azerbaijan)"),
+                (26, "Zandvoort"),
+                (27, "Imola"),
+                (29, "Jeddah"),
+                (30, "Miami"),
+                (31, "Las Vegas"),
+                (32, "Losail"),
+                (39, "Silverstone (Reverse)"),
+                (40, "Austria (Reverse)"),
+                (41, "Zandvoort (Reverse)")
+            ]
+        );
+        let teams: Vec<_> = (0..=u8::MAX)
+            .filter_map(|i| team(i).map(|n| (i, n)))
+            .collect();
+        assert_eq!(
+            teams,
+            [
+                (0, "Mercedes"),
+                (1, "Ferrari"),
+                (2, "Red Bull Racing"),
+                (3, "Williams"),
+                (4, "Aston Martin"),
+                (5, "Alpine"),
+                (6, "RB"),
+                (7, "Haas"),
+                (8, "McLaren"),
+                (9, "Sauber"),
+                (41, "F1 Generic"),
+                (104, "F1 Custom Team"),
+                (129, "Konnersport"),
+                (142, "APXGP '24"),
+                (154, "APXGP '25"),
+                (155, "Konnersport '24"),
+                (158, "Art GP '24"),
+                (159, "Campos '24"),
+                (160, "Rodin Motorsport '24"),
+                (161, "AIX Racing '24"),
+                (162, "DAMS '24"),
+                (163, "Hitech '24"),
+                (164, "MP Motorsport '24"),
+                (165, "Prema '24"),
+                (166, "Trident '24"),
+                (167, "Van Amersfoort Racing '24"),
+                (168, "Invicta '24"),
+                (185, "Mercedes '24"),
+                (186, "Ferrari '24"),
+                (187, "Red Bull Racing '24"),
+                (188, "Williams '24"),
+                (189, "Aston Martin '24"),
+                (190, "Alpine '24"),
+                (191, "RB '24"),
+                (192, "Haas '24"),
+                (193, "McLaren '24"),
+                (194, "Sauber '24")
+            ]
+        );
+    }
 }

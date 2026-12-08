@@ -161,6 +161,11 @@ mod tests {
             })
             .expect("a frame");
         assert_eq!(f.session.track.as_ref().unwrap().name, "Suzuka");
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        assert!((wall - f.timestamp_ms).abs() < 60_000, "{}", f.timestamp_ms);
         assert_eq!(f.car(1).unwrap().driver, "Grace");
         assert!(src.extras().is_some());
 
