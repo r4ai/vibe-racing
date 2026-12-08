@@ -6,7 +6,13 @@
 # (Phase, TurnView, latency) are tested in app.rs; the look is reviewed with
 # `cargo run -p vr-radio --example snapshot`.
 # vr-radio/src/main.rs: window options and startup wiring (also outside coverage).
-exclude_globs = ["crates/vr-radio/src/app/view.rs", "crates/vr-radio/src/main.rs"]
+# vr-f1/src/fake.rs: builds packets for tests and fake games, like
+# vr-replay's synth; the parsing it feeds is what the tests pin.
+exclude_globs = [
+    "crates/vr-radio/src/app/view.rs",
+    "crates/vr-radio/src/main.rs",
+    "crates/vr-f1/src/fake.rs",
+]
 
 exclude_re = [
     # vr-iracing/src/shm.rs `imp`: the live Win32 mapping and its non-Windows
@@ -94,6 +100,10 @@ exclude_re = [
     # `MemoryPages`.
     # Equality boundary on a wall-clock silence (`elapsed() > SILENT`).
     'replace > with >= in <impl TelemetrySource for UdpSource>::poll',
+    # vr-f1: socket errors other than "nothing to read" cannot be made in a
+    # test, and the ICMP reset it skips happens only on Windows.
+    'vr-f1/src/udp\.rs:.*replace match guard e.kind\(\) == std::io::ErrorKind::(WouldBlock|ConnectionReset) with (true|false) in <impl TelemetrySource for UdpSource>::poll',
+    'vr-f1/src/udp\.rs:.*replace == with != in <impl TelemetrySource for UdpSource>::poll',
     # Equivalent: a cut cannot begin where the one before it ends, the revs and
     # the speed being flat over the points before it, so skipping that point too
     # changes nothing.

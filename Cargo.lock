@@ -6867,6 +6867,7 @@ dependencies = [
  "vr-ams2",
  "vr-core",
  "vr-engine",
+ "vr-f1",
  "vr-iracing",
  "vr-replay",
  "vr-server",
@@ -6911,6 +6912,15 @@ dependencies = [
  "vr-radio",
  "vr-replay",
  "vr-server",
+]
+
+[[package]]
+name = "vr-f1"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+ "vr-core",
+ "vr-engine",
 ]
 
 [[package]]

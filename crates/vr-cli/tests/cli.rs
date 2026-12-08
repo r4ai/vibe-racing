@@ -764,3 +764,73 @@ fn assetto_corsa_without_the_game() {
     assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
     assert!(stderr(&o).contains("Assetto Corsa"), "{}", stderr(&o));
 }
+
+/// A stand-in for F1 25: sends a two-car race to `port` until the test ends.
+fn fake_f1(port: u16) {
+    use vr_f1::fake::{Car, Session};
+    let mut ada = Car::new("Ada Lovelace", 4, 2);
+    ada.lap = 4;
+    ada.laps_ms = vec![91_000, 90_500, 90_250];
+    ada.gap_to_leader_ms = 1_500;
+    let mut grace = Car::new("Grace Hopper", 81, 1);
+    grace.lap = 4;
+    grace.laps_ms = vec![90_800, 90_100, 90_000];
+    let s = Session::race(vec![ada, grace]);
+    let game = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    std::thread::spawn(move || {
+        loop {
+            for p in s.packets() {
+                let _ = game.send_to(&p, ("127.0.0.1", port));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+}
+
+#[test]
+fn f1_25_over_udp() {
+    let (_d, disc) = tmp();
+    // A port nobody listens on, for `vr` to take.
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    fake_f1(port);
+    let host = format!("127.0.0.1:{port}");
+    let o = run(
+        &disc,
+        &[
+            "standings",
+            "--game",
+            "f1-25",
+            "--host",
+            &host,
+            "-f",
+            "json",
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let s = json(&o);
+    assert_eq!(s["meta"]["game"], "f1-25", "{s}");
+    assert_eq!(s["meta"]["source"], "oneshot");
+    assert_eq!(s["rows"].as_array().unwrap().len(), 2, "{s}");
+    let text = run(&disc, &["brief", "--game", "f1-25", "--host", &host]);
+    assert!(text.status.success(), "{}", stderr(&text));
+    let out = stdout(&text);
+    assert!(out.starts_with("[f1-25 oneshot"), "{out}");
+    assert!(out.contains("Suzuka"), "{out}");
+}
+
+#[test]
+fn f1_25_without_the_game() {
+    let (_d, disc) = tmp();
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let host = format!("127.0.0.1:{port}");
+    let o = run(&disc, &["brief", "--game", "f1-25", "--host", &host]);
+    assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
+}

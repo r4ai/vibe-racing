@@ -16,8 +16,8 @@ pub enum Permissions {
 }
 
 /// Global options of `vr` that take a value.
-const VALUE_OPTIONS: [&str; 7] = [
-    "-f", "--format", "--server", "--game", "--file", "--speed", "--until",
+const VALUE_OPTIONS: [&str; 8] = [
+    "-f", "--format", "--server", "--game", "--host", "--file", "--speed", "--until",
 ];
 
 /// Whether these arguments of `vr` only ask. Starting a server, recording,
@@ -148,6 +148,8 @@ mod tests {
             "vr serve",
             "vr -f json serve --port 1",
             "vr --server http://x serve",
+            "vr --host 0.0.0.0 serve",
+            "vr --game f1-25 --host 0.0.0.0 serve",
             "vr record --out x",
             "vr skill install",
             "vr sessions delete 3",
@@ -164,6 +166,7 @@ mod tests {
             "vr",
             "vr -f json brief",
             "vr --format json gap --car 23",
+            "vr --game f1-25 --host 0.0.0.0 brief",
             "vr sessions",
             "vr sessions show 3",
             "vr sessions import x.ibt",
