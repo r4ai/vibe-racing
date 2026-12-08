@@ -391,9 +391,38 @@ mod tests {
         l.push(frame());
         l.every = Duration::from_secs(3600);
         assert!(!l.due(), "not yet time");
+        // A lap that slows for one corner: its corners are kept too.
+        let n = vr_engine::TRACE_POINTS;
+        let v = |i: usize| {
+            let x = (i as f64 / n as f64 - 0.5) / 0.02;
+            250.0 - 150.0 * (-x * x).exp()
+        };
+        let mut lap = LapTrace {
+            lap: 2,
+            length_m: 5000.0,
+            ..Default::default()
+        };
+        let mut t = 0.0;
+        for i in 0..n {
+            lap.t_ms.push((t * 1000.0) as u32);
+            lap.speed.push((v(i) * 10.0) as u16);
+            lap.brake.push(if (460..495).contains(&i) { 80 } else { 0 });
+            lap.throttle
+                .push(if (460..510).contains(&i) { 0 } else { 100 });
+            lap.gear.push(if (480..520).contains(&i) { 2 } else { 5 });
+            t += 5.0 / (v(i) / 3.6);
+        }
+        lap.time_s = t;
+        l.lap(&store, "s1", lap, None);
         // Let go, it has written what it was given.
         drop(l);
         let parts = crate::lake::folder(store.dir(), "s1").join("telemetry");
         assert_eq!(std::fs::read_dir(&parts).unwrap().count(), 1, "{parts:?}");
+        let corners = crate::lake::folder(store.dir(), "s1").join("corners");
+        assert_eq!(
+            std::fs::read_dir(&corners).unwrap().count(),
+            1,
+            "{corners:?}"
+        );
     }
 }

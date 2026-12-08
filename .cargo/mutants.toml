@@ -137,4 +137,10 @@ exclude_re = [
     # for its channel timeout, hitting cargo-mutants's aggregate timeout; every
     # branch inside `Engine::command` is still mutated individually.
     'replace Engine::command with \(\)',
+    # Equivalent: a lock exactly STALE old, or the wait ending on the very
+    # instant, is a nanosecond-wide case no test can hit or tell apart.
+    'replace > with >= in Lock::take',
+    # Equivalent: `adjust` only gets here when target and now differ by a
+    # millionth or more, so `target >= now` is `target > now`.
+    'vr-server/src/control\.rs:.*replace > with >= in adjust',
 ]

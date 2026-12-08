@@ -224,8 +224,12 @@ pub fn log_path(policy: &Path) -> PathBuf {
 /// Where the capabilities are written: `VR_CONTROL`, else next to the
 /// discovery file.
 pub fn policy_path() -> PathBuf {
-    std::env::var_os("VR_CONTROL")
-        .filter(|p| !p.is_empty())
+    policy_path_from(std::env::var_os("VR_CONTROL"))
+}
+
+/// [`policy_path`] with `VR_CONTROL` as given (unset or empty: the default).
+fn policy_path_from(var: Option<std::ffi::OsString>) -> PathBuf {
+    var.filter(|p| !p.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             crate::discovery_path()
@@ -787,7 +791,6 @@ pub fn adjust(
     let from = value_now(id).ok_or_else(|| format!("the game does not show `{id}`"))?;
     let inside = |v: f64| v >= lo - 1e-9 && v <= hi + 1e-9;
     let mut now = from;
-    let mut last_gap = (target - now).abs();
     let mut there = false;
     for _ in 0..MAX_PRESSES {
         if (target - now).abs() < 1e-6 {
@@ -813,12 +816,12 @@ pub fn adjust(
                 "`{id}` moved away from {target} on `{key}` ({now} -> {next}): are up and down swapped in control.json?"
             ));
         }
+        // Past the target (each press goes towards it, so only crossing it
+        // can take it farther): the step is coarser than asked; keep the
+        // nearer (the one there when both are as near), but never one
+        // outside the range granted when the other is inside.
         let gap = (target - next).abs();
-        // Past the target: the step is coarser than asked; keep the nearer
-        // (the one there when both are as near), but never one outside the
-        // range granted when the other is inside.
-        let crossed = (target - now).signum() != (target - next).signum();
-        if gap > last_gap || crossed {
+        if (target - now).signum() != (target - next).signum() {
             let back = if target > next {
                 &binding.up
             } else {
@@ -840,7 +843,6 @@ pub fn adjust(
             break;
         }
         now = next;
-        last_gap = gap;
     }
     if !there && (target - now).abs() >= 1e-6 {
         return Err(format!(
@@ -938,6 +940,60 @@ mod tests {
         let bad = dir.path().join("bad.json");
         std::fs::write(&bad, "{ not json").unwrap();
         assert!(Policy::load(&bad).is_err());
+        // There but not readable (a folder): an error, not the default.
+        assert!(Policy::load(dir.path()).is_err());
+    }
+
+    #[test]
+    fn the_policy_goes_where_vr_control_says_else_beside_discovery() {
+        assert_eq!(
+            policy_path_from(Some("/x/c.json".into())),
+            PathBuf::from("/x/c.json")
+        );
+        let default = crate::discovery_path().with_file_name("control.json");
+        assert_eq!(policy_path_from(Some("".into())), default);
+        assert_eq!(policy_path_from(None), default);
+        assert_eq!(
+            policy_path(),
+            policy_path_from(std::env::var_os("VR_CONTROL"))
+        );
+    }
+
+    #[test]
+    fn limits_hold_for_tyre_pressures_and_settings_too() {
+        let p = policy(
+            r#"{"grants": {"pit.tyres": {"mode": "auto", "max": 180},
+                "adjust.brake_bias": {"mode": "auto", "min": 50}}}"#,
+        );
+        let tyres = |kpa| Command::PitTyres {
+            corners: vec![Corner::Lf],
+            kpa,
+        };
+        assert_eq!(p.allows(&tyres(Some(180.0)), false), Ok(()));
+        assert_eq!(p.allows(&tyres(None), false), Ok(()));
+        assert_eq!(
+            p.allows(&tyres(Some(181.0)), false),
+            Err(Refusal::OutOfRange {
+                cap: "pit.tyres".into(),
+                value: 181.0,
+                min: None,
+                max: Some(180.0),
+            })
+        );
+        let bias = |value| Command::Adjust {
+            id: "brake_bias".into(),
+            value,
+        };
+        assert_eq!(p.allows(&bias(50.0), false), Ok(()));
+        assert_eq!(
+            p.allows(&bias(49.5), false),
+            Err(Refusal::OutOfRange {
+                cap: "adjust.brake_bias".into(),
+                value: 49.5,
+                min: Some(50.0),
+                max: None,
+            })
+        );
     }
 
     /// A setting that steps by `step` on each press.
@@ -1026,6 +1082,21 @@ mod tests {
                 Duration::ZERO
             ),
             Ok((54.0, 55.0))
+        );
+        // ...and on the min.
+        let (mut k, value) = stepper(51.0, 1.0);
+        let read = move |_: &str| Some(value.get());
+        assert_eq!(
+            adjust(
+                &mut k,
+                &binding(),
+                "bb",
+                49.6,
+                (50.0, 55.0),
+                &read,
+                Duration::ZERO
+            ),
+            Ok((51.0, 50.0))
         );
         // Nothing inside to stop at: said, not done.
         let (mut k, value) = stepper(56.0, 2.0);
@@ -1163,6 +1234,41 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("does not show"), "{e}");
+        // A billionth is a move; less is none.
+        let value = Rc::new(Cell::new(0.0));
+        let pressed = Rc::new(Cell::new(0));
+        let mut k = Stepper {
+            value: value.clone(),
+            step: 1e-9,
+            pressed: pressed.clone(),
+        };
+        let read = move |_: &str| Some(value.get());
+        assert!(adjust(&mut k, &binding(), "tc", 1.0, ANY, &read, Duration::ZERO).is_err());
+        assert!(pressed.get() > 1, "{}", pressed.get());
+    }
+
+    #[test]
+    fn a_millionth_away_is_pressed_for_and_less_is_there() {
+        let value = Rc::new(Cell::new(0.0));
+        let pressed = Rc::new(Cell::new(0));
+        let mut k = Stepper {
+            value: value.clone(),
+            step: 1.0,
+            pressed: pressed.clone(),
+        };
+        let v = value.clone();
+        let read = move |_: &str| Some(v.get());
+        assert_eq!(
+            adjust(&mut k, &binding(), "bb", 0.9e-6, ANY, &read, Duration::ZERO),
+            Ok((0.0, 0.0))
+        );
+        assert_eq!(pressed.get(), 0);
+        // Up past it to 1, and back to the nearer 0.
+        assert_eq!(
+            adjust(&mut k, &binding(), "bb", 1e-6, ANY, &read, Duration::ZERO),
+            Ok((0.0, 0.0))
+        );
+        assert_eq!(pressed.get(), 2);
     }
 
     struct Fake(Rc<Cell<usize>>);
@@ -1339,6 +1445,35 @@ mod tests {
         assert!(Lock::held(ErrorKind::PermissionDenied));
         assert!(!Lock::held(ErrorKind::NotFound));
         assert!(!Lock::held(ErrorKind::Other));
+    }
+
+    #[test]
+    fn a_lock_is_waited_for_then_gone_without_and_a_stale_one_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = dir.path().join("h.json");
+        let first = Lock::take(&of);
+        assert_eq!(
+            first.0.as_deref(),
+            Some(of.with_extension("lock").as_path())
+        );
+        // Held: waited for, then gone on without it.
+        let t = std::time::Instant::now();
+        assert_eq!(Lock::take(&of).0, None);
+        assert!(t.elapsed() >= Lock::WAIT, "{:?}", t.elapsed());
+        // Left by a process that died: taken.
+        let old = std::time::SystemTime::now() - Lock::STALE - Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(of.with_extension("lock"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(Lock::take(&of).0.is_some());
+        // None can be made: gone on without one at once.
+        let t = std::time::Instant::now();
+        assert_eq!(Lock::take(&dir.path().join("no").join("h.json")).0, None);
+        assert!(t.elapsed() < Lock::WAIT, "{:?}", t.elapsed());
+        drop(first);
     }
 
     #[test]
