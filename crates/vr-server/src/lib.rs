@@ -4,6 +4,7 @@
 //! live state with history.
 
 mod collector;
+pub mod control;
 mod discovery;
 mod http;
 pub mod lake;

@@ -6871,6 +6871,7 @@ dependencies = [
  "vr-iracing",
  "vr-replay",
  "vr-server",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

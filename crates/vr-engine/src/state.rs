@@ -434,6 +434,17 @@ impl RaceState {
         &self.events
     }
 
+    /// Notes something that happened outside the telemetry (a command to the
+    /// game), at the race's time, and returns it to publish.
+    pub fn note(&mut self, kind: EventKind, text: String) -> Option<Event> {
+        let (t, ts) = self
+            .frame
+            .as_ref()
+            .map_or((0.0, now_ms()), |f| (f.session.time_s, f.timestamp_ms));
+        self.events.push(t, ts, kind, text);
+        self.events.last(1).pop()
+    }
+
     pub fn frames_ingested(&self) -> u64 {
         self.frames_ingested
     }

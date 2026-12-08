@@ -204,6 +204,8 @@ flowchart BT
 | 解析   | [`crates/vr-engine/src/archive.rs`](../crates/vr-engine/src/archive.rs)   | `SessionRecord` の作成と結合                                                                                               | 低       |
 | 配信   | [`crates/vr-server`](../crates/vr-server)                                 | コレクター、HTTP・SSE、discovery、セッションの保存                                                                         | 低       |
 | 配信   | [`crates/vr-server/src/lake`](../crates/vr-server/src/lake)               | 走行の全記録（Parquet）と SQL の問い合わせ（`vr query`、DuckDB）                                                           | 中       |
+| 配信   | [`crates/vr-server/src/control.rs`](../crates/vr-server/src/control.rs)   | ゲームへの指示の権限（`control.json`）、キー操作での設定変更、`POST /v1/control`                                           | 中       |
+| 入力   | [`crates/vr-iracing/src/control.rs`](../crates/vr-iracing/src/control.rs) | iRacing のブロードキャストメッセージ（ピット指示・マクロ・記録）                                                           | 中       |
 | CLI    | [`crates/vr-cli`](../crates/vr-cli)                                       | コマンド定義、ソース登録、バックエンド選択、`doctor`、スキル同梱                                                           | 中       |
 | CLI    | [`crates/vr-cli/src/mcp.rs`](../crates/vr-cli/src/mcp.rs)                 | MCP サーバー（`vr mcp`）: コマンドからツール、呼び出しを `vr` の実行に                                                     | 中       |
 | スキル | [`skills/race-engineer`](../skills/race-engineer)                         | エージェントの手順と返答規範（`vr` バイナリに埋め込み）                                                                    | 中       |
@@ -216,6 +218,7 @@ flowchart BT
 - **共通形式の意味**: `Frame` の値は単位・範囲・語彙をゲームに依らず定義（損傷は 0〜1、路面は `Wetness`、車内設定は同じ調整に同じ id）。ゲームの尺度のままの値は `Control.value` と `Extras` だけ
 - **問い合わせ面の一本化**: フロントエンドは `RaceApi` 経由でのみ状態を読む（`HttpClient` と `RaceState` が実装）
 - **JSON 互換**: `report.rs` の型は HTTP と `-f json` の契約。フィールドの削除・意味変更は禁止
+- **指示は権限の内側で**: ゲームへの指示（`vr_core::Command`）は `vr-server` の `Control` だけが送る。権限（`auto`・`ask`・`deny`、範囲、回数）を通ったものだけを送り、実行も拒否も `control` イベントに残す。ゲームごとの変換は入力アダプタの `Controller`
 - **推定の明示**: 推定値には根拠（`FuelBasis`・`GapMode`・`history`・`age_ms`）を付け、欠損は 0 で埋めず `None`
 - **収集を止めない**: 収集スレッドは、コンソールやパイプへの書き込みを待たない（ログは専用スレッドが書き、溢れた行は捨てる）
 - **共有メモリの整合性**: バッファ複製後に tick（AMS2 は書込番号）を再確認し、変化していれば破棄

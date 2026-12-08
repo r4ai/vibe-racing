@@ -21,6 +21,8 @@ pub struct AppState {
     pub events: broadcast::Sender<Event>,
     /// Past sessions, for the page and `/v1/sessions`.
     pub sessions: Option<SessionStore>,
+    /// What may be told to the game, and telling it.
+    pub control: std::sync::Arc<std::sync::Mutex<crate::control::Control>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72,6 +74,7 @@ pub fn router(app: AppState) -> Router {
         .route("/v1/sessions/{id}/laps/{lap}", get(lap))
         .route("/v1/sessions/{id}/laps/{lap}/compare", get(compare))
         .route("/v1/health", get(health))
+        .route("/v1/control", get(control_status).post(control))
         .route(
             "/v1/brief",
             get(|State(a): State<AppState>| async move { r(a.state.brief()) }),
@@ -180,6 +183,99 @@ pub fn router(app: AppState) -> Router {
         )
         .layer(axum::middleware::from_fn(select))
         .with_state(app)
+}
+
+async fn control_status(State(a): State<AppState>) -> Response {
+    match a.control.lock() {
+        Ok(c) => Json(c.status()).into_response(),
+        Err(_) => AppError(ApiError::Other("control is broken".into())).into_response(),
+    }
+}
+
+/// Tells the game something, under the policy; every outcome is an event.
+async fn control(
+    State(a): State<AppState>,
+    Json(req): Json<crate::control::ControlRequest>,
+) -> Response {
+    let joined = tokio::task::spawn_blocking(move || {
+        let state = a.state.clone();
+        // Read fresh each time: a setting moves while keys are pressed.
+        let value_now = |id: &str| {
+            let st = state.read().ok()?;
+            let p = st.frame()?.player.as_ref()?;
+            p.car.controls.iter().find(|c| c.id == id).map(|c| c.value)
+        };
+        let reading = state
+            .read()
+            .ok()
+            .and_then(|st| st.frame().map(|f| f.game.clone()));
+        let result = match a.control.lock() {
+            // Commands to one game while another is read would go nowhere.
+            Ok(c)
+                if !matches!(req.command, vr_core::Command::Adjust { .. })
+                    && c.game()
+                        .zip(reading.as_deref())
+                        .is_some_and(|(g, r)| g != r) =>
+            {
+                Err(crate::control::ControlFailure::Unable(format!(
+                    "reading {}, but commands go to {}",
+                    reading.as_deref().unwrap_or("?"),
+                    c.game().unwrap_or("?")
+                )))
+            }
+            Ok(mut c) => c.run(&req, &value_now),
+            Err(_) => Err(crate::control::ControlFailure::Unable(
+                "control is broken".into(),
+            )),
+        };
+        if !req.dry_run {
+            let cap = req.command.capability();
+            let (kind, text) = match &result {
+                Ok(r) => (
+                    EventKind::Control {
+                        capability: cap,
+                        done: r.done,
+                        detail: r.detail.clone(),
+                    },
+                    format!("told the game: {}", r.detail),
+                ),
+                Err(e) => (
+                    EventKind::Control {
+                        capability: cap.clone(),
+                        done: false,
+                        detail: e.to_string(),
+                    },
+                    format!("not done ({cap}): {e}"),
+                ),
+            };
+            let ev = a.state.write().ok().and_then(|mut st| st.note(kind, text));
+            if let Some(ev) = ev {
+                let _ = a.events.send(ev);
+            }
+        }
+        result
+    })
+    .await;
+    let failure = |code: StatusCode, kind: &str, e: String| {
+        (
+            code,
+            Json(ErrorBody {
+                error: e,
+                kind: kind.into(),
+            }),
+        )
+            .into_response()
+    };
+    match joined {
+        Ok(Ok(r)) => Json(r).into_response(),
+        Ok(Err(crate::control::ControlFailure::Refused(e))) => {
+            failure(StatusCode::FORBIDDEN, "refused", e.to_string())
+        }
+        Ok(Err(crate::control::ControlFailure::Unable(e))) => {
+            failure(StatusCode::UNPROCESSABLE_ENTITY, "unable", e)
+        }
+        Err(e) => failure(StatusCode::INTERNAL_SERVER_ERROR, "other", e.to_string()),
+    }
 }
 
 #[derive(Deserialize)]

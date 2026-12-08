@@ -173,6 +173,12 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         laps_left: Option<i32>,
     },
+    /// The game was told something (`done`), or a command was refused.
+    Control {
+        capability: String,
+        done: bool,
+        detail: String,
+    },
     /// A car to let by or to pass: `being_lapped`, `lapping`, `faster_class`.
     Traffic {
         car_idx: usize,

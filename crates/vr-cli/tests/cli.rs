@@ -972,3 +972,55 @@ fn every_question_is_a_tool_of_an_mcp_server() {
     let text = answers[3]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("not found: car #999"), "{text}");
 }
+
+#[test]
+fn the_game_is_told_under_the_capabilities() {
+    let (d, disc) = tmp();
+    let policy = d.path().join("control.json");
+    std::fs::write(
+        &policy,
+        r#"{"grants": {"pit.fuel": {"mode": "auto", "max": 60}, "record": "deny"}}"#,
+    )
+    .unwrap();
+    let ctl = |args: &[&str]| {
+        vr(&disc)
+            .env("VR_CONTROL", &policy)
+            .args(["control"])
+            .args(args)
+            .args(["--game", "synthetic"])
+            .output()
+            .unwrap()
+    };
+    let o = ctl(&["pit", "fuel", "30"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "done: fuel 30 L at the stop\n");
+    let o = ctl(&["pit", "tyres", "rear", "--kpa", "170", "-f", "json"]);
+    assert_eq!(
+        json(&o),
+        serde_json::json!({"capability": "pit.tyres", "done": true, "detail": "change LR RR at 170 kPa"})
+    );
+    let o = ctl(&["pit", "fuel", "61"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("outside"), "{}", stderr(&o));
+    let o = ctl(&["record"]);
+    assert!(stderr(&o).contains("`record` is denied"), "{}", stderr(&o));
+    let o = ctl(&["chat", "box", "now"]);
+    assert!(stderr(&o).contains("--yes"), "{}", stderr(&o));
+    let o = ctl(&["chat", "box", "now", "--yes"]);
+    assert_eq!(stdout(&o), "done: chat: box now\n");
+    let o = ctl(&["pit", "tyres", "middle"]);
+    assert!(stderr(&o).contains("unknown tyre"), "{}", stderr(&o));
+    let o = ctl(&["status"]);
+    assert!(
+        stdout(&o).starts_with("game: synthetic\n"),
+        "{}",
+        stdout(&o)
+    );
+    assert!(
+        stdout(&o).contains("  pit.fuel: Auto (..60)\n"),
+        "{}",
+        stdout(&o)
+    );
+    let o = ctl(&["pit", "fuel", "--select", "detail"]);
+    assert_eq!(stdout(&o), "fuel at the stop\n");
+}

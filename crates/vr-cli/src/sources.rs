@@ -149,6 +149,15 @@ impl SourceArgs {
         }
     }
 
+    /// What takes commands for the game being read, if it takes any.
+    pub fn controller(&self) -> Option<Box<dyn vr_core::Controller>> {
+        match self.game() {
+            Game::Iracing => Some(Box::new(vr_iracing::IracingController::new())),
+            Game::Synthetic => Some(Box::new(vr_replay::SynthController::default())),
+            Game::Ams2 | Game::Ac | Game::AcUdp | Game::F125 | Game::Replay => None,
+        }
+    }
+
     /// `default_speed` is used when `--speed` is not given.
     pub fn factory(&self, default_speed: f64) -> anyhow::Result<SourceFactory> {
         let speed = self.speed.unwrap_or(default_speed);

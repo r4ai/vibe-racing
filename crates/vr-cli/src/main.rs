@@ -1,8 +1,10 @@
 //! `vr` — race-engineer telemetry CLI for AI agents.
 
 mod client;
+mod control;
 mod doctor;
 mod inbox;
+mod keys;
 mod logging;
 mod mcp;
 mod out;
@@ -88,6 +90,10 @@ enum Cmd {
         /// Do not read the telemetry files the game leaves behind.
         #[arg(long)]
         no_import: bool,
+        /// Do every command `control.json` does not deny without asking the
+        /// driver (its limits still hold): for a race with no time to ask.
+        #[arg(long)]
+        control_bypass: bool,
     },
     /// Everything a race engineer needs in one call: position, gaps, pace, fuel, flags, events.
     Brief,
@@ -204,6 +210,12 @@ enum Cmd {
         out: PathBuf,
         #[arg(long, default_value_t = 10.0)]
         hz: f64,
+    },
+    /// Tell the game: the pit crew's list, chat, recording, in-car settings
+    /// (under the capabilities in control.json).
+    Control {
+        #[command(subcommand)]
+        cmd: control::ControlCmd,
     },
     /// Diagnose game connection, server and skill installation.
     Doctor,
@@ -368,6 +380,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             if_needed,
             no_sessions,
             no_import,
+            control_bypass,
         } => {
             if if_needed && let Some(c) = client::find_server(server) {
                 eprintln!("already served by {}", c.base());
@@ -376,12 +389,13 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             // Demo races are not the driver's.
             let keep = cli.src.keeps_sessions(no_sessions);
             let record = record.map(|p| (p, record_hz));
-            serve(&cli.src, port, record, keep, !no_import)
+            serve(&cli.src, port, record, keep, !no_import, control_bypass)
         }
         Cmd::Record { out, hz } => record(&cli.src, out, hz),
         Cmd::Watch => watch(&cli.src, server, fmt),
         Cmd::Live { hz: Some(hz) } => live(&cli.src, server, hz),
         Cmd::Doctor => doctor::run(server, fmt),
+        Cmd::Control { cmd } => control::run(cmd, &cli.src, server, fmt),
         Cmd::Mcp { timeout } => {
             let tools = mcp::tools(&<Cli as clap::CommandFactory>::command());
             let mut globals = cli.src.to_args();
@@ -480,8 +494,23 @@ fn serve(
     record: Option<(PathBuf, f64)>,
     keep: bool,
     import: bool,
+    control_bypass: bool,
 ) -> anyhow::Result<ExitCode> {
     let factory = src.factory(1.0)?;
+    let policy_path = vr_server::control::policy_path();
+    let mut policy = vr_server::control::Policy::load(&policy_path)?;
+    policy.bypass |= control_bypass;
+    tracing::info!(
+        "commands to the game: {} ({})",
+        if policy.bypass {
+            "bypass"
+        } else {
+            "as control.json says"
+        },
+        policy_path.display()
+    );
+    let control =
+        vr_server::control::Control::new(policy, src.controller(), keys::for_this_computer());
     let state: SharedState = Arc::new(RwLock::new(RaceState::new(
         src.game_id(),
         src.source_kind(true),
@@ -511,6 +540,7 @@ fn serve(
         state,
         events: tx,
         sessions: Some(store),
+        control: Arc::new(std::sync::Mutex::new(control)),
     };
     let result = rt.block_on(vr_server::serve(
         app,

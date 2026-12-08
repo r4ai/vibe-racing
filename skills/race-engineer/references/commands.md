@@ -55,6 +55,7 @@
 | `vr record --out x.ndjson [--hz 10]`                                 | 記録のみ                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `vr doctor`                                                          | ゲーム接続・サーバー・スキル導入の診断                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `vr mcp [--timeout 60]`                                              | MCP サーバー（標準入出力、JSON-RPC）。問い合わせのコマンドをすべてツールとして出す（`sessions list` は `sessions_list`）。各ツールは `format` と `select` も取る。`serve`・`record`・`watch`・`skill`・セッションの削除・取り込み・書き出しは出さない。`--game`・`--server` などは各呼び出しに引き継ぐ。プロンプト `race-engineer` でこのスキルを返す                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `vr control <操作> [--yes] [--dry-run]`                              | ゲームへの指示。`status`（できることと権限）、`pit fuel [L]`・`pit no-fuel`・`pit tyres [all\|front\|rear\|left\|right\|lf,rf,...] [--kpa N]`・`pit no-tyres`・`pit compound <番号>`・`pit repair [--off]`・`pit tearoff [--off]`・`pit clear`、`chat <文>`、`macro <番号>`、`adjust <id> <値>`（車内設定をキー操作で目標値まで。`vr serve` が値の動きを見て止める）、`record [--off]`。iRacing（ピット指示・マクロ・記録）と `--game synthetic`（試用）が受け付ける。実行も拒否も `control` イベントになる                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `vr skill install [--target claude\|codex\|all] [--project]`         | スキルを Claude Code / Codex に導入                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 終了コード: `0` 成功、`3` ゲーム未接続・データ無し、`4` 対象（車番など）無し、`1` その他。
@@ -97,7 +98,33 @@
 
 `setup`: `setup{name,modified,passed_tech,items[]{path,value},unavailable[]}`（`unavailable` はゲームが値を出さない項目）, `controls[]`, `adjustments[]`。
 
+## ゲームの操作と権限（`control.json`）
+
+`vr control` の権限（capability）。場所は `VR_CONTROL`、なければ discovery ファイルの隣の `control.json`。書いた項目だけ既定を上書きする。
+
+```json
+{
+  "default": "ask",
+  "grants": {
+    "pit.fuel": { "mode": "auto", "min": 0, "max": 80 },
+    "pit.tyres": "auto",
+    "adjust.*": "auto",
+    "adjust.abs": "ask",
+    "chat": "deny"
+  },
+  "per_minute": 30,
+  "keys": { "brake_bias": { "up": "Ctrl+F6", "down": "Ctrl+F5" } },
+  "bypass": false
+}
+```
+
+- capability: `pit.fuel`・`pit.tyres`（交換・コンパウンド）・`pit.repair`・`pit.tearoff`・`pit.clear`・`chat`（マクロ含む）・`record`・`adjust.<id>`。`pit.*`・`adjust.*` で一括
+- `mode`: `auto`（即実行）・`ask`（`--yes` / `confirmed` のときだけ実行）・`deny`（実行しない）。`min`・`max` は給油量（L）・空気圧（kPa）・設定値の範囲
+- 既定: `pit.*`・`adjust.*`・`record` は `auto`、`chat` とそれ以外は `ask`。`per_minute` は全指示の上限（既定 30）
+- `bypass: true` または `vr serve --control-bypass`: `deny` 以外をすべて `auto` にする（範囲と回数の上限は残る）。レース中に了承を取れないとき
+- `keys`: SDK で変えられない車内設定のキー割り当て（ゲームのコントロール設定と同じキー）。`F5`・`Ctrl+Shift+B`・`[`・`Num+` など。Windows のみ
+
 ## HTTP API（`vr serve`）
 
 `GET /v1/health`, `/v1/brief`, `/v1/standings?top=&around=&class_only=`, `/v1/gaps?car=&window_s=`, `/v1/fuel`, `/v1/strategy`, `/v1/forecast`, `/v1/live`, `/v1/live/stream?hz=`（SSE、event 名 `live`）, `/v1/laps?car=&last=`, `/v1/sectors?car=`, `/v1/driver?car=&laps=`, `/v1/events?since=&limit=`, `/v1/events/stream`（SSE、event 名 `race`）, `/v1/snapshot`, `/v1/car`, `/v1/setup`, `/v1/handling?last=`, `/v1/channels?filter=`, `/v1/info?path=`, `/v1/sessions`, `/v1/sessions/{id}`, `/v1/sessions/{id}/analysis`, `/v1/sessions/{id}/laps`。
-レスポンスは `-f json` と同じ。どの JSON の答えにも `?select=<パス>` を付けると、その値だけを返す（`--select` と同じ書き方）。
+レスポンスは `-f json` と同じ。`POST /v1/control`（本体は `{"command": "pit_fuel", "litres": 30, "confirmed": false, "dry_run": false}`。拒否は 403 `refused`、できないときは 422 `unable`）、`GET /v1/control`（権限とできること）。どの JSON の答えにも `?select=<パス>` を付けると、その値だけを返す（`--select` と同じ書き方）。
