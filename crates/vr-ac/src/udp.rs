@@ -23,8 +23,10 @@ use crate::source::now_ms;
 
 pub const PORT: u16 = 9996;
 const G: f64 = 9.806_65;
-/// Ask again when the game does not answer within this.
-const RETRY: Duration = Duration::from_secs(2);
+/// Ask again when the game does not answer within this: well inside the
+/// couple of seconds a one-off question waits, so one lost packet is not a
+/// failure.
+const RETRY: Duration = Duration::from_millis(500);
 /// Read at most this many packets of a socket in one go, so a flood cannot
 /// hold the collector.
 const MAX_PACKETS: usize = 256;
@@ -65,6 +67,8 @@ struct Channel {
     sock: UdpSocket,
     operation: i32,
     answered: bool,
+    /// Something other than the answer arrived: the subscription took.
+    fed: bool,
     asked: Option<Instant>,
 }
 
@@ -82,22 +86,34 @@ impl Channel {
             sock,
             operation,
             answered: false,
+            fed: false,
             asked: None,
         })
     }
 
     fn ask(&mut self) {
-        if !self.answered && self.asked.is_none_or(|t| t.elapsed() >= RETRY) {
+        if !self.asked.is_none_or(|t| t.elapsed() >= RETRY) {
+            return;
+        }
+        if !self.answered {
             self.asked = Some(Instant::now());
             // Refused while the game is not up yet; asked again later.
             let _ = self.sock.send(&handshaker(HANDSHAKE));
+        } else if !self.fed && self.operation == SUBSCRIBE_UPDATE {
+            // Answered but no updates: the subscription was lost. (Spots
+            // come only at the end of a lap, so their silence says nothing.)
+            self.asked = Some(Instant::now());
+            let _ = self.sock.send(&handshaker(self.operation));
         }
     }
 
     fn recv(&mut self, buf: &mut [u8]) -> Option<usize> {
         let n = self.sock.recv(buf).ok()?;
-        if n == HANDSHAKE_RESPONSE.size && !self.answered {
+        if n != HANDSHAKE_RESPONSE.size {
+            self.fed |= self.answered;
+        } else if !self.answered {
             self.answered = true;
+            self.asked = Some(Instant::now());
             let _ = self.sock.send(&handshaker(self.operation));
         }
         Some(n)
@@ -634,6 +650,8 @@ mod tests {
         let mut buf = [0u8; 64];
         let (_, a) = game.recv_from(&mut buf).unwrap();
         let (_, b) = game.recv_from(&mut buf).unwrap();
+        // The spots' asking again would only get in the way below.
+        src.spot.asked = Some(Instant::now() + Duration::from_secs(3600));
         // Not answered: asked again after a while.
         src.update.asked = Some(Instant::now() - RETRY);
         let _ = src.poll(Duration::ZERO);
@@ -645,12 +663,33 @@ mod tests {
             .unwrap();
         std::thread::sleep(Duration::from_millis(20));
         let _ = src.poll(Duration::ZERO);
-        assert!(!src.update.answered);
+        assert!(!src.update.answered && !src.update.fed);
         // Answered, then silent.
         game.send_to(&response(), src.update.sock.local_addr().unwrap())
             .unwrap();
         std::thread::sleep(Duration::from_millis(20));
         assert!(matches!(src.poll(Duration::ZERO).unwrap(), Poll::Idle));
+        let (_, to) = game.recv_from(&mut buf).unwrap();
+        assert_eq!((op(&buf), to), (SUBSCRIBE_UPDATE, again));
+        // Answered but no updates: subscribed again, once a while has passed.
+        let _ = src.poll(Duration::ZERO);
+        src.update.asked = Some(Instant::now() - RETRY);
+        let _ = src.poll(Duration::ZERO);
+        let (_, to) = game.recv_from(&mut buf).unwrap();
+        assert_eq!((op(&buf), to), (SUBSCRIBE_UPDATE, again));
+        // Once updates come, not again.
+        game.send_to(&car_info(3), to).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(matches!(src.poll(Duration::ZERO).unwrap(), Poll::Frame(_)));
+        assert!(src.update.fed);
+        src.update.asked = Some(Instant::now() - RETRY);
+        // Nor spots, though none came: they come only at the end of a lap.
+        src.spot.answered = true;
+        src.spot.asked = Some(Instant::now() - RETRY);
+        let _ = src.poll(Duration::ZERO);
+        game.set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        assert!(game.recv_from(&mut buf).is_err());
         src.heard = Instant::now() - SILENT - Duration::from_millis(1);
         assert!(matches!(
             src.poll(Duration::ZERO).unwrap(),
