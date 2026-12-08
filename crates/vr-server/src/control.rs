@@ -361,7 +361,10 @@ fn target(place: &SetupPlace, from: &str, name: Option<&str>) -> Result<PathBuf,
     if !has_extension(rel, &place.extension) {
         return Err(format!("`{name}`: setups are .{} files", place.extension));
     }
-    Ok(place.dir.join(rel))
+    // Part by part, so the path has this computer's separators.
+    let mut to = place.dir.clone();
+    to.extend(rel.components());
+    Ok(to)
 }
 
 /// Copies `from` to `to`, which must not be there yet.
