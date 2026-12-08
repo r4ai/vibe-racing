@@ -432,7 +432,7 @@ impl Lock {
                 .open(&path)
             {
                 Ok(_) => return Self(Some(path)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(e) if Self::held(e.kind()) => {
                     let stale = std::fs::metadata(&path)
                         .and_then(|m| m.modified())
                         .ok()
@@ -449,6 +449,18 @@ impl Lock {
                 Err(_) => return Self(None),
             }
         }
+    }
+}
+
+impl Lock {
+    /// Whether creating the lock failed because another process has it: on
+    /// Windows a lock being deleted refuses with "access denied", not
+    /// "exists", and must be waited for as well.
+    fn held(kind: std::io::ErrorKind) -> bool {
+        matches!(
+            kind,
+            std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
+        )
     }
 }
 
@@ -1318,6 +1330,15 @@ mod tests {
             e,
             ControlFailure::Unable("this game cannot do `pit.clear`".into())
         );
+    }
+
+    #[test]
+    fn a_lock_being_deleted_is_still_held() {
+        use std::io::ErrorKind;
+        assert!(Lock::held(ErrorKind::AlreadyExists));
+        assert!(Lock::held(ErrorKind::PermissionDenied));
+        assert!(!Lock::held(ErrorKind::NotFound));
+        assert!(!Lock::held(ErrorKind::Other));
     }
 
     #[test]
