@@ -409,10 +409,11 @@ impl Alerts {
         };
         // The slower of the best and the last: the pace may have gone since
         // the best (rain, traffic, worn tyres), and a lap promised is a lap.
+        // No time yet (none, nought, or the game's -1) is no lap to fit: no
+        // clock left is under it, below.
         let Some(lap_s) = [p.best_lap_s, p.last_lap_s]
             .into_iter()
             .flatten()
-            .filter(|l| *l > 0.0)
             .max_by(f64::total_cmp)
         else {
             return;
@@ -1076,9 +1077,15 @@ mod tests {
         // No time at all, the clock run out, or in the pits: nothing.
         set(&mut f, 10, 50.0, None, None);
         assert!(run(&f).is_empty());
-        set(&mut f, 11, 0.0, Some(90.0), None);
+        set(&mut f, 10, 50.0, Some(0.0), Some(-1.0));
+        assert!(run(&f).is_empty(), "same lap: not at the line");
+        for (laps, best, last) in [(11, Some(0.0), Some(-1.0)), (12, Some(-1.0), None)] {
+            set(&mut f, laps, 0.5, best, last);
+            assert!(run(&f).is_empty(), "no time is no lap: {best:?} {last:?}");
+        }
+        set(&mut f, 13, 0.0, Some(90.0), None);
         assert!(run(&f).is_empty());
-        set(&mut f, 12, 50.0, Some(90.0), None);
+        set(&mut f, 14, 50.0, Some(90.0), None);
         f.cars
             .iter_mut()
             .find(|c| c.idx == idx)
@@ -1090,9 +1097,9 @@ mod tests {
         f.session.kind = SessionKind::Race;
         f.session.phase = SessionPhase::Checkered;
         let mut a = Alerts::default();
-        set(&mut f, 4, 500.0, Some(90.0), None);
+        set(&mut f, 6, 500.0, Some(90.0), None);
         a.ingest(&f, None);
-        set(&mut f, 5, 50.0, Some(90.0), None);
+        set(&mut f, 7, 50.0, Some(90.0), None);
         assert!(a.ingest(&f, None).is_empty());
     }
 
