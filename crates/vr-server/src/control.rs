@@ -1248,6 +1248,22 @@ mod tests {
     }
 
     #[test]
+    fn the_last_press_allowed_landing_on_the_target_is_done() {
+        let value = Rc::new(Cell::new(0.0));
+        let mut k = Stepper {
+            value: value.clone(),
+            step: 1.0,
+            pressed: Rc::new(Cell::new(0)),
+        };
+        let read = move |_: &str| Some(value.get());
+        let last = MAX_PRESSES as f64;
+        assert_eq!(
+            adjust(&mut k, &binding(), "bb", last, ANY, &read, Duration::ZERO),
+            Ok((0.0, last))
+        );
+    }
+
+    #[test]
     fn a_millionth_away_is_pressed_for_and_less_is_there() {
         let value = Rc::new(Cell::new(0.0));
         let pressed = Rc::new(Cell::new(0));

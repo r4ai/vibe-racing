@@ -224,11 +224,11 @@ fn each_corner_of_each_lap_is_kept_by_its_name() {
     assert!(r.rows.iter().all(|r| r[2] == true), "{:?}", r.rows);
     let r = ask(
         &store,
-        "SELECT corner, min_throttle_pct FROM corners WHERE number = 0 LIMIT 1",
+        "SELECT corner, min_throttle_pct, entry_kmh FROM corners WHERE number = 0 LIMIT 1",
     );
     assert_eq!(
-        (r.rows[0][0].as_str(), number(&r, 0, 1)),
-        (Some(lake::START_STRAIGHT), 100.0)
+        (r.rows[0][0].as_str(), number(&r, 0, 1), number(&r, 0, 2)),
+        (Some(lake::START_STRAIGHT), 100.0, 250.0)
     );
     // A lap without corners writes nothing.
     w.lap(store.dir(), "s1", &LapTrace::default(), track)

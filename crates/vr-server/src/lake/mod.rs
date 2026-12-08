@@ -14,7 +14,7 @@ mod query;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use duckdb::types::Value as Db;
@@ -144,7 +144,6 @@ pub struct Writer {
     first_ms: Option<i64>,
     last_cars: Option<f64>,
     last_conditions: Option<f64>,
-    last_flush: Instant,
     /// Each in-car setting as it was last, in the session it was seen in.
     settings: HashMap<String, f64>,
     settings_session: Option<(String, i32)>,
@@ -179,7 +178,6 @@ impl Writer {
             first_ms: None,
             last_cars: None,
             last_conditions: None,
-            last_flush: Instant::now(),
             settings: HashMap::new(),
             settings_session: None,
             crossings: Vec::new(),
@@ -272,14 +270,8 @@ impl Writer {
         }
     }
 
-    /// Time to write what was collected.
-    pub fn due(&self) -> bool {
-        self.last_flush.elapsed() >= FLUSH_EVERY && self.first_ms.is_some()
-    }
-
     /// Writes what was collected into the session's folder.
     pub fn flush(&mut self, dir: &Path, session: &str) -> Result<()> {
-        self.last_flush = Instant::now();
         let Some(first) = self.first_ms.take() else {
             return Ok(());
         };
@@ -484,6 +476,52 @@ mod tests {
         assert_eq!(passed(&m, 0.30, 0.30), vec![]);
         assert_eq!(passed(&m, 0.20, 0.20 + JUMP + 0.01), vec![]);
         assert_eq!(passed(&m, 0.24, 0.24 + JUMP).len(), 1);
+        // A jump's worth exactly is still driving.
+        assert_eq!(passed(&[0.025], 0.0, JUMP), vec![(0, 0.5)]);
+    }
+
+    #[test]
+    fn once_a_period_or_when_time_went_back() {
+        assert!(every(None, 5.0, 1.0));
+        assert!(!every(Some(5.0), 5.0, 1.0), "the same moment");
+        assert!(!every(Some(5.0), 5.9, 1.0));
+        assert!(every(Some(5.0), 6.0, 1.0));
+        assert!(every(Some(5.0), 4.0, 1.0), "time went back");
+    }
+
+    /// A frame at `t` of one car at `pct` of a lap of `length` metres.
+    fn frame_at(t: f64, pct: f64, length: f64) -> Frame {
+        let mut f = vr_replay::synth_frames(Default::default(), Some(1.0))
+            .pop()
+            .unwrap();
+        f.session.time_s = t;
+        f.session.track = Some(vr_core::TrackInfo {
+            name: "Nowhere".into(),
+            config: None,
+            length_m: Some(length),
+            sectors: Vec::new(),
+        });
+        f.cars.truncate(1);
+        f.cars[0].lap_dist_pct = Some(pct);
+        f
+    }
+
+    #[test]
+    fn a_mark_is_crossed_at_the_moment_between_two_frames() {
+        let mut w = Writer::new().unwrap();
+        w.push(&frame_at(10.0, 0.04, 4000.0));
+        w.push(&frame_at(11.0, 0.06, 4000.0));
+        let times: Vec<f64> = w.crossings.iter().map(|c| c.t).collect();
+        assert_eq!(times.len(), 1);
+        assert!((times[0] - 10.5).abs() < 1e-9, "{times:?}");
+        assert_eq!(w.crossings[0].corner, "5%");
+        // The same moment again: no time to have crossed in.
+        w.push(&frame_at(11.0, 0.11, 4000.0));
+        assert_eq!(w.crossings.len(), 1);
+        // A track without a length has no marks.
+        w.push(&frame_at(20.0, 0.14, 0.0));
+        w.push(&frame_at(21.0, 0.16, 0.0));
+        assert_eq!(w.crossings.len(), 1);
     }
 
     #[test]

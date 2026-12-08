@@ -143,4 +143,10 @@ exclude_re = [
     # Equivalent: `adjust` only gets here when target and now differ by a
     # millionth or more, so `target >= now` is `target > now`.
     'vr-server/src/control\.rs:.*replace > with >= in adjust',
+    # Equivalent: going back exactly half a lap wraps to half a lap forward,
+    # which is a jump either way, so nothing is passed.
+    'replace < with <= in passed',
+    # A first corner starting on the line itself would only add an empty
+    # stretch before it; no track's first mark is a corner at 0.
+    'vr-server/src/lake/mod\.rs:.*replace > with >= in Writer::lap',
 ]

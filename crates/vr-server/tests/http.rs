@@ -860,3 +860,88 @@ fn asking_about_control_while_the_game_is_told_stalls_nothing_else() {
         assert!(code == 200 || code == 422, "{code} {path} {body}");
     }
 }
+
+/// Keys that only count how often they are pressed.
+struct CountKeys(Arc<AtomicUsize>);
+
+impl vr_server::control::Keys for CountKeys {
+    fn press(&mut self, _: &str) -> Result<(), vr_core::ControlError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_setting_is_read_by_its_own_id_while_its_keys_are_pressed() {
+    let (state, _) = collected(None);
+    let reading = |id: &str| {
+        let st = state.read().unwrap();
+        let p = st.frame().unwrap().player.as_ref().unwrap();
+        p.car.controls.iter().find(|c| c.id == id).unwrap().value
+    };
+    let bias = reading("brake_bias");
+    assert_ne!(bias, reading("traction_control"));
+    let pressed = Arc::new(AtomicUsize::new(0));
+    let policy: vr_server::control::Policy =
+        serde_json::from_str(r#"{"keys": {"brake_bias": {"up": "Up", "down": "Down"}}}"#).unwrap();
+    let s = Server::start_full(
+        state.clone(),
+        None,
+        vr_server::control::Control::new(policy, None, Some(Box::new(CountKeys(pressed.clone())))),
+    );
+    // Already there: done without a press.
+    let (code, v) = post(
+        &s,
+        "/v1/control",
+        serde_json::json!({"command": "adjust", "id": "brake_bias", "value": bias}),
+    );
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(
+        (v["from"].as_f64(), v["to"].as_f64()),
+        (Some(bias), Some(bias))
+    );
+    assert_eq!(pressed.load(Ordering::SeqCst), 0);
+}
+
+/// A game whose setups depend on the car its session description names.
+struct ByCar(std::path::PathBuf);
+
+impl vr_core::Controller for ByCar {
+    fn game(&self) -> &str {
+        "bycar"
+    }
+    fn supports(&self, _: &vr_core::Command) -> bool {
+        false
+    }
+    fn send(&mut self, _: &vr_core::Command) -> Result<vr_core::Outcome, vr_core::ControlError> {
+        unreachable!()
+    }
+    fn setup_place(&self, info: Option<&serde_json::Value>) -> Option<vr_core::SetupPlace> {
+        Some(vr_core::SetupPlace {
+            dir: self.0.clone(),
+            extension: "sto".into(),
+            loaded: info.and_then(|i| i["car"].as_str()).map(String::from),
+        })
+    }
+}
+
+#[test]
+fn the_setups_are_found_from_the_game_s_own_description() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _) = collected(None);
+    state.write().unwrap().set_extras(vr_core::Extras {
+        info: Some(serde_json::json!({"car": "mx5"})),
+        ..Default::default()
+    });
+    let s = Server::start_full(
+        state,
+        None,
+        vr_server::control::Control::new(
+            Default::default(),
+            Some(Box::new(ByCar(dir.path().to_path_buf()))),
+            None,
+        ),
+    );
+    let (code, v) = s.get("/v1/control/setups?select=loaded");
+    assert_eq!((code, v), (200, serde_json::json!("mx5")));
+}
