@@ -21,6 +21,10 @@ pub enum Game {
     Ac,
     /// Assetto Corsa's UDP telemetry from the game's PC (`--host`), from any OS.
     AcUdp,
+    /// F1 25's UDP telemetry, listened for on `--host` (port 20777), from
+    /// any OS.
+    #[value(name = "f1-25")]
+    F125,
     /// Replay an NDJSON file recorded with `vr record` / `vr serve --record`.
     Replay,
     /// A generated demo race (no game needed).
@@ -34,7 +38,9 @@ pub struct SourceArgs {
     /// Automobilista 2 or Assetto Corsa.
     #[arg(long, value_enum, global = true)]
     pub game: Option<Game>,
-    /// The game's PC for `--game ac-udp` (port 9996 unless given).
+    /// The game's PC for `--game ac-udp` (port 9996 unless given); for
+    /// `--game f1-25`, the address to listen on (port 20777 unless given;
+    /// `0.0.0.0` for a console or another PC).
     #[arg(long, global = true, default_value = "127.0.0.1")]
     pub host: String,
     /// Recording to replay (implies `--game replay`).
@@ -66,7 +72,9 @@ impl SourceArgs {
         match self.game() {
             Game::Iracing => Some(vr_iracing::telemetry_dir(documents?)),
             // Automobilista 2 and Assetto Corsa leave no telemetry files.
-            Game::Ams2 | Game::Ac | Game::AcUdp | Game::Replay | Game::Synthetic => None,
+            Game::Ams2 | Game::Ac | Game::AcUdp | Game::F125 | Game::Replay | Game::Synthetic => {
+                None
+            }
         }
     }
 
@@ -91,14 +99,16 @@ impl SourceArgs {
     pub fn live_game(&self) -> bool {
         matches!(
             self.game(),
-            Game::Iracing | Game::Ams2 | Game::Ac | Game::AcUdp
+            Game::Iracing | Game::Ams2 | Game::Ac | Game::AcUdp | Game::F125
         )
     }
 
     pub fn source_kind(&self, live: bool) -> SourceKind {
         match self.game() {
-            Game::Iracing | Game::Ams2 | Game::Ac | Game::AcUdp if live => SourceKind::Live,
-            Game::Iracing | Game::Ams2 | Game::Ac | Game::AcUdp => SourceKind::Oneshot,
+            Game::Iracing | Game::Ams2 | Game::Ac | Game::AcUdp | Game::F125 if live => {
+                SourceKind::Live
+            }
+            Game::Iracing | Game::Ams2 | Game::Ac | Game::AcUdp | Game::F125 => SourceKind::Oneshot,
             Game::Replay => SourceKind::Replay,
             Game::Synthetic => SourceKind::Synthetic,
         }
@@ -109,6 +119,7 @@ impl SourceArgs {
             Game::Iracing => "iracing",
             Game::Ams2 => "ams2",
             Game::Ac | Game::AcUdp => vr_ac::GAME,
+            Game::F125 => vr_f1::GAME,
             Game::Replay => "replay",
             Game::Synthetic => "synthetic",
         }
@@ -126,6 +137,12 @@ impl SourceArgs {
                 let host = self.host.clone();
                 Box::new(move || {
                     vr_ac::open_udp(&host).map(|s| Box::new(s) as Box<dyn TelemetrySource>)
+                })
+            }
+            Game::F125 => {
+                let addr = self.host.clone();
+                Box::new(move || {
+                    vr_f1::open_udp(&addr).map(|s| Box::new(s) as Box<dyn TelemetrySource>)
                 })
             }
             Game::Replay => {
@@ -165,12 +182,40 @@ fn open_ams2() -> Result<Box<dyn TelemetrySource>, SourceError> {
 const PROBE: Duration = Duration::from_millis(100);
 
 /// The first game that is in a session (iRacing, Automobilista 2, Assetto
-/// Corsa); else one that is running; else why none could be opened.
+/// Corsa, F1 25); else one that is running; else why none could be opened.
 fn open_any_live() -> Result<Box<dyn TelemetrySource>, SourceError> {
     first_live(
-        &mut [&mut open_iracing, &mut open_ams2, &mut open_ac],
+        &mut [
+            &mut open_iracing,
+            &mut open_ams2,
+            &mut open_ac,
+            &mut open_f1_sending,
+        ],
         PROBE,
     )
+}
+
+/// F1 25 at its default address, but only when packets arrive: an open
+/// port alone says nothing about the game.
+fn open_f1_sending() -> Result<Box<dyn TelemetrySource>, SourceError> {
+    sending(vr_f1::open_udp("127.0.0.1")?, PROBE)
+}
+
+pub(crate) fn sending(
+    mut s: impl TelemetrySource + 'static,
+    probe: Duration,
+) -> Result<Box<dyn TelemetrySource>, SourceError> {
+    match s.poll(probe)? {
+        Poll::Frame(f) => Ok(Box::new(Primed {
+            inner: Box::new(s),
+            first: Some(f),
+        })),
+        Poll::Idle => Ok(Box::new(s)),
+        Poll::Disconnected => Err(SourceError::NotRunning(format!(
+            "{}: no telemetry arrived (turn on UDP Telemetry in the game's settings)",
+            s.game()
+        ))),
+    }
 }
 
 type Opener<'a> = &'a mut dyn FnMut() -> Result<Box<dyn TelemetrySource>, SourceError>;
@@ -334,6 +379,26 @@ mod tests {
     }
 
     #[test]
+    fn f1_25_is_a_live_game() {
+        let s = parse(&["--game", "f1-25"]);
+        assert_eq!(s.game(), Game::F125);
+        assert_eq!(s.game_id(), "f1-25");
+        assert_eq!(s.source_kind(true), SourceKind::Live);
+        assert_eq!(s.source_kind(false), SourceKind::Oneshot);
+        assert_eq!(s.recordings(Some(Path::new("docs"))), None, "no files");
+        assert!(s.keeps_sessions(false));
+        assert!(s.live_game());
+        let s = parse(&["--game", "f1-25", "--host", "0.0.0.0:20778"]);
+        assert_eq!(s.host, "0.0.0.0:20778");
+        // Listening: any free port works without a game.
+        let mut open = parse(&["--game", "f1-25", "--host", "127.0.0.1:0"])
+            .factory(1.0)
+            .unwrap();
+        let src = open().unwrap();
+        assert_eq!(src.game(), "f1-25");
+    }
+
+    #[test]
     fn automobilista_2_is_a_live_game() {
         let s = parse(&["--game", "ams2"]);
         assert_eq!(s.game(), Game::Ams2);
@@ -433,6 +498,47 @@ mod tests {
         assert!(s.capabilities().incidents);
         let mut f = game("finite", Ok(Poll::Frame(frame())));
         assert!(!pick(&mut [&mut f]).unwrap().reconnectable());
+    }
+
+    #[test]
+    fn a_listening_game_counts_only_when_it_sends() {
+        let e = sending(
+            Fake {
+                name: "f1-25",
+                first: Some(Ok(Poll::Disconnected)),
+            },
+            Duration::ZERO,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            matches!(&e, SourceError::NotRunning(m) if m.starts_with("f1-25: no telemetry")),
+            "{e}"
+        );
+        let mut s = sending(
+            Fake {
+                name: "f1-25",
+                first: Some(Ok(Poll::Frame(frame()))),
+            },
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert!(matches!(s.poll(Duration::ZERO).unwrap(), Poll::Frame(_)));
+        let mut s = sending(
+            Fake {
+                name: "f1-25",
+                first: Some(Ok(Poll::Idle)),
+            },
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(s.game(), "f1-25");
+        assert!(matches!(s.poll(Duration::ZERO).unwrap(), Poll::Idle));
+        let failing = Fake {
+            name: "f1-25",
+            first: Some(Err(SourceError::Format("bad".into()))),
+        };
+        assert!(sending(failing, Duration::ZERO).is_err());
     }
 
     #[test]

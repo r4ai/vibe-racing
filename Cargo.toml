@@ -16,6 +16,7 @@ vr-replay = { path = "crates/vr-replay" }
 vr-iracing = { path = "crates/vr-iracing" }
 vr-ams2 = { path = "crates/vr-ams2" }
 vr-ac = { path = "crates/vr-ac" }
+vr-f1 = { path = "crates/vr-f1" }
 vr-server = { path = "crates/vr-server" }
 
 anyhow = "1.0.98"
