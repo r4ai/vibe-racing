@@ -218,6 +218,72 @@ impl Drop for Scratch {
     }
 }
 
+/// The rows of each `now_*` table.
+fn live_rows(live: &Live) -> [(&'static str, Vec<Value>); 5] {
+    let f = live.frame.as_ref();
+    let one = |v: Option<Value>| v.into_iter().collect::<Vec<_>>();
+    [
+        (
+            "now_cars",
+            f.map(|f| {
+                f.cars
+                    .iter()
+                    .filter_map(|c| serde_json::to_value(c).ok())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ),
+        (
+            "now_player",
+            one(f
+                .and_then(|f| f.player.as_ref())
+                .and_then(|p| serde_json::to_value(p).ok())),
+        ),
+        (
+            "now_session",
+            one(f.and_then(|f| serde_json::to_value(&f.session).ok())),
+        ),
+        (
+            "now_weather",
+            one(f
+                .and_then(|f| f.weather.as_ref())
+                .and_then(|w| serde_json::to_value(w).ok())),
+        ),
+        (
+            "now_channels",
+            live.channels
+                .iter()
+                .map(|c| {
+                    serde_json::json!({
+                        "name": c.name,
+                        "unit": c.unit,
+                        "value": c.value,
+                        "number": super::columns::number(&c.value),
+                    })
+                })
+                .collect(),
+        ),
+    ]
+}
+
+/// A race of the demo, as the shape every `now_*` table has.
+static TEMPLATE: std::sync::LazyLock<[(&'static str, Vec<Value>); 5]> =
+    std::sync::LazyLock::new(|| {
+        let mut src = vr_replay::SynthSource::new(vr_replay::SynthConfig::default(), 0.0);
+        let mut frame = None;
+        while frame.is_none() {
+            if let Ok(vr_core::Poll::Frame(f)) =
+                vr_core::TelemetrySource::poll(&mut src, std::time::Duration::ZERO)
+            {
+                frame = Some(*f);
+            }
+        }
+        let channels = vr_core::TelemetrySource::extras(&mut src)
+            .map(|e| e.channels)
+            .unwrap_or_default();
+        live_rows(&Live { frame, channels })
+    });
+
 /// The `now_*` tables over the race as it is: files DuckDB reads as JSON.
 fn live_views(live: &Live) -> Result<(Scratch, String)> {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -229,81 +295,38 @@ fn live_views(live: &Live) -> Result<(Scratch, String)> {
     ));
     std::fs::create_dir_all(&dir)?;
     let scratch = Scratch(dir.clone());
-    let f = live.frame.as_ref();
-    let channels: Vec<Value> = live
-        .channels
-        .iter()
-        .map(|c| {
-            serde_json::json!({
-                "name": c.name,
-                "unit": c.unit,
-                "value": c.value,
-                "number": super::columns::number(&c.value),
-            })
-        })
-        .collect();
-    let tables: [(&str, Vec<Value>, &str); 5] = [
-        (
-            "now_cars",
-            f.map(|f| {
-                f.cars
-                    .iter()
-                    .filter_map(|c| serde_json::to_value(c).ok())
-                    .collect()
-            })
-            .unwrap_or_default(),
-            "idx INTEGER, number VARCHAR, driver VARCHAR",
-        ),
-        (
-            "now_player",
-            f.and_then(|f| f.player.as_ref())
-                .and_then(|p| serde_json::to_value(p).ok())
-                .into_iter()
-                .collect(),
-            "speed_mps DOUBLE",
-        ),
-        (
-            "now_session",
-            f.and_then(|f| serde_json::to_value(&f.session).ok())
-                .into_iter()
-                .collect(),
-            "time_s DOUBLE",
-        ),
-        (
-            "now_weather",
-            f.and_then(|f| f.weather.as_ref())
-                .and_then(|w| serde_json::to_value(w).ok())
-                .into_iter()
-                .collect(),
-            "air_temp_c DOUBLE",
-        ),
-        (
-            "now_channels",
-            channels,
-            "name VARCHAR, unit VARCHAR, value JSON, number DOUBLE",
-        ),
-    ];
     let mut sql = String::new();
-    for (name, rows, empty) in tables {
-        if rows.is_empty() {
-            sql.push_str(&format!("CREATE TABLE {name} ({empty});\n"));
-            continue;
-        }
+    for (name, rows) in live_rows(live) {
+        // A template row gives every column its type, also when the race
+        // has none of these rows now or leaves some values out.
+        let template = TEMPLATE
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(&[][..], |(_, r)| &r[..]);
         let path = dir.join(format!("{name}.ndjson"));
         let mut text = String::new();
-        for r in &rows {
+        for (r, is_template) in rows
+            .iter()
+            .map(|r| (r, false))
+            .chain(template.iter().map(|r| (r, true)))
+        {
+            let mut r = r.clone();
+            if let Value::Object(m) = &mut r {
+                m.insert("_template".into(), is_template.into());
+            }
             text.push_str(&r.to_string());
             text.push('\n');
         }
         std::fs::write(&path, text)?;
         let columns = if name == "now_channels" {
-            ", columns = {name: 'VARCHAR', unit: 'VARCHAR', value: 'JSON', number: 'DOUBLE'}"
+            ", columns = {name: 'VARCHAR', unit: 'VARCHAR', value: 'JSON', number: 'DOUBLE', _template: 'BOOLEAN'}"
         } else {
             ""
         };
         sql.push_str(&format!(
-            "CREATE TABLE {name} AS SELECT * FROM read_json('{}', format = 'newline_delimited', \
-             sample_size = -1, maximum_object_size = 268435456{columns});\n",
+            "CREATE TABLE {name} AS SELECT * EXCLUDE (_template) FROM read_json('{}', \
+             format = 'newline_delimited', sample_size = -1, maximum_object_size = 268435456{columns}) \
+             WHERE NOT _template;\n",
             sql_path(&path)
         ));
     }
@@ -550,12 +573,14 @@ CREATE VIEW brakes AS
   WHERE r.brake_s >= 0.15;
 CREATE VIEW pit_stops AS
   WITH c AS (SELECT session, idx, number, driver, is_player, t, lap, in_pits, speed_kmh,
-      in_pits AND NOT coalesce(lag(in_pits) OVER w, false) AS enters
+      in_pits AND NOT coalesce(lag(in_pits) OVER w, false) AS enters,
+      -- Until the next sample, whatever the rate; a gap counts a second at most.
+      least(coalesce(lead(t) OVER w - t, 0), 1.0) AS dt
     FROM cars WINDOW w AS (PARTITION BY session, idx ORDER BY t)),
   g AS (SELECT *, sum(CAST(enters AS INTEGER)) OVER (PARTITION BY session, idx ORDER BY t) AS stop FROM c)
   SELECT session, number AS car_number, arg_max(driver, t) AS driver, bool_or(is_player) AS is_player, stop,
     min(lap) AS lap, min(t) AS entered_t, max(t) AS exited_t, max(t) - min(t) AS pit_lane_s,
-    CASE WHEN count(speed_kmh) > 0 THEN 0.1 * count(*) FILTER (speed_kmh < 1) END AS stopped_s
+    CASE WHEN count(speed_kmh) > 0 THEN coalesce(sum(dt) FILTER (speed_kmh < 1), 0) END AS stopped_s
   FROM g WHERE in_pits AND stop > 0 GROUP BY session, idx, number, stop;
 CREATE VIEW stints AS
   WITH v AS (SELECT *, pit AND NOT coalesce(lag(pit) OVER (PARTITION BY session, car_number ORDER BY lap), false)

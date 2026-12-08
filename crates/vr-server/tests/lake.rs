@@ -608,3 +608,79 @@ fn every_session_starts_with_the_settings_as_they_are() {
         ]
     );
 }
+
+#[test]
+fn the_tables_of_now_keep_their_columns_when_the_race_has_no_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path());
+    let empty = lake::Live {
+        frame: None,
+        channels: Vec::new(),
+    };
+    for sql in [
+        "SELECT number, driver, extra FROM now_cars",
+        "SELECT speed_mps, car FROM now_player",
+        "SELECT kind, time_s, laps_remaining FROM now_session",
+        "SELECT air_temp_c, track_temp_c FROM now_weather",
+        "SELECT name, value, number FROM now_channels",
+    ] {
+        let r = lake::query_live(store.dir(), sql, Some(empty.clone()))
+            .unwrap_or_else(|e| panic!("{sql}: {e:#}"));
+        assert!(r.rows.is_empty(), "{sql}: {:?}", r.rows);
+    }
+    // A frame without weather: the race's rows, the weather's columns.
+    let mut src = SynthSource::new(SynthConfig::default(), 0.0);
+    let mut frame = None;
+    while frame.is_none() {
+        if let Ok(vr_core::Poll::Frame(f)) = src.poll(std::time::Duration::ZERO) {
+            frame = Some(*f);
+        }
+    }
+    let mut frame = frame.unwrap();
+    frame.weather = None;
+    let r = lake::query_live(
+        store.dir(),
+        "SELECT (SELECT count(*) FROM now_cars), (SELECT count(*) FROM now_weather), \
+         (SELECT count(track_temp_c) FROM now_weather)",
+        Some(lake::Live {
+            frame: Some(frame),
+            channels: Vec::new(),
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        r.rows,
+        vec![vec![
+            serde_json::json!(12),
+            serde_json::json!(0),
+            serde_json::json!(0)
+        ]]
+    );
+}
+
+#[test]
+fn a_stop_lasts_as_long_as_the_samples_say_whatever_their_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let parts = dir.path().join("s.lake").join("cars");
+    std::fs::create_dir_all(&parts).unwrap();
+    let db = duckdb::Connection::open_in_memory().unwrap();
+    // On pit road from t=10 to t=20, sampled every 0.2 s (not 0.1), standing
+    // still from t=12 to t=18.
+    db.execute_batch(&format!(
+        "COPY (SELECT 's' AS session, 10.0 + i * 0.2 AS t, 1 AS idx, '7' AS number, 'A' AS driver,
+                false AS is_player, 3 AS lap, true AS in_pits,
+                CASE WHEN 10.0 + i * 0.2 >= 12.0 - 1e-9 AND 10.0 + i * 0.2 < 18.0 - 1e-9 THEN 0.0 ELSE 60.0 END AS speed_kmh
+              FROM range(0, 51) r(i)) TO '{}' (FORMAT parquet)",
+        parts.join("part-1.parquet").to_string_lossy().replace('\\', "/")
+    ))
+    .unwrap();
+    let store = SessionStore::new(dir.path());
+    let r = ask(
+        &store,
+        "SELECT round(pit_lane_s, 3), round(stopped_s, 3) FROM pit_stops",
+    );
+    assert_eq!(
+        r.rows,
+        vec![vec![serde_json::json!(10.0), serde_json::json!(6.0)]]
+    );
+}

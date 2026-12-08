@@ -506,6 +506,30 @@ mod tests {
     }
 
     #[test]
+    fn a_class_without_a_time_yet_waits_for_its_first() {
+        let mut a = Alerts::default();
+        let mut f = base();
+        f.cars[0].best_lap_s = Some(0.0);
+        assert!(a.ingest(&f, None).is_empty());
+        f.cars[0].best_lap_s = Some(90.0);
+        assert!(a.ingest(&f, None).is_empty(), "the first real time");
+        f.cars[0].best_lap_s = Some(89.5);
+        assert_eq!(types(&a.ingest(&f, None)), vec!["fastest_lap"]);
+    }
+
+    #[test]
+    fn traffic_is_looked_at_every_half_second_and_again_after_a_rewind() {
+        let mut a = Alerts::default();
+        assert!(a.wants_traffic(10.0), "never looked");
+        let f = at(&base(), 10.0);
+        a.ingest(&f, Some(&[]));
+        assert!(!a.wants_traffic(10.0), "just looked");
+        assert!(!a.wants_traffic(10.0 + TRAFFIC_EVERY_S - 0.01));
+        assert!(a.wants_traffic(10.0 + TRAFFIC_EVERY_S));
+        assert!(a.wants_traffic(9.99), "the race went back");
+    }
+
+    #[test]
     fn penalties_and_laps_that_will_not_count() {
         let mut a = Alerts::default();
         let mut f = base();
