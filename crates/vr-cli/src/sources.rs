@@ -55,6 +55,30 @@ pub struct SourceArgs {
 }
 
 impl SourceArgs {
+    /// These choices as `vr` arguments, for running `vr` again with them.
+    pub fn to_args(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(g) = self
+            .game
+            .and_then(|g| clap::ValueEnum::to_possible_value(&g))
+        {
+            out.extend(["--game".to_string(), g.get_name().to_string()]);
+        }
+        if self.host != "127.0.0.1" {
+            out.extend(["--host".to_string(), self.host.clone()]);
+        }
+        if let Some(f) = &self.file {
+            out.extend(["--file".to_string(), f.to_string_lossy().into_owned()]);
+        }
+        if let Some(s) = self.speed {
+            out.extend(["--speed".to_string(), s.to_string()]);
+        }
+        if let Some(u) = self.until {
+            out.extend(["--until".to_string(), u.to_string()]);
+        }
+        out
+    }
+
     pub fn explicit(&self) -> bool {
         self.game.is_some() || self.file.is_some()
     }

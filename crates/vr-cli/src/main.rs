@@ -4,6 +4,7 @@ mod client;
 mod doctor;
 mod inbox;
 mod logging;
+mod mcp;
 mod out;
 mod sessions;
 mod skill;
@@ -206,6 +207,13 @@ enum Cmd {
     },
     /// Diagnose game connection, server and skill installation.
     Doctor,
+    /// Serve every question as a tool of an MCP server on stdin/stdout
+    /// (Model Context Protocol), for agents that call tools.
+    Mcp {
+        /// Longest a tool call may take, in seconds.
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+    },
     /// Manage the bundled agent skill.
     Skill {
         #[command(subcommand)]
@@ -374,6 +382,20 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Cmd::Watch => watch(&cli.src, server, fmt),
         Cmd::Live { hz: Some(hz) } => live(&cli.src, server, hz),
         Cmd::Doctor => doctor::run(server, fmt),
+        Cmd::Mcp { timeout } => {
+            let tools = mcp::tools(&<Cli as clap::CommandFactory>::command());
+            let mut globals = cli.src.to_args();
+            if let Some(s) = server {
+                globals.extend(["--server".to_string(), s.to_string()]);
+            }
+            let runner = mcp::SelfRunner {
+                exe: std::env::current_exe()?,
+                globals,
+                timeout: std::time::Duration::from_secs(timeout),
+            };
+            mcp::serve(&tools, &runner, std::io::stdin().lock(), std::io::stdout())?;
+            Ok(ExitCode::SUCCESS)
+        }
         Cmd::Skill { cmd } => skill::run(cmd),
         Cmd::Sessions { cmd } => sessions::run(cmd, fmt),
         Cmd::Query { sql, schema } => query(sql, schema, server, fmt),

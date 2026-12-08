@@ -909,3 +909,66 @@ fn f1_25_without_the_game() {
     let o = run(&disc, &["brief", "--game", "f1-25", "--host", &host]);
     assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
 }
+
+#[test]
+fn every_question_is_a_tool_of_an_mcp_server() {
+    use std::io::Write;
+    let (_d, disc) = tmp();
+    let mut child = vr(&disc)
+        .args([
+            "mcp",
+            "--game",
+            "synthetic",
+            "--until",
+            "400",
+            "--speed",
+            "0",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let requests = [
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                           "params": {"protocolVersion": "2025-06-18"}}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                           "params": {"name": "driver",
+                                      "arguments": {"car": "leader", "select": "car.position"}}}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                           "params": {"name": "gap", "arguments": {"car": "999"}}}),
+    ];
+    let mut stdin = child.stdin.take().unwrap();
+    for r in &requests {
+        writeln!(stdin, "{r}").unwrap();
+    }
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let answers: Vec<serde_json::Value> = stdout(&out)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(answers.len(), 4, "{answers:?}");
+    assert_eq!(answers[0]["result"]["serverInfo"]["name"], "vibe-racing");
+    let names: Vec<&str> = answers[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for want in ["brief", "driver", "query", "sessions_corners", "channels"] {
+        assert!(names.contains(&want), "{want} missing: {names:?}");
+    }
+    for not in ["serve", "record", "mcp", "skill_install", "sessions_delete"] {
+        assert!(!names.contains(&not), "{not} is not a question");
+    }
+    assert_eq!(
+        answers[2]["result"],
+        serde_json::json!({"content": [{"type": "text", "text": "1\n"}], "isError": false})
+    );
+    assert_eq!(answers[3]["result"]["isError"], true);
+    let text = answers[3]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("not found: car #999"), "{text}");
+}

@@ -85,6 +85,8 @@ flowchart LR
 ### 出力
 
 - 簡潔なテキスト（既定）と JSON（`-f json`）
+- 値を 1 つだけ（`--select ahead.gap_s`、HTTP は `?select=`）
+- MCP サーバー（`vr mcp`）: 問い合わせのコマンドがすべてツールになる
 - データの出所と鮮度（`live`・`oneshot`、`age_ms`）
 - 終了コード: ゲーム未接続 `3`、対象無し `4`
 
@@ -135,6 +137,12 @@ cargo install --path crates/vr-cli
 
 ```powershell
 vr skill install
+```
+
+ツールを呼ぶエージェントには MCP サーバーとして登録してもよい（例: Claude Code）。
+
+```powershell
+claude mcp add vibe-racing -- vr mcp
 ```
 
 ### ゲーム無しで試す
