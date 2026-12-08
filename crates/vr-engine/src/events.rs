@@ -62,6 +62,9 @@ pub enum EventKind {
     Incident {
         added: i32,
         total: i32,
+        /// The points at which the driver is out, where the session has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<i32>,
     },
     /// The fuel lasts for about this many more laps, and not to the finish.
     FuelLow {

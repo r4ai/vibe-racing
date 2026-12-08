@@ -534,11 +534,18 @@ mod tests {
         }));
         assert_eq!(c.setup_place(None), None);
         assert!(c.keeps_setups());
-        // With the session's info, under the driver's documents.
-        if documents().is_some() {
-            let place = c.setup_place(Some(&info)).unwrap();
-            assert!(place.dir.ends_with("setups/mx5 mx52016"), "{place:?}");
-        }
+        // With the session's info, under the driver's documents, read from
+        // this machine's environment.
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from);
+        let here = documents_in(std::env::var_os("VR_IRACING_DIR"), home);
+        assert_eq!(documents(), here);
+        let place = c.setup_place(Some(&info));
+        assert_eq!(
+            place.map(|p| p.dir),
+            here.map(|d| d.join("setups").join("mx5 mx52016"))
+        );
         for bad in ["", "../x", "a/b", ".hidden"] {
             let mut i = info.clone();
             i["DriverInfo"]["Drivers"][1]["CarPath"] = bad.into();

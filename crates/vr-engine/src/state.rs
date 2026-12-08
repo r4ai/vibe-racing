@@ -1180,14 +1180,19 @@ impl RaceState {
             if let Some(prev) = self.prev_incidents
                 && inc > prev
             {
+                let limit = frame.session.incident_limit.filter(|l| *l > 0);
                 self.events.push(
                     t,
                     ts,
                     EventKind::Incident {
                         added: inc - prev,
                         total: inc,
+                        limit,
                     },
-                    format!("incident +{}x (total {}x)", inc - prev, inc),
+                    match limit {
+                        Some(l) => format!("incident +{}x (total {}x of {l}x)", inc - prev, inc),
+                        None => format!("incident +{}x (total {}x)", inc - prev, inc),
+                    },
                 );
             }
             self.prev_incidents = Some(inc);

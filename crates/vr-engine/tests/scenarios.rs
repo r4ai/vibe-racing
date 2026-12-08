@@ -989,10 +989,14 @@ fn incidents_and_pit_events_for_player() {
     me.on_pit_road = false;
     st.ingest(frame(SessionKind::Race, 3.0, vec![me], 0));
     let ev = st.event_log().last(20);
-    assert!(
-        ev.iter()
-            .any(|e| matches!(e.kind, EventKind::Incident { added: 4, total: 4 }))
-    );
+    assert!(ev.iter().any(|e| matches!(
+        e.kind,
+        EventKind::Incident {
+            added: 4,
+            total: 4,
+            ..
+        }
+    )));
     assert!(ev.iter().any(|e| e.text == "pit in: you"));
     assert!(ev.iter().any(|e| e.text == "pit out: you"));
 }
@@ -1050,7 +1054,11 @@ fn event_log_is_bounded_and_pages() {
         log.push(
             i as f64,
             0,
-            EventKind::Incident { added: 1, total: i },
+            EventKind::Incident {
+                added: 1,
+                total: i,
+                limit: None,
+            },
             format!("e{i}"),
         );
     }
@@ -1559,11 +1567,52 @@ fn incident_delta_is_exact() {
         .last(50)
         .into_iter()
         .filter_map(|e| match e.kind {
-            EventKind::Incident { added, total } => Some((added, total, e.text)),
+            EventKind::Incident { added, total, .. } => Some((added, total, e.text)),
             _ => None,
         })
         .collect();
     assert_eq!(inc, vec![(3, 5, "incident +3x (total 5x)".to_string())]);
+}
+
+#[test]
+fn the_incident_limit_is_told_with_the_points_where_there_is_one() {
+    let told = |limit: Option<i32>| {
+        let mut st = state();
+        for (t, inc) in [(1.0, 8), (2.0, 12)] {
+            let mut f = frame(SessionKind::Race, t, vec![car(0, 1, 1, 0.5)], 0);
+            f.session.incident_limit = limit;
+            f.player.as_mut().unwrap().incidents = Some(inc);
+            st.ingest(f);
+        }
+        let e = st.event_log().last(1).pop().unwrap();
+        (e.kind, e.text)
+    };
+    assert_eq!(
+        told(Some(17)),
+        (
+            EventKind::Incident {
+                added: 4,
+                total: 12,
+                limit: Some(17)
+            },
+            "incident +4x (total 12x of 17x)".to_string()
+        )
+    );
+    // No limit, or an unlimited one (0): only the points.
+    for limit in [None, Some(0)] {
+        assert_eq!(
+            told(limit),
+            (
+                EventKind::Incident {
+                    added: 4,
+                    total: 12,
+                    limit: None
+                },
+                "incident +4x (total 12x)".to_string()
+            ),
+            "{limit:?}"
+        );
+    }
 }
 
 /// Which other cars' pit stops are reported.

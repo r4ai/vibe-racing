@@ -608,7 +608,11 @@ fn sse_streams_published_events() {
         seq: 42,
         session_time_s: 1.0,
         timestamp_ms: 0,
-        kind: EventKind::Incident { added: 1, total: 1 },
+        kind: EventKind::Incident {
+            added: 1,
+            total: 1,
+            limit: None,
+        },
         text: "incident".into(),
     };
     // Keep publishing until the subscriber is attached and receives one.

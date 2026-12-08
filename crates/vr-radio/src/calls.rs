@@ -25,6 +25,8 @@ pub enum Told {
 
 /// An incident of fewer points is not news to who had it.
 const INCIDENT: i64 = 4;
+/// Points left before the session's limit at which the driver is warned.
+pub const INCIDENTS_LEFT: i64 = 5;
 /// Slower than this the car stands, is towed or lines up.
 const DRIVING_KMH: f64 = 30.0;
 
@@ -140,6 +142,15 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
                 return Told::Nothing;
             }
             Told::Say(format!("{}号車がピットイン。", text(e, "number")))
+        }
+        // Near the points that end the session: that first.
+        "incident"
+            if int(e, "limit")
+                .zip(int(e, "total"))
+                .is_some_and(|(l, t)| l - t > 0 && l - t <= INCIDENTS_LEFT) =>
+        {
+            let (l, t) = (int(e, "limit").unwrap_or(0), int(e, "total").unwrap_or(0));
+            Told::Say(format!("インシデント{t}、失格まであと{}。慎重に。", l - t))
         }
         // What has become of the car, not how many points it was.
         "incident" if int(e, "added").is_some_and(|n| n >= INCIDENT) => Told::Topic("damage"),
@@ -682,6 +693,19 @@ mod tests {
             |n: i32| format!(r#"{{"type":"incident","text":"t","added":{n},"total":9}}"#);
         assert_eq!(tell(&event(&incident(3)), &v), Told::Nothing);
         assert_eq!(tell(&event(&incident(4)), &v), Told::Topic("damage"));
+        let near = |total: i32| {
+            format!(r#"{{"type":"incident","text":"t","added":1,"total":{total},"limit":17}}"#)
+        };
+        assert_eq!(
+            said(&near(12), &v),
+            "インシデント12、失格まであと5。慎重に。"
+        );
+        assert_eq!(
+            said(&near(16), &v),
+            "インシデント16、失格まであと1。慎重に。"
+        );
+        assert_eq!(tell(&event(&near(11)), &v), Told::Nothing, "6 left");
+        assert_eq!(tell(&event(&near(17)), &v), Told::Nothing, "already out");
         for kind in ["phase_changed", "session_changed", "pit_exit", "later"] {
             let e = event(&format!(r#"{{"type":"{kind}","text":"t"}}"#));
             assert_eq!(tell(&e, &v), Told::Nothing, "{kind}");
