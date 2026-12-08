@@ -2,8 +2,8 @@
 //! stops: the fastest lap of the class, a penalty, a lap that will not count,
 //! tyres or brakes too hot or too cold, worn tyres, the pit window, traffic
 //! (being lapped, lapping, a faster class), the track warming or cooling,
-//! how much of the race is left, and out of a race how many laps the clock
-//! still allows.
+//! how much of the race is left, out of a race how many laps the clock
+//! still allows, and speeding in the pit lane.
 
 use std::collections::{HashMap, HashSet};
 
@@ -35,6 +35,12 @@ pub const FASTER_CLASS_S: f64 = 3.0;
 const TRAFFIC_AGAIN_S: f64 = 60.0;
 /// Traffic is looked at this often.
 pub const TRAFFIC_EVERY_S: f64 = 0.5;
+
+/// Over the pit lane's limit by more than this is speeding (about 1 km/h:
+/// the game's own reading wavers at the limiter).
+pub const PIT_SPEED_MARGIN_MPS: f64 = 0.3;
+/// Speeding for this long, not a moment at the line.
+pub const PIT_SPEEDING_S: f64 = 0.5;
 
 const CORNERS: [&str; 4] = ["lf", "rf", "lr", "rr"];
 
@@ -84,6 +90,10 @@ pub(crate) struct Alerts {
     traffic_looked: Option<f64>,
     /// The player's laps a frame ago.
     laps_done: Option<i32>,
+    /// Since when the player has been too fast in the pit lane, and whether
+    /// it was told this visit.
+    pit_fast_since: Option<f64>,
+    pit_fast_told: bool,
 }
 
 type Found = Vec<(EventKind, String)>;
@@ -104,6 +114,7 @@ impl Alerts {
         self.track(f, &mut out);
         self.progress(f, &mut out);
         self.clock(f, &mut out);
+        self.pit_speed(f, &mut out);
         if let Some(near) = traffic {
             self.traffic_looked = Some(f.session.time_s);
             self.traffic(f, near, &mut out);
@@ -281,6 +292,44 @@ impl Alerts {
                 },
             ));
         }
+    }
+
+    fn pit_speed(&mut self, f: &Frame, out: &mut Found) {
+        let t = f.session.time_s;
+        let in_lane = f.player_car().is_some_and(|c| c.on_pit_road);
+        if !in_lane {
+            self.pit_fast_since = None;
+            self.pit_fast_told = false;
+            return;
+        }
+        let Some(p) = &f.player else {
+            return;
+        };
+        let (Some(speed), Some(limit)) = (p.speed_mps, p.car.pit.speed_limit_mps) else {
+            return;
+        };
+        if speed <= limit + PIT_SPEED_MARGIN_MPS {
+            self.pit_fast_since = None;
+            return;
+        }
+        // From now if it just began, or the race went back.
+        let since = match self.pit_fast_since {
+            Some(s) if s <= t => s,
+            _ => t,
+        };
+        self.pit_fast_since = Some(since);
+        if self.pit_fast_told || t - since < PIT_SPEEDING_S {
+            return;
+        }
+        self.pit_fast_told = true;
+        let (speed_kmh, limit_kmh) = (speed * 3.6, limit * 3.6);
+        out.push((
+            EventKind::PitSpeeding {
+                speed_kmh,
+                limit_kmh,
+            },
+            format!("pit lane speeding: {speed_kmh:.0} km/h, limit {limit_kmh:.0}"),
+        ));
     }
 
     fn track(&mut self, f: &Frame, out: &mut Found) {
@@ -600,6 +649,91 @@ mod tests {
         assert!(a.ingest(&f, None).is_empty(), "the first real time");
         f.cars[0].best_lap_s = Some(89.5);
         assert_eq!(types(&a.ingest(&f, None)), vec!["fastest_lap"]);
+    }
+
+    /// The pit lane speeding told by a frame at `t`, `speed` m/s against a
+    /// 20 m/s limit, in the lane or not.
+    fn pit_at(a: &mut Alerts, t: f64, speed: f64, in_lane: bool) -> Vec<(EventKind, String)> {
+        let mut f = at(&base(), t);
+        let me = f.player_car_idx.unwrap();
+        for c in &mut f.cars {
+            c.on_pit_road = c.idx == me && in_lane;
+        }
+        let p = f.player.as_mut().unwrap();
+        p.speed_mps = Some(speed);
+        p.car.pit.speed_limit_mps = Some(20.0);
+        a.ingest(&f, None)
+            .into_iter()
+            .filter(|(k, _)| matches!(k, EventKind::PitSpeeding { .. }))
+            .collect()
+    }
+
+    #[test]
+    fn speeding_in_the_pit_lane_for_half_a_second_is_told_once_a_visit() {
+        let mut a = Alerts::default();
+        // At the limit and its margin: not speeding, however long.
+        assert!(pit_at(&mut a, 10.0, 20.0 + PIT_SPEED_MARGIN_MPS, true).is_empty());
+        assert!(pit_at(&mut a, 12.0, 20.0 + PIT_SPEED_MARGIN_MPS, true).is_empty());
+        // Over it: told once it has lasted half a second.
+        let fast = 20.0 + PIT_SPEED_MARGIN_MPS + 0.01;
+        assert!(pit_at(&mut a, 20.0, fast, true).is_empty());
+        assert!(pit_at(&mut a, 20.0 + PIT_SPEEDING_S - 0.01, fast, true).is_empty());
+        let told = pit_at(&mut a, 20.0 + PIT_SPEEDING_S, fast, true);
+        assert_eq!(
+            told,
+            vec![(
+                EventKind::PitSpeeding {
+                    speed_kmh: fast * 3.6,
+                    limit_kmh: 72.0
+                },
+                "pit lane speeding: 73 km/h, limit 72".to_string()
+            )]
+        );
+        assert!(pit_at(&mut a, 22.0, fast, true).is_empty(), "once a visit");
+        // Out of the lane and in again: a new visit.
+        assert!(pit_at(&mut a, 30.0, fast, false).is_empty());
+        assert!(pit_at(&mut a, 31.0, fast, true).is_empty());
+        assert_eq!(pit_at(&mut a, 31.5, fast, true).len(), 1);
+
+        // Slowing down starts the half second again.
+        let mut a = Alerts::default();
+        assert!(pit_at(&mut a, 40.0, fast, true).is_empty());
+        assert!(pit_at(&mut a, 40.3, 19.0, true).is_empty());
+        assert!(pit_at(&mut a, 40.4, fast, true).is_empty());
+        assert!(pit_at(&mut a, 40.8, fast, true).is_empty());
+        assert_eq!(pit_at(&mut a, 40.9, fast, true).len(), 1);
+
+        // The race went back: from then.
+        let mut a = Alerts::default();
+        assert!(pit_at(&mut a, 50.0, fast, true).is_empty());
+        assert!(pit_at(&mut a, 45.0, fast, true).is_empty());
+        assert!(pit_at(&mut a, 45.4, fast, true).is_empty());
+        assert_eq!(pit_at(&mut a, 45.5, fast, true).len(), 1);
+    }
+
+    #[test]
+    fn no_limit_or_no_speed_is_no_speeding() {
+        let mut a = Alerts::default();
+        let mut f = base();
+        let me = f.player_car_idx.unwrap();
+        f.cars.iter_mut().find(|c| c.idx == me).unwrap().on_pit_road = true;
+        let p = f.player.as_mut().unwrap();
+        p.speed_mps = Some(40.0);
+        p.car.pit.speed_limit_mps = None;
+        for t in [10.0, 11.0] {
+            assert!(!types(&a.ingest(&at(&f, t), None)).contains(&"pit_speeding".into()));
+        }
+        let p = f.player.as_mut().unwrap();
+        p.speed_mps = None;
+        p.car.pit.speed_limit_mps = Some(20.0);
+        for t in [12.0, 13.0] {
+            assert!(!types(&a.ingest(&at(&f, t), None)).contains(&"pit_speeding".into()));
+        }
+        // Without the player's car, nothing to tell.
+        f.player = None;
+        for t in [14.0, 15.0] {
+            assert!(!types(&a.ingest(&at(&f, t), None)).contains(&"pit_speeding".into()));
+        }
     }
 
     #[test]

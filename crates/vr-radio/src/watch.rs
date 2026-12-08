@@ -95,7 +95,7 @@ impl Group {
             "penalty" | "lap_invalidated" => Self::Incident,
             // The car itself: told with its damage.
             "tyre_temp" | "tyre_wear" | "brake_temp" => Self::Incident,
-            "pit_window" => Self::Pit,
+            "pit_window" | "pit_speeding" => Self::Pit,
             "track_temp" => Self::Weather,
             "race_progress" | "session_clock" => Self::Session,
             // Let by or pass: a blue flag's work.

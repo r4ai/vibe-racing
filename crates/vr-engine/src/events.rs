@@ -195,6 +195,11 @@ pub enum EventKind {
         time_left_s: f64,
         lap_s: f64,
     },
+    /// The player over the pit lane's speed limit for a moment, once a visit.
+    PitSpeeding {
+        speed_kmh: f64,
+        limit_kmh: f64,
+    },
     /// How the gap to the car ahead or behind goes, told every few laps of a
     /// race: `catching` (ahead, closing), `caught` (behind, closing),
     /// `pulling_away` (behind, growing).

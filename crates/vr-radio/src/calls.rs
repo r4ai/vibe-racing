@@ -273,6 +273,13 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
             "one_more" => say("このあともう1周いける。"),
             _ => Told::Nothing,
         },
+        // Moving, by what it is: no need to ask the speed.
+        "pit_speeding" => match e.rest.get("limit_kmh").and_then(Value::as_f64) {
+            Some(limit) => Told::Say(format!(
+                "ピットレーン速度超過、{limit:.0}キロまで落として。"
+            )),
+            None => say("ピットレーン速度超過、落として。"),
+        },
         "gap_trend" if driving => {
             let (Some(gap), Some(trend)) = (
                 e.rest.get("gap_s").and_then(Value::as_f64),
@@ -1056,7 +1063,16 @@ mod tests {
         assert_eq!(tell(&event(&clock("other")), &v), Told::Nothing);
         assert_eq!(tell(&event(&clock("last_lap")), &parked), Told::Nothing);
 
+        let fast = r#"{"type":"pit_speeding","text":"t","speed_kmh":74.2,"limit_kmh":72.0}"#;
+        assert_eq!(
+            said(fast, &parked),
+            "ピットレーン速度超過、72キロまで落として。"
+        );
+        let no_limit = r#"{"type":"pit_speeding","text":"t"}"#;
+        assert_eq!(said(no_limit, &v), "ピットレーン速度超過、落として。");
+
         for (kind, group) in [
+            ("pit_speeding", Group::Pit),
             ("session_clock", Group::Session),
             ("gap_trend", Group::Position),
             ("fastest_lap", Group::Lap),
