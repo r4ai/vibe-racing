@@ -152,3 +152,136 @@ fn the_best_lap_is_the_faster_of_the_laps_seen_and_the_games() {
     st.ingest_at(f, ts);
     assert_eq!(ask(&st, "me").unwrap().best_lap_s, Some(seen));
 }
+
+/// The race of `run`, its last frame changed by `edit` first.
+fn run_with(until_s: Option<f64>, edit: impl Fn(&mut vr_core::Frame)) -> RaceState {
+    let mut frames = synth_frames(SynthConfig::default(), until_s);
+    if let Some(f) = frames.last_mut() {
+        edit(f);
+    }
+    let mut st = RaceState::new("synthetic", SourceKind::Synthetic, Capabilities::ALL);
+    for f in frames {
+        let ts = f.timestamp_ms;
+        st.ingest_at(f, ts);
+    }
+    st
+}
+
+/// A car of the race that is not the player's, by its place in the list.
+fn other(f: &vr_core::Frame, nth: usize) -> usize {
+    f.cars.iter().filter(|c| !c.is_player).nth(nth).unwrap().idx
+}
+
+#[test]
+fn a_cars_values_are_given_as_the_game_has_them() {
+    let st = run_with(Some(400.0), |f| {
+        let (a, b) = (other(f, 0), other(f, 1));
+        let me_pos = f.player_car().unwrap().position;
+        for c in &mut f.cars {
+            if c.idx == a {
+                c.extra.speed_mps = Some(10.0);
+                c.last_lap_s = Some(0.0);
+                c.best_lap_s = Some(0.0);
+                c.extra.grid_position = Some(5);
+                c.position = Some(2);
+                c.number = "71".into();
+            } else if c.idx == b {
+                // Level with the player: not ahead.
+                c.position = me_pos;
+                c.number = "72".into();
+            } else if c.is_player {
+                // Known as the player by the frame, whatever the car says.
+                c.is_player = false;
+            }
+        }
+    });
+    let r = ask(&st, "71").unwrap();
+    assert_eq!(r.speed_kmh, Some(36.0));
+    assert_eq!(r.last_lap_s, None, "nought is no lap");
+    assert!(r.best_lap_s.is_some_and(|b| b > 0.0), "{:?}", r.best_lap_s);
+    assert_eq!(r.places_gained, Some(3));
+    assert_eq!(ask(&st, "72").unwrap().ahead_of_you, Some(false));
+    assert!(ask(&st, "me").unwrap().is_player);
+}
+
+#[test]
+fn a_place_is_in_the_class_only_when_there_are_classes() {
+    // One class, its places numbered otherwise: the overall place counts.
+    let st = run_with(Some(400.0), |f| {
+        for c in &mut f.cars {
+            c.class_id = Some(1);
+            c.class_position = c.position.map(|p| 100 - p);
+        }
+    });
+    assert_eq!(ask(&st, "p3").unwrap().car.unwrap().position, Some(3));
+    // Two classes: the place in the player's. Each class numbered from the
+    // end of the list, so the first car of either is not P2.
+    let st = run_with(Some(400.0), |f| {
+        let mine = f.player_car().unwrap().idx % 2;
+        let mut next = [1u32, 1u32];
+        for c in f.cars.iter_mut().rev() {
+            let k = usize::from(c.idx % 2 != mine);
+            c.class_id = Some(k as i32 + 1);
+            c.class_position = Some(next[k]);
+            c.number = format!("{}{}", ["a", "b"][k], next[k]);
+            next[k] += 1;
+        }
+        assert!(next.iter().all(|n| *n > 3), "{next:?}");
+    });
+    assert_eq!(number(&ask(&st, "p2").unwrap()), "a2");
+}
+
+#[test]
+fn the_text_tells_what_there_is_and_only_that() {
+    let st = run(Some(400.0));
+    let mut r = ask(&st, "ahead").unwrap();
+    r.retired = Some(false);
+    r.lap_invalid = Some(false);
+    r.laps_led = Some(0);
+    r.grid_position = None;
+    r.p2p_left = None;
+    r.fast_repairs_used = None;
+    r.sector_s.clear();
+    let text = r.to_text();
+    for absent in ["OUT", "lap invalid", "led ", "started", "sectors", "\n\n"] {
+        assert!(!text.contains(absent), "{absent:?} in {text}");
+    }
+    r.retired = Some(true);
+    r.out_reason = Some("engine".into());
+    r.lap_invalid = Some(true);
+    r.laps_led = Some(1);
+    r.grid_position = Some(5);
+    r.places_gained = Some(3);
+    r.sector_s = vec![Some(30.0)];
+    r.best_sector_s = vec![Some(29.5)];
+    let text = r.to_text();
+    for present in [
+        " | OUT (engine) | lap invalid\n",
+        "\nstarted P5 (+3) | led 1 laps\n",
+        "\nsectors last 30.000 | best 29.500\n",
+    ] {
+        assert!(text.contains(present), "{present:?} not in {text}");
+    }
+    // The gap: laps when a lap or more, else seconds, else nothing known.
+    let mut g = r.to_you.clone().unwrap();
+    let line = |r: &DriverReport| {
+        r.to_text()
+            .lines()
+            .find(|l| l.contains("ahead of you"))
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    g.laps = 1;
+    g.gap_s = Some(1.234);
+    r.to_you = Some(g.clone());
+    assert_eq!(line(&r), "1");
+    g.laps = 0;
+    r.to_you = Some(g.clone());
+    assert_eq!(line(&r), "1.23s");
+    g.gap_s = None;
+    r.to_you = Some(g);
+    assert_eq!(line(&r), "--");
+}

@@ -1930,6 +1930,23 @@ pub(crate) fn phase_label(p: SessionPhase) -> &'static str {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_note_is_kept_and_given_back() {
+        let mut st = super::RaceState::new(
+            "synthetic",
+            crate::report::SourceKind::Replay,
+            vr_core::Capabilities::ALL,
+        );
+        let kind = crate::events::EventKind::Control {
+            capability: "pit.clear".into(),
+            done: true,
+            detail: "cleared".into(),
+        };
+        let ev = st.note(kind.clone(), "told".into()).unwrap();
+        assert_eq!((ev.kind, ev.text.as_str()), (kind, "told"));
+        assert_eq!(st.event_log().last(1).pop().unwrap().text, "told");
+    }
+
+    #[test]
     fn stops_are_counted_for_the_session_beyond_the_laps_kept() {
         let lap = |n: i32, pit: bool| crate::report::LapRecord {
             lap: n,

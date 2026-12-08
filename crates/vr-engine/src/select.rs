@@ -207,6 +207,20 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn commas_inside_brackets_do_not_part_paths() {
+        assert_eq!(split_paths("a[x=1,2].b,c"), ["a[x=1,2].b", "c"]);
+        assert_eq!(split_paths("a[b[0],c],d"), ["a[b[0],c]", "d"]);
+        // A stray closing bracket keeps the rest in one path.
+        assert_eq!(split_paths("a],b"), ["a],b"]);
+        assert_eq!(split_paths("a, ,b"), ["a", "b"]);
+        // The first and the last element.
+        let v = json!({"rows": [1, 2, 3]});
+        assert_eq!(select(&v, "rows[0]").unwrap(), json!(1));
+        assert_eq!(select(&v, "rows[-1]").unwrap(), json!(3));
+        assert_eq!(select(&v, "rows[-3]").unwrap(), json!(1));
+    }
+
     fn doc() -> Value {
         json!({
             "ahead": {"gap_s": 1.25, "car": {"number": "7"}},
