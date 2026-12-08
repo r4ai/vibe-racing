@@ -163,6 +163,11 @@ fn made() -> Made {
                 laps_remaining: None,
                 time_remaining_s: Some(605.0),
                 flags: vec![Flag::Green],
+                pace_mode: None,
+                incident_limit: None,
+                cautions: None,
+                caution_laps: None,
+                sof: None,
             }),
             player: Some(PlayerSummary {
                 car: car("10", 4),
@@ -178,6 +183,14 @@ fn made() -> Made {
                 lap_pct: None,
                 corner_now: None,
                 corner_before: None,
+                rating: None,
+                license: None,
+                rating_change: None,
+                grid_position: None,
+                to_stall_m: None,
+                pace_line: None,
+                pace_row: None,
+                pace_flags: Vec::new(),
             }),
             ahead: Some(gap("16", 3, 0.62, Some(-0.4))),
             behind: Some(gap("30", 5, 2.5, Some(0.3))),
@@ -559,6 +572,7 @@ fn sector_times_and_where_time_is_lost() {
         caution: false,
         position: None,
         session_time_s: 0.0,
+        invalid: false,
     };
     let pit = "ピットかイエローの周は比べられない、次の周で伝える。";
     m.laps = vec![("".into(), lap(true))];

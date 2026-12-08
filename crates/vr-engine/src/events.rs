@@ -86,6 +86,39 @@ pub enum EventKind {
         from: f64,
         to: f64,
     },
+    /// The player's car left the track.
+    OffTrack {
+        lap: Option<i32>,
+    },
+    /// A car stands on the track ahead of the player.
+    StoppedAhead {
+        car_idx: usize,
+        number: String,
+        driver: String,
+        /// Metres along the track.
+        ahead_m: f64,
+    },
+    /// Another driver took over a car of a team.
+    DriverChanged {
+        car_idx: usize,
+        number: String,
+        from: String,
+        to: String,
+        is_player: bool,
+    },
+    /// The player was given a place behind the pace car: `free pass`,
+    /// `waved around`, `end of line`.
+    Pace {
+        flag: String,
+    },
+    /// A car near the player, or the leader of the class, is out.
+    Retired {
+        car_idx: usize,
+        number: String,
+        driver: String,
+        reason: String,
+        is_player: bool,
+    },
 }
 
 #[derive(Debug, Clone)]

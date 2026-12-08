@@ -12,6 +12,28 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
+/// Presses (`true`) and releases of the key, as they happen.
+static EVENTS: std::sync::LazyLock<crate::inbox::Inbox<bool>> =
+    std::sync::LazyLock::new(crate::inbox::Inbox::new);
+
+/// The presses and releases, for the one subscription that reads them.
+/// The key's messages are handed over where they arrive, so nothing polls.
+pub fn events() -> Option<tokio::sync::mpsc::UnboundedReceiver<bool>> {
+    use global_hotkey::GlobalHotKeyEvent;
+    let rx = EVENTS.take()?;
+    GlobalHotKeyEvent::set_event_handler(Some(|e: GlobalHotKeyEvent| EVENTS.send(down(&e))));
+    // Any that came before the handler.
+    while let Ok(e) = GlobalHotKeyEvent::receiver().try_recv() {
+        EVENTS.send(down(&e));
+    }
+    Some(rx)
+}
+
+/// Whether the key went down (rather than up).
+fn down(e: &global_hotkey::GlobalHotKeyEvent) -> bool {
+    e.state == global_hotkey::HotKeyState::Pressed
+}
+
 /// Registers `accelerator` (e.g. `F9`, `Ctrl+Shift+Space`) in place of the
 /// current key. Must be called on the event-loop thread.
 pub fn bind(accelerator: &str) -> Result<String, String> {
@@ -93,6 +115,16 @@ mod tests {
     use iced::keyboard::key::Code;
 
     use super::*;
+
+    #[test]
+    fn presses_and_releases_are_read_once() {
+        use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
+        let at = |state| GlobalHotKeyEvent { id: 1, state };
+        assert!(down(&at(HotKeyState::Pressed)));
+        assert!(!down(&at(HotKeyState::Released)));
+        assert!(events().is_some());
+        assert!(events().is_none());
+    }
 
     #[test]
     fn captures_keys() {

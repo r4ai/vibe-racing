@@ -59,6 +59,18 @@ pub struct SessionSummary {
     pub laps_remaining: Option<i32>,
     pub time_remaining_s: Option<f64>,
     pub flags: Vec<Flag>,
+    /// The field lines up behind the pace car (see `vr_core::SessionState`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incident_limit: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cautions: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caution_laps: Option<i32>,
+    /// Strength of the player's class, from the drivers' ratings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sof: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -86,6 +98,28 @@ pub struct PlayerSummary {
     pub corner_now: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_before: Option<String>,
+    /// The driver's rating and licence, where the game rates drivers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    /// The change of rating if the race ended now, in class (an estimate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating_change: Option<f64>,
+    /// The place on the grid, in class in a multi-class race.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_position: Option<u32>,
+    /// Metres along pit road to the pit box; negative up to 100 m past it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_stall_m: Option<f64>,
+    /// Behind the pace car: line and row, and `free pass`, `waved around`,
+    /// `end of line`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace_line: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace_row: Option<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pace_flags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +282,18 @@ pub struct StandingRow {
     pub last_lap_s: Option<f64>,
     pub best_lap_s: Option<f64>,
     pub on_pit_road: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    /// The place on the grid, in the same scope as the row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_position: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub laps_led: Option<i32>,
+    /// Why the car is out of the race, when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -287,12 +333,17 @@ pub struct LapRecord {
     pub caution: bool,
     pub position: Option<u32>,
     pub session_time_s: f64,
+    /// Off the track during the lap, or the game said the lap will not
+    /// count: not the car's pace.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invalid: bool,
 }
 
 impl LapRecord {
-    /// Representative of race pace (no pit, no caution, has a time).
+    /// Representative of race pace (no pit, no caution, on the track, has a
+    /// time).
     pub fn is_clean(&self) -> bool {
-        !self.pit && !self.caution && self.time_s.is_some()
+        !self.pit && !self.caution && !self.invalid && self.time_s.is_some()
     }
 }
 
@@ -520,6 +571,7 @@ mod tests {
             caution: false,
             position: None,
             session_time_s: 0.0,
+            invalid: false,
         }
     }
 

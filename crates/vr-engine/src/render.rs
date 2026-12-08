@@ -225,6 +225,16 @@ fn weather_line(w: &vr_core::Weather, trend: Option<&RainTrend>) -> Option<Strin
     if let Some(g) = w.track_grip {
         parts.push(format!("grip {:.1}%", g * 100.0));
     }
+    if let Some(r) = w.rubber {
+        parts.push(format!("rubber {:.0}%", r * 100.0));
+    }
+    if let Some(a) = w.sun_altitude_deg {
+        parts.push(if a < 0.0 {
+            format!("sun {:.0}deg below the horizon", -a)
+        } else {
+            format!("sun {a:.0}deg up")
+        });
+    }
     (!parts.is_empty()).then(|| format!("weather: {}", parts.join(" | ")))
 }
 
@@ -304,6 +314,18 @@ impl Brief {
                 flags.join(",")
             }
         );
+        if let Some(m) = &sess.pace_mode {
+            let _ = write!(line, " | pacing: {m}");
+        }
+        if let Some(n) = sess.cautions.filter(|n| *n > 0) {
+            let _ = write!(line, " | {n} caution(s)");
+            if let Some(l) = sess.caution_laps {
+                let _ = write!(line, ", {l} lap(s)");
+            }
+        }
+        if let Some(s) = sess.sof {
+            let _ = write!(line, " | SOF {s}");
+        }
         let _ = writeln!(out, "{line}");
 
         if let Some(p) = &self.player {
@@ -331,8 +353,39 @@ impl Brief {
                 opt(p.best_lap_s, fmt_lap),
                 opt(p.avg_lap_s, fmt_lap)
             );
-            if let Some(i) = p.incidents {
-                let _ = write!(l, " | {i}x");
+            match (p.incidents, sess.incident_limit) {
+                (Some(i), Some(max)) => {
+                    let _ = write!(l, " | {i}x of {max}x");
+                }
+                (Some(i), None) => {
+                    let _ = write!(l, " | {i}x");
+                }
+                _ => {}
+            }
+            if let Some(r) = p.rating {
+                let _ = write!(l, " | iR {r}");
+                if let Some(lic) = &p.license {
+                    let _ = write!(l, " {lic}");
+                }
+                if let Some(c) = p.rating_change {
+                    let _ = write!(l, " (about {c:+.0} if it ended now)");
+                }
+            }
+            if let Some(g) = p.grid_position {
+                let _ = write!(l, " | started P{g}");
+            }
+            if let Some(m) = p.to_stall_m {
+                if m >= 0.0 {
+                    let _ = write!(l, " | pit box in {m:.0} m");
+                } else {
+                    let _ = write!(l, " | pit box {:.0} m behind", -m);
+                }
+            }
+            if let (Some(line), Some(row)) = (p.pace_line, p.pace_row) {
+                let _ = write!(l, " | pace line {line} row {row}");
+            }
+            if !p.pace_flags.is_empty() {
+                let _ = write!(l, " | {}", p.pace_flags.join(", "));
             }
             if p.on_pit_road {
                 l.push_str(" | ON PIT ROAD");
@@ -463,6 +516,26 @@ impl StandingsReport {
                 opt(r.best_lap_s, fmt_lap),
                 if r.on_pit_road { " PIT" } else { "" }
             );
+            let mut more = String::new();
+            if let Some(g) = r.grid_position {
+                let _ = write!(more, " started P{g}");
+            }
+            if let Some(n) = r.laps_led.filter(|n| *n > 0) {
+                let _ = write!(more, " led {n}");
+            }
+            if let Some(i) = r.rating {
+                let _ = write!(more, " iR {i}");
+            }
+            if let Some(lic) = &r.license {
+                let _ = write!(more, " {lic}");
+            }
+            if let Some(why) = &r.out_reason {
+                let _ = write!(more, " OUT ({why})");
+            }
+            if !more.is_empty() {
+                out.pop();
+                let _ = writeln!(out, " |{more}");
+            }
         }
         out
     }
@@ -719,6 +792,9 @@ impl LapsReport {
             if l.caution {
                 tags.push("caution");
             }
+            if l.invalid {
+                tags.push("off track");
+            }
             let _ = writeln!(
                 out,
                 "  L{:<3} {:>9} fuel {:>6} pos {:>4} {}",
@@ -806,6 +882,11 @@ mod tests {
             laps_remaining: None,
             time_remaining_s: None,
             flags: vec![Flag::Green, Flag::Blue],
+            pace_mode: None,
+            incident_limit: None,
+            cautions: None,
+            caution_laps: None,
+            sof: None,
         }
     }
 
@@ -935,6 +1016,23 @@ mod tests {
         assert_eq!(
             weather_line(&grippy, None).as_deref(),
             Some("weather: air 20.0C | grip 98.5%")
+        );
+        let evening = vr_core::Weather {
+            rubber: Some(0.495),
+            sun_altitude_deg: Some(-4.4),
+            ..Default::default()
+        };
+        assert_eq!(
+            weather_line(&evening, None).as_deref(),
+            Some("weather: rubber 50% | sun 4deg below the horizon")
+        );
+        let noon = vr_core::Weather {
+            sun_altitude_deg: Some(0.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            weather_line(&noon, None).as_deref(),
+            Some("weather: sun 0deg up")
         );
         let mut b = brief();
         assert!(!b.to_text().contains("weather"));
@@ -1130,6 +1228,14 @@ mod tests {
             lap_pct: None,
             corner_now: None,
             corner_before: None,
+            rating: None,
+            license: None,
+            rating_change: None,
+            grid_position: None,
+            to_stall_m: None,
+            pace_line: None,
+            pace_row: None,
+            pace_flags: Vec::new(),
         });
         let t = b.to_text();
         assert!(
@@ -1188,6 +1294,11 @@ you: P1/2 | last -- | best -- | avg -- | on the lap 66%, in スプーン, last c
             last_lap_s: None,
             best_lap_s: None,
             on_pit_road: false,
+            rating: None,
+            license: None,
+            grid_position: None,
+            laps_led: None,
+            out_reason: None,
         };
         let r = StandingsReport {
             meta: meta(),

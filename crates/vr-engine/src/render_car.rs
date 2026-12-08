@@ -158,6 +158,20 @@ pub(crate) fn car_line(c: &CarTelemetry) -> Option<String> {
     if let Some(a) = &c.alongside {
         parts.push(format!("car alongside: {a}"));
     }
+    if let Some(f) = c.ffb {
+        // All the wheel can give: what the car does beyond is not felt.
+        let clip = if f >= 1.0 { " (clipping)" } else { "" };
+        parts.push(format!("FFB {:.0}%{clip}", f * 100.0));
+    }
+    if c.gear_grind == Some(true) {
+        parts.push("GEARBOX GRINDING".into());
+    }
+    if let Some(r) = c.redline_rpm {
+        parts.push(format!("redline {r:.0}rpm"));
+    }
+    if let Some(n) = c.drivers_so_far {
+        parts.push(format!("team drivers so far {n}"));
+    }
     if !c.controls.is_empty() {
         parts.push(controls_text(&c.controls));
     }
@@ -205,6 +219,23 @@ fn pit_line(p: &vr_core::PitState) -> String {
     }
     if let Some(l) = p.requested_fuel_l.filter(|l| *l > 0.0) {
         let _ = write!(s, " ({l:.1}L)");
+    }
+    // The pressures of the tyres that are to be changed.
+    let new: Vec<String> = ["lf", "rf", "lr", "rr"]
+        .iter()
+        .zip(p.requested_kpa)
+        .filter(|(c, _)| p.requested.contains(&format!("{c} tyre")))
+        .filter_map(|(c, kpa)| Some(format!("{} {:.0}", c.to_uppercase(), kpa?)))
+        .collect();
+    if !new.is_empty() {
+        let _ = write!(s, " | new tyres {} kPa", new.join(" "));
+    }
+    if let Some(c) = p
+        .requested_compound
+        .as_ref()
+        .filter(|_| p.requested.iter().any(|r| r.ends_with("tyre")))
+    {
+        let _ = write!(s, " on {c}");
     }
     if let Some(why) = &p.planned {
         let _ = write!(s, " | due in: {why}");
@@ -952,11 +983,12 @@ impl SessionRecord {
                     .unwrap_or_default();
                 let _ = writeln!(
                     out,
-                    "  {}: {}{fuel}{}{}",
+                    "  {}: {}{fuel}{}{}{}",
                     l.lap,
                     lap(l.time_s),
                     if l.pit { " | pit" } else { "" },
-                    if l.caution { " | caution" } else { "" }
+                    if l.caution { " | caution" } else { "" },
+                    if l.invalid { " | off track" } else { "" }
                 );
             }
         }
@@ -1001,6 +1033,50 @@ mod tests {
             incidents: None,
             adjustments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_next_stop_wheel_and_team_are_told() {
+        let pit = PitState {
+            requested: vec!["lf tyre".into(), "rr tyre".into(), "fuel".into()],
+            requested_fuel_l: Some(30.0),
+            requested_kpa: [Some(160.4), Some(161.0), None, Some(163.0)],
+            requested_compound: Some("Wet".into()),
+            ..Default::default()
+        };
+        let line = pit_line(&pit);
+        assert!(
+            line.ends_with(
+                " | next stop: lf tyre, rr tyre, fuel (30.0L) | new tyres LF 160 RR 163 kPa on Wet"
+            ),
+            "{line}"
+        );
+        // No tyres to change: neither pressures nor compound.
+        let fuel_only = PitState {
+            requested: vec!["fuel".into()],
+            ..pit
+        };
+        let line = pit_line(&fuel_only);
+        assert!(!line.contains("kPa") && !line.contains("Wet"), "{line}");
+        let c = CarTelemetry {
+            ffb: Some(1.0),
+            gear_grind: Some(true),
+            redline_rpm: Some(7800.0),
+            drivers_so_far: Some(2),
+            ..Default::default()
+        };
+        assert_eq!(
+            car_line(&c).as_deref(),
+            Some(
+                "car: FFB 100% (clipping) | GEARBOX GRINDING | redline 7800rpm | team drivers so far 2"
+            )
+        );
+        let c = CarTelemetry {
+            ffb: Some(0.999),
+            gear_grind: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(car_line(&c).as_deref(), Some("car: FFB 100%"));
     }
 
     #[test]

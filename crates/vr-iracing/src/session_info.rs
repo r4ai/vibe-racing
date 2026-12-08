@@ -94,6 +94,29 @@ pub struct SessionDef {
     pub kind: SessionKind,
     pub laps: Option<i32>,
     pub time_s: Option<f64>,
+    /// The results as they stand, by car.
+    pub results: Vec<ResultRow>,
+    pub cautions: Option<i32>,
+    pub caution_laps: Option<i32>,
+    /// Rubber on the track, 0..1: the middle of the game's band.
+    pub rubber: Option<f64>,
+}
+
+/// One car in the results of a session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResultRow {
+    pub car_idx: usize,
+    pub laps_led: Option<i32>,
+    /// `None` while the car runs.
+    pub out_reason: Option<String>,
+}
+
+/// One car on the grid: its place overall and in class, from 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridSlot {
+    pub car_idx: usize,
+    pub position: u32,
+    pub class_position: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,6 +129,7 @@ pub struct DriverInfo {
     pub class_name: Option<String>,
     pub class_id: Option<i32>,
     pub irating: Option<i32>,
+    pub license: Option<String>,
     pub est_lap_s: Option<f64>,
     pub is_pace_car: bool,
     pub is_spectator: bool,
@@ -126,6 +150,12 @@ pub struct SessionInfo {
     pub pit_speed_limit_mps: Option<f64>,
     /// Names of the tyre compounds of the player's car, by index.
     pub tyre_compounds: Vec<String>,
+    pub incident_limit: Option<i32>,
+    /// Where the player's pit box is, as part of the lap.
+    pub pit_stall_pct: Option<f64>,
+    pub redline_rpm: Option<f64>,
+    /// The grid as the qualifying set it.
+    pub grid: Vec<GridSlot>,
     pub setup: Option<Setup>,
     /// The whole document, for what is not normalized.
     pub raw: Option<serde_json::Value>,
@@ -218,6 +248,30 @@ fn as_i64(v: Option<&Value>) -> Option<i64> {
     }
 }
 
+/// `SessionTrackRubberState`: the game's band of how much of the line is
+/// rubbered in (its own cut-offs, in percent), as the middle of the band.
+/// `"carry over"` (from the session before) tells no amount.
+fn rubber(state: &str) -> Option<f64> {
+    let (from, to) = match state {
+        "clean" => (0.0, 4.0),
+        "slight usage" => (4.0, 15.0),
+        "low usage" => (15.0, 28.0),
+        "moderately low usage" => (28.0, 42.0),
+        "moderate usage" => (42.0, 57.0),
+        "moderately high usage" => (57.0, 71.0),
+        "high usage" => (71.0, 84.0),
+        "extensive usage" => (84.0, 95.0),
+        "maximum usage" => (95.0, 100.0),
+        _ => return None,
+    };
+    Some((from + to) / 200.0)
+}
+
+/// Counts the game writes as -1 until it knows them.
+fn count(v: Option<&Value>) -> Option<i32> {
+    as_i64(v).filter(|n| *n >= 0).map(|n| n as i32)
+}
+
 fn session_kind(s: &str) -> SessionKind {
     let s = s.to_ascii_lowercase();
     if s.contains("race") {
@@ -260,6 +314,17 @@ impl SessionInfo {
             },
             pit_speed_limit_mps: as_string(get(&doc, &["WeekendInfo", "TrackPitSpeedLimit"]))
                 .and_then(|s| speed_mps(&s)),
+            // A number, or `unlimited`.
+            incident_limit: as_i64(get(
+                &doc,
+                &["WeekendInfo", "WeekendOptions", "IncidentLimit"],
+            ))
+            .filter(|n| *n > 0)
+            .map(|n| n as i32),
+            pit_stall_pct: as_f64(get(&doc, &["DriverInfo", "DriverPitTrkPct"]))
+                .filter(|p| *p > 0.0 && *p < 1.0),
+            redline_rpm: as_f64(get(&doc, &["DriverInfo", "DriverCarRedLine"]))
+                .filter(|r| *r > 0.0),
             setup: parse_setup(&doc),
             raw: serde_json::to_value(&doc).ok(),
             ..Default::default()
@@ -287,11 +352,34 @@ impl SessionInfo {
                 let time_s = as_string(s.get("SessionTime"))
                     .filter(|t| !t.contains("unlimited"))
                     .and_then(|t| t.split_whitespace().next()?.parse().ok());
+                let results = match s.get("ResultsPositions") {
+                    Some(Value::Sequence(rows)) => {
+                        rows.iter()
+                            .filter_map(|r| {
+                                Some(ResultRow {
+                                    car_idx: usize::try_from(as_i64(r.get("CarIdx"))?).ok()?,
+                                    laps_led: count(r.get("LapsLed")),
+                                    // 0 is running.
+                                    out_reason: (as_i64(r.get("ReasonOutId")).unwrap_or(0) != 0)
+                                        .then(|| {
+                                            as_string(r.get("ReasonOutStr"))
+                                                .unwrap_or_else(|| "out".into())
+                                        }),
+                                })
+                            })
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                };
                 si.sessions.push(SessionDef {
                     num: num as i32,
                     kind: session_kind(&as_string(s.get("SessionType")).unwrap_or_default()),
                     laps,
                     time_s,
+                    results,
+                    cautions: count(s.get("ResultsNumCautionFlags")),
+                    caution_laps: count(s.get("ResultsNumCautionLaps")),
+                    rubber: as_string(s.get("SessionTrackRubberState")).and_then(|r| rubber(&r)),
                 });
             }
         }
@@ -313,11 +401,26 @@ impl SessionInfo {
                     class_name: as_string(d.get("CarClassShortName")),
                     class_id: as_i64(d.get("CarClassID")).map(|v| v as i32),
                     irating: as_i64(d.get("IRating")).map(|v| v as i32),
+                    license: as_string(d.get("LicString")),
                     est_lap_s: as_f64(d.get("CarClassEstLapTime")),
                     is_pace_car: as_i64(d.get("CarIsPaceCar")).unwrap_or(0) != 0,
                     is_spectator: as_i64(d.get("IsSpectator")).unwrap_or(0) != 0,
                 });
             }
+        }
+        // Both places count from 0 here.
+        if let Some(Value::Sequence(rows)) = get(&doc, &["QualifyResultsInfo", "Results"]) {
+            si.grid = rows
+                .iter()
+                .filter_map(|r| {
+                    let place = |k| u32::try_from(as_i64(r.get(k))?).ok().map(|p| p + 1);
+                    Some(GridSlot {
+                        car_idx: usize::try_from(as_i64(r.get("CarIdx"))?).ok()?,
+                        position: place("Position")?,
+                        class_position: place("ClassPosition")?,
+                    })
+                })
+                .collect();
         }
         Ok(si)
     }
@@ -393,6 +496,143 @@ mod tests {
             "   CarNumber: \"23\""
         );
         assert_eq!(sanitize_line("   CarIdx: 1"), "   CarIdx: 1");
+    }
+
+    const RACE: &str = r#"
+WeekendInfo:
+ TrackName: ring
+ WeekendOptions:
+  IncidentLimit: 17
+SessionInfo:
+ Sessions:
+ - SessionNum: 0
+   SessionLaps: 10
+   SessionTime: unlimited
+   SessionType: Race
+   SessionTrackRubberState: moderate usage
+   ResultsPositions:
+   - Position: 1
+     ClassPosition: 0
+     CarIdx: 3
+     LapsLed: 4
+     ReasonOutId: 0
+     ReasonOutStr: Running
+   - Position: 2
+     ClassPosition: 1
+     CarIdx: 1
+     LapsLed: -1
+     ReasonOutId: 32
+     ReasonOutStr: Disconnected
+   ResultsNumCautionFlags: 2
+   ResultsNumCautionLaps: -1
+ - SessionNum: 1
+   SessionType: Practice
+   SessionTrackRubberState: carry over
+QualifyResultsInfo:
+ Results:
+ - Position: 0
+   ClassPosition: 0
+   CarIdx: 1
+ - Position: 1
+   ClassPosition: 0
+   CarIdx: 3
+ - Position: -1
+   ClassPosition: 0
+   CarIdx: 5
+DriverInfo:
+ DriverPitTrkPct: 0.9312
+ DriverCarRedLine: 7800.000
+ Drivers:
+ - CarIdx: 1
+   UserName: Me
+   LicString: A 4.99
+"#;
+
+    #[test]
+    fn parses_limits_results_and_grid() {
+        let si = SessionInfo::parse(RACE).unwrap();
+        assert_eq!(si.incident_limit, Some(17));
+        assert_eq!(si.pit_stall_pct, Some(0.9312));
+        assert_eq!(si.redline_rpm, Some(7800.0));
+        assert_eq!(si.drivers[0].license.as_deref(), Some("A 4.99"));
+        let race = si.session(0).unwrap();
+        assert_eq!(
+            race.results,
+            [
+                ResultRow {
+                    car_idx: 3,
+                    laps_led: Some(4),
+                    out_reason: None,
+                },
+                ResultRow {
+                    car_idx: 1,
+                    laps_led: None,
+                    out_reason: Some("Disconnected".into()),
+                },
+            ]
+        );
+        assert_eq!((race.cautions, race.caution_laps), (Some(2), None));
+        assert_eq!(race.rubber, Some(0.495));
+        let practice = si.session(1).unwrap();
+        assert_eq!((practice.rubber, practice.cautions), (None, None));
+        assert!(practice.results.is_empty());
+        // From 0 in the file, from 1 here; a place below 0 is no place.
+        assert_eq!(
+            si.grid,
+            [
+                GridSlot {
+                    car_idx: 1,
+                    position: 1,
+                    class_position: 1,
+                },
+                GridSlot {
+                    car_idx: 3,
+                    position: 2,
+                    class_position: 1,
+                },
+            ]
+        );
+        // Unlimited incidents, no pit box yet, no redline told.
+        for (limit, stall, redline) in [("unlimited", "0.0000", "0.000"), ("0", "1.0000", "-1")] {
+            let open = RACE
+                .replace("IncidentLimit: 17", &format!("IncidentLimit: {limit}"))
+                .replace(
+                    "DriverPitTrkPct: 0.9312",
+                    &format!("DriverPitTrkPct: {stall}"),
+                )
+                .replace(
+                    "DriverCarRedLine: 7800.000",
+                    &format!("DriverCarRedLine: {redline}"),
+                );
+            let si = SessionInfo::parse(&open).unwrap();
+            assert_eq!(
+                (si.incident_limit, si.pit_stall_pct, si.redline_rpm),
+                (None, None, None),
+                "{limit} {stall} {redline}"
+            );
+        }
+    }
+
+    #[test]
+    fn rubber_is_the_middle_of_the_band() {
+        let bands = [
+            ("clean", 0.02),
+            ("slight usage", 0.095),
+            ("low usage", 0.215),
+            ("moderately low usage", 0.35),
+            ("moderate usage", 0.495),
+            ("moderately high usage", 0.64),
+            ("high usage", 0.775),
+            ("extensive usage", 0.895),
+            ("maximum usage", 0.975),
+        ];
+        for (state, want) in bands {
+            let got = rubber(state).unwrap();
+            assert!((got - want).abs() < 1e-12, "{state}: {got}");
+        }
+        assert_eq!(rubber("carry over"), None);
+        assert_eq!(count(Some(&Value::from(-1))), None);
+        assert_eq!(count(Some(&Value::from(0))), Some(0));
     }
 
     #[test]

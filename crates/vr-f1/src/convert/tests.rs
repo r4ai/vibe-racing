@@ -48,6 +48,8 @@ fn a_race_comes_out_whole() {
     assert_eq!(ss.time_remaining_s, Some(3600.0));
     assert_eq!(ss.time_total_s, Some(3600.0));
     assert_eq!(ss.time_of_day_s, Some(54_000.0));
+    assert_eq!(ss.cautions, Some(3));
+    assert_eq!(ss.caution_laps, None);
     assert!(ss.flags.is_empty());
     let t = ss.track.as_ref().unwrap();
     assert_eq!(t.name, "Suzuka");

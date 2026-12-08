@@ -630,13 +630,13 @@ impl QueryReport {
 pub const SCHEMA: &str = "\
 Tables (DuckDB SQL; one row per sample unless said otherwise). `session` is the session id (newest sorts last; `sessions` tells track, kind and time).
 sessions: id, started_ms, kind (practice|qualify|warmup|race), track, car, laps_completed, best_lap_s, position, incidents
-laps: session, car_number, driver, is_player (true: you, the driver asking), lap, time_s, pit, caution, position, fuel_used_l, session_time_s. Every car's completed laps
+laps: session, car_number, driver, is_player (true: you, the driver asking), lap, time_s, pit, caution, position, fuel_used_l, session_time_s, invalid (off the track during the lap). Every car's completed laps
 events: session, seq, session_time_s, type (incident, flag_raised, position_changed, pit_entered, lap_completed, ...), text
 telemetry (yours, 60 per second): session, t (session seconds), lap, lap_pct (0-1), lap_m (metres from the line), lap_time, speed_kmh, throttle_pct, brake_pct, clutch_pct, gear, rpm, steer_deg, lat_g, long_g, yaw_dps, abs, fuel_l, delta_best_s, on_track, in_pits, lf_/rf_/lr_/rr_speed_kmh, _brake_bar, _ride_mm, _shock_mps
 cars (everyone, 10 per second): session, t, idx, number, driver, class, position, class_position, lap, lap_pct, in_pits, surface, last_lap_s, best_lap_s, gap_to_leader_s, is_player
 corners (yours, one row per corner per lap): session, lap, lap_time_s, pit, number, corner (name on known tracks: スプーン, S字...; number 0 'ホームストレート' is the line to the first corner, so a lap's rows add up to the lap), from_pct, to_pct, time_s (start of it to start of the next), entry_kmh, min_kmh, exit_kmh, gear, brake_before_m (braking began this far before the slowest point), min_throttle_pct (100 = flat out)
 crossings (everyone, at the frame rate): session, t, car_number, driver, is_player, lap, number, corner (as in corners; on a track without names 20 stretches '0%', '5%'...), in_pits: the moment the car began that corner
-Summaries (start here; pit laps, caution laps and the first lap left out):
+Summaries (start here; pit laps, caution laps, laps off the track and the first lap left out):
 lap_stats: session, car_number, driver, is_player, laps, best_s, median_s, spread_s (stddev: how steady), early_s (laps 2-4), late_s (last 3), fade_s (late - early: + is slower at the end)
 corner_stats: session, number, corner, laps, best_s, median_s, lost_s (time lost there over the session against its best), min_kmh_low, min_kmh_high, brake_spread_m, flat_out
 car_corners (everyone, one row per corner per lap, from crossings): session, car_number, driver, is_player, lap, number, corner, time_s, pit
@@ -844,11 +844,13 @@ CREATE VIEW sessions AS SELECT id, started_ms, kind, track, car, laps_completed,
 CREATE VIEW laps AS
   SELECT id AS session, coalesce(player->'car'->>'number', '') AS car_number, player->'car'->>'driver' AS driver, true AS is_player, CAST(l->>'lap' AS INTEGER) AS lap, CAST(l->>'time_s' AS DOUBLE) AS time_s,
     CAST(l->>'pit' AS BOOLEAN) AS pit, CAST(l->>'caution' AS BOOLEAN) AS caution, CAST(l->>'position' AS INTEGER) AS position,
-    CAST(l->>'fuel_used_l' AS DOUBLE) AS fuel_used_l, CAST(l->>'session_time_s' AS DOUBLE) AS session_time_s
+    CAST(l->>'fuel_used_l' AS DOUBLE) AS fuel_used_l, CAST(l->>'session_time_s' AS DOUBLE) AS session_time_s,
+    coalesce(CAST(l->>'invalid' AS BOOLEAN), false) AS invalid
   FROM (SELECT id, player, unnest(CAST(laps AS JSON[])) l FROM raw)
   UNION ALL
   SELECT id, o->'car'->>'number', o->'car'->>'driver', false, CAST(l->>'lap' AS INTEGER), CAST(l->>'time_s' AS DOUBLE), CAST(l->>'pit' AS BOOLEAN),
-    CAST(l->>'caution' AS BOOLEAN), CAST(l->>'position' AS INTEGER), CAST(l->>'fuel_used_l' AS DOUBLE), CAST(l->>'session_time_s' AS DOUBLE)
+    CAST(l->>'caution' AS BOOLEAN), CAST(l->>'position' AS INTEGER), CAST(l->>'fuel_used_l' AS DOUBLE), CAST(l->>'session_time_s' AS DOUBLE),
+    coalesce(CAST(l->>'invalid' AS BOOLEAN), false)
   FROM (SELECT id, o, unnest(CAST(o->'laps' AS JSON[])) l FROM (SELECT id, unnest(CAST(others AS JSON[])) o FROM raw));
 CREATE VIEW events_raw AS SELECT id AS session, CAST(e->>'seq' AS BIGINT) AS seq,
     CAST(e->>'session_time_s' AS DOUBLE) AS session_time_s, e->>'type' AS type, e->>'text' AS text, e AS detail
@@ -857,7 +859,7 @@ CREATE VIEW events_raw AS SELECT id AS session, CAST(e->>'seq' AS BIGINT) AS seq
     } else {
         out.push_str(
             "CREATE TABLE sessions (id VARCHAR, started_ms BIGINT, kind VARCHAR, track VARCHAR, car VARCHAR, laps_completed INTEGER, best_lap_s DOUBLE, position INTEGER, incidents INTEGER);
-CREATE TABLE laps (session VARCHAR, car_number VARCHAR, driver VARCHAR, is_player BOOLEAN, lap INTEGER, time_s DOUBLE, pit BOOLEAN, caution BOOLEAN, position INTEGER, fuel_used_l DOUBLE, session_time_s DOUBLE);
+CREATE TABLE laps (session VARCHAR, car_number VARCHAR, driver VARCHAR, is_player BOOLEAN, lap INTEGER, time_s DOUBLE, pit BOOLEAN, caution BOOLEAN, position INTEGER, fuel_used_l DOUBLE, session_time_s DOUBLE, invalid BOOLEAN);
 CREATE TABLE events_raw (session VARCHAR, seq BIGINT, session_time_s DOUBLE, type VARCHAR, text VARCHAR, detail JSON);\n",
         );
     }
@@ -872,7 +874,7 @@ CREATE VIEW events AS SELECT e.*, (SELECT min(l.lap) FROM laps l WHERE l.session
     AND l.session_time_s >= e.session_time_s) AS lap FROM events_raw e;
 CREATE VIEW lap_stats AS
   WITH clean AS (SELECT *, row_number() OVER (PARTITION BY session, car_number ORDER BY lap DESC) AS from_end
-    FROM laps WHERE NOT pit AND NOT caution AND lap > 1 AND time_s > 0)
+    FROM laps WHERE NOT pit AND NOT caution AND NOT invalid AND lap > 1 AND time_s > 0)
   SELECT session, car_number, driver, is_player, count(*) AS laps, min(time_s) AS best_s, median(time_s) AS median_s,
     stddev(time_s) AS spread_s, avg(time_s) FILTER (lap <= 4) AS early_s, avg(time_s) FILTER (from_end <= 3) AS late_s,
     avg(time_s) FILTER (from_end <= 3) - avg(time_s) FILTER (lap <= 4) AS fade_s

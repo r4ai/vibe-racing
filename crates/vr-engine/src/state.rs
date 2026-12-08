@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use vr_core::{
-    Capabilities, CarState, Control, Extras, Flag, Frame, SessionKind, SessionPhase, Setup, Warning,
+    Capabilities, CarState, Control, Extras, Flag, Frame, SessionKind, SessionPhase, Setup,
+    TrackSurface, Warning,
 };
 
 use crate::archive::SessionRecord;
@@ -47,6 +48,22 @@ const STRATEGY_FORGET_S: f64 = 60.0;
 const PIT_ENTRY_STEP: f64 = 0.01;
 /// Entries into pit road kept to tell where it begins.
 const PIT_ENTRIES: usize = 15;
+/// Off the track again so soon is the same moment.
+const OFF_TRACK_AGAIN_S: f64 = 3.0;
+/// Slower than this a car on the track stands in the way.
+const STOPPED_MPS: f64 = 30.0 / 3.6;
+/// For so long: a car that turns round or pulls away is not stopped.
+const STOPPED_S: f64 = 1.0;
+/// Moving again: faster than this.
+const MOVING_MPS: f64 = 50.0 / 3.6;
+/// Nearer than this ahead the driver needs to know; further on it is still
+/// out of sight, and the yellow tells.
+const STOPPED_AHEAD_M: f64 = 600.0;
+/// The player has to be driving.
+const PLAYER_MOVING_MPS: f64 = 60.0 / 3.6;
+/// Up to this far past the pit box it is behind; further, ahead again (round
+/// the lap).
+const STALL_PASSED_M: f64 = 100.0;
 
 /// From one part of the lap to the next, across the line too (-0.5..0.5).
 fn lap_step(from: f64, to: f64) -> f64 {
@@ -134,6 +151,7 @@ struct PendingLap {
     fuel_used_l: Option<f64>,
     pit: bool,
     caution: bool,
+    invalid: bool,
     position: Option<u32>,
 }
 
@@ -145,12 +163,25 @@ struct CarTracker {
     pending: Option<PendingLap>,
     pit_this_lap: bool,
     caution_this_lap: bool,
+    /// Off the track since the lap began.
+    off_this_lap: bool,
+    /// The game's word on the lap a frame ago: it holds for the whole lap,
+    /// and may be cleared only after the line.
+    invalidated: Option<bool>,
     fuel_at_lap_start: Option<f64>,
     prev_on_pit_road: Option<bool>,
     /// Where on the lap the car was a frame ago.
     prev_pct: Option<f64>,
     /// Since when fewer laps are shown than before.
     dropped_since: Option<f64>,
+    /// Since when the car stands on the track, and whether the player was
+    /// told of it.
+    stopped_since: Option<f64>,
+    stop_told: bool,
+    /// Who drove the car a frame ago, for which team, and whether it was out.
+    driver: Option<String>,
+    team: Option<String>,
+    out: Option<bool>,
     /// Gap samples taken when the player crosses the line:
     /// (player lap, seconds this car is ahead of the player).
     gap_samples: VecDeque<(i32, f64)>,
@@ -197,6 +228,11 @@ pub struct RaceState {
     prev_phase: Option<SessionPhase>,
     prev_position: Option<u32>,
     prev_incidents: Option<i32>,
+    /// The player's car was off the track a frame ago, and when it last left.
+    prev_off: Option<bool>,
+    off_told_s: Option<f64>,
+    /// The player's pace flags a frame ago.
+    prev_pace: Vec<String>,
     best_lap_s: Option<f64>,
     /// Rain over the last minutes: session time and precipitation (0..1).
     rain: VecDeque<(f64, f64)>,
@@ -254,6 +290,9 @@ impl RaceState {
             prev_phase: None,
             prev_position: None,
             prev_incidents: None,
+            prev_off: None,
+            off_told_s: None,
+            prev_pace: Vec::new(),
             best_lap_s: None,
             rain: VecDeque::new(),
             session_uid: None,
@@ -435,6 +474,8 @@ impl RaceState {
         self.detect_session_events(&frame);
         self.track_laps(&frame);
         self.detect_player_events(&frame);
+        self.detect_stopped(&frame);
+        self.detect_field_events(&frame);
         self.track_rain(&frame);
         self.handling.ingest(&frame);
         self.chassis.ingest(&frame);
@@ -686,6 +727,9 @@ impl RaceState {
         self.prev_phase = None;
         self.prev_position = None;
         self.prev_incidents = None;
+        self.prev_off = None;
+        self.off_told_s = None;
+        self.prev_pace.clear();
         self.best_lap_s = None;
         self.rain.clear();
         self.session_start_seq = self.events.last_seq();
@@ -813,6 +857,8 @@ impl RaceState {
             tr.prev_on_pit_road = Some(car.on_pit_road);
             tr.pit_this_lap |= car.on_pit_road;
             tr.caution_this_lap |= caution;
+            let off = car.surface == TrackSurface::OffTrack;
+            tr.off_this_lap |= off;
 
             // Line crossing.
             let done = car.laps_completed.filter(|done| {
@@ -841,10 +887,12 @@ impl RaceState {
                             fuel_used_l,
                             pit: tr.pit_this_lap,
                             caution: tr.caution_this_lap,
+                            invalid: tr.off_this_lap || tr.invalidated == Some(true),
                             position: car.position,
                         });
                         tr.pit_this_lap = car.on_pit_road;
                         tr.caution_this_lap = caution;
+                        tr.off_this_lap = off;
                         if is_player {
                             tr.fuel_at_lap_start = player_fuel;
                             player_completed = Some(done);
@@ -856,6 +904,7 @@ impl RaceState {
                         tr.pending = None;
                         tr.pit_this_lap = car.on_pit_road;
                         tr.caution_this_lap = caution;
+                        tr.off_this_lap = off;
                         tr.gap_samples.clear();
                         tr.fuel_at_lap_start = player_fuel.filter(|_| is_player);
                     }
@@ -892,6 +941,7 @@ impl RaceState {
                         caution: p.caution,
                         position: p.position,
                         session_time_s: p.since_s,
+                        invalid: p.invalid,
                     });
                     tr.pending = None;
                     if is_player {
@@ -929,6 +979,7 @@ impl RaceState {
             if let Some(l) = positive(car.last_lap_s) {
                 tr.last_seen_last_lap = Some(l);
             }
+            tr.invalidated = car.extra.lap_invalidated;
         }
 
         if let Some(lap) = player_completed
@@ -1011,6 +1062,22 @@ impl RaceState {
             if pos.is_some() {
                 self.prev_position = pos;
             }
+            let off = car.surface == TrackSurface::OffTrack;
+            if off
+                && self.prev_off == Some(false)
+                && self
+                    .off_told_s
+                    .is_none_or(|was| !(0.0..OFF_TRACK_AGAIN_S).contains(&(t - was)))
+            {
+                self.off_told_s = Some(t);
+                let text = match car.lap {
+                    Some(l) => format!("off track (lap {l})"),
+                    None => "off track".into(),
+                };
+                self.events
+                    .push(t, ts, EventKind::OffTrack { lap: car.lap }, text);
+            }
+            self.prev_off = Some(off);
         }
         if let Some(inc) = frame.player.as_ref().and_then(|p| p.incidents) {
             if let Some(prev) = self.prev_incidents
@@ -1027,6 +1094,142 @@ impl RaceState {
                 );
             }
             self.prev_incidents = Some(inc);
+        }
+    }
+
+    /// Drivers taking over, cars dropping out, the place behind the pace car.
+    fn detect_field_events(&mut self, frame: &Frame) {
+        let t = frame.session.time_s;
+        let ts = frame.timestamp_ms;
+        let player = frame.player_car_idx;
+        let neighbours = self.neighbour_idxs(frame);
+        let leader = class_leader(frame);
+        let mut new = Vec::new();
+        for car in &frame.cars {
+            let Some(tr) = self.cars.get_mut(&car.idx) else {
+                continue;
+            };
+            let is_player = Some(car.idx) == player;
+            // A team's car keeps its team; a new car in an old slot does not.
+            if let Some(from) = tr.driver.as_ref().filter(|d| **d != car.driver)
+                && car.team.is_some()
+                && car.team == tr.team
+                && car.team.as_deref() != Some(from.as_str())
+                && car.team.as_deref() != Some(car.driver.as_str())
+                && (is_player || neighbours.contains(&car.idx))
+            {
+                new.push((
+                    EventKind::DriverChanged {
+                        car_idx: car.idx,
+                        number: car.number.clone(),
+                        from: from.clone(),
+                        to: car.driver.clone(),
+                        is_player,
+                    },
+                    format!("driver change #{}: {} -> {}", car.number, from, car.driver),
+                ));
+            }
+            tr.driver = Some(car.driver.clone());
+            tr.team.clone_from(&car.team);
+            let out = car.extra.retired;
+            if out == Some(true)
+                && tr.out == Some(false)
+                && (is_player || neighbours.contains(&car.idx) || leader == Some(car.idx))
+            {
+                let reason = car.extra.out_reason.clone().unwrap_or_else(|| "out".into());
+                new.push((
+                    EventKind::Retired {
+                        car_idx: car.idx,
+                        number: car.number.clone(),
+                        driver: car.driver.clone(),
+                        reason: reason.clone(),
+                        is_player,
+                    },
+                    format!("out: #{} {} ({reason})", car.number, car.driver),
+                ));
+            }
+            if out.is_some() {
+                tr.out = out;
+            }
+        }
+        if let Some(me) = frame.player_car() {
+            for flag in me
+                .extra
+                .pace_flags
+                .iter()
+                .filter(|f| !self.prev_pace.contains(f))
+            {
+                new.push((
+                    EventKind::Pace { flag: flag.clone() },
+                    format!("pace: {flag}"),
+                ));
+            }
+            self.prev_pace = me.extra.pace_flags.clone();
+        }
+        for (kind, text) in new {
+            self.events.push(t, ts, kind, text);
+        }
+    }
+
+    /// A car that stands on the track ahead of the player, once per stop.
+    fn detect_stopped(&mut self, frame: &Frame) {
+        let length = frame.session.track.as_ref().and_then(|t| t.length_m);
+        let me = frame.player_car().and_then(|p| {
+            let speed = frame.player.as_ref()?.speed_mps?;
+            (speed >= PLAYER_MOVING_MPS && !p.on_pit_road && p.surface == TrackSurface::OnTrack)
+                .then_some((p.idx, p.lap_dist_pct?))
+        });
+        let racing = frame.session.phase == SessionPhase::Racing;
+        let t = frame.session.time_s;
+        let mut told = Vec::new();
+        for car in &frame.cars {
+            let Some(tr) = self.cars.get_mut(&car.idx) else {
+                continue;
+            };
+            let on_track = matches!(car.surface, TrackSurface::OnTrack | TrackSurface::OffTrack)
+                && !car.on_pit_road;
+            match car.extra.speed_mps {
+                Some(v) if on_track && v < STOPPED_MPS => {
+                    tr.stopped_since.get_or_insert(t);
+                }
+                Some(v) if on_track && v < MOVING_MPS => {}
+                _ => {
+                    tr.stopped_since = None;
+                    tr.stop_told = false;
+                }
+            }
+            let (Some(since), Some((me, pct)), Some(length), Some(at)) =
+                (tr.stopped_since, me, length, car.lap_dist_pct)
+            else {
+                continue;
+            };
+            let ahead_m = wrap_half(at - pct) * length;
+            if racing
+                && car.idx != me
+                && !tr.stop_told
+                && t - since >= STOPPED_S
+                && (0.0..=STOPPED_AHEAD_M).contains(&ahead_m)
+            {
+                tr.stop_told = true;
+                told.push((car, ahead_m));
+            }
+        }
+        for (car, ahead_m) in told {
+            let text = format!(
+                "car stopped {:.0} m ahead: #{} {}",
+                ahead_m, car.number, car.driver
+            );
+            self.events.push(
+                t,
+                frame.timestamp_ms,
+                EventKind::StoppedAhead {
+                    car_idx: car.idx,
+                    number: car.number.clone(),
+                    driver: car.driver.clone(),
+                    ahead_m: (ahead_m * 10.0).round() / 10.0,
+                },
+                text,
+            );
         }
     }
 
@@ -1105,7 +1308,41 @@ impl RaceState {
             laps_remaining: frame.session.laps_remaining,
             time_remaining_s: frame.session.time_remaining_s,
             flags: frame.session.flags.clone(),
+            pace_mode: frame.session.pace_mode.clone(),
+            incident_limit: frame.session.incident_limit,
+            cautions: frame.session.cautions,
+            caution_laps: frame.session.caution_laps,
+            sof: crate::rating::class_sof(frame),
         }
+    }
+
+    /// Metres along the track to the nearest car standing ahead on it.
+    pub(crate) fn stopped_ahead_m(&self, frame: &Frame) -> Option<f64> {
+        let me = frame.player_car()?;
+        let (pct, length) = (me.lap_dist_pct?, frame.session.track.as_ref()?.length_m?);
+        frame
+            .cars
+            .iter()
+            .filter(|c| c.idx != me.idx && !c.on_pit_road)
+            .filter(|c| matches!(c.surface, TrackSurface::OnTrack | TrackSurface::OffTrack))
+            .filter(|c| c.extra.speed_mps.is_some_and(|v| v < STOPPED_MPS))
+            .filter_map(|c| Some(wrap_half(c.lap_dist_pct? - pct) * length))
+            .filter(|m| *m >= 0.0)
+            .min_by(f64::total_cmp)
+    }
+
+    /// Metres along pit road to the player's pit box; negative just past it.
+    pub(crate) fn to_stall_m(frame: &Frame) -> Option<f64> {
+        let car = frame.player_car().filter(|c| c.on_pit_road)?;
+        let stall = frame.player.as_ref()?.car.pit.stall_pct?;
+        let length = frame.session.track.as_ref()?.length_m?;
+        // Pit road can be most of the lap ahead of the box, never behind it.
+        let ahead = (stall - car.lap_dist_pct?).rem_euclid(1.0) * length;
+        Some(if ahead >= length - STALL_PASSED_M {
+            ahead - length
+        } else {
+            ahead
+        })
     }
 
     pub(crate) fn player_summary(&self, frame: &Frame) -> Option<PlayerSummary> {
@@ -1143,6 +1380,18 @@ impl RaceState {
                 .zip(car.lap_dist_pct)
                 .and_then(|(b, at)| crate::tracks::last_before(b, at))
                 .map(String::from),
+            rating: car.rating.filter(|r| *r > 0),
+            license: car.extra.license.clone(),
+            rating_change: crate::rating::estimate(frame),
+            grid_position: if is_multi_class(frame) {
+                car.extra.grid_class_position
+            } else {
+                car.extra.grid_position
+            },
+            to_stall_m: Self::to_stall_m(frame).map(|m| m.round()),
+            pace_line: car.extra.pace_line,
+            pace_row: car.extra.pace_row,
+            pace_flags: car.extra.pace_flags.clone(),
         })
     }
 
@@ -1480,6 +1729,16 @@ fn laps_to_finish(frame: &Frame, pct: f64, reference: Option<f64>) -> Option<f64
     Some((pct + remain / lap).ceil() - pct)
 }
 
+/// The leader of the player's class.
+fn class_leader(frame: &Frame) -> Option<usize> {
+    let class = frame.player_car()?.class_id;
+    frame
+        .cars
+        .iter()
+        .find(|c| c.class_id == class && c.class_position == Some(1))
+        .map(|c| c.idx)
+}
+
 pub(crate) fn is_multi_class(frame: &Frame) -> bool {
     let mut ids = frame.cars.iter().filter_map(|c| c.class_id);
     match ids.next() {
@@ -1516,6 +1775,13 @@ pub(crate) fn flag_label(f: Flag) -> &'static str {
         Flag::OneLapToGreen => "one lap to green",
         Flag::SlowCar => "slow car",
         Flag::BlackWhite => "black and white (warning)",
+        Flag::Halfway => "halfway",
+        Flag::GreenHeld => "green held",
+        Flag::TenToGo => "ten to go",
+        Flag::FiveToGo => "five to go",
+        Flag::StartReady => "start: ready",
+        Flag::StartSet => "start: set",
+        Flag::StartGo => "start: go",
     }
 }
 

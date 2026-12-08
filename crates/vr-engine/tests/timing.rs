@@ -90,6 +90,10 @@ fn frame(t: f64, drives: &[Drive], sectors: &[f64]) -> Frame {
             uid: None,
             time_total_s: None,
             time_of_day_s: None,
+            pace_mode: None,
+            incident_limit: None,
+            cautions: None,
+            caution_laps: None,
         },
         player_car_idx: Some(0),
         player: Some(PlayerTelemetry {

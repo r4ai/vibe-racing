@@ -53,6 +53,10 @@ fn frame(kind: SessionKind, t: f64, cars: Vec<CarState>, player: usize) -> Frame
             uid: None,
             time_total_s: None,
             time_of_day_s: None,
+            pace_mode: None,
+            incident_limit: None,
+            cautions: None,
+            caution_laps: None,
         },
         player_car_idx: Some(player),
         player: Some(PlayerTelemetry {
@@ -545,6 +549,430 @@ fn gap_to_car_behind_by_number() {
         "{}",
         g.to_text()
     );
+}
+
+#[test]
+fn laps_off_the_track_are_not_pace() {
+    let mut me = car(0, 1, 1, 0.9);
+    me.last_lap_s = None;
+    let mut st = state();
+    let mut t = 0.0;
+    // (lap, time, off the track mid-lap, the game says the lap won't count)
+    for (lap, time, off, invalid) in [
+        (2, 100.0, false, false),
+        (3, 95.0, true, false),
+        (4, 96.0, false, true),
+        (5, 102.0, false, false),
+    ] {
+        t += time;
+        me.surface = if off {
+            TrackSurface::OffTrack
+        } else {
+            TrackSurface::OnTrack
+        };
+        me.extra.lap_invalidated = Some(invalid);
+        st.ingest(frame(SessionKind::Race, t - 2.0, vec![me.clone()], 0));
+        me.surface = TrackSurface::OnTrack;
+        st.ingest(frame(SessionKind::Race, t - 1.0, vec![me.clone()], 0));
+        // Across the line the game clears its word only after a frame.
+        me.laps_completed = Some(lap);
+        me.last_lap_s = Some(time);
+        st.ingest(frame(SessionKind::Race, t, vec![me.clone()], 0));
+        me.extra.lap_invalidated = Some(false);
+    }
+    let r = st.laps(&LapsParams::default()).unwrap();
+    let invalid: Vec<bool> = r.laps.iter().map(|l| l.invalid).collect();
+    assert_eq!(invalid, [false, true, true, false]);
+    assert_eq!(r.avg_clean_lap_s, Some(101.0));
+    assert!(r.to_text().contains("off track"), "{}", r.to_text());
+    let json = serde_json::to_value(&r.laps[0]).unwrap();
+    assert!(json.get("invalid").is_none(), "{json}");
+    // Kept with the session, and kept when an older record is merged in.
+    let rec = SessionRecord::of(&st).unwrap();
+    let text = rec.to_text();
+    let off: Vec<&str> = text
+        .lines()
+        .filter(|l| l.ends_with(" | off track"))
+        .collect();
+    assert_eq!(off.len(), 2, "{text}");
+    assert!(text.starts_with(&rec.line()), "{text}");
+    let mut newer = rec.clone();
+    for l in &mut newer.laps {
+        l.invalid = false;
+    }
+    newer.merge_older(&rec);
+    let merged: Vec<bool> = newer.laps.iter().map(|l| l.invalid).collect();
+    assert_eq!(merged, [false, true, true, false]);
+    let off: Vec<Event> = st
+        .event_log()
+        .last(50)
+        .into_iter()
+        .filter(|e| matches!(e.kind, EventKind::OffTrack { .. }))
+        .collect();
+    assert_eq!(off.len(), 1);
+    assert_eq!(off[0].kind, EventKind::OffTrack { lap: Some(2) });
+    assert_eq!(off[0].text, "off track (lap 2)");
+}
+
+#[test]
+fn off_track_is_told_once_per_moment() {
+    let me = car(0, 1, 1, 0.5);
+    let mut st = state();
+    // On, off, on, off again within 3 s: one; off 3 s after the first: two.
+    for (t, off) in [
+        (1.0, false),
+        (2.0, true),
+        (3.0, false),
+        (4.9, true),
+        (5.0, false),
+        (5.1, true),
+    ] {
+        let mut c = me.clone();
+        c.surface = if off {
+            TrackSurface::OffTrack
+        } else {
+            TrackSurface::OnTrack
+        };
+        st.ingest(frame(SessionKind::Practice, t, vec![c], 0));
+    }
+    let times: Vec<f64> = st
+        .event_log()
+        .last(50)
+        .iter()
+        .filter(|e| matches!(e.kind, EventKind::OffTrack { .. }))
+        .map(|e| e.session_time_s)
+        .collect();
+    assert_eq!(times, [2.0, 5.1]);
+}
+
+#[test]
+fn a_car_stopped_ahead_is_told_once_per_stop() {
+    let mut st = state();
+    let at = |t: f64, other_pct: f64, other_kmh: f64, me_kmh: f64| {
+        let me = car(0, 2, 3, 0.5);
+        let mut other = car(1, 1, 3, other_pct);
+        other.extra.speed_mps = Some(other_kmh / 3.6);
+        let mut f = frame(SessionKind::Race, t, vec![me, other], 0);
+        f.session.track.as_mut().unwrap().length_m = Some(5000.0);
+        f.player.as_mut().unwrap().speed_mps = Some(me_kmh / 3.6);
+        f
+    };
+    let stopped = |st: &RaceState| -> Vec<EventKind> {
+        st.event_log()
+            .last(50)
+            .into_iter()
+            .filter(|e| matches!(e.kind, EventKind::StoppedAhead { .. }))
+            .map(|e| e.kind)
+            .collect()
+    };
+    // 0.6 of 5000 m: 500 m ahead, slower than 30 km/h, for a second.
+    st.ingest(at(1.0, 0.6, 29.9, 150.0));
+    st.ingest(at(1.9, 0.6, 29.9, 150.0));
+    assert!(stopped(&st).is_empty(), "not for a second yet");
+    st.ingest(at(2.0, 0.6, 29.9, 150.0));
+    assert_eq!(
+        stopped(&st),
+        [EventKind::StoppedAhead {
+            car_idx: 1,
+            number: "11".into(),
+            driver: "Driver 1".into(),
+            ahead_m: 500.0,
+        }]
+    );
+    let text = &st.event_log().last(1)[0].text;
+    assert_eq!(text, "car stopped 500 m ahead: #11 Driver 1");
+    // Creeping on at 49 km/h is still the same stop.
+    st.ingest(at(3.0, 0.6, 49.0, 150.0));
+    st.ingest(at(5.0, 0.6, 10.0, 150.0));
+    st.ingest(at(6.0, 0.6, 10.0, 150.0));
+    assert_eq!(stopped(&st).len(), 1);
+    // Away at 50 km/h, then stopped again: told again.
+    st.ingest(at(7.0, 0.6, 50.0, 150.0));
+    st.ingest(at(8.0, 0.6, 10.0, 150.0));
+    st.ingest(at(9.0, 0.6, 10.0, 150.0));
+    assert_eq!(stopped(&st).len(), 2);
+    // Ahead is from where the player is, anywhere on the lap.
+    let mut st = state();
+    for t in [1.0, 2.0] {
+        let mut f = at(t, 0.3, 10.0, 150.0);
+        f.cars[0].lap_dist_pct = Some(0.2);
+        st.ingest(f);
+    }
+    assert!(
+        matches!(stopped(&st)[..], [EventKind::StoppedAhead { ahead_m, .. }] if (ahead_m - 500.0).abs() < 1e-6),
+        "{:?}",
+        stopped(&st)
+    );
+    // As a live value: the nearest standing car ahead, wherever it is.
+    let live = |f: Frame| {
+        let mut st = state();
+        st.ingest(f);
+        st.live().unwrap().values.get("stopped_ahead_m").copied()
+    };
+    assert_eq!(live(at(1.0, 0.6, 29.9, 150.0)), Some(500.0));
+    assert_eq!(live(at(1.0, 0.6, 30.0, 150.0)), None, "exactly 30 km/h");
+    assert_eq!(live(at(1.0, 0.45, 10.0, 150.0)), None, "behind");
+    assert_eq!(live(at(1.0, 0.5, 10.0, 150.0)), Some(0.0), "alongside");
+    let mut f = at(1.0, 0.3, 10.0, 150.0);
+    f.cars[0].lap_dist_pct = Some(0.2);
+    assert_eq!(live(f), Some(500.0));
+    for (pit, surface) in [
+        (true, TrackSurface::OnTrack),
+        (false, TrackSurface::NotInWorld),
+        (false, TrackSurface::InPitStall),
+    ] {
+        let mut f = at(1.0, 0.6, 10.0, 150.0);
+        f.cars[1].on_pit_road = pit;
+        f.cars[1].surface = surface;
+        assert_eq!(live(f), None, "{pit} {surface:?}");
+    }
+    let mut f = at(1.0, 0.6, 10.0, 150.0);
+    f.cars[1].surface = TrackSurface::OffTrack;
+    assert_eq!(live(f), Some(500.0), "in the gravel");
+    let mut f = at(1.0, 0.6, 10.0, 150.0);
+    f.cars[0].extra.speed_mps = Some(0.0);
+    f.cars[1].lap_dist_pct = Some(0.9);
+    assert_eq!(live(f), Some(2000.0), "not the player's own car");
+    // Exactly 30 km/h is not standing.
+    let mut st = state();
+    for t in [1.0, 2.0, 3.0] {
+        st.ingest(at(t, 0.6, 30.0, 150.0));
+    }
+    assert!(stopped(&st).is_empty());
+
+    // Too far ahead, behind, or the player not driving: nothing.
+    for (other_pct, me_kmh) in [(0.6201, 150.0), (0.45, 150.0), (0.6, 59.0)] {
+        let mut st = state();
+        st.ingest(at(1.0, other_pct, 10.0, me_kmh));
+        st.ingest(at(2.0, other_pct, 10.0, me_kmh));
+        assert!(stopped(&st).is_empty(), "{other_pct} {me_kmh}");
+    }
+    // In the pits it stands where it should.
+    let mut st = state();
+    for t in [1.0, 2.0] {
+        let mut f = at(t, 0.6, 0.0, 150.0);
+        f.cars[1].on_pit_road = true;
+        st.ingest(f);
+    }
+    assert!(stopped(&st).is_empty());
+}
+
+fn field_events(st: &RaceState) -> Vec<serde_json::Value> {
+    st.event_log()
+        .last(50)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e.kind,
+                EventKind::DriverChanged { .. }
+                    | EventKind::Retired { .. }
+                    | EventKind::Pace { .. }
+            )
+        })
+        .map(|e| serde_json::to_value(&e).unwrap())
+        .collect()
+}
+
+#[test]
+fn drivers_taking_over_and_cars_dropping_out() {
+    let mut st = state();
+    let mut cars = vec![car(0, 2, 3, 0.5), car(1, 1, 3, 0.6), car(5, 9, 3, 0.1)];
+    for c in &mut cars {
+        c.team = Some(format!("Team {}", c.idx));
+        c.extra.retired = Some(false);
+    }
+    st.ingest(frame(SessionKind::Race, 1.0, cars.clone(), 0));
+    // The car ahead changes driver; a car far down the order too.
+    cars[1].driver = "Second".into();
+    cars[2].driver = "Other".into();
+    st.ingest(frame(SessionKind::Race, 2.0, cars.clone(), 0));
+    // The car ahead drops out.
+    cars[1].extra.retired = Some(true);
+    cars[1].extra.out_reason = Some("Disconnected".into());
+    cars[2].extra.retired = Some(true);
+    st.ingest(frame(SessionKind::Race, 3.0, cars.clone(), 0));
+    st.ingest(frame(SessionKind::Race, 4.0, cars.clone(), 0));
+    let ev = field_events(&st);
+    assert_eq!(ev.len(), 2, "{ev:?}");
+    assert_eq!(ev[0]["type"], "driver_changed");
+    assert_eq!(
+        (&ev[0]["from"], &ev[0]["to"], &ev[0]["is_player"]),
+        (
+            &serde_json::json!("Driver 1"),
+            &serde_json::json!("Second"),
+            &serde_json::json!(false)
+        )
+    );
+    assert_eq!(ev[0]["text"], "driver change #11: Driver 1 -> Second");
+    assert_eq!(ev[1]["type"], "retired");
+    assert_eq!(ev[1]["session_time_s"], 3.0, "told when it happens");
+    assert_eq!(ev[1]["reason"], "Disconnected");
+    assert_eq!(ev[1]["text"], "out: #11 Second (Disconnected)");
+
+    // The car behind, not the leader; the leader, far ahead; the player.
+    let mut st = state();
+    let mut cars = vec![
+        car(0, 5, 3, 0.5),
+        car(1, 9, 3, 0.1),
+        car(2, 6, 3, 0.4),
+        car(3, 1, 3, 0.9),
+    ];
+    for c in &mut cars {
+        c.extra.retired = Some(false);
+    }
+    st.ingest(frame(SessionKind::Race, 1.0, cars.clone(), 0));
+    for c in &mut cars {
+        c.extra.retired = Some(true);
+    }
+    st.ingest(frame(SessionKind::Race, 2.0, cars, 0));
+    let out: Vec<(String, bool)> = field_events(&st)
+        .iter()
+        .map(|e| {
+            (
+                e["number"].as_str().unwrap().to_string(),
+                e["is_player"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        out,
+        [
+            ("10".to_string(), true),
+            ("12".to_string(), false),
+            ("13".to_string(), false)
+        ]
+    );
+    assert_eq!(field_events(&st)[0]["reason"], "out");
+
+    // Another team in the slot: a new car, not a change of driver.
+    let mut st = state();
+    let mut cars = vec![car(0, 2, 3, 0.5), car(1, 1, 3, 0.6)];
+    cars[1].team = Some("Team A".into());
+    st.ingest(frame(SessionKind::Race, 1.0, cars.clone(), 0));
+    cars[1].team = Some("Team B".into());
+    cars[1].driver = "Someone else".into();
+    st.ingest(frame(SessionKind::Race, 2.0, cars, 0));
+    assert!(field_events(&st).is_empty());
+
+    // Alone in a car, a new driver in the slot is a new car, not a change.
+    let mut st = state();
+    let mut solo = vec![car(0, 2, 3, 0.5), car(1, 1, 3, 0.6)];
+    solo[1].team = Some("Driver 1".into());
+    st.ingest(frame(SessionKind::Race, 1.0, solo.clone(), 0));
+    solo[1].driver = "Newcomer".into();
+    solo[1].team = Some("Newcomer".into());
+    st.ingest(frame(SessionKind::Race, 2.0, solo, 0));
+    assert!(field_events(&st).is_empty());
+}
+
+#[test]
+fn pace_flags_of_the_player_are_told_when_given() {
+    let mut st = state();
+    let mut me = car(0, 5, 3, 0.5);
+    st.ingest(frame(SessionKind::Race, 1.0, vec![me.clone()], 0));
+    me.extra.pace_flags = vec!["free pass".into()];
+    st.ingest(frame(SessionKind::Race, 2.0, vec![me.clone()], 0));
+    st.ingest(frame(SessionKind::Race, 3.0, vec![me.clone()], 0));
+    me.extra.pace_flags = vec!["free pass".into(), "end of line".into()];
+    st.ingest(frame(SessionKind::Race, 4.0, vec![me.clone()], 0));
+    let ev = field_events(&st);
+    let flags: Vec<&str> = ev.iter().map(|e| e["flag"].as_str().unwrap()).collect();
+    assert_eq!(flags, ["free pass", "end of line"]);
+    assert_eq!(ev[0]["type"], "pace");
+    assert_eq!(ev[0]["text"], "pace: free pass");
+}
+
+#[test]
+fn ratings_limits_and_the_pit_box_in_the_brief() {
+    let mut st = state();
+    let mut me = car(0, 2, 3, 0.95);
+    me.rating = Some(2000);
+    me.extra.license = Some("A 4.99".into());
+    // Multi-class: the place in class counts.
+    me.extra.grid_position = Some(9);
+    me.extra.grid_class_position = Some(5);
+    me.on_pit_road = true;
+    let mut other = car(1, 1, 3, 0.6);
+    other.rating = Some(2000);
+    other.extra.laps_led = Some(3);
+    let mut unrated = car(2, 3, 3, 0.4);
+    unrated.rating = Some(0);
+    unrated.extra.laps_led = Some(0);
+    // Rated, but of another class: neither in the strength nor the place.
+    let mut faster = car(3, 1, 3, 0.3);
+    faster.class_id = Some(2);
+    faster.class_position = Some(1);
+    faster.rating = Some(5000);
+    let mut f = frame(SessionKind::Race, 1.0, vec![me, other, unrated, faster], 0);
+    f.session.incident_limit = Some(17);
+    f.session.pace_mode = Some("double file restart".into());
+    f.session.cautions = Some(2);
+    f.session.caution_laps = Some(6);
+    f.session.track.as_mut().unwrap().length_m = Some(4000.0);
+    let p = f.player.as_mut().unwrap();
+    p.incidents = Some(4);
+    p.car.pit.stall_pct = Some(0.97);
+    p.car.ffb = Some(0.5);
+    st.ingest(f);
+    let b = st.brief().unwrap();
+    let s = b.session.as_ref().unwrap();
+    assert_eq!(
+        (s.sof, s.incident_limit, s.cautions),
+        (Some(2000), Some(17), Some(2))
+    );
+    let me = b.player.as_ref().unwrap();
+    // Two even drivers, second: (2 - 2 - 0.5 + 0.01) * 100 = -49.
+    assert_eq!(me.rating_change, Some(-49.0));
+    assert_eq!((me.rating, me.grid_position), (Some(2000), Some(5)));
+    // 2 % of 4000 m to the box.
+    assert_eq!(me.to_stall_m, Some(80.0));
+    // Ahead however far along pit road; behind only up to 100 m past the
+    // box. 3200 m: 100 m is 1/32 of the lap, exact in binary.
+    let to_stall = |car_pct: f64, stall: f64| {
+        let mut f = frame(SessionKind::Race, 1.0, vec![car(0, 1, 3, car_pct)], 0);
+        f.cars[0].on_pit_road = true;
+        f.session.track.as_mut().unwrap().length_m = Some(3200.0);
+        f.player.as_mut().unwrap().car.pit.stall_pct = Some(stall);
+        let mut st = state();
+        st.ingest(f);
+        st.brief().unwrap().player.unwrap().to_stall_m
+    };
+    assert_eq!(to_stall(0.25, 0.96875), Some(2300.0));
+    assert_eq!(to_stall(0.96875, 0.03125), Some(200.0));
+    assert_eq!(to_stall(0.015625, 0.0), Some(-50.0));
+    assert_eq!(to_stall(0.03125, 0.0), Some(-100.0));
+    assert_eq!(to_stall(0.046875, 0.0), Some(3050.0));
+    let text = b.to_text();
+    for want in [
+        " | pacing: double file restart | 2 caution(s), 6 lap(s) | SOF 2000",
+        " | 4x of 17x | iR 2000 A 4.99 (about -49 if it ended now) | started P5 | pit box in 80 m",
+    ] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+    let live = st.live().unwrap();
+    assert_eq!(live.values.get("to_stall"), Some(&80.0));
+    assert_eq!(live.values.get("incident_limit"), Some(&17.0));
+    assert_eq!(live.values.get("rating_change"), Some(&-49.0));
+    assert_eq!(live.values.get("start_lights"), Some(&0.0));
+    assert_eq!(live.values.get("ffb"), Some(&50.0));
+    let rows = st.standings(&StandingsParams::default()).unwrap();
+    let text = rows.to_text();
+    assert!(text.contains("| started P5 iR 2000 A 4.99\n"), "{text}");
+    assert!(text.contains("| led 3 iR 2000\n"), "{text}");
+    let row = rows.rows.iter().find(|r| r.car.idx == 2).unwrap();
+    assert_eq!((row.rating, row.laps_led), (None, Some(0)));
+    assert!(!text.contains(" led 0"), "{text}");
+    // No caution yet: not told.
+    let mut f = frame(SessionKind::Race, 1.5, vec![car(0, 1, 3, 0.5)], 0);
+    f.session.cautions = Some(0);
+    st.ingest(f);
+    assert!(!st.brief().unwrap().to_text().contains("caution"));
+    // Practice: no change of rating to tell; a rating of 0 is none.
+    let mut f = frame(SessionKind::Practice, 2.0, vec![car(0, 1, 1, 0.5)], 0);
+    f.cars[0].rating = Some(0);
+    st.ingest(f);
+    let me = st.brief().unwrap().player.unwrap();
+    assert_eq!((me.rating_change, me.rating), (None, None));
 }
 
 #[test]

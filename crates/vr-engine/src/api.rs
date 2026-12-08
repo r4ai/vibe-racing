@@ -202,6 +202,15 @@ impl RaceApi for RaceState {
                 last_lap_s: c.last_lap_s.filter(|x| *x > 0.0),
                 best_lap_s: c.best_lap_s.filter(|x| *x > 0.0),
                 on_pit_road: c.on_pit_road,
+                rating: c.rating.filter(|r| *r > 0),
+                license: c.extra.license.clone(),
+                grid_position: if class_only {
+                    c.extra.grid_class_position
+                } else {
+                    c.extra.grid_position
+                },
+                laps_led: c.extra.laps_led,
+                out_reason: c.extra.out_reason.clone(),
             });
         }
 

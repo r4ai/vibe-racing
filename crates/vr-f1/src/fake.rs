@@ -97,6 +97,8 @@ impl Session {
             .set("pitSpeedLimit", 80.0)
             .set("safetyCarStatus", f64::from(self.safety_car))
             .set("timeOfDay", 900.0)
+            .set("numSafetyCarPeriods", 1.0)
+            .set("numVirtualSafetyCarPeriods", 2.0)
             .set("sector2LapDistanceStart", 1900.0)
             .set("sector3LapDistanceStart", 3900.0);
         self.wrap(id::SESSION, &w.bytes)

@@ -305,6 +305,17 @@ impl State {
                     .and_then(|s| s.f64("sessionDuration"))
                     .filter(|d| *d > 0.0),
                 time_of_day_s: session.and_then(|s| s.f64("timeOfDay")).map(|m| m * 60.0),
+                pace_mode: None,
+                incident_limit: None,
+                // Safety car and virtual safety car periods; the laps run
+                // under them are not sent.
+                cautions: session.and_then(|s| {
+                    Some(
+                        i32::from(s.u8("numSafetyCarPeriods")?)
+                            + i32::from(s.u8("numVirtualSafetyCarPeriods")?),
+                    )
+                }),
+                caution_laps: None,
             },
             player_car_idx: player_idx,
             player,

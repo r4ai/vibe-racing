@@ -15,6 +15,7 @@
 mod convert;
 mod ibt;
 mod layout;
+mod motion;
 mod session_info;
 pub mod shm;
 mod source;

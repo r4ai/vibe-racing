@@ -69,6 +69,7 @@ F1 24 以前（形式 2024 以前）は配置が違うので読まない。
 | `sessionTimeLeft` / `sessionDuration`                 | `time_remaining_s` / `time_total_s`                                                                        |
 | `timeOfDay`                                           | `time_of_day_s`（分 × 60）                                                                                 |
 | `safetyCarStatus`                                     | 1 SC・2 VSC は旗 `caution`、3（フォーメーション）は `parade_laps`                                          |
+| `numSafetyCarPeriods` + `numVirtualSafetyCarPeriods`  | `cautions`（その下で走った周数 `caution_laps` は送られない）                                               |
 | `marshalZones[].zoneFlag`                             | どこかが 3 なら旗 `yellow`                                                                                 |
 | `weather`                                             | 0〜2 `dry`、3 `lightly wet`、4 `very wet`、5 `extremely wet`<br/>空は `clear`・`partly cloudy`・`overcast` |
 | `airTemperature` / `trackTemperature`                 | `Weather.air_temp_c` / `track_temp_c`                                                                      |

@@ -15,6 +15,7 @@ mod garage;
 mod gearing;
 mod handling;
 mod live;
+mod rating;
 pub mod render;
 mod render_car;
 mod report;
