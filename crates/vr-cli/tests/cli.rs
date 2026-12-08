@@ -188,6 +188,81 @@ fn every_query_command_emits_json() {
 }
 
 #[test]
+fn any_value_can_be_selected_from_any_answer() {
+    let (_d, disc) = tmp();
+    let full = json(&run(&disc, &with_syn(&["standings", "-f", "json"])));
+    let line = |args: &[&str]| {
+        let o = run(&disc, &with_syn(args));
+        assert!(o.status.success(), "{args:?}: {}", stderr(&o));
+        stdout(&o)
+    };
+    // Text bare, numbers bare, the rest as JSON; `--select` implies JSON.
+    assert_eq!(
+        line(&["standings", "--select", "rows[0].car.driver"]),
+        format!("{}\n", full["rows"][0]["car"]["driver"].as_str().unwrap())
+    );
+    assert_eq!(
+        line(&["standings", "--select", "rows[-1].car.position"]),
+        format!("{}\n", full["rows"].as_array().unwrap().len())
+    );
+    let v: serde_json::Value = serde_json::from_str(&line(&[
+        "standings",
+        "--select",
+        "rows[*].car.number,class_only",
+    ]))
+    .unwrap();
+    assert_eq!(v["class_only"], full["class_only"]);
+    assert_eq!(
+        v["rows[*].car.number"].as_array().unwrap().len(),
+        full["rows"].as_array().unwrap().len()
+    );
+    let me: serde_json::Value = serde_json::from_str(&line(&[
+        "standings",
+        "--select",
+        "rows[is_player=true].car",
+    ]))
+    .unwrap();
+    assert_eq!(me["driver"], "You");
+
+    // A value the answer does not have is null; a path that does not read is an error.
+    assert_eq!(line(&["fuel", "--select", "fuel.nope"]), "null\n");
+    let o = run(&disc, &with_syn(&["fuel", "--select", "fuel["]));
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    assert!(stderr(&o).contains("not closed"), "{}", stderr(&o));
+}
+
+#[test]
+fn any_car_in_detail() {
+    let (_d, disc) = tmp();
+    let ahead = json(&run(&disc, &with_syn(&["driver", "-f", "json"])));
+    assert_eq!(ahead["car"]["position"], 3);
+    assert_eq!(ahead["is_player"], false);
+    assert!(ahead["to_you"]["gap_s"].as_f64().unwrap() > 0.0, "{ahead}");
+    let by_number = json(&run(
+        &disc,
+        &with_syn(&[
+            "driver",
+            ahead["car"]["number"].as_str().unwrap(),
+            "-f",
+            "json",
+        ]),
+    ));
+    assert_eq!(by_number["car"], ahead["car"]);
+    let p3 = json(&run(&disc, &with_syn(&["driver", "p3", "-f", "json"])));
+    assert_eq!(p3["car"], ahead["car"]);
+    let behind = json(&run(&disc, &with_syn(&["driver", "behind", "-f", "json"])));
+    assert_eq!(behind["car"]["position"], 5);
+
+    let o = run(&disc, &with_syn(&["driver", "leader", "--laps", "3"]));
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("P1"), "{}", stdout(&o));
+
+    let o = run(&disc, &with_syn(&["driver", "999"]));
+    assert_eq!(o.status.code(), Some(4), "{}", stderr(&o));
+    assert!(stderr(&o).contains("not found: car #999"), "{}", stderr(&o));
+}
+
+#[test]
 fn text_forms_of_other_commands() {
     let (_d, disc) = tmp();
     let checks: &[(&[&str], &str)] = &[

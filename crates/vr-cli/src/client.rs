@@ -161,6 +161,9 @@ impl RaceApi for HttpClient {
     fn handling(&self, p: &HandlingParams) -> ApiResult<HandlingReport> {
         self.get("/v1/handling", p)
     }
+    fn driver(&self, p: &DriverParams) -> ApiResult<DriverReport> {
+        self.get("/v1/driver", p)
+    }
 }
 
 pub enum Backend {

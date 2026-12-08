@@ -3,6 +3,7 @@ use std::sync::{Arc, RwLock};
 use serde::{Deserialize, Serialize};
 
 use crate::RaceState;
+use crate::driver::{DriverParams, DriverReport, find_car};
 use crate::forecast::ForecastReport;
 use crate::handling::{Behaviour, HandlingLap};
 use crate::live::LiveReport;
@@ -100,6 +101,8 @@ pub trait RaceApi {
     fn strategy(&self) -> ApiResult<StrategyReport>;
     fn forecast(&self) -> ApiResult<ForecastReport>;
     fn live(&self) -> ApiResult<LiveReport>;
+    /// Everything about one car, anyone's.
+    fn driver(&self, p: &DriverParams) -> ApiResult<DriverReport>;
 }
 
 /// Stretches of the lap that differ by less are the same.
@@ -245,13 +248,8 @@ impl RaceApi for RaceState {
             });
         };
         let (target, target_is_ahead) = match (&p.car, f.player_car()) {
-            (Some(num), Some(player)) => {
-                let num = num.trim_start_matches('#');
-                let other = f
-                    .cars
-                    .iter()
-                    .find(|c| c.number == num)
-                    .ok_or_else(|| ApiError::NotFound(format!("car #{num}")))?;
+            (Some(spec), Some(player)) => {
+                let other = find_car(self, f, spec)?;
                 let progress = |c: &vr_core::CarState| {
                     c.laps_completed.unwrap_or(0) as f64 + c.lap_dist_pct.unwrap_or(0.0)
                 };
@@ -294,13 +292,7 @@ impl RaceApi for RaceState {
             });
         };
         let car = match &p.car {
-            Some(num) => {
-                let num = num.trim_start_matches('#');
-                f.cars
-                    .iter()
-                    .find(|c| c.number == num)
-                    .ok_or_else(|| ApiError::NotFound(format!("car #{num}")))?
-            }
+            Some(spec) => find_car(self, f, spec)?,
             None => f
                 .player_car()
                 .ok_or_else(|| ApiError::NotFound("player car".into()))?,
@@ -559,6 +551,10 @@ impl RaceApi for RaceState {
         Ok(crate::live::live(self))
     }
 
+    fn driver(&self, p: &DriverParams) -> ApiResult<DriverReport> {
+        self.driver_report(p)
+    }
+
     fn handling(&self, p: &HandlingParams) -> ApiResult<HandlingReport> {
         let n = p.last.unwrap_or(3).max(1);
         let tracker = self.handling_tracker();
@@ -636,4 +632,5 @@ delegate_locked! {
     live() -> LiveReport;
     strategy() -> StrategyReport;
     forecast() -> ForecastReport;
+    driver(p: &DriverParams) -> DriverReport;
 }

@@ -379,6 +379,65 @@ fn laps_of_past_sessions() {
 }
 
 #[test]
+fn any_answer_can_be_narrowed_to_the_values_asked() {
+    let (state, _) = collected(None);
+    let s = Server::start(state.clone());
+    let full = state.standings(&StandingsParams::default()).unwrap();
+
+    let (code, v) = s.get("/v1/standings?select=rows%5B0%5D.car.number");
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v, serde_json::json!(full.rows[0].car.number));
+    let (_, v) = s.get("/v1/standings?select=rows%5B0%5D.car.number,class_only");
+    assert_eq!(
+        v,
+        serde_json::json!({
+            "rows[0].car.number": full.rows[0].car.number,
+            "class_only": full.class_only,
+        })
+    );
+    // An empty selection is the whole answer.
+    let (_, v) = s.get("/v1/standings?select=");
+    assert_eq!(v["rows"].as_array().unwrap().len(), full.rows.len());
+
+    let (code, v) = s.get("/v1/brief?select=nope.deeper");
+    assert_eq!((code, v), (200, serde_json::Value::Null));
+    let (code, v) = s.get("/v1/brief?select=rows%5B");
+    assert_eq!(code, 400, "{v}");
+    assert_eq!(v["kind"], "bad_request");
+    // Errors stay errors.
+    let (code, v) = s.get("/v1/gaps?car=999&select=target");
+    assert_eq!((code, v["kind"].as_str()), (404, Some("not_found")));
+}
+
+#[test]
+fn any_car_can_be_asked_about_in_detail() {
+    let (state, _) = collected(None);
+    let s = Server::start(state.clone());
+    let leader = state
+        .standings(&StandingsParams {
+            top: Some(1),
+            ..Default::default()
+        })
+        .unwrap()
+        .rows[0]
+        .car
+        .clone();
+
+    let (code, v) = s.get("/v1/driver?car=leader&laps=3");
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["car"]["number"], leader.number.as_str());
+    assert_eq!(v["car"]["position"], 1);
+    let (_, by_number) = s.get(&format!("/v1/driver?car={}", leader.number));
+    assert_eq!(by_number["car"], v["car"]);
+    let (_, by_place) = s.get("/v1/driver?car=p1");
+    assert_eq!(by_place["car"], v["car"]);
+    let (_, me) = s.get("/v1/driver?car=me");
+    assert_eq!(me["is_player"], true);
+    let (code, v) = s.get("/v1/driver?car=nobody-at-all");
+    assert_eq!((code, v["kind"].as_str()), (404, Some("not_found")));
+}
+
+#[test]
 fn sse_streams_published_events() {
     let s = Server::start(new_state());
     let url = format!("{}/v1/events/stream", s.url);

@@ -4,6 +4,7 @@ mod client;
 mod doctor;
 mod inbox;
 mod logging;
+mod out;
 mod sessions;
 mod skill;
 mod sources;
@@ -52,6 +53,11 @@ struct Cli {
     /// Output format.
     #[arg(long, short, value_enum, default_value_t = Format::Text, global = true)]
     format: Format,
+    /// Only these values of the JSON answer, e.g. `ahead.gap_s`,
+    /// `rows[0].car.number`, `frame.cars[number=23].extra`, `laps[*].time_s`,
+    /// `laps[-1]`; several separated by commas. Implies `-f json`.
+    #[arg(long, global = true)]
+    select: Option<String>,
     /// URL of a running `vr serve` (default: $VR_SERVER or auto-discovered).
     #[arg(long, global = true, env = "VR_SERVER")]
     server: Option<String>,
@@ -119,6 +125,15 @@ enum Cmd {
         /// Only the last N laps.
         #[arg(long, default_value_t = 10)]
         last: usize,
+    },
+    /// One car in detail: pace, pit stops, stint, tyres, sectors and the gap to you.
+    Driver {
+        /// The car: number, `#23`, `ahead`, `behind`, `leader`, `p3`, `me`,
+        /// or part of the driver's name (default: the car ahead).
+        car: Option<String>,
+        /// Laps the pace is averaged over.
+        #[arg(long, default_value_t = 5)]
+        laps: usize,
     },
     /// Sector times of you and the cars around, and where the lap is lost.
     Sectors {
@@ -254,6 +269,7 @@ render! {
     Speech => |r| !r.text.is_empty(),
     EventsReport => |_| true,
     CarReport => |r| r.car.is_some(),
+    DriverReport => |r| r.car.is_some(),
     ChannelsReport => |r| r.total > 0,
     InfoReport => |r| r.value.is_some(),
     SetupReport => |r| r.setup.is_some() || !r.controls.is_empty(),
@@ -302,7 +318,7 @@ fn query(
     match vr_server::lake::query_live(&vr_server::sessions_dir(), &sql, live) {
         Ok(r) => {
             match fmt {
-                Format::Json => println!("{}", serde_json::to_string(&r)?),
+                Format::Json => crate::out::json(&r)?,
                 _ => print!("{}", r.to_text()),
             }
             Ok(ExitCode::SUCCESS)
@@ -318,7 +334,7 @@ fn emit<T: Render>(fmt: Format, v: ApiResult<T>) -> anyhow::Result<ExitCode> {
     let v = v?;
     match fmt {
         Format::Text => print!("{}", v.text()),
-        Format::Json => println!("{}", serde_json::to_string(&v)?),
+        Format::Json => crate::out::json(&v)?,
     }
     Ok(if v.has_data() {
         ExitCode::SUCCESS
@@ -328,7 +344,13 @@ fn emit<T: Render>(fmt: Format, v: ApiResult<T>) -> anyhow::Result<ExitCode> {
 }
 
 fn run(cli: Cli) -> anyhow::Result<ExitCode> {
-    let fmt = cli.format;
+    // A selection reads JSON: `--select` implies `-f json`.
+    let fmt = if cli.select.is_some() {
+        Format::Json
+    } else {
+        cli.format
+    };
+    crate::out::set_select(cli.select.clone());
     let server = cli.server.as_deref();
     match cli.cmd {
         Cmd::Serve {
@@ -388,6 +410,13 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     api.laps(&LapsParams {
                         car,
                         last: Some(last),
+                    }),
+                ),
+                Cmd::Driver { car, laps } => emit(
+                    fmt,
+                    api.driver(&DriverParams {
+                        car,
+                        laps: Some(laps),
                     }),
                 ),
                 Cmd::Sectors { car } => emit(fmt, api.sectors(&SectorsParams { car })),
@@ -538,7 +567,10 @@ fn record(src: &SourceArgs, out: PathBuf, hz: f64) -> anyhow::Result<ExitCode> {
 fn print_event(fmt: Format, e: &Event) {
     match fmt {
         Format::Text => println!("{}", render::event_to_text(e)),
-        Format::Json => println!("{}", serde_json::to_string(e).unwrap_or_default()),
+        Format::Json => match crate::out::render(e) {
+            Ok(line) => println!("{line}"),
+            Err(err) => eprintln!("error: {err:#}"),
+        },
     }
 }
 

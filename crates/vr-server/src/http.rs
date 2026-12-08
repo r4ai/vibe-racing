@@ -163,6 +163,14 @@ pub fn router(app: AppState) -> Router {
             get(|State(a): State<AppState>| async move { r(a.state.setup()) }),
         )
         .route(
+            "/v1/driver",
+            get(
+                |State(a): State<AppState>, Query(p): Query<DriverParams>| async move {
+                    r(a.state.driver(&p))
+                },
+            ),
+        )
+        .route(
             "/v1/handling",
             get(
                 |State(a): State<AppState>, Query(p): Query<HandlingParams>| async move {
@@ -170,7 +178,52 @@ pub fn router(app: AppState) -> Router {
                 },
             ),
         )
+        .layer(axum::middleware::from_fn(select))
         .with_state(app)
+}
+
+#[derive(Deserialize)]
+struct Select {
+    select: Option<String>,
+}
+
+/// `?select=ahead.gap_s,fuel.laps_left` on any answer: only those values.
+async fn select(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let path = Query::<Select>::try_from_uri(req.uri())
+        .ok()
+        .and_then(|q| q.0.select)
+        .filter(|s| !s.trim().is_empty());
+    let resp = next.run(req).await;
+    let Some(path) = path else {
+        return resp;
+    };
+    let json = resp
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    // Errors, text and event streams pass as they are.
+    if !resp.status().is_success() || !json {
+        return resp;
+    }
+    let bytes = match axum::body::to_bytes(resp.into_body(), usize::MAX).await {
+        Ok(b) => b,
+        Err(e) => return AppError(ApiError::Other(e.to_string())).into_response(),
+    };
+    let picked = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .map_err(|e| e.to_string())
+        .and_then(|v| vr_engine::select::select(&v, &path).map_err(|e| e.to_string()));
+    match picked {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody {
+                error: e,
+                kind: "bad_request".into(),
+            }),
+        )
+            .into_response(),
+    }
 }
 
 fn r<T>(v: ApiResult<T>) -> R<T> {
