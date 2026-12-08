@@ -257,15 +257,10 @@ impl Track {
             return;
         }
         self.last = Some((t, pct));
-        // Places from the last one on, over the line if need be.
-        let mut passed: Vec<(f64, usize)> = gates
-            .iter()
-            .enumerate()
-            .map(|(i, g)| ((g - p0).rem_euclid(1.0), i))
-            .filter(|(ahead, _)| *ahead > 0.0 && *ahead <= d)
-            .collect();
-        passed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (ahead, i) in passed {
+        // Places from the last one on, over the line if need be. The gates
+        // are in order, so the first ahead is found by halving and the rest
+        // follow until one is out of reach (usually none or one a frame).
+        for (ahead, i) in passed(gates, p0, d) {
             self.pass(i, t0 + ahead / d * dt, gates.len(), sectors);
         }
         if let Some(lap) = self.laps.back_mut() {
@@ -316,5 +311,59 @@ impl Track {
         self.laps
             .iter()
             .rposition(|l| l.at[gate].is_some_and(|x| x <= t))
+    }
+}
+
+/// The gates (ascending, in `[0, 1)`) passed going `d` on from `p0`, in
+/// order, with how far on each is.
+fn passed(gates: &[f64], p0: f64, d: f64) -> impl Iterator<Item = (f64, usize)> + '_ {
+    let n = gates.len();
+    let first = gates.partition_point(|g| *g <= p0);
+    (0..n)
+        .map(move |k| {
+            let i = (first + k) % n;
+            ((gates[i] - p0).rem_euclid(1.0), i)
+        })
+        .take_while(move |(ahead, _)| *ahead <= d)
+        .filter(|(ahead, _)| *ahead > 0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gates_passed_are_those_a_scan_of_all_would_find() {
+        let gates: Vec<f64> = (0..20).map(|i| i as f64 / 20.0).chain([0.333]).collect();
+        let mut gates = gates;
+        gates.sort_by(f64::total_cmp);
+        let scan = |p0: f64, d: f64| {
+            let mut v: Vec<(f64, usize)> = gates
+                .iter()
+                .enumerate()
+                .map(|(i, g)| ((g - p0).rem_euclid(1.0), i))
+                .filter(|(a, _)| *a > 0.0 && *a <= d)
+                .collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            v
+        };
+        for p in 0..400 {
+            let p0 = p as f64 / 400.0;
+            for d in [0.0, 1e-4, 0.01, 0.05, 0.0499, 0.12, 0.5] {
+                assert_eq!(
+                    passed(&gates, p0, d).collect::<Vec<_>>(),
+                    scan(p0, d),
+                    "{p0} {d}"
+                );
+            }
+        }
+        // Over the line: from the last stretch to past the first gate.
+        assert_eq!(
+            passed(&gates, 0.97, 0.09)
+                .map(|(_, i)| i)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert_eq!(passed(&[], 0.5, 0.1).count(), 0);
     }
 }
