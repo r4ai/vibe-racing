@@ -113,27 +113,30 @@ flowchart LR
 
 ### 境界と永続化
 
-| 境界           | 方式                                                                                                                                                      | 所有者                                                                    |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| ゲーム → `vr`  | iRacing 共有メモリ `Local\IRSDKMemMapFileName`（読取専用）<br/>と新データ通知イベント                                                                     | iRacing                                                                   |
-| ゲーム → `vr`  | Automobilista 2 共有メモリ `$pcars2$`（読取専用）。通知は無く、書込の前後で進む番号を見る                                                                 | Automobilista 2                                                           |
-| ゲーム → `vr`  | Assetto Corsa 共有メモリ `Local\acpmf_*`（読取専用、4 ms ごとに確認）<br/>または UDP 9996、`race_out.json`（[一覧](../crates/vr-ac/docs/data.md)）        | Assetto Corsa・CrewChief のアプリ                                         |
-| ゲーム → `vr`  | F1 25 の UDP 20777（形式 2025）を待ち受け。`vr` からは送らない（[一覧](../crates/vr-f1/docs/data.md)）                                                    | F1 25                                                                     |
-| CLI → サーバー | HTTP/JSON、`127.0.0.1` 限定、既定ポート 47800                                                                                                             | `vr-server`                                                               |
-| 過去の画面     | `GET /`（ブラウザ）と `/v1/sessions`、周の波形 `…/laps`。読み取り専用                                                                                     | `vr-server`                                                               |
-| イベント配信   | SSE `/v1/events/stream`（event 名 `race`）                                                                                                                | `vr-server`                                                               |
-| サーバー発見   | `%LOCALAPPDATA%\vibe-racing\server.json`<br/>（`VR_DISCOVERY` で上書き）                                                                                  | 書いた `vr serve`。終了時に自 PID のものだけ削除                          |
-| 記録           | 正規化 `Frame` の NDJSON（既定 10 Hz に間引き）                                                                                                           | 利用者                                                                    |
-| セッション     | `%LOCALAPPDATA%\vibe-racing\sessions\<id>.json`<br/>（`VR_SESSIONS` で上書き）                                                                            | `vr serve` が 30 秒ごと・終了時・切断時に保存                             |
-| 周の波形       | 同じ場所の `<id>.laps\`（1 周 1 ファイル、約 43 KB）                                                                                                      | 周の終わりに保存。距離で 1000 点に揃える                                  |
-| 走行の全記録   | 同じ場所の `<id>.lake\`（Parquet。`telemetry` 自車の毎フレーム、`cars` 全車 10 Hz、`corners` 周ごとのコーナー、`crossings` 全車が各コーナーに入った時刻） | `vr serve` が 5 秒ごと・周の終わり・切断時に書き足す。読むのは `vr query` |
+| 境界           | 方式                                                                                                                                                                                                                                                             | 所有者                                                                    |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| ゲーム → `vr`  | iRacing 共有メモリ `Local\IRSDKMemMapFileName`（読取専用）<br/>と新データ通知イベント                                                                                                                                                                            | iRacing                                                                   |
+| ゲーム → `vr`  | Automobilista 2 共有メモリ `$pcars2$`（読取専用）。通知は無く、書込の前後で進む番号を見る                                                                                                                                                                        | Automobilista 2                                                           |
+| ゲーム → `vr`  | Assetto Corsa 共有メモリ `Local\acpmf_*`（読取専用、4 ms ごとに確認）<br/>または UDP 9996、`race_out.json`（[一覧](../crates/vr-ac/docs/data.md)）                                                                                                               | Assetto Corsa・CrewChief のアプリ                                         |
+| ゲーム → `vr`  | F1 25 の UDP 20777（形式 2025）を待ち受け。`vr` からは送らない（[一覧](../crates/vr-f1/docs/data.md)）                                                                                                                                                           | F1 25                                                                     |
+| CLI → サーバー | HTTP/JSON、`127.0.0.1` 限定、既定ポート 47800                                                                                                                                                                                                                    | `vr-server`                                                               |
+| 過去の画面     | `GET /`（ブラウザ）と `/v1/sessions`、周の波形 `…/laps`。読み取り専用                                                                                                                                                                                            | `vr-server`                                                               |
+| イベント配信   | SSE `/v1/events/stream`（event 名 `race`）                                                                                                                                                                                                                       | `vr-server`                                                               |
+| サーバー発見   | `%LOCALAPPDATA%\vibe-racing\server.json`<br/>（`VR_DISCOVERY` で上書き）                                                                                                                                                                                         | 書いた `vr serve`。終了時に自 PID のものだけ削除                          |
+| 記録           | 正規化 `Frame` の NDJSON（既定 10 Hz に間引き）                                                                                                                                                                                                                  | 利用者                                                                    |
+| セッション     | `%LOCALAPPDATA%\vibe-racing\sessions\<id>.json`<br/>（`VR_SESSIONS` で上書き）                                                                                                                                                                                   | `vr serve` が 30 秒ごと・終了時・切断時に保存                             |
+| 周の波形       | 同じ場所の `<id>.laps\`（1 周 1 ファイル、約 43 KB）                                                                                                                                                                                                             | 周の終わりに保存。距離で 1000 点に揃える                                  |
+| 走行の全記録   | 同じ場所の `<id>.lake\`（Parquet。`telemetry` 自車の毎フレームの全項目、`cars` 全車 10 Hz、`conditions` 天候とセッション 1 Hz、`channels` ゲームの全変数 1 Hz、`controls` 車内設定の変更、`corners` 周ごとのコーナー、`crossings` 全車が各コーナーに入った時刻） | `vr serve` が 5 秒ごと・周の終わり・切断時に書き足す。読むのは `vr query` |
 
-`vr query` は、保存したファイルを埋め込みの DuckDB で読む（[`lake`](../crates/vr-server/src/lake.rs)）。別のサーバーは置かない。
+`vr query` は、保存したファイルを埋め込みの DuckDB で読む（[`lake`](../crates/vr-server/src/lake/mod.rs)）。別のサーバーは置かない。
 Parquet は一度書いたら変えないファイルを足していく。書き途中は別名で書いて名前を変えるので、読み手が半端なファイルを見ることはない。
 `laps`・`events`・`sessions` の表は、セッションの JSON をそのまま読む。
 集計の間違いが多い計算（ピット・黄旗・1 周目を除いたペース、コーナーごとのロス合計、出来事の周）は、`lap_stats`・`corner_stats`・`events.lap` として用意する。
 `crossings` は全車のコーナーの境目の通過を毎フレーム補間して記録し、`car_corners`（全車の周ごとのコーナータイム）と `corner_field`（コーナーごとに自分と最速の車）になる。名前のないコースは 1 周を 20 等分する。
 `brakes` は自車の毎フレームから、止まるたびのブレーキの踏み始め・離し・最低速度・アクセルを戻した位置を求める（約 1 m 単位）。
+書く表の列は [`columns`](../crates/vr-server/src/lake/columns.rs) の一覧 1 つから、表の作成・行の値・`vr query --schema` の説明を作る。列を足しても古いファイルは読める（無い列は NULL）。
+`pit_stops`・`stints`・`lap_health` は、全車のピット、ピットの間のスティント、自車の周ごとの温度と摩耗をまとめる。
+`vr serve` が動いていれば、`now_*` の表（全車・自車・セッション・天候・ゲームの全変数）で今この瞬間の状態も SQL で読める。CLI がサーバーから取り、その問い合わせの間だけ表にする。
 問い合わせは読み取り専用で、1 文の SELECT（WITH・FROM・DESCRIBE・SUMMARIZE・SHOW）だけ、20 秒・200 行まで。
 走行中の無線の即答は今までどおり `RaceState` から計算し、SQL は調べ物とレース後の集計に使う。
 `vr sessions lake` は、`vr query` 以前に残した周の波形から `corners` を作る。
@@ -197,7 +200,7 @@ flowchart BT
 | 解析   | [`crates/vr-engine/src/advice.rs`](../crates/vr-engine/src/advice.rs)     | 傾向からの変更案（経験則）                                                                                                 | 中       |
 | 解析   | [`crates/vr-engine/src/archive.rs`](../crates/vr-engine/src/archive.rs)   | `SessionRecord` の作成と結合                                                                                               | 低       |
 | 配信   | [`crates/vr-server`](../crates/vr-server)                                 | コレクター、HTTP・SSE、discovery、セッションの保存                                                                         | 低       |
-| 配信   | [`crates/vr-server/src/lake.rs`](../crates/vr-server/src/lake.rs)         | 走行の全記録（Parquet）と SQL の問い合わせ（`vr query`、DuckDB）                                                           | 中       |
+| 配信   | [`crates/vr-server/src/lake`](../crates/vr-server/src/lake)               | 走行の全記録（Parquet）と SQL の問い合わせ（`vr query`、DuckDB）                                                           | 中       |
 | CLI    | [`crates/vr-cli`](../crates/vr-cli)                                       | コマンド定義、ソース登録、バックエンド選択、`doctor`、スキル同梱                                                           | 中       |
 | スキル | [`skills/race-engineer`](../skills/race-engineer)                         | エージェントの手順と返答規範（`vr` バイナリに埋め込み）                                                                    | 中       |
 | 評価   | [`crates/vr-eval`](../crates/vr-eval)                                     | 音声無線の端から端までの評価                                                                                               | 中       |

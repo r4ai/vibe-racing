@@ -272,15 +272,34 @@ impl Render for SnapshotReport {
     }
 }
 
-fn query(sql: Option<String>, schema: bool, fmt: Format) -> anyhow::Result<ExitCode> {
+/// The race as it is, for the `now_*` tables: only from a running server.
+fn live_tables(server: Option<&str>) -> Option<vr_server::lake::Live> {
+    let c = client::find_server(server)?;
+    let frame = c.snapshot().ok()?.frame;
+    let channels = c
+        .channels(&ChannelsParams::default())
+        .map(|r| r.channels)
+        .unwrap_or_default();
+    Some(vr_server::lake::Live { frame, channels })
+}
+
+fn query(
+    sql: Option<String>,
+    schema: bool,
+    server: Option<&str>,
+    fmt: Format,
+) -> anyhow::Result<ExitCode> {
     let sql = match sql {
         Some(s) if !schema => s,
         _ => {
-            println!("{}", vr_server::lake::SCHEMA);
+            println!("{}", *vr_server::lake::SCHEMA);
             return Ok(ExitCode::SUCCESS);
         }
     };
-    match vr_server::lake::query(&vr_server::sessions_dir(), &sql) {
+    let live = vr_server::lake::mentions_now(&sql)
+        .then(|| live_tables(server))
+        .flatten();
+    match vr_server::lake::query_live(&vr_server::sessions_dir(), &sql, live) {
         Ok(r) => {
             match fmt {
                 Format::Json => println!("{}", serde_json::to_string(&r)?),
@@ -335,7 +354,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Cmd::Doctor => doctor::run(server, fmt),
         Cmd::Skill { cmd } => skill::run(cmd),
         Cmd::Sessions { cmd } => sessions::run(cmd, fmt),
-        Cmd::Query { sql, schema } => query(sql, schema, fmt),
+        Cmd::Query { sql, schema } => query(sql, schema, server, fmt),
         cmd => {
             let backend = client::resolve(&cli.src, server)?;
             let api = backend.api();

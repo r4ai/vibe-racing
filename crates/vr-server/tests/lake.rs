@@ -12,6 +12,18 @@ use vr_server::*;
 
 /// A short race driven through corners, kept in `dir`.
 fn driven(dir: &std::path::Path) -> SessionStore {
+    driven_with(
+        dir,
+        SynthConfig {
+            laps: 3,
+            balance: Some(Default::default()),
+            ..Default::default()
+        },
+    )
+}
+
+/// A race of this kind driven and kept in `dir`.
+fn driven_with(dir: &std::path::Path, synth: SynthConfig) -> SessionStore {
     let store = SessionStore::new(dir);
     let st: SharedState = Arc::new(RwLock::new(RaceState::new(
         "synthetic",
@@ -23,15 +35,8 @@ fn driven(dir: &std::path::Path) -> SessionStore {
         sessions: Some(store.clone()),
         ..Default::default()
     };
-    let factory: SourceFactory = Box::new(|| {
-        Ok(Box::new(SynthSource::new(
-            SynthConfig {
-                laps: 3,
-                balance: Some(Default::default()),
-                ..Default::default()
-            },
-            0.0,
-        )) as Box<dyn TelemetrySource>)
+    let factory: SourceFactory = Box::new(move || {
+        Ok(Box::new(SynthSource::new(synth.clone(), 0.0)) as Box<dyn TelemetrySource>)
     });
     spawn_collector(factory, st, tx, cfg, Arc::new(AtomicBool::new(false)))
         .unwrap()
@@ -352,4 +357,146 @@ fn each_stop_is_found_in_the_frames() {
         "SELECT b.min_kmh = (SELECT min(speed_kmh) FROM telemetry t WHERE t.session = b.session AND t.lap_m = b.apex_m) FROM brakes b",
     );
     assert!(r.rows.iter().all(|v| v[0] == true), "{r:?}");
+}
+
+#[test]
+fn every_value_of_the_car_the_weather_and_the_game_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = driven_with(
+        dir.path(),
+        SynthConfig {
+            laps: 10,
+            ..Default::default()
+        },
+    );
+    // Tyres, engine and the in-car settings of the player, every frame.
+    let r = ask(
+        &store,
+        "SELECT count(*) = count(lf_temp_m_c), min(lf_temp_o_c), max(rr_temp_i_c), max(water_temp_c), \
+         round(min(lf_tread_pct)), max(lf_tyre_km) > 0 FROM telemetry",
+    );
+    assert_eq!(r.rows[0][0], serde_json::json!(true), "{r:?}");
+    assert_eq!(
+        (number(&r, 0, 1), number(&r, 0, 2), number(&r, 0, 3)),
+        (84.0, 90.0, 88.0)
+    );
+    // Ten laps on one set wear a tenth of the tread at the most.
+    assert!((90.0..=100.0).contains(&number(&r, 0, 4)), "{r:?}");
+    let r = ask(
+        &store,
+        "SELECT id, value, count(*) OVER () FROM controls ORDER BY id",
+    );
+    assert_eq!(
+        (r.rows[0][0].as_str(), number(&r, 0, 1), number(&r, 0, 2)),
+        (Some("brake_bias"), 54.0, 2.0),
+        "settings are written when they change, not every frame"
+    );
+    // The session and the weather once a second.
+    let r = ask(
+        &store,
+        "SELECT count(*) / (max(t) - min(t)), any_value(kind), count(air_temp_c) > 0 FROM conditions",
+    );
+    assert!((0.9..=1.1).contains(&number(&r, 0, 0)), "{r:?}");
+    assert_eq!(r.rows[0][2], serde_json::json!(true), "{r:?}");
+    // The values the game publishes under its own names.
+    let r = ask(
+        &store,
+        "SELECT count(*) > 0, any_value(unit) FROM channels WHERE name = 'SessionTime'",
+    );
+    assert_eq!(
+        r.rows[0],
+        vec![serde_json::json!(true), serde_json::json!("s")]
+    );
+    // Everyone's visits to the pits, and the stints between them.
+    let r = ask(
+        &store,
+        "SELECT car_number, lap, pit_lane_s > 5 FROM pit_stops WHERE is_player AND lap > 1",
+    );
+    assert_eq!(r.rows.len(), 1, "{r:?}");
+    assert_eq!(number(&r, 0, 1), 9.0, "{r:?}");
+    let r = ask(
+        &store,
+        "SELECT stint, first_lap, last_lap FROM stints WHERE is_player ORDER BY stint",
+    );
+    assert_eq!(r.rows.len(), 2, "{r:?}");
+    assert_eq!(number(&r, 1, 0), 2.0, "{r:?}");
+    // The car lap by lap.
+    let r = ask(
+        &store,
+        "SELECT round(lf_temp_c), round(water_max_c) FROM lap_health WHERE lap = 3",
+    );
+    assert_eq!((number(&r, 0, 0), number(&r, 0, 1)), (86.0, 88.0), "{r:?}");
+}
+
+#[test]
+fn files_written_before_the_newer_columns_read_as_null() {
+    let dir = tempfile::tempdir().unwrap();
+    let parts = dir.path().join("old.lake").join("telemetry");
+    std::fs::create_dir_all(&parts).unwrap();
+    let db = duckdb::Connection::open_in_memory().unwrap();
+    db.execute_batch(&format!(
+        "COPY (SELECT 'old' AS session, 1.0 AS t, 2 AS lap, 150.0 AS speed_kmh) TO '{}' (FORMAT parquet)",
+        parts.join("part-1.parquet").to_string_lossy().replace('\\', "/")
+    ))
+    .unwrap();
+    let store = SessionStore::new(dir.path());
+    let r = ask(
+        &store,
+        "SELECT speed_kmh, lf_temp_m_c, water_temp_c FROM telemetry",
+    );
+    assert_eq!(
+        r.rows,
+        vec![vec![
+            serde_json::json!(150.0),
+            serde_json::Value::Null,
+            serde_json::Value::Null
+        ]]
+    );
+    let r = ask(&store, "SELECT count(*) FROM lap_health");
+    assert_eq!(number(&r, 0, 0), 1.0);
+}
+
+#[test]
+fn the_race_as_it_is_now_can_be_asked_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path());
+    let mut src = SynthSource::new(SynthConfig::default(), 0.0);
+    let mut frame = None;
+    for _ in 0..120 {
+        if let Ok(vr_core::Poll::Frame(f)) = src.poll(std::time::Duration::ZERO) {
+            frame = Some(*f);
+        }
+    }
+    let live = lake::Live {
+        frame,
+        channels: src.extras().unwrap().channels,
+    };
+    let r = lake::query_live(
+        store.dir(),
+        "SELECT count(*), count(*) FILTER (is_player) FROM now_cars",
+        Some(live.clone()),
+    )
+    .unwrap();
+    assert_eq!((number(&r, 0, 0), number(&r, 0, 1)), (12.0, 1.0));
+    let r = lake::query_live(
+        store.dir(),
+        "SELECT p.car.tyres.lf.temp_c[1], s.kind, c.unit, c.number > 0 \
+         FROM now_player p, now_session s, now_channels c WHERE c.name = 'SessionTime'",
+        Some(live),
+    )
+    .unwrap();
+    assert_eq!(
+        r.rows[0],
+        vec![
+            serde_json::json!(84.0),
+            serde_json::json!("race"),
+            serde_json::json!("s"),
+            serde_json::json!(true)
+        ]
+    );
+    // Without a server there is no race as it is.
+    let e = lake::query(store.dir(), "SELECT * FROM now_cars").unwrap_err();
+    assert!(e.to_string().contains("vr serve"), "{e}");
+    assert!(!lake::mentions_now("SELECT nowhere FROM laps"));
+    assert!(lake::mentions_now("select * from NOW_cars"));
 }

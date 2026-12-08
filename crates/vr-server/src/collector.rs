@@ -114,6 +114,9 @@ pub fn spawn_collector(
                                 .flatten();
                             if let Some(l) = lake.as_mut() {
                                 l.push(&f);
+                                if let Some(e) = &extras {
+                                    l.channels(f.session.time_s, &e.channels);
+                                }
                             }
                             let (new_events, finished, laps, at) = match state.write() {
                                 Ok(mut st) => {
