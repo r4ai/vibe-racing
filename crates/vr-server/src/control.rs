@@ -720,6 +720,12 @@ pub fn adjust(
                 "`{id}` did not move on `{key}`: check the binding in control.json"
             ));
         }
+        // Away from the target: the keys are the other way round.
+        if (next - now).signum() != (target - now).signum() {
+            return Err(format!(
+                "`{id}` moved away from {target} on `{key}` ({now} -> {next}): are up and down swapped in control.json?"
+            ));
+        }
         let gap = (target - next).abs();
         // Past the target: the step is coarser than asked; keep the nearer
         // (the one there when both are as near).
@@ -930,6 +936,22 @@ mod tests {
             Ok((54.0, 54.5))
         );
         assert_eq!(pressed.get(), 1);
+        // Keys the other way round: said at the first press, not pressed on.
+        let value = Rc::new(Cell::new(54.0));
+        let pressed = Rc::new(Cell::new(0));
+        let mut k = Stepper {
+            value: value.clone(),
+            step: -0.5,
+            pressed: pressed.clone(),
+        };
+        let v = value.clone();
+        let read = move |_: &str| Some(v.get());
+        let e = adjust(&mut k, &binding(), "bb", 55.0, &read, Duration::ZERO).unwrap_err();
+        assert_eq!(
+            e,
+            "`bb` moved away from 55 on `up` (54 -> 53.5): are up and down swapped in control.json?"
+        );
+        assert_eq!((pressed.get(), value.get()), (1, 53.5));
         // Too far for the presses allowed: said, not done.
         let value = Rc::new(Cell::new(50.0));
         let mut k = Stepper {
