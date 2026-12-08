@@ -407,10 +407,13 @@ impl Alerts {
         let Some(left) = f.session.time_remaining_s.filter(|l| *l > 0.0) else {
             return;
         };
+        // The slower of the best and the last: the pace may have gone since
+        // the best (rain, traffic, worn tyres), and a lap promised is a lap.
         let Some(lap_s) = [p.best_lap_s, p.last_lap_s]
             .into_iter()
             .flatten()
-            .find(|l| *l > 0.0)
+            .filter(|l| *l > 0.0)
+            .max_by(f64::total_cmp)
         else {
             return;
         };
@@ -1037,20 +1040,20 @@ mod tests {
         let mut run = |f: &Frame| a.ingest(f, None);
         set(&mut f, 3, 500.0, Some(90.0), Some(91.0));
         assert!(run(&f).is_empty(), "the first frame only sets the count");
-        // Plenty of time: nothing.
-        set(&mut f, 4, 180.0, Some(90.0), Some(91.0));
+        // Two laps exactly: nothing yet.
+        set(&mut f, 4, 182.0, Some(90.0), Some(91.0));
         assert!(run(&f).is_empty());
         // Not at the line: nothing.
-        set(&mut f, 4, 179.9, Some(90.0), Some(91.0));
+        set(&mut f, 4, 181.9, Some(90.0), Some(91.0));
         assert!(run(&f).is_empty());
-        // Just under two laps of the best: one more.
-        set(&mut f, 5, 179.9, Some(90.0), Some(91.0));
+        // Just under two laps of the slower of best and last: one more.
+        set(&mut f, 5, 181.9, Some(90.0), Some(91.0));
         assert_eq!(
             only(run(&f)).0,
             EventKind::SessionClock {
                 kind: "one_more".into(),
-                time_left_s: 179.9,
-                lap_s: 90.0
+                time_left_s: 181.9,
+                lap_s: 91.0
             }
         );
         // A lap exactly: still one more after it; under: the last.
@@ -1062,15 +1065,20 @@ mod tests {
         assert!(
             matches!(only(run(&f)).0, EventKind::SessionClock { ref kind, .. } if kind == "last_lap")
         );
+        // Slower now than the best: the last lap's pace decides.
+        set(&mut f, 8, 95.0, Some(90.0), Some(110.0));
+        assert!(
+            matches!(only(run(&f)).0, EventKind::SessionClock { ref kind, lap_s, .. } if kind == "last_lap" && lap_s == 110.0)
+        );
         // Without a best (nought is none), the last lap's time.
-        set(&mut f, 8, 100.0, Some(0.0), Some(101.0));
+        set(&mut f, 9, 100.0, Some(0.0), Some(101.0));
         assert!(matches!(only(run(&f)).0, EventKind::SessionClock { lap_s, .. } if lap_s == 101.0));
         // No time at all, the clock run out, or in the pits: nothing.
-        set(&mut f, 9, 50.0, None, None);
+        set(&mut f, 10, 50.0, None, None);
         assert!(run(&f).is_empty());
-        set(&mut f, 10, 0.0, Some(90.0), None);
+        set(&mut f, 11, 0.0, Some(90.0), None);
         assert!(run(&f).is_empty());
-        set(&mut f, 11, 50.0, Some(90.0), None);
+        set(&mut f, 12, 50.0, Some(90.0), None);
         f.cars
             .iter_mut()
             .find(|c| c.idx == idx)
@@ -1082,9 +1090,9 @@ mod tests {
         f.session.kind = SessionKind::Race;
         f.session.phase = SessionPhase::Checkered;
         let mut a = Alerts::default();
-        set(&mut f, 3, 500.0, Some(90.0), None);
+        set(&mut f, 4, 500.0, Some(90.0), None);
         a.ingest(&f, None);
-        set(&mut f, 4, 50.0, Some(90.0), None);
+        set(&mut f, 5, 50.0, Some(90.0), None);
         assert!(a.ingest(&f, None).is_empty());
     }
 

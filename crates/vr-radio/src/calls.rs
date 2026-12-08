@@ -143,7 +143,8 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
             }
             Told::Say(format!("{}号車がピットイン。", text(e, "number")))
         }
-        // Near the points that end the session: that first.
+        // Near the points that end the session: that first, before the damage
+        // of a crash that brought it there (asked about when the driver asks).
         "incident"
             if int(e, "limit")
                 .zip(int(e, "total"))

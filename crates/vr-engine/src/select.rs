@@ -154,7 +154,8 @@ fn split_paths(s: &str) -> Vec<&str> {
     for (i, c) in s.char_indices() {
         match c {
             '[' => depth += 1,
-            ']' => depth -= 1,
+            // A stray `]` closes nothing: the paths after it still part.
+            ']' => depth = (depth - 1).max(0),
             ',' if depth == 0 => {
                 out.push(&s[start..i]);
                 start = i + 1;
@@ -211,8 +212,9 @@ mod tests {
     fn commas_inside_brackets_do_not_part_paths() {
         assert_eq!(split_paths("a[x=1,2].b,c"), ["a[x=1,2].b", "c"]);
         assert_eq!(split_paths("a[b[0],c],d"), ["a[b[0],c]", "d"]);
-        // A stray closing bracket keeps the rest in one path.
-        assert_eq!(split_paths("a],b"), ["a],b"]);
+        // A stray closing bracket closes nothing.
+        assert_eq!(split_paths("a],b,c"), ["a]", "b", "c"]);
+        assert_eq!(split_paths("a]],b[0],c"), ["a]]", "b[0]", "c"]);
         assert_eq!(split_paths("a, ,b"), ["a", "b"]);
         // The first and the last element.
         let v = json!({"rows": [1, 2, 3]});

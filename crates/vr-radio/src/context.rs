@@ -241,8 +241,12 @@ mod tests {
         assert_eq!(commands(&["rustc --no-such-option"]).fetch(), None);
         assert_eq!(commands(&[""]).fetch(), None);
         assert_eq!(commands(&[]).fetch(), None);
-        let text = commands(&["vr-no-such-program", "rustc --version"]).fetch();
-        assert!(text.unwrap().starts_with("$ rustc --version"));
+        // The failure left out, the rest kept; time enough for a busy machine.
+        let list = ["vr-no-such-program", "rustc --version"];
+        let text = commands(&list)
+            .output_within(&list.map(String::from), Duration::from_secs(60))
+            .unwrap();
+        assert!(text.starts_with("$ rustc --version"), "{text}");
     }
 
     struct FakeDecide(anyhow::Result<topic::Found>);

@@ -278,8 +278,9 @@ pub struct RaceState {
     wetness: Option<vr_core::Wetness>,
     fuel_warned: Option<u32>,
     fuel_checked_s: Option<f64>,
-    /// The player's lap when the gap ahead (0) and behind (1) was last told.
-    gap_told: [Option<i32>; 2],
+    /// The car and the player's lap when the gap ahead (0) and behind (1)
+    /// was last told.
+    gap_told: [Option<(usize, i32)>; 2],
     /// Sessions that ended and were not taken away yet.
     finished: Vec<SessionRecord>,
 }
@@ -1063,12 +1064,16 @@ impl RaceState {
     fn gap_trends(&mut self, frame: &Frame, lap: i32) -> Vec<(EventKind, String)> {
         let mut out = Vec::new();
         for (side, offset) in [(0, -1), (1, 1)] {
-            if self.gap_told[side].is_some_and(|l| lap - l < GAP_CALL_LAPS) {
-                continue;
-            }
             let Some(g) = self.adjacent(frame, offset) else {
                 continue;
             };
+            // Each car every few laps; a new car there, or the race gone
+            // back, is told at once.
+            if self.gap_told[side]
+                .is_some_and(|(car, l)| car == g.car.idx && (0..GAP_CALL_LAPS).contains(&(lap - l)))
+            {
+                continue;
+            }
             let (Some(gap), Some(trend)) = (g.gap_s, g.trend_s_per_lap) else {
                 continue;
             };
@@ -1084,7 +1089,7 @@ impl RaceState {
                 1 if within(GAP_BEHIND_CALL_S) && trend >= GAP_AWAY_S - 1e-9 => "pulling_away",
                 _ => continue,
             };
-            self.gap_told[side] = Some(lap);
+            self.gap_told[side] = Some((g.car.idx, lap));
             let text = format!(
                 "{kind}: #{} {} {gap:.1}s, {trend:+.2}s/lap",
                 g.car.number, g.car.driver

@@ -1941,7 +1941,7 @@ fn rain_trend_needs_two_minutes_and_a_clear_change() {
 
 /// The gap calls of a race: (player lap, kind, number, gap, trend) of each.
 fn gap_calls(ahead: &[f64], behind: &[f64]) -> Vec<(i32, String, String, f64, f64)> {
-    gap_calls_down(ahead, behind, 0)
+    gap_calls_with(ahead, behind, 0, None)
 }
 
 /// As `gap_calls`, with the car behind `down` laps down.
@@ -1950,29 +1950,47 @@ fn gap_calls_down(
     behind: &[f64],
     down: i32,
 ) -> Vec<(i32, String, String, f64, f64)> {
+    gap_calls_with(ahead, behind, down, None)
+}
+
+/// As `gap_calls`, with the car behind `down` laps down and, from lap
+/// `swap_at`, another car (#13, as fast as the first) ahead in its place.
+fn gap_calls_with(
+    ahead: &[f64],
+    behind: &[f64],
+    down: i32,
+    swap_at: Option<i32>,
+) -> Vec<(i32, String, String, f64, f64)> {
     let mut st = state();
     let mut a = car(0, 1, 0, 0.95);
     a.gap_to_leader_s = Some(0.0);
     let mut me = car(1, 2, 0, 0.8);
     let mut b = car(2, 3, 0, 0.7);
+    let mut x = car(3, 4, 0, 0.95);
+    x.gap_to_leader_s = Some(0.0);
     for (i, (ga, gb)) in ahead.iter().zip(behind).enumerate() {
         let lap = i as i32 + 1;
+        if swap_at == Some(lap) {
+            (a.position, x.position) = (x.position, a.position);
+            (a.class_position, x.class_position) = (x.class_position, a.class_position);
+        }
         me.gap_to_leader_s = Some(*ga);
         b.gap_to_leader_s = Some(ga + gb);
         st.ingest(frame(
             SessionKind::Race,
             lap as f64 * 100.0 - 1.0,
-            vec![a.clone(), me.clone(), b.clone()],
+            vec![a.clone(), me.clone(), b.clone(), x.clone()],
             1,
         ));
         me.laps_completed = Some(lap);
         // All on the same lap.
         a.laps_completed = Some(lap);
         b.laps_completed = Some(lap - down);
+        x.laps_completed = Some(lap);
         st.ingest(frame(
             SessionKind::Race,
             lap as f64 * 100.0,
-            vec![a.clone(), me.clone(), b.clone()],
+            vec![a.clone(), me.clone(), b.clone(), x.clone()],
             1,
         ));
     }
@@ -2011,6 +2029,14 @@ fn closing_in_and_being_caught_are_told_every_few_laps() {
     let calls = gap_calls(&[10.0; 3], &[3.0, 2.9, 2.8]);
     assert_eq!(calls, vec![(2, "caught".into(), "12".into(), 2.9, -0.1)]);
     assert!(gap_calls(&[10.0; 3], &[3.0, 2.91, 2.82]).is_empty());
+    // A new car ahead is told at once, not after the last one's laps.
+    let calls = gap_calls_with(&ahead, &[2.0; 8], 0, Some(3));
+    let x = |lap, gap| (lap, "catching".to_string(), "13".to_string(), gap, -0.3);
+    assert_eq!(
+        calls,
+        vec![c(2, 2.7), x(3, 2.4), x(6, 1.5)],
+        "the new car every three laps from its first"
+    );
     // A car a lap down is no fight for the place.
     assert!(gap_calls_down(&[10.0; 3], &[3.0, 2.9, 2.8], 1).is_empty());
     // Dropping it 0.2 s a lap, within 3 s: told; from further back: not.

@@ -82,7 +82,9 @@ pub fn parse(name: &str) -> Result<Chord, ControlError> {
     let (body, plus) = match trimmed.strip_suffix('+') {
         Some(b) if b.ends_with('+') || b.is_empty() => (b.trim_end_matches('+'), "+"),
         Some(b) if b.to_lowercase().ends_with("num") => (b, "+"),
-        _ => (trimmed, ""),
+        // `Shift+` joins nothing: a key left out, not a key to guess.
+        Some(_) => return Err(bad()),
+        None => (trimmed, ""),
     };
     let mut parts: Vec<String> = body
         .split('+')
@@ -197,13 +199,17 @@ mod imp {
             .chain(std::iter::once(&chord.key))
             .map(|k| input(*k, false))
             .collect();
-        send(&down)?;
-        // Held for a frame or two: games poll the keyboard.
-        std::thread::sleep(Duration::from_millis(40));
         let up: Vec<INPUT> = std::iter::once(&chord.key)
             .chain(chord.mods.iter().rev())
             .map(|k| input(*k, true))
             .collect();
+        if let Err(e) = send(&down) {
+            // Some may have gone down: none is left held.
+            let _ = send(&up);
+            return Err(e);
+        }
+        // Held for a frame or two: games poll the keyboard.
+        std::thread::sleep(Duration::from_millis(40));
         send(&up)
     }
 }
@@ -266,12 +272,16 @@ mod tests {
     }
 
     #[test]
-    fn a_plus_at_the_end_is_the_plus_key_only_when_doubled_or_alone() {
+    fn a_plus_at_the_end_is_the_plus_key_only_when_doubled_or_alone_or_after_num() {
         // `Ctrl++`: Ctrl with `+`, which is Shift+`=`.
         assert_eq!(parse("Ctrl++").unwrap(), chord(&[CTRL, SHIFT], 0xBB));
-        // A lone trailing `+` joins nothing.
-        assert_eq!(parse("A+").unwrap(), chord(&[], 0x41));
-        assert_eq!(parse("Ctrl+").unwrap(), chord(&[], CTRL));
+        // A lone trailing `+` joins nothing: refused, not guessed.
+        for bad in ["A+", "Ctrl+", "Shift +"] {
+            assert!(
+                matches!(parse(bad), Err(ControlError::Invalid(_))),
+                "{bad:?}"
+            );
+        }
     }
 
     #[cfg(windows)]
