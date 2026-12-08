@@ -174,21 +174,6 @@ pub fn find_car<'a>(st: &RaceState, f: &'a Frame, spec: &str) -> ApiResult<&'a C
     }
 }
 
-/// Stops from the laps: each run of laps through the pits is one stop.
-fn stops(laps: &[LapRecord]) -> (u32, Option<i32>) {
-    let mut n = 0;
-    let mut last = None;
-    let mut was = false;
-    for l in laps {
-        if l.pit && !was {
-            n += 1;
-            last = Some(l.lap);
-        }
-        was = l.pit;
-    }
-    (n, last)
-}
-
 impl RaceState {
     pub(crate) fn driver_report(&self, p: &DriverParams) -> ApiResult<DriverReport> {
         let meta = self.meta();
@@ -200,7 +185,7 @@ impl RaceState {
         let player = f.player_car();
         let is_player = player.is_some_and(|me| me.idx == c.idx) || c.is_player;
         let laps = self.car_laps(c.idx);
-        let (pit_stops, last_pit_lap) = stops(&laps);
+        let (pit_stops, last_pit_lap) = self.car_stops(c.idx);
         let avg = self.avg_clean_lap(c.idx);
         let mine = player.and_then(|me| self.avg_clean_lap(me.idx));
         let to_you = player
@@ -482,36 +467,5 @@ impl DriverReport {
             );
         }
         out
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn lap(lap: i32, pit: bool) -> LapRecord {
-        LapRecord {
-            lap,
-            time_s: Some(90.0),
-            fuel_used_l: None,
-            pit,
-            caution: false,
-            position: None,
-            session_time_s: 0.0,
-            invalid: false,
-        }
-    }
-
-    #[test]
-    fn a_stop_is_a_run_of_laps_through_the_pits() {
-        assert_eq!(stops(&[]), (0, None));
-        assert_eq!(
-            stops(&[lap(1, false), lap(2, true), lap(3, true), lap(4, false)]),
-            (1, Some(2))
-        );
-        assert_eq!(
-            stops(&[lap(1, true), lap(2, false), lap(3, true)]),
-            (2, Some(3))
-        );
     }
 }

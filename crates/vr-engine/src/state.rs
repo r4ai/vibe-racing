@@ -185,6 +185,12 @@ struct CarTracker {
     /// Gap samples taken when the player crosses the line:
     /// (player lap, seconds this car is ahead of the player).
     gap_samples: VecDeque<(i32, f64)>,
+    /// Stops this session and the lap of the last: kept apart from `laps`,
+    /// which forgets the oldest.
+    stops: u32,
+    last_stop_lap: Option<i32>,
+    /// The last lap pushed went through the pits.
+    last_lap_pit: bool,
 }
 
 impl CarTracker {
@@ -203,6 +209,12 @@ impl CarTracker {
     }
 
     fn push_lap(&mut self, lap: LapRecord) {
+        // Each run of laps through the pits is one stop.
+        if lap.pit && !self.last_lap_pit {
+            self.stops += 1;
+            self.last_stop_lap = Some(lap.lap);
+        }
+        self.last_lap_pit = lap.pit;
         if self.laps.len() == MAX_LAPS_PER_CAR {
             self.laps.pop_front();
         }
@@ -1296,6 +1308,13 @@ impl RaceState {
         }
     }
 
+    /// Stops this session and the lap of the last, however many laps ago.
+    pub(crate) fn car_stops(&self, idx: usize) -> (u32, Option<i32>) {
+        self.cars
+            .get(&idx)
+            .map_or((0, None), |t| (t.stops, t.last_stop_lap))
+    }
+
     pub(crate) fn car_laps(&self, idx: usize) -> Vec<LapRecord> {
         self.cars
             .get(&idx)
@@ -1848,6 +1867,41 @@ pub(crate) fn phase_label(p: SessionPhase) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stops_are_counted_for_the_session_beyond_the_laps_kept() {
+        let lap = |n: i32, pit: bool| crate::report::LapRecord {
+            lap: n,
+            time_s: Some(90.0),
+            fuel_used_l: None,
+            pit,
+            caution: false,
+            position: None,
+            session_time_s: 0.0,
+            invalid: false,
+        };
+        let mut t = super::CarTracker::default();
+        // In-lap and out-lap: one stop; then another on lap 5.
+        for (n, pit) in [(1, false), (2, true), (3, true), (4, false), (5, true)] {
+            t.push_lap(lap(n, pit));
+        }
+        assert_eq!((t.stops, t.last_stop_lap), (2, Some(5)));
+        // Far more laps than are kept: the stops stay.
+        for n in 6..=300 {
+            t.push_lap(lap(n, false));
+        }
+        assert_eq!(t.laps.len(), super::MAX_LAPS_PER_CAR);
+        assert!(t.laps.iter().all(|l| !l.pit));
+        assert_eq!((t.stops, t.last_stop_lap), (2, Some(5)));
+        let mut st = super::RaceState::new(
+            "synthetic",
+            crate::report::SourceKind::Replay,
+            vr_core::Capabilities::ALL,
+        );
+        assert_eq!(st.car_stops(7), (0, None));
+        st.cars.insert(7, t);
+        assert_eq!(st.car_stops(7), (2, Some(5)));
+    }
+
     use super::*;
 
     #[test]
