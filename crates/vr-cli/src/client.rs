@@ -135,11 +135,16 @@ fn answer<T: DeserializeOwned>(mut resp: ureq::http::Response<ureq::Body>) -> Ap
         error: format!("HTTP {}", resp.status()),
         kind: "other".into(),
     });
-    Err(match body.kind.as_str() {
+    Err(error_of(body))
+}
+
+/// The error a server's error body names.
+fn error_of(body: ErrorBody) -> ApiError {
+    match body.kind.as_str() {
         "not_found" => ApiError::NotFound(body.error),
         "not_connected" => ApiError::NotConnected(body.error),
         _ => ApiError::Other(body.error),
-    })
+    }
 }
 
 impl RaceApi for HttpClient {
@@ -317,4 +322,23 @@ pub fn load_local(src: &SourceArgs) -> anyhow::Result<RaceState> {
         }
     }
     Ok(st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_body_names_its_error() {
+        let of = |kind: &str| {
+            error_of(ErrorBody {
+                error: "why".into(),
+                kind: kind.into(),
+            })
+        };
+        assert!(matches!(of("not_found"), ApiError::NotFound(e) if e == "why"));
+        assert!(matches!(of("not_connected"), ApiError::NotConnected(e) if e == "why"));
+        assert!(matches!(of("other"), ApiError::Other(e) if e == "why"));
+        assert!(matches!(of("bogus"), ApiError::Other(e) if e == "why"));
+    }
 }
