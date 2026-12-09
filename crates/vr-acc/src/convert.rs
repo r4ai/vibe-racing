@@ -436,8 +436,11 @@ fn weather(p: &View<'_>, g: &View<'_>, udp: Option<&broadcast::RealtimeUpdate>) 
 }
 
 /// Where in the world each car of the page is: car id → (x, z).
+/// Cars the graphics page has room for.
+const PAGE_CARS: i32 = 60;
+
 fn coordinates(g: &View<'_>) -> Vec<(usize, f64, f64)> {
-    let n = g.i32("activeCars").unwrap_or(0).clamp(0, 60) as usize;
+    let n = g.i32("activeCars").unwrap_or(0).clamp(0, PAGE_CARS) as usize;
     (0..n)
         .filter_map(|i| {
             let id = usize::try_from(g.i32(&format!("carID[{i}]"))?).ok()?;
@@ -766,12 +769,14 @@ pub fn build_frame(
 
     // Every other car: from the broadcast when it tells them, else placed
     // on the lap by where it is.
+    // The page's list says who has left only while it has room for all.
     let on_page: Vec<usize> = coords.iter().map(|c| c.0).collect();
+    let page_lists_all = !on_page.is_empty() && g.i32("activeCars") < Some(PAGE_CARS);
     let mut cars = vec![player_car];
     if let Some(u) = udp {
         for seen in u.live_cars(now_ms) {
             let idx = usize::from(seen.update.car_index);
-            if idx == me || (!on_page.is_empty() && !on_page.contains(&idx)) {
+            if idx == me || (page_lists_all && !on_page.contains(&idx)) {
                 continue;
             }
             cars.push(broadcast_car(seen, u, tracker, time_s, length_m, race));
@@ -1740,6 +1745,20 @@ mod tests {
         );
         // Alone at P3: unknown, not first.
         assert_eq!(places(vec![placed(Some(3), gt3)]), vec![None]);
+    }
+
+    #[test]
+    fn a_full_page_does_not_say_who_has_left() {
+        let (p, mut g, s) = pages();
+        let st = udp_state();
+        let mut t = Tracker::default();
+        for (n, want) in [(59.0, false), (60.0, true)] {
+            let mut ids = vec![1.0, 5.0, 9.0];
+            ids.extend((100..156).map(f64::from));
+            g.set("activeCars", n).set_all("carID", &ids);
+            let f = build_frame(&snap(&p, &g, &s), Some(&st), &mut t, 1, 1_000);
+            assert_eq!(f.car(12).is_some(), want, "{n} cars on the page");
+        }
     }
 
     #[test]
