@@ -20,7 +20,7 @@ CrewChief（レースエンジニア／スポッターの定番アプリ）が�
 | エンジン                             | `damage`（ゲームの警告灯。灯のないゲームは水温・油温を車のいつもの値と比べる）                                                   |
 | 損傷・インシデント・ペナルティ       | `damage`、`incident`（上限があれば残り）、`penalty`、`lap_invalidated`、`off_track`                                              |
 | 天候・路面                           | `weather_changed`、`track_temp`                                                                                                  |
-| 追い越し補助                         | `push_to_pass`（使い終えるたびに残り。単位はゲームの値）                                                                         |
+| 追い越し補助                         | `push_to_pass`（使い終えるたびに残り。単位はゲームの値）、`drs_available`（レースで使えるようになったとき、1 周に 1 回まで）     |
 | 残り時間・残り周回                   | `race_progress`（折り返し、残り 10・5・2 分、5・2 周）、レース以外の `session_clock`                                             |
 | 作戦（アンダーカット等）             | `strategy`（`undercut_threat`・`undercut_chance`・`overcut_chance`・`cheap_stop`・`plan`）、`vr strategy`・`vr forecast`         |
 
@@ -42,6 +42,5 @@ CrewChief のピットメニュー操作やマクロに当たるのが `vr contr
 
 ## 足りないもの
 
-- DRS が使えることの自発的な通知。値は `vr car` と `now_*` にあるが、イベントにしていない
 - ハイブリッドのバッテリー残量の通知（`battery_pct` は読めるが、イベントにしていない）
 - 特定のライバルを指名して追う「ウォッチ」。今は `vr driver` で聞かれたときに答える
