@@ -162,6 +162,12 @@ exclude_re = [
     'vr-lfs/src/source\.rs:.*replace == with != in (Conn::fill|LfsSource::read_udp)$',
     # vr-lfs: equality boundary on a wall-clock silence (`elapsed() > SILENT`).
     'vr-lfs/src/source\.rs:.*replace > with >= in <impl TelemetrySource for LfsSource>::poll',
+    # vr-lfs: these turn a loop endless (a deque emptied past its end, a frame
+    # that never runs out, a read that never stops), so the tests hang rather
+    # than fail; cargo mutants reports a hang as a timeout.
+    'vr-lfs/src/race\.rs:.*replace > with < in Player::cross$',
+    'vr-lfs/src/source\.rs:.*replace Conn::next -> Result<Option<Vec<u8>>, \(\)> with Ok\(Some\(vec!\[.*\]\)\)$',
+    'vr-lfs/src/source\.rs:.*replace match guard !filled with true in LfsSource::read_insim$',
     # Equivalent: a cut cannot begin where the one before it ends, the revs and
     # the speed being flat over the points before it, so skipping that point too
     # changes nothing.
