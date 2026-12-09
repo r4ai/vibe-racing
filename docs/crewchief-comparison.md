@@ -53,6 +53,7 @@ CrewChief のピットメニュー操作やマクロに当たるのが `vr contr
 | Le Mans Ultimate・rFactor 2                  | `vr-rf2`（`LMU_Data` と REST、rF2SharedMemoryMapPlugin） |
 | F1 25                                        | `vr-f1`（UDP）                                           |
 | Forza Motorsport・Forza Horizon              | `vr-forza`（Data Out。自車のみ）                         |
+| Live for Speed                               | `vr-lfs`（OutGauge・OutSim・InSim）                      |
 | CrewChief だけのもの（GTR2・GSC・Dirt など） | 未対応                                                   |
 
 ## 足りないもの

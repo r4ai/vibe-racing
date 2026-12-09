@@ -6880,6 +6880,7 @@ dependencies = [
  "vr-f1",
  "vr-forza",
  "vr-iracing",
+ "vr-lfs",
  "vr-r3e",
  "vr-replay",
  "vr-rf2",
@@ -6956,6 +6957,15 @@ dependencies = [
  "tempfile",
  "vr-core",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "vr-lfs"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+ "vr-core",
+ "vr-engine",
 ]
 
 [[package]]

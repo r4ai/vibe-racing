@@ -16,7 +16,7 @@ CLI `vr` がゲームのテレメトリを解析し、Claude Code / Codex 用ス
 - **常駐コレクター**: `vr serve` が 60 Hz で読み続け、周回・燃費・ギャップ推移を蓄積
 - **1 コマンド回答**: エージェントは原則 `vr brief` だけを実行
 - **スキル**: 返答の長さ・丸め・推測禁止の規範
-- **ゲーム非依存**: ゲーム固有の処理は入力アダプタに限定。対応は iRacing（Windows）、Automobilista 2（Windows）、Assetto Corsa（Windows、UDP なら他の PC から）、Assetto Corsa Competizione（Windows）、RaceRoom（Windows）、Le Mans Ultimate・rFactor 2（Windows）、F1 25・Forza Motorsport・Forza Horizon（UDP、コンソールも可）
+- **ゲーム非依存**: ゲーム固有の処理は入力アダプタに限定。対応は iRacing（Windows）、Automobilista 2（Windows）、Assetto Corsa（Windows、UDP なら他の PC から）、Assetto Corsa Competizione（Windows）、RaceRoom（Windows）、Le Mans Ultimate・rFactor 2（Windows）、F1 25・Forza Motorsport・Forza Horizon（UDP、コンソールも可）、Live for Speed（UDP・InSim、どの OS でも）
 
 ```mermaid
 flowchart LR
@@ -24,7 +24,7 @@ flowchart LR
     Agent["Claude Code / Codex<br/>＋ race-engineer スキル"]
     Vr["vr"]
     Serve["vr serve<br/>（履歴を保持）"]
-    Game["iRacing / AMS2 / Assetto Corsa / ACC / RaceRoom / LMU / rF2 / F1 25 / Forza"]
+    Game["iRacing / AMS2 / Assetto Corsa / ACC / RaceRoom / LMU / rF2 / F1 25 / Forza / LFS"]
 
     Driver -->|質問| Agent
     Agent -->|返答| Driver
@@ -139,6 +139,7 @@ flowchart LR
 | rFactor 2                  | 共有メモリプラグイン   | 実走時のみ。Windows 専用     |
 | F1 25                      | UDP 形式 2025          | 実走時のみ                   |
 | Forza Motorsport・Horizon  | Data Out（Sled・Dash） | 実走時のみ                   |
+| Live for Speed             | 0.7 以降（InSim 10）   | 実走時のみ                   |
 | Claude Code または Codex   | 現行版                 |                              |
 | VOICEVOX                   | 0.25 以上              | 音声無線のみ                 |
 
@@ -181,7 +182,7 @@ vr serve
 
 ### Assetto Corsa で使う
 
-コースに出て `vr serve` を起動する（`--game` 無しなら iRacing・Automobilista 2・Assetto Corsa Competizione・Assetto Corsa・RaceRoom・Le Mans Ultimate・rFactor 2・F1 25・Forza の順に、セッション中のものを探す）。
+コースに出て `vr serve` を起動する（`--game` 無しなら iRacing・Automobilista 2・Assetto Corsa Competizione・Assetto Corsa・RaceRoom・Le Mans Ultimate・rFactor 2・F1 25・Forza・Live for Speed の順に、セッション中のものを探す）。
 
 ```powershell
 vr serve --game ac
@@ -234,6 +235,16 @@ rFactor 2 は [rF2SharedMemoryMapPlugin](https://github.com/TheIronWolfModding/r
 - Xbox・別の PC からは、ゲームの IP にこの PC を指定して `vr serve --game forza --host 0.0.0.0`
 - 送られるのは自車だけ。他車・差・フラッグ・燃料の量（割合のみ）・コース長は読めない
 - 何がどう読めるかは [crates/vr-forza/docs/data.md](crates/vr-forza/docs/data.md)
+
+### Live for Speed で使う
+
+LFS の `cfg.txt` で OutGauge（ポート 30000）と OutSim（ポート 30001、`OutSim Opts 1ff`）の Mode を 1、IP を `127.0.0.1` にして LFS を起動し直し、チャットで `/insim 29999` と打つ。
+あとは `vr serve` を起動する。パケットが届いていれば自動で選ばれる（`--game lfs` で固定）。
+
+- 別の PC の LFS は、OutGauge と OutSim の IP をこの PC にして `vr serve --game lfs --host LFSのPC`（InSim のポートは `--host PC:ポート`）
+- OutGauge だけでも自車は読める。InSim があると全車の周回・差・ピット・ペナルティ・旗・結果が加わる
+- 燃料は割合だけ（タンク容量が出ない）、タイヤの温度・空気圧・摩耗とコース長は読めない
+- 何がどう読めるかは [crates/vr-lfs/docs/data.md](crates/vr-lfs/docs/data.md)
 
 ### 声で聞く
 
