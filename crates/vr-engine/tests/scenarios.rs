@@ -2700,6 +2700,31 @@ fn the_pit_limiter_is_reminded_on_the_way_in() {
     f.player.as_mut().unwrap().car.pit.planned = Some("player requested".into());
     st.ingest(f);
     assert_eq!(events_of(&st, &["pit_limiter_off"]).len(), 2);
+    // A penalty served in the pit lane takes the car in; one given back on
+    // track or added to the time does not.
+    for (kind, told) in [
+        (PenaltyKind::DriveThrough, 3),
+        (PenaltyKind::StopGo, 3),
+        (PenaltyKind::Time, 2),
+        (PenaltyKind::SlowDown, 2),
+    ] {
+        let mut st = st.clone();
+        let mut f = frame(
+            SessionKind::Race,
+            8.0,
+            vec![car(0, 1, 6, 0.87), other.clone()],
+            0,
+        );
+        f.player.as_mut().unwrap().car.pit.penalty = Some(Penalty {
+            kind,
+            count: 1,
+            seconds: None,
+            laps_left: None,
+        });
+        st.ingest(f);
+        let n = events_of(&st, &["pit_limiter_off"]).len();
+        assert_eq!(n, told, "{kind:?}");
+    }
 }
 
 #[test]
@@ -2722,6 +2747,34 @@ fn the_end_of_the_service_in_the_box_is_told() {
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0]["service_s"], 8.0);
     assert_eq!(told[0]["text"], "pit stop done: 8.0s of service, go");
+}
+
+#[test]
+fn the_end_of_the_service_is_told_when_the_stall_ends_with_it() {
+    // AMS2 tells the service and the stall from one value: both end at once.
+    let run = |serviced_on_pit_road: bool, last_on_pit_road: bool| {
+        let mut st = state();
+        for (t, active) in [(2.0, true), (9.5, true), (10.0, false)] {
+            let mut me = car(0, 1, 4, 0.1);
+            me.on_pit_road = if active {
+                serviced_on_pit_road
+            } else {
+                last_on_pit_road
+            };
+            let mut f = frame(SessionKind::Race, t, vec![me], 0);
+            let pit = &mut f.player.as_mut().unwrap().car.pit;
+            (pit.service_active, pit.in_stall) = (Some(active), Some(active));
+            st.ingest(f);
+        }
+        events_of(&st, &["pit_stop_done"])
+    };
+    let told = run(true, true);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["service_s"], 8.0);
+    // Already out of the pit lane: no call to go.
+    assert!(run(true, false).is_empty());
+    // Never in the pit lane while it ran: not a stop in the box.
+    assert!(run(false, true).is_empty());
 }
 
 #[test]

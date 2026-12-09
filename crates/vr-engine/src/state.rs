@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use vr_core::{
-    Capabilities, CarState, Control, Extras, Flag, Frame, SessionKind, SessionPhase, Setup,
-    TrackSurface, Warning,
+    Capabilities, CarState, Control, Extras, Flag, Frame, PenaltyKind, SessionKind, SessionPhase,
+    Setup, TrackSurface, Warning,
 };
 
 use crate::archive::SessionRecord;
@@ -1457,14 +1457,17 @@ impl RaceState {
 
     /// On the way into the pits with the limiter off: told once a lap, near
     /// where cars enter (as learnt on this track). Into the pits: the box
-    /// called for this lap, a stop the game has planned, or a penalty.
+    /// called for this lap, a stop the game has planned, or a penalty served
+    /// in the pit lane (a drive-through, a stop and go).
     fn limiter_reminder(&mut self, frame: &Frame) -> Option<(EventKind, String)> {
         let car = frame.player_car()?;
         let p = frame.player.as_ref()?;
         let lap = car.lap?;
         let going_in = self.box_told == Some(lap)
             || p.car.pit.planned.is_some()
-            || p.car.pit.penalty.is_some();
+            || p.car.pit.penalty.as_ref().is_some_and(|pen| {
+                matches!(pen.kind, PenaltyKind::DriveThrough | PenaltyKind::StopGo)
+            });
         let to_pit = (self.pit_entry()? - car.lap_dist_pct?).rem_euclid(1.0);
         if !going_in
             || car.on_pit_road

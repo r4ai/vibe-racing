@@ -194,6 +194,8 @@ pub(crate) struct Alerts {
     /// told, and as seen now since when.
     /// Since when the crew has been at work on the car.
     service_since: Option<f64>,
+    /// In the box at the last frame.
+    service_in_box: bool,
     pace_told: Option<PacePlace>,
     pace_seen: Option<(PacePlace, f64)>,
     /// The player's place on the grid, and whether the start was told.
@@ -652,19 +654,22 @@ impl Alerts {
     }
 
     /// The crew done with the car in its box: time to go, with how long
-    /// they took.
+    /// they took. In the box as of the service's last moment, since a game
+    /// may end the service and the stall together (AMS2 tells both from
+    /// one value); still in the pit lane now.
     fn pit_service(&mut self, f: &Frame, out: &mut Found) {
         let t = f.session.time_s;
         let pit = f.player.as_ref().map(|p| &p.car.pit);
         let active = pit.and_then(|p| p.service_active);
-        let in_box = f.player_car().is_some_and(|c| c.on_pit_road)
-            && pit.is_some_and(|p| p.in_stall != Some(false));
+        let on_pit_road = f.player_car().is_some_and(|c| c.on_pit_road);
+        let in_box = on_pit_road && pit.is_some_and(|p| p.in_stall != Some(false));
         let since = self.service_since.filter(|s| *s <= t);
+        let was_in_box = std::mem::replace(&mut self.service_in_box, in_box);
         self.service_since = match active {
             Some(true) => Some(since.unwrap_or(t)),
             _ => None,
         };
-        if let (Some(since), Some(false), true) = (since, active, in_box) {
+        if let (Some(since), Some(false), true) = (since, active, was_in_box && on_pit_road) {
             let service_s = t - since;
             out.push((
                 EventKind::PitStopDone { service_s },
