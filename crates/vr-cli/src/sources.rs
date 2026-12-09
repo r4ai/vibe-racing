@@ -27,10 +27,22 @@ pub enum Game {
     F125,
     /// RaceRoom Racing Experience via its shared memory (Windows).
     R3e,
+    /// Le Mans Ultimate via its shared memory, with its REST API for the pit
+    /// menu (Windows).
+    Lmu,
+    /// rFactor 2 via the rF2SharedMemoryMapPlugin (Windows).
+    Rf2,
     /// Replay an NDJSON file recorded with `vr record` / `vr serve --record`.
     Replay,
     /// A generated demo race (no game needed).
     Synthetic,
+}
+
+impl Game {
+    /// A game being driven, as opposed to a recording or a demo race.
+    fn live(self) -> bool {
+        !matches!(self, Game::Replay | Game::Synthetic)
+    }
 }
 
 #[derive(Debug, Clone, Args)]
@@ -97,14 +109,8 @@ impl SourceArgs {
     pub fn recordings(&self, documents: Option<&std::path::Path>) -> Option<PathBuf> {
         match self.game() {
             Game::Iracing => Some(vr_iracing::telemetry_dir(documents?)),
-            // Automobilista 2 and Assetto Corsa leave no telemetry files.
-            Game::Ams2
-            | Game::Ac
-            | Game::AcUdp
-            | Game::F125
-            | Game::R3e
-            | Game::Replay
-            | Game::Synthetic => None,
+            // The other games leave no telemetry files.
+            _ => None,
         }
     }
 
@@ -127,24 +133,15 @@ impl SourceArgs {
 
     /// A game being driven, as opposed to a recording or a demo race.
     pub fn live_game(&self) -> bool {
-        matches!(
-            self.game(),
-            Game::Iracing | Game::Ams2 | Game::Ac | Game::AcUdp | Game::F125 | Game::R3e
-        )
+        self.game().live()
     }
 
     pub fn source_kind(&self, live: bool) -> SourceKind {
         match self.game() {
-            Game::Iracing | Game::Ams2 | Game::Ac | Game::AcUdp | Game::F125 | Game::R3e
-                if live =>
-            {
-                SourceKind::Live
-            }
-            Game::Iracing | Game::Ams2 | Game::Ac | Game::AcUdp | Game::F125 | Game::R3e => {
-                SourceKind::Oneshot
-            }
             Game::Replay => SourceKind::Replay,
             Game::Synthetic => SourceKind::Synthetic,
+            _ if live => SourceKind::Live,
+            _ => SourceKind::Oneshot,
         }
     }
 
@@ -155,6 +152,8 @@ impl SourceArgs {
             Game::Ac | Game::AcUdp => vr_ac::GAME,
             Game::F125 => vr_f1::GAME,
             Game::R3e => vr_r3e::GAME,
+            Game::Lmu => vr_rf2::GAME_LMU,
+            Game::Rf2 => vr_rf2::GAME_RF2,
             Game::Replay => "replay",
             Game::Synthetic => "synthetic",
         }
@@ -165,7 +164,7 @@ impl SourceArgs {
         match self.game() {
             Game::Iracing => Some(Box::new(vr_iracing::IracingController::new())),
             Game::Synthetic => Some(Box::new(vr_replay::SynthController::default())),
-            Game::Ams2 | Game::Ac | Game::AcUdp | Game::F125 | Game::R3e | Game::Replay => None,
+            _ => None,
         }
     }
 
@@ -178,6 +177,8 @@ impl SourceArgs {
             Game::Ams2 => Box::new(open_ams2),
             Game::Ac => Box::new(open_ac),
             Game::R3e => Box::new(open_r3e),
+            Game::Lmu => Box::new(open_lmu),
+            Game::Rf2 => Box::new(open_rf2),
             Game::AcUdp => {
                 let host = self.host.clone();
                 Box::new(move || {
@@ -226,13 +227,21 @@ fn open_r3e() -> Result<Box<dyn TelemetrySource>, SourceError> {
     vr_r3e::open_live().map(|s| Box::new(s) as Box<dyn TelemetrySource>)
 }
 
+fn open_lmu() -> Result<Box<dyn TelemetrySource>, SourceError> {
+    vr_rf2::open_lmu().map(|s| Box::new(s) as Box<dyn TelemetrySource>)
+}
+
+fn open_rf2() -> Result<Box<dyn TelemetrySource>, SourceError> {
+    vr_rf2::open_rf2().map(|s| Box::new(s) as Box<dyn TelemetrySource>)
+}
+
 /// How long each game gets to show a sample when looking for the one in a
 /// session.
 const PROBE: Duration = Duration::from_millis(100);
 
 /// The first game that is in a session (iRacing, Automobilista 2, Assetto
-/// Corsa, RaceRoom, F1 25); else one that is running; else why none could be
-/// opened.
+/// Corsa, RaceRoom, Le Mans Ultimate, rFactor 2, F1 25); else one that is
+/// running; else why none could be opened.
 fn open_any_live() -> Result<Box<dyn TelemetrySource>, SourceError> {
     first_live(
         &mut [
@@ -240,6 +249,8 @@ fn open_any_live() -> Result<Box<dyn TelemetrySource>, SourceError> {
             &mut open_ams2,
             &mut open_ac,
             &mut open_r3e,
+            &mut open_lmu,
+            &mut open_rf2,
             &mut open_f1_sending,
         ],
         PROBE,
@@ -425,7 +436,9 @@ mod tests {
                 any.contains("iRacing")
                     && any.contains("Automobilista 2")
                     && any.contains("Assetto Corsa")
-                    && any.contains("RaceRoom"),
+                    && any.contains("RaceRoom")
+                    && any.contains("Le Mans Ultimate")
+                    && any.contains("rFactor 2"),
                 "{any}"
             );
             let one = message(&["--game", "ams2"]);
@@ -442,6 +455,14 @@ mod tests {
                 one,
                 "not supported on this platform: RaceRoom telemetry is only available on Windows"
             );
+            for (game, name) in [("lmu", "Le Mans Ultimate"), ("rf2", "rFactor 2")] {
+                assert_eq!(
+                    message(&["--game", game]),
+                    format!(
+                        "not supported on this platform: {name} telemetry is only available on Windows"
+                    )
+                );
+            }
         }
     }
 
@@ -477,6 +498,28 @@ mod tests {
         assert!(s.keeps_sessions(false));
         assert!(s.live_game());
         assert_eq!(s.to_args(), ["--game", "r3e"]);
+    }
+
+    #[test]
+    fn le_mans_ultimate_and_rfactor_2_are_live_games() {
+        for (arg, game, id) in [("lmu", Game::Lmu, "lmu"), ("rf2", Game::Rf2, "rf2")] {
+            let s = parse(&["--game", arg]);
+            assert_eq!(s.game(), game);
+            assert_eq!(s.game_id(), id);
+            assert_eq!(s.source_kind(true), SourceKind::Live);
+            assert_eq!(s.source_kind(false), SourceKind::Oneshot);
+            assert_eq!(s.recordings(Some(Path::new("docs"))), None);
+            assert!(s.controller().is_none());
+            assert!(s.live_game());
+        }
+        assert_eq!(
+            parse(&["--game", "replay"]).source_kind(true),
+            SourceKind::Replay
+        );
+        assert_eq!(
+            parse(&["--game", "synthetic"]).source_kind(false),
+            SourceKind::Synthetic
+        );
     }
 
     #[test]

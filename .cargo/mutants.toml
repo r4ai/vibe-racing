@@ -118,6 +118,9 @@ exclude_re = [
     # pages, looking for CrewChief's page now and then) only acts against a
     # running game; off Windows it cannot be opened at all.
     'vr-ac/src/pages\.rs:.*(Mapped::|for Mapped>)',
+    # vr-rf2 Core::poll: with the deadline turned round the poll never
+    # returns, so every test hangs to the timeout (a timeout, not a survivor).
+    'vr-rf2/src/source\.rs:.*replace >= with < in Core::poll',
     # vr-ams2/src/shm.rs: passes reads on to `vr_core::shm::Mapped`, the live
     # mapping (its `imp::` is excluded above); tests read `MemoryImage`.
     'vr-ams2/src/shm\.rs:.*for Mapped>',

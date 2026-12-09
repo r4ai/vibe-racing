@@ -12,9 +12,9 @@
 | cargo-llvm-cov | 任意                                             | カバレッジ計測             |
 | cargo-mutants  | 任意                                             | ミューテーションテスト     |
 
-iRacing・Automobilista 2・Assetto Corsa・RaceRoom の共有メモリは Windows のみ（他 OS では `Unsupported`）。
+iRacing・Automobilista 2・Assetto Corsa・RaceRoom・Le Mans Ultimate・rFactor 2 の共有メモリは Windows のみ（他 OS では `Unsupported`）。
 Assetto Corsa の UDP（`--game ac-udp`）と F1 25（`--game f1-25`）はどの OS でも読める。テストは偽のゲームを UDP の loopback に立てる（F1 25 は `vr_f1::fake` でパケットを作る）。
-Win32 のコードは `rustup target add x86_64-pc-windows-gnu` の後、`cargo check -p vr-iracing -p vr-ams2 -p vr-ac -p vr-r3e --target x86_64-pc-windows-gnu` で型検査できる。
+Win32 のコードは `rustup target add x86_64-pc-windows-gnu` の後、`cargo check -p vr-iracing -p vr-ams2 -p vr-ac -p vr-r3e -p vr-rf2 --target x86_64-pc-windows-gnu` で型検査できる。
 Linux で `vr-radio` をビルドするには ALSA の開発パッケージ（`libasound2-dev`、`pkg-config`）が必要。
 
 ## ビルドと実行
@@ -96,6 +96,8 @@ cargo test --workspace
 | AMS2 → 解析     | `crates/vr-ams2/src/race_tests.rs`          | 3 台が走るメモリイメージを `RaceState` に通した差・燃費・セクター            |
 | R3E 読取        | `crates/vr-r3e/src/*.rs` 内の単体テスト     | `r3e.h` と同じ配置で書いたメモリイメージ。大きさ・オフセットは公式の値と照合 |
 | R3E → 解析      | `crates/vr-r3e/src/race_tests.rs`           | 全車が走るメモリイメージを `RaceState` に通した周回・燃費・差・ピット        |
+| LMU・rF2 読取   | `crates/vr-rf2/src/*.rs` 内の単体テスト     | ISI の構造と同じ配置で書いたメモリイメージ、REST の応答の写し                |
+| LMU・rF2 → 解析 | `crates/vr-rf2/src/race_tests.rs`           | 全車が走るメモリイメージを `RaceState` に通した周回・燃費・差・ピット        |
 | F1 25 読取      | `crates/vr-f1/src/*.rs` 内の単体テスト      | 公式の構造体と同じ配置で書いたパケット。大きさ・オフセットは仕様の値と照合   |
 | F1 25 → 解析    | `crates/vr-f1/tests/engine.rs`              | 2 台が走るパケット列を `RaceState` に通した周回・燃費・セクター              |
 | 解析（物語）    | `crates/vr-engine/tests/engine.rs`          | 合成レース 1 本を通した周回・燃費・ギャップ・イベント                        |
@@ -131,7 +133,7 @@ CI はこれらを除いた行カバレッジ 90% 未満で失敗する。
 ## ミューテーションテスト
 
 ```powershell
-cargo mutants -p vr-engine -p vr-iracing -p vr-ams2 -p vr-f1 -p vr-r3e -p vr-replay -p vr-radio -j 6
+cargo mutants -p vr-engine -p vr-iracing -p vr-ams2 -p vr-f1 -p vr-r3e -p vr-rf2 -p vr-replay -p vr-radio -j 6
 ```
 
 差分のみ:

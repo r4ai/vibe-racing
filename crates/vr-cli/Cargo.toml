@@ -1,6 +1,6 @@
 [package]
 name = "vr-cli"
-description = "vr: race-engineer telemetry CLI for AI agents (iRacing, Automobilista 2, Assetto Corsa, RaceRoom, F1 25 and more)"
+description = "vr: race-engineer telemetry CLI for AI agents (iRacing, Automobilista 2, Assetto Corsa, RaceRoom, Le Mans Ultimate, rFactor 2, F1 25 and more)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,6 +20,7 @@ vr-ams2.workspace = true
 vr-ac.workspace = true
 vr-f1.workspace = true
 vr-r3e.workspace = true
+vr-rf2.workspace = true
 vr-server.workspace = true
 anyhow.workspace = true
 clap.workspace = true
