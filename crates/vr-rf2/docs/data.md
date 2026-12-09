@@ -5,22 +5,22 @@ Le Mans Ultimate（LMU）と rFactor 2（rF2）が外へ出す全てのデータ
 
 ## 出力の経路
 
-| 経路                       | 場所・方式                                                   | 内容                                        | 対応                                                                       |
-| -------------------------- | ------------------------------------------------------------ | ------------------------------------------- | -------------------------------------------------------------------------- |
-| LMU 共有メモリ             | `LMU_Data`（ゲーム内蔵）                                     | ISI の構造一式と<br/>LMU のラッパー         | 全項目（`--game lmu`）                                                     |
-| LMU 共有メモリのロック     | `LMU_SharedMemoryLockData`<br/>（書き込みが要る別の領域）    | 書き込み中の印                              | 使わない。二度写して比べる                                                 |
-| LMU の通知                 | `LMU_Data_DataEvent`<br/>`LMU_Data_HoldEvent`                | 更新の合図                                  | 使わない（2 ms ごとに見て足りる）                                          |
-| LMU REST API               | `http://localhost:6397`                                      | ピットメニュー・ガレージ・<br/>天気予報など | ピットメニューのみ                                                         |
-| rF2 共有メモリプラグイン   | `$rFactor2SMMP_*$`<br/>（rF2SharedMemoryMapPlugin が書く）   | ISI の構造をバッファごとに                  | Telemetry・Scoring・Rules・<br/>Extended・PitInfo・Weather（`--game rf2`） |
-| 同 ForceFeedback・Graphics | `$rFactor2SMMP_ForceFeedback$`<br/>`$rFactor2SMMP_Graphics$` | ハンドルの力・カメラ                        | 非対応（解析に使わない）                                                   |
-| 同 MultiRules              | `$rFactor2SMMP_MultiRules$`                                  | 複数セッションの規則                        | 非対応（決勝の進行は Rules で足りる）                                      |
-| 同 入力バッファ            | `$rFactor2SMMP_HWControl$` ほか                              | ゲームへの書き込み                          | 非対応（読むだけの方針）                                                   |
-| 専用サーバー上のプラグイン | 名前の後ろに PID が付く                                      | 同じ構造                                    | 非対応（運営側の機能）                                                     |
-| rF2 REST API               | `http://localhost:5397`                                      | ガレージ・UI                                | 非対応（ピットメニューの口が無い）                                         |
-| 結果 XML                   | `UserData/Log/Results/*.xml`                                 | 終わったセッションの全車の周回              | 非対応。LMU は走行中の結果文書を `info.results_stream` へ                  |
-| リプレイ                   | `UserData/Replays/*.Vcr`                                     | 独自のバイナリ                              | 非対応（仕様非公開）                                                       |
-| セットアップ               | `UserData/player/Settings/<コース>/*.svm`                    | 保存したセットアップ                        | 非対応（どれを読み込んだか分からない）                                     |
-| 自前の ISI プラグイン      | `Plugins/*.dll`                                              | 同じ構造の関数呼び出し                      | 非対応（共有メモリで同じ値が読める）                                       |
+| 経路                       | 場所・方式                                                   | 内容                                        | 対応                                                                           |
+| -------------------------- | ------------------------------------------------------------ | ------------------------------------------- | ------------------------------------------------------------------------------ |
+| LMU 共有メモリ             | `LMU_Data`（ゲーム内蔵）                                     | ISI の構造一式と<br/>LMU のラッパー         | 全項目（`--game lmu`）                                                         |
+| LMU 共有メモリのロック     | `LMU_SharedMemoryLockData`<br/>（書き込みが要る別の領域）    | 書き込み中の印（`busy`）                    | 見るだけ（取らない）。写す前・二度の間・後に空いていて、二度が同じ写しだけ使う |
+| LMU の通知                 | `LMU_Data_DataEvent`<br/>`LMU_Data_HoldEvent`                | 更新の合図                                  | 使わない（2 ms ごとに見て足りる）                                              |
+| LMU REST API               | `http://localhost:6397`                                      | ピットメニュー・ガレージ・<br/>天気予報など | ピットメニューのみ                                                             |
+| rF2 共有メモリプラグイン   | `$rFactor2SMMP_*$`<br/>（rF2SharedMemoryMapPlugin が書く）   | ISI の構造をバッファごとに                  | Telemetry・Scoring・Rules・<br/>Extended・PitInfo・Weather（`--game rf2`）     |
+| 同 ForceFeedback・Graphics | `$rFactor2SMMP_ForceFeedback$`<br/>`$rFactor2SMMP_Graphics$` | ハンドルの力・カメラ                        | 非対応（解析に使わない）                                                       |
+| 同 MultiRules              | `$rFactor2SMMP_MultiRules$`                                  | 複数セッションの規則                        | 非対応（決勝の進行は Rules で足りる）                                          |
+| 同 入力バッファ            | `$rFactor2SMMP_HWControl$` ほか                              | ゲームへの書き込み                          | 非対応（読むだけの方針）                                                       |
+| 専用サーバー上のプラグイン | 名前の後ろに PID が付く                                      | 同じ構造                                    | 非対応（運営側の機能）                                                         |
+| rF2 REST API               | `http://localhost:5397`                                      | ガレージ・UI                                | 非対応（ピットメニューの口が無い）                                             |
+| 結果 XML                   | `UserData/Log/Results/*.xml`                                 | 終わったセッションの全車の周回              | 非対応。LMU は走行中の結果文書を `info.results_stream` へ                      |
+| リプレイ                   | `UserData/Replays/*.Vcr`                                     | 独自のバイナリ                              | 非対応（仕様非公開）                                                           |
+| セットアップ               | `UserData/player/Settings/<コース>/*.svm`                    | 保存したセットアップ                        | 非対応（どれを読み込んだか分からない）                                         |
+| 自前の ISI プラグイン      | `Plugins/*.dll`                                              | 同じ構造の関数呼び出し                      | 非対応（共有メモリで同じ値が読める）                                           |
 
 ## 正規化の方針
 

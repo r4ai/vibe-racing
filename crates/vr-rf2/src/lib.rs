@@ -28,6 +28,8 @@ pub const GAME_RF2: &str = "rf2";
 
 /// The mapping Le Mans Ultimate writes.
 pub const LMU_MAP: &str = "LMU_Data";
+/// The lock the game holds while it writes `LMU_Data`.
+pub const LMU_LOCK_MAP: &str = "LMU_SharedMemoryLockData";
 /// The rF2SharedMemoryMapPlugin's mappings.
 pub const RF2_TELEMETRY_MAP: &str = "$rFactor2SMMP_Telemetry$";
 pub const RF2_SCORING_MAP: &str = "$rFactor2SMMP_Scoring$";
@@ -59,8 +61,13 @@ pub fn open_lmu() -> Result<LmuSource<Mapped>, SourceError> {
         "Le Mans Ultimate telemetry not found (is the game running and on track?)",
     )
     .map_err(windows_only("Le Mans Ultimate"))?;
-    Ok(LmuSource::with_tracker(mem, source::shared_tracker())
-        .with_rest(rest::Rest::new(Box::new(rest::Http::lmu()))))
+    let src = LmuSource::with_tracker(mem, source::shared_tracker())
+        .with_rest(rest::Rest::new(Box::new(rest::Http::lmu())));
+    // Older builds without the lock: two equal copies alone.
+    Ok(match Mapped::open(LMU_LOCK_MAP, "no lock") {
+        Ok(lock) => src.with_lock(lock),
+        Err(_) => src,
+    })
 }
 
 /// Open the live rFactor 2 telemetry through the plugin (Windows only).

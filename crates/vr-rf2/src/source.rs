@@ -142,6 +142,9 @@ impl Core {
 /// are the same.
 pub struct LmuSource<M: SharedMemory> {
     mem: M,
+    /// The game's lock over `mem` (`LMU_SharedMemoryLockData`), watched but
+    /// never taken: the mappings are read-only.
+    lock: Option<M>,
     core: Core,
     stamp: Option<Vec<u8>>,
 }
@@ -155,9 +158,16 @@ impl<M: SharedMemory> LmuSource<M> {
     pub fn with_tracker(mem: M, tracker: Arc<Mutex<Tracker>>) -> Self {
         Self {
             mem,
+            lock: None,
             core: Core::new(Flavor::Lmu, tracker),
             stamp: None,
         }
+    }
+
+    /// Also watch the game's lock: copies are kept only while it is free.
+    pub fn with_lock(mut self, lock: M) -> Self {
+        self.lock = Some(lock);
+        self
     }
 
     /// Also ask the game's REST API (the pit menu).
@@ -184,15 +194,42 @@ fn lmu_stamp(mem: &impl SharedMemory) -> Option<Vec<u8>> {
     Some(s)
 }
 
-fn fresh_lmu(mem: &impl SharedMemory, last: &mut Option<Vec<u8>>) -> Option<Snapshot> {
+/// `LockData { LONG waiters; LONG busy; }`: the game sets `busy` while
+/// it writes.
+const LOCK_BUSY_AT: usize = 4;
+
+/// Whether the game is not writing now (no lock watched: as good as free).
+fn free(lock: Option<&impl SharedMemory>) -> bool {
+    lock.is_none_or(|l| {
+        l.read(LOCK_BUSY_AT, 4)
+            .and_then(|b| b.try_into().ok())
+            .is_some_and(|b| i32::from_le_bytes(b) == 0)
+    })
+}
+
+/// A whole copy, kept when the lock was free before it, between it and a
+/// second copy, and after; and both copies are the same. A write under way
+/// during the first copy either still holds the lock or has changed the
+/// second.
+fn fresh_lmu(
+    mem: &impl SharedMemory,
+    lock: Option<&impl SharedMemory>,
+    last: &mut Option<Vec<u8>>,
+) -> Option<Snapshot> {
     let stamp = lmu_stamp(mem);
     if stamp.is_some() && stamp == *last {
         return None;
     }
     for _ in 0..TRIES {
+        if !free(lock) {
+            continue;
+        }
         let a = mem.read_upto(0, LMU_OBJECT.size)?;
+        if !free(lock) {
+            continue;
+        }
         let b = mem.read_upto(0, LMU_OBJECT.size)?;
-        if a == b {
+        if a == b && free(lock) {
             *last = stamp;
             return Some(Snapshot::Lmu(a));
         }
@@ -210,8 +247,13 @@ impl<M: SharedMemory> TelemetrySource for LmuSource<M> {
     }
 
     fn poll(&mut self, timeout: Duration) -> Result<Poll, SourceError> {
-        let Self { mem, core, stamp } = self;
-        core.poll(timeout, || Ok(fresh_lmu(mem, stamp)))
+        let Self {
+            mem,
+            lock,
+            core,
+            stamp,
+        } = self;
+        core.poll(timeout, || Ok(fresh_lmu(mem, lock.as_ref(), stamp)))
     }
 
     fn extras(&mut self) -> Option<Extras> {
@@ -479,6 +521,68 @@ mod tests {
         let f = frame(src.poll(Duration::from_millis(20)).unwrap());
         assert_eq!(f.cars.len(), 2);
         assert_eq!(f.session.flags, [vr_core::Flag::Green]);
+    }
+
+    /// The lock's `busy`, one scripted value per look; free once the script
+    /// runs out.
+    struct Busy(Mutex<std::collections::VecDeque<i32>>);
+
+    impl Busy {
+        fn new(script: &[i32]) -> Self {
+            Self(Mutex::new(script.iter().copied().collect()))
+        }
+
+        fn left(&self) -> usize {
+            self.0.lock().unwrap().len()
+        }
+    }
+
+    impl SharedMemory for Busy {
+        fn read(&self, offset: usize, len: usize) -> Option<Vec<u8>> {
+            let busy = self.0.lock().unwrap().pop_front().unwrap_or(0);
+            let mut b = [0u8; 8];
+            b[4..].copy_from_slice(&busy.to_le_bytes());
+            b.get(offset..offset + len).map(<[u8]>::to_vec)
+        }
+    }
+
+    #[test]
+    fn lmu_copies_only_while_the_game_is_not_writing() {
+        let img = race(Flavor::Lmu);
+        let data = bytes(&img);
+        let mut last = None;
+        // Busy before, between and after the copies, a try each: none kept.
+        let lock = Busy::new(&[1, 0, 1, 0, 0, 1, 1]);
+        let mem = MemoryImage::new(data.clone());
+        assert!(fresh_lmu(&mem, Some(&lock), &mut last).is_none());
+        assert_eq!((lock.left(), last.as_ref()), (0, None), "all four tried");
+        // Free throughout: kept, with three looks.
+        let lock = Busy::new(&[0, 0, 0, 7]);
+        let got = fresh_lmu(&mem, Some(&lock), &mut last);
+        assert!(matches!(got, Some(Snapshot::Lmu(b)) if b == data));
+        assert_eq!(lock.left(), 1, "three looks for one copy");
+        assert!(last.is_some());
+        // Nothing new since: no copy, no look.
+        let lock = Busy::new(&[1]);
+        assert!(fresh_lmu(&mem, Some(&lock), &mut last).is_none());
+        assert_eq!(lock.left(), 1);
+        // Without a lock to watch, two equal copies are enough.
+        let mut last = None;
+        assert!(fresh_lmu(&mem, None::<&Busy>, &mut last).is_some());
+        // A lock too small to tell is not free.
+        let tiny = MemoryImage::new(vec![0; 6]);
+        assert!(!free(Some(&tiny)));
+        assert!(free(Some(&MemoryImage::new(vec![9, 9, 9, 9, 0, 0, 0, 0]))));
+        assert!(!free(Some(&MemoryImage::new(vec![0, 0, 0, 0, 1, 0, 0, 0]))));
+        assert!(free(None::<&MemoryImage>));
+
+        // Through the source: busy, then free.
+        let lock = MemoryImage::new(vec![0, 0, 0, 0, 1, 0, 0, 0]);
+        let mut src = LmuSource::new(mem.clone()).with_lock(lock.clone());
+        assert!(matches!(src.poll(Duration::ZERO).unwrap(), Poll::Idle));
+        lock.set(vec![0; 8]);
+        let f = frame(src.poll(Duration::from_millis(20)).unwrap());
+        assert_eq!(f.cars.len(), 2);
     }
 
     #[test]
