@@ -6839,6 +6839,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "vr-acc"
+version = "0.2.0"
+dependencies = [
+ "dirs",
+ "serde_json",
+ "tempfile",
+ "vr-core",
+ "vr-engine",
+]
+
+[[package]]
 name = "vr-ams2"
 version = "0.2.0"
 dependencies = [
@@ -6862,6 +6873,7 @@ dependencies = [
  "tracing-subscriber",
  "ureq",
  "vr-ac",
+ "vr-acc",
  "vr-ams2",
  "vr-core",
  "vr-engine",
