@@ -273,11 +273,12 @@ $env:OPENROUTER_API_KEY = "<key>"; cargo run --release -p vr-radio
 | [`skills/race-engineer/`](skills/race-engineer) | スキルの正本（`vr` に埋め込み）           |
 | [`docs/`](docs)                                 | 設計文書・開発ガイド                      |
 
-| 文書                                                           | 内容                             |
-| -------------------------------------------------------------- | -------------------------------- |
-| [docs/architecture.md](docs/architecture.md)                   | 階層・依存・不変条件・処理フロー |
-| [docs/development.md](docs/development.md)                     | ビルド・テスト・品質計測         |
-| [skills/race-engineer/SKILL.md](skills/race-engineer/SKILL.md) | エージェントの手順と返答規範     |
+| 文書                                                           | 内容                                 |
+| -------------------------------------------------------------- | ------------------------------------ |
+| [docs/architecture.md](docs/architecture.md)                   | 階層・依存・不変条件・処理フロー     |
+| [docs/development.md](docs/development.md)                     | ビルド・テスト・品質計測             |
+| [docs/crewchief-comparison.md](docs/crewchief-comparison.md)   | CrewChief との機能対応と足りないもの |
+| [skills/race-engineer/SKILL.md](skills/race-engineer/SKILL.md) | エージェントの手順と返答規範         |
 
 ## ライセンス
 
