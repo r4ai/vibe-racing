@@ -163,7 +163,7 @@ pub const HISTORY_DEFAULT_S: f64 = 10.0;
 /// what just happened, before it is written to disk.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LiveHistory {
-    keys: Vec<&'static str>,
+    /// The column of each key, in the order first seen.
     index: HashMap<&'static str, usize>,
     /// Session time and a value per key (NaN: not known then).
     rows: VecDeque<(f64, Vec<f64>)>,
@@ -172,12 +172,10 @@ pub(crate) struct LiveHistory {
 impl LiveHistory {
     /// The values of `state`'s moment as a row in the order of the keys.
     fn row(&mut self, state: &RaceState, f: &Frame) -> Vec<f64> {
-        let mut row = vec![f64::NAN; self.keys.len()];
+        let mut row = vec![f64::NAN; self.index.len()];
         for (k, v) in values(state, f) {
-            let i = *self.index.entry(k).or_insert_with(|| {
-                self.keys.push(k);
-                self.keys.len() - 1
-            });
+            let next = self.index.len();
+            let i = *self.index.entry(k).or_insert(next);
             if i >= row.len() {
                 row.resize(i + 1, f64::NAN);
             }

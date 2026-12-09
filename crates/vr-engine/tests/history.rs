@@ -155,3 +155,132 @@ fn time_going_back_starts_over_and_nothing_is_empty() {
     assert!(*r.t.first().unwrap() < 0.1, "{:?}", &r.t[..3]);
     assert!(*r.t.last().unwrap() <= 3.0);
 }
+
+/// One frame of the synthetic race, to be fed at chosen times.
+fn template() -> vr_core::Frame {
+    let mut src = SynthSource::new(SynthConfig::default(), 0.0);
+    match src.poll(Duration::ZERO) {
+        Ok(Poll::Frame(f)) => *f,
+        _ => panic!("no frame"),
+    }
+}
+
+/// A state fed `template` at each time, with the speed in m/s equal to
+/// the time (so each row tells which moment it is).
+fn fed(times: &[f64]) -> RaceState {
+    let base = template();
+    let mut st = RaceState::new("synthetic", SourceKind::Synthetic, Capabilities::ALL);
+    for &t in times {
+        st.ingest(at(&base, t));
+    }
+    st
+}
+
+fn at(base: &vr_core::Frame, t: f64) -> vr_core::Frame {
+    let mut f = base.clone();
+    f.session.time_s = t;
+    if let Some(p) = f.player.as_mut() {
+        p.speed_mps = Some(t);
+    }
+    f
+}
+
+fn all(st: &RaceState) -> Vec<f64> {
+    history(
+        st,
+        LiveHistoryParams {
+            seconds: Some(1000.0),
+            ..Default::default()
+        },
+    )
+    .t
+}
+
+#[test]
+fn a_row_is_kept_once_a_twentieth_of_a_second_has_passed() {
+    let step = 1.0 / HISTORY_HZ - 1e-9;
+    // Exactly the step: kept. Just under it: not (the moment itself is
+    // still the newest row of the report).
+    let st = fed(&[0.0, step, step + step * 0.5]);
+    assert_eq!(all(&st), [0.0, step, step + step * 0.5]);
+    let st = fed(&[0.0, step, step + step * 0.5, 2.0 * step + 1e-6]);
+    assert_eq!(all(&st), [0.0, step, 2.0 * step + 1e-6]);
+    // The same moment again neither starts over nor adds a row.
+    let st = fed(&[0.0, 0.0625, 0.125, 0.125]);
+    assert_eq!(all(&st), [0.0, 0.0625, 0.125]);
+    // A step back starts over.
+    let st = fed(&[0.0, 0.0625, 0.125, 0.0625]);
+    assert_eq!(all(&st), [0.0625]);
+}
+
+#[test]
+fn rows_exactly_two_minutes_old_are_kept() {
+    let st = fed(&[0.0, HISTORY_S]);
+    assert_eq!(all(&st), [0.0, HISTORY_S]);
+    let st = fed(&[0.0, 0.0625, HISTORY_S + 0.0625]);
+    assert_eq!(all(&st), [0.0625, HISTORY_S + 0.0625]);
+}
+
+#[test]
+fn a_new_session_starts_the_history_over() {
+    let base = template();
+    let mut st = RaceState::new("synthetic", SourceKind::Synthetic, Capabilities::ALL);
+    for t in [0.0, 0.0625, 0.125] {
+        st.ingest(at(&base, t));
+    }
+    let mut next = at(&base, 0.1875);
+    next.session.session_num += 1;
+    st.ingest(next);
+    assert_eq!(all(&st), [0.1875]);
+}
+
+#[test]
+fn the_period_and_the_spacing_include_their_ends() {
+    // Every 1/16 s: each frame is a row and every time is exact.
+    let times: Vec<f64> = (0..9).map(|i| f64::from(i) * 0.0625).collect();
+    let st = fed(&times);
+    let r = history(
+        &st,
+        LiveHistoryParams {
+            seconds: Some(0.125),
+            keys: Some("speed".into()),
+            every: None,
+        },
+    );
+    assert_eq!(r.t, [0.375, 0.4375, 0.5]);
+    // km/h of the speed set to the time in m/s.
+    assert_eq!(r.values["speed"], [Some(1.35), Some(1.575), Some(1.8)]);
+    let r = history(
+        &st,
+        LiveHistoryParams {
+            seconds: Some(0.5),
+            keys: Some("speed".into()),
+            every: Some(0.125),
+        },
+    );
+    assert_eq!(r.t, [0.0, 0.125, 0.25, 0.375, 0.5]);
+}
+
+#[test]
+fn the_text_is_a_table_of_a_few_values() {
+    let r = LiveHistoryReport {
+        meta: RaceState::new("synthetic", SourceKind::Synthetic, Capabilities::ALL).meta(),
+        hz: HISTORY_HZ,
+        kept_s: HISTORY_S,
+        t: vec![10.0, 10.5],
+        values: [("speed".to_string(), vec![None, Some(120.5)])]
+            .into_iter()
+            .collect(),
+    };
+    let text = r.to_text();
+    let lines: Vec<&str> = text.lines().skip(1).collect();
+    assert_eq!(
+        lines,
+        [
+            "last 0.5s, 2 rows (session time 10.00-10.50s)",
+            "ago_s speed",
+            "-0.50 --",
+            "0.00 120.5",
+        ]
+    );
+}
