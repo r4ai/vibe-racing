@@ -16,7 +16,7 @@ CLI `vr` がゲームのテレメトリを解析し、Claude Code / Codex 用ス
 - **常駐コレクター**: `vr serve` が 60 Hz で読み続け、周回・燃費・ギャップ推移を蓄積
 - **1 コマンド回答**: エージェントは原則 `vr brief` だけを実行
 - **スキル**: 返答の長さ・丸め・推測禁止の規範
-- **ゲーム非依存**: ゲーム固有の処理は入力アダプタに限定。対応は iRacing（Windows）、Automobilista 2（Windows）、Assetto Corsa（Windows、UDP なら他の PC から）、RaceRoom（Windows）、F1 25（UDP、コンソールも可）
+- **ゲーム非依存**: ゲーム固有の処理は入力アダプタに限定。対応は iRacing（Windows）、Automobilista 2（Windows）、Assetto Corsa（Windows、UDP なら他の PC から）、RaceRoom（Windows）、Le Mans Ultimate・rFactor 2（Windows）、F1 25（UDP、コンソールも可）
 
 ```mermaid
 flowchart LR
@@ -24,7 +24,7 @@ flowchart LR
     Agent["Claude Code / Codex<br/>＋ race-engineer スキル"]
     Vr["vr"]
     Serve["vr serve<br/>（履歴を保持）"]
-    Game["iRacing / AMS2 / Assetto Corsa / RaceRoom / F1 25"]
+    Game["iRacing / AMS2 / Assetto Corsa / RaceRoom / LMU / rF2 / F1 25"]
 
     Driver -->|質問| Agent
     Agent -->|返答| Driver
@@ -127,16 +127,18 @@ flowchart LR
 
 ソースからビルド。
 
-| ツール                   | バージョン          | 補足                         |
-| ------------------------ | ------------------- | ---------------------------- |
-| Rust                     | stable（1.88 以上） | [rustup](https://rustup.rs/) |
-| iRacing                  | 現行版              | 実走時のみ。Windows 専用     |
-| Automobilista 2          | 共有メモリ v14 以降 | 実走時のみ。Windows 専用     |
-| Assetto Corsa            | 1.14 以上           | 実走時のみ                   |
-| RaceRoom                 | 共有メモリ主版 3    | 実走時のみ。Windows 専用     |
-| F1 25                    | UDP 形式 2025       | 実走時のみ                   |
-| Claude Code または Codex | 現行版              |                              |
-| VOICEVOX                 | 0.25 以上           | 音声無線のみ                 |
+| ツール                   | バージョン           | 補足                         |
+| ------------------------ | -------------------- | ---------------------------- |
+| Rust                     | stable（1.88 以上）  | [rustup](https://rustup.rs/) |
+| iRacing                  | 現行版               | 実走時のみ。Windows 専用     |
+| Automobilista 2          | 共有メモリ v14 以降  | 実走時のみ。Windows 専用     |
+| Assetto Corsa            | 1.14 以上            | 実走時のみ                   |
+| RaceRoom                 | 共有メモリ主版 3     | 実走時のみ。Windows 専用     |
+| Le Mans Ultimate         | 現行版               | 実走時のみ。Windows 専用     |
+| rFactor 2                | 共有メモリプラグイン | 実走時のみ。Windows 専用     |
+| F1 25                    | UDP 形式 2025        | 実走時のみ                   |
+| Claude Code または Codex | 現行版               |                              |
+| VOICEVOX                 | 0.25 以上            | 音声無線のみ                 |
 
 ### インストール
 
@@ -177,7 +179,7 @@ vr serve
 
 ### Assetto Corsa で使う
 
-コースに出て `vr serve` を起動する（`--game` 無しなら iRacing・Automobilista 2・Assetto Corsa・RaceRoom・F1 25 の順に、セッション中のものを探す）。
+コースに出て `vr serve` を起動する（`--game` 無しなら iRacing・Automobilista 2・Assetto Corsa・RaceRoom・Le Mans Ultimate・rFactor 2・F1 25 の順に、セッション中のものを探す）。
 
 ```powershell
 vr serve --game ac
@@ -200,6 +202,12 @@ AMS2 は舵角・インシデント・セットアップを出さないため、
 設定は要らない（ゲームが共有メモリを常に出す）。`vr serve` はセッション中のゲームを自動で選ぶ（`--game r3e` で固定）。
 全車の位置・差・タイヤ・ピット・ペナルティ、自車の燃料・温度・損傷が読める。舵角・セットアップは出ない。
 各項目の扱いは [crates/vr-r3e/docs/data.md](crates/vr-r3e/docs/data.md)。
+
+### Le Mans Ultimate・rFactor 2 で使う
+
+Le Mans Ultimate は設定不要（ゲームが共有メモリを出す）。ピットメニューはゲームの REST API（`localhost:6397`）から読む。`--game lmu` で固定。
+rFactor 2 は [rF2SharedMemoryMapPlugin](https://github.com/TheIronWolfModding/rF2SharedMemoryMapPlugin) を `Bin64/Plugins` に置き、`UserData/player/CustomPluginVariables.JSON` で有効にする。`--game rf2` で固定。
+全車の位置・差・タイヤ・ピット・ペナルティ、自車の燃料・温度・損傷・電力が読める。各項目の扱いは [crates/vr-rf2/docs/data.md](crates/vr-rf2/docs/data.md)。
 
 ### F1 25 で使う
 

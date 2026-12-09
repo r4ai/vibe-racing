@@ -16,6 +16,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("vr-ac", &["vr-core"]),
     ("vr-f1", &["vr-core"]),
     ("vr-r3e", &["vr-core"]),
+    ("vr-rf2", &["vr-core"]),
     ("vr-replay", &["vr-core"]),
     // The analysis layer never depends on input adapters.
     ("vr-engine", &["vr-core"]),
@@ -31,6 +32,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "vr-iracing",
             "vr-r3e",
             "vr-replay",
+            "vr-rf2",
             "vr-server",
         ],
     ),

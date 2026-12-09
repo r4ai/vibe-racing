@@ -18,6 +18,8 @@ struct Report {
     ams2: Check,
     ac: Check,
     r3e: Check,
+    lmu: Check,
+    rf2: Check,
     server: Check,
     skills: Vec<String>,
     hints: Vec<String>,
@@ -39,6 +41,8 @@ pub fn run(server: Option<&str>, fmt: Format) -> anyhow::Result<ExitCode> {
     r.iracing = check(vr_iracing::open_live());
     r.ams2 = check(vr_ams2::open_live());
     r.r3e = check(vr_r3e::open_live());
+    r.lmu = check(vr_rf2::open_lmu());
+    r.rf2 = check(vr_rf2::open_rf2());
 
     r.ac = match vr_ac::open_live(None) {
         Err(e) => Check {
@@ -124,6 +128,8 @@ pub fn run(server: Option<&str>, fmt: Format) -> anyhow::Result<ExitCode> {
             println!("{}ams2:    {}", mark(&r.ams2), r.ams2.detail);
             println!("{}ac:      {}", mark(&r.ac), r.ac.detail);
             println!("{}r3e:     {}", mark(&r.r3e), r.r3e.detail);
+            println!("{}lmu:     {}", mark(&r.lmu), r.lmu.detail);
+            println!("{}rf2:     {}", mark(&r.rf2), r.rf2.detail);
             println!("{}server:  {}", mark(&r.server), r.server.detail);
             if r.skills.is_empty() {
                 println!("-- skill:   not installed");
@@ -139,15 +145,29 @@ pub fn run(server: Option<&str>, fmt: Format) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+impl Report {
+    /// The checks of the games read through shared memory.
+    fn games(&self) -> [&Check; 6] {
+        [
+            &self.iracing,
+            &self.ams2,
+            &self.ac,
+            &self.r3e,
+            &self.lmu,
+            &self.rf2,
+        ]
+    }
+}
+
 /// What to do about what is not working.
 fn hints(r: &Report) -> Vec<String> {
     let mut out = Vec::new();
     if !r.server.ok {
         out.push("run `vr serve` in a separate terminal while racing for lap history, fuel averages and gap trends".into());
     }
-    if !r.iracing.ok && !r.ams2.ok && !r.ac.ok && !r.r3e.ok {
+    if r.games().iter().all(|c| !c.ok) {
         out.push(
-            "no live iRacing, Automobilista 2, Assetto Corsa or RaceRoom session; `vr serve --game synthetic --speed 10` gives a demo race"
+            "no live game session (iRacing, Automobilista 2, Assetto Corsa, RaceRoom, Le Mans Ultimate, rFactor 2); `vr serve --game synthetic --speed 10` gives a demo race"
                 .into(),
         );
     }
@@ -216,36 +236,38 @@ mod tests {
             ams2: ok(),
             ac: ok(),
             r3e: ok(),
+            lmu: ok(),
+            rf2: ok(),
             server: ok(),
             skills: vec!["claude: x".into()],
             ..Default::default()
         };
         assert!(hints(&all).is_empty());
-        let game = |iracing: bool, ams2: bool, ac: bool, r3e: bool| {
-            let r = Report {
-                iracing: Check {
-                    ok: iracing,
-                    ..ok()
-                },
-                ams2: Check { ok: ams2, ..ok() },
-                ac: Check { ok: ac, ..ok() },
-                r3e: Check { ok: r3e, ..ok() },
-                server: ok(),
-                skills: vec!["x".into()],
-                ..Default::default()
-            };
-            hints(&r)
+        // Any one game in a session is enough; none gives the hint.
+        let no_game = |r: &Report| {
+            hints(r)
                 .iter()
-                .any(|h| h.contains("no live iRacing, Automobilista 2, Assetto Corsa or RaceRoom"))
+                .any(|h| h.starts_with("no live game session"))
         };
-        assert!(!game(true, false, false, false), "iRacing is enough");
-        assert!(
-            !game(false, true, false, false),
-            "Automobilista 2 is enough"
-        );
-        assert!(!game(false, false, true, false), "Assetto Corsa is enough");
-        assert!(!game(false, false, false, true), "RaceRoom is enough");
-        assert!(game(false, false, false, false));
+        let base = || Report {
+            server: ok(),
+            skills: vec!["x".into()],
+            ..Default::default()
+        };
+        assert!(no_game(&base()));
+        for i in 0..6 {
+            let mut r = base();
+            let c = match i {
+                0 => &mut r.iracing,
+                1 => &mut r.ams2,
+                2 => &mut r.ac,
+                3 => &mut r.r3e,
+                4 => &mut r.lmu,
+                _ => &mut r.rf2,
+            };
+            c.ok = true;
+            assert!(!no_game(&r), "game {i} is enough");
+        }
         let none = hints(&Report::default());
         assert_eq!(none.len(), 3, "{none:?}");
         assert!(none[0].contains("vr serve") && none[2].contains("vr skill install"));

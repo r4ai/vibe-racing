@@ -6869,6 +6869,7 @@ dependencies = [
  "vr-iracing",
  "vr-r3e",
  "vr-replay",
+ "vr-rf2",
  "vr-server",
  "windows-sys 0.61.2",
 ]
@@ -6976,6 +6977,16 @@ dependencies = [
  "serde_json",
  "tempfile",
  "vr-core",
+]
+
+[[package]]
+name = "vr-rf2"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+ "ureq",
+ "vr-core",
+ "vr-engine",
 ]
 
 [[package]]
