@@ -1118,7 +1118,12 @@ impl RaceState {
     fn rival_lap(&self, frame: &Frame) -> Option<(EventKind, String)> {
         let r = self.rival_now(frame)?;
         let gap_s = r.ahead_s?;
-        let side = if gap_s > 0.0 { "ahead" } else { "behind" };
+        // A dead heat keeps its side: -0.0 is behind.
+        let side = if gap_s.is_sign_positive() {
+            "ahead"
+        } else {
+            "behind"
+        };
         let mut text = format!(
             "rival #{} {} {:.1}s {side}",
             r.car.number,

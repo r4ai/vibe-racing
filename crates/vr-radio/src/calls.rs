@@ -332,7 +332,8 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
             let Some(gap) = e.rest.get("gap_s").and_then(Value::as_f64) else {
                 return Told::Nothing;
             };
-            let ahead = gap > 0.0;
+            // The engine keeps the side of a dead heat: -0.0 is behind.
+            let ahead = gap.is_sign_positive();
             let laps = int(e, "laps").unwrap_or(0);
             let mut s = format!("ライバルの{}号車、", text(e, "number"));
             s.push_str(&match (ahead, laps) {
