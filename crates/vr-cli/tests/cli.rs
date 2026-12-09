@@ -1142,3 +1142,53 @@ fn a_setup_is_put_among_the_cars_for_the_garage() {
     let o = ctl(&["status"]);
     assert!(stdout(&o).contains("setup.install"), "{}", stdout(&o));
 }
+
+#[test]
+fn wait_for_a_value_an_event_or_the_time() {
+    let (_d, disc) = tmp();
+    let fast = ["--game", "synthetic", "--speed", "0"];
+    let mut args = vec!["wait", "--when", "lap>=3", "-f", "json"];
+    args.extend(fast);
+    let w = json(&run(&disc, &args));
+    assert_eq!(w["hit"]["by"], "value", "{w}");
+    assert_eq!(w["hit"]["condition"], "lap>=3");
+    assert_eq!(w["hit"]["value"], 3.0);
+    assert_eq!(w["timed_out"], false);
+
+    let mut args = vec!["wait", "--event", "flag,lap_completed", "-f", "json"];
+    args.extend(fast);
+    let w = json(&run(&disc, &args));
+    assert_eq!(w["hit"]["by"], "event", "{w}");
+    let kind = w["hit"]["event"]["type"].as_str().unwrap();
+    assert!(["flag", "lap_completed"].contains(&kind), "{w}");
+
+    // Real time: nothing comes in 0.3 s.
+    let o = run(
+        &disc,
+        &[
+            "wait",
+            "--when",
+            "lap>=99",
+            "--timeout",
+            "0.3",
+            "--game",
+            "synthetic",
+        ],
+    );
+    assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
+    assert!(
+        stdout(&o).starts_with("timed out after 0 s"),
+        "{}",
+        stdout(&o)
+    );
+
+    let o = run(&disc, &["wait", "--game", "synthetic"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("nothing to wait for: give --event and/or --when"),
+        "{}",
+        stderr(&o)
+    );
+    let o = run(&disc, &["wait", "--when", "lap", "--game", "synthetic"]);
+    assert!(stderr(&o).contains("no comparison"), "{}", stderr(&o));
+}

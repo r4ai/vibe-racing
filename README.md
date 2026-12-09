@@ -81,7 +81,7 @@ flowchart LR
 - フラッグ、順位変動、ピットイン・アウト、インシデント、周回、自己ベスト
 - ファステストラップ、ペナルティ、トラックリミット、タイヤ・ブレーキの温度、摩耗、ピットウィンドウ、路面温度、レースの残り、周回遅れ・速いクラスの接近
 - 燃料不足、損傷、路面の変化、車内設定の変更、作戦の助言
-- 差分取得（`vr events --since`）とストリーム（`vr watch`）
+- 差分取得（`vr events --since`）とストリーム（`vr watch`）、条件が揃うまでの待機（`vr wait --event pit_stop_done`、`vr wait --when fuel_l<3`）
 
 ### 出力
 
@@ -274,25 +274,26 @@ $env:OPENROUTER_API_KEY = "<key>"; cargo run --release -p vr-radio
 
 ### コマンド
 
-| コマンド                               | 内容                           |
-| -------------------------------------- | ------------------------------ |
-| `vr brief`                             | 無線回答用サマリ               |
-| `vr gap [--car 23]`                    | 前後・指定車との差、近くの車   |
-| `vr fuel`                              | 燃料と給油量                   |
-| `vr strategy`                          | 作戦                           |
-| `vr standings [--top N \| --around N]` | 順位表                         |
-| `vr laps [--car N] [--last N]`         | ラップ履歴                     |
-| `vr car` / `vr setup` / `vr handling`  | 車の状態・セットアップ・挙動   |
-| `vr sessions list`                     | 過去のセッション               |
-| `vr sessions analyse`                  | セットアップの分析             |
-| `vr channels [語]` / `vr info [パス]`  | ゲームの全データ               |
-| `vr sectors [--car 23]`                | セクタータイムと失った場所     |
-| `vr say <話題>`                        | 決まった質問への結論           |
-| `vr forecast`                          | このままの着順、いつ追いつくか |
-| `vr sessions corners`                  | コーナーごとの損の原因         |
-| `vr events [--since SEQ]` / `vr watch` | イベント                       |
-| `vr live [--hz N]`                     | 刻々と変わる値                 |
-| `vr record --out x.ndjson`             | 記録のみ                       |
+| コマンド                                | 内容                           |
+| --------------------------------------- | ------------------------------ |
+| `vr brief`                              | 無線回答用サマリ               |
+| `vr gap [--car 23]`                     | 前後・指定車との差、近くの車   |
+| `vr fuel`                               | 燃料と給油量                   |
+| `vr strategy`                           | 作戦                           |
+| `vr standings [--top N \| --around N]`  | 順位表                         |
+| `vr laps [--car N] [--last N]`          | ラップ履歴                     |
+| `vr car` / `vr setup` / `vr handling`   | 車の状態・セットアップ・挙動   |
+| `vr sessions list`                      | 過去のセッション               |
+| `vr sessions analyse`                   | セットアップの分析             |
+| `vr channels [語]` / `vr info [パス]`   | ゲームの全データ               |
+| `vr sectors [--car 23]`                 | セクタータイムと失った場所     |
+| `vr say <話題>`                         | 決まった質問への結論           |
+| `vr forecast`                           | このままの着順、いつ追いつくか |
+| `vr sessions corners`                   | コーナーごとの損の原因         |
+| `vr events [--since SEQ]` / `vr watch`  | イベント                       |
+| `vr wait --event 種類` / `--when 値<数` | イベント・閾値まで待つ         |
+| `vr live [--hz N]`                      | 刻々と変わる値                 |
+| `vr record --out x.ndjson`              | 記録のみ                       |
 
 詳細は [commands.md](skills/race-engineer/references/commands.md)。
 
