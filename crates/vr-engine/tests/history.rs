@@ -284,3 +284,40 @@ fn the_text_is_a_table_of_a_few_values() {
         ]
     );
 }
+
+#[test]
+fn the_text_sums_up_many_values() {
+    let col = |a: f64, b: f64| vec![Some(a), Some(b)];
+    let r = LiveHistoryReport {
+        meta: RaceState::new("synthetic", SourceKind::Synthetic, Capabilities::ALL).meta(),
+        hz: HISTORY_HZ,
+        kept_s: HISTORY_S,
+        t: vec![10.0, 10.5],
+        values: [
+            ("speed", col(100.0, 120.5)),
+            ("throttle", col(80.0, 80.0)),
+            ("brake", vec![None, Some(0.0)]),
+            ("gear", col(3.0, 4.0)),
+            ("rpm", col(7000.0, 7500.0)),
+            ("lap", col(2.0, 2.0)),
+            ("lap_pct", col(10.0, 12.0)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect(),
+    };
+    let text = r.to_text();
+    let lines: Vec<&str> = text.lines().skip(2).collect();
+    assert_eq!(
+        lines,
+        [
+            "speed 100 -> 120.5 (min 100 max 120.5) | km/h",
+            "throttle 80 | 0-100",
+            "brake 0 | 0-100",
+            "gear 3 -> 4 (min 3 max 4) | -1 reverse, 0 neutral",
+            "rpm 7000 -> 7500 (min 7000 max 7500)",
+            "lap 2 | lap the car is on",
+            "lap_pct 10 -> 12 (min 10 max 12) | progress around the lap, 0-100",
+        ]
+    );
+}
