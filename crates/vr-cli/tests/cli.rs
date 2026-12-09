@@ -305,6 +305,12 @@ fn exit_codes() {
     assert_eq!(o.status.code(), Some(1));
     assert!(stderr(&o).contains("--file"));
 
+    let o = run(&disc, &["rival", "12", "--server", "http://127.0.0.1:9"]);
+    assert!(
+        stderr(&o).contains("following a rival needs `vr serve` running"),
+        "{}",
+        stderr(&o)
+    );
     let o = run(&disc, &["brief", "--server", "http://127.0.0.1:9"]);
     assert_eq!(o.status.code(), Some(1));
     assert!(stderr(&o).contains("not reachable"), "{}", stderr(&o));
@@ -490,6 +496,20 @@ fn serve_then_query_through_discovery() {
 
     let o = srv(&["gap", "--car", "999"]);
     assert_eq!(o.status.code(), Some(4), "404 maps to not-found exit code");
+
+    // A rival: none, named, asked about, let go.
+    let o = srv(&["rival"]);
+    assert_eq!(
+        (stdout(&o).as_str(), o.status.code()),
+        ("no rival followed\n", Some(3))
+    );
+    let named = json(&srv(&["rival", "leader", "-f", "json"]));
+    assert_eq!(named["spec"], "leader");
+    assert_eq!(named["car"]["position"], 1);
+    assert_eq!(json(&srv(&["rival", "-f", "json"]))["car"], named["car"]);
+    assert_eq!(srv(&["rival", "999"]).status.code(), Some(4));
+    let o = srv(&["rival", "--off"]);
+    assert_eq!(stdout(&o), "no rival followed\n");
 
     // VR_SERVER env var works too.
     let o = vr(&disc)

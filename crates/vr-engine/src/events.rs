@@ -229,6 +229,20 @@ pub enum EventKind {
         #[serde(default)]
         limiter_on: bool,
     },
+    /// The rival the driver named (`vr rival`), at each of the player's laps
+    /// of a race: seconds it is ahead (negative: behind), whole laps
+    /// between, how the gap goes (negative: shrinking) and its last lap
+    /// against the player's (negative: it was faster).
+    Rival {
+        car_idx: usize,
+        number: String,
+        driver: String,
+        gap_s: f64,
+        laps: i32,
+        trend_s_per_lap: Option<f64>,
+        last_lap_delta_s: Option<f64>,
+        place: Option<u32>,
+    },
     /// How the gap to the car ahead or behind goes, told every few laps of a
     /// race: `catching` (ahead, closing), `caught` (behind, closing),
     /// `pulling_away` (behind, growing).

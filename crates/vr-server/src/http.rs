@@ -76,6 +76,7 @@ pub fn router(app: AppState) -> Router {
         .route("/v1/health", get(health))
         .route("/v1/control", get(control_status).post(control))
         .route("/v1/control/setups", get(control_setups))
+        .route("/v1/rival", get(rival).post(set_rival))
         .route(
             "/v1/brief",
             get(|State(a): State<AppState>| async move { r(a.state.brief()) }),
@@ -355,6 +356,20 @@ async fn select(req: axum::extract::Request, next: axum::middleware::Next) -> Re
         )
             .into_response(),
     }
+}
+
+async fn rival(State(a): State<AppState>) -> R<RivalReport> {
+    r(a.state.rival())
+}
+
+/// Names the car to follow, or stops following.
+async fn set_rival(State(a): State<AppState>, Json(p): Json<RivalParams>) -> R<RivalReport> {
+    let mut st = a.state.write().map_err(|_| poisoned())?;
+    r(st.set_rival(&p))
+}
+
+fn poisoned() -> AppError {
+    AppError(ApiError::Other("state lock poisoned".into()))
 }
 
 fn r<T>(v: ApiResult<T>) -> R<T> {

@@ -48,6 +48,9 @@ impl RaceApi for Made {
     fn driver(&self, _: &DriverParams) -> ApiResult<DriverReport> {
         no()
     }
+    fn rival(&self) -> ApiResult<RivalReport> {
+        no()
+    }
     fn gaps(&self, _: &GapParams) -> ApiResult<GapReport> {
         no()
     }

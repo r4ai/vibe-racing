@@ -46,43 +46,19 @@ impl HttpClient {
                 req = req.query(k, v);
             }
         }
-        let mut resp = req
+        let resp = req
             .call()
             .map_err(|e| ApiError::Other(format!("vr serve unreachable at {}: {e}", self.base)))?;
-        if resp.status().is_success() {
-            resp.body_mut()
-                .read_json::<T>()
-                .map_err(|e| ApiError::Other(format!("bad response: {e}")))
-        } else {
-            let body: ErrorBody = resp.body_mut().read_json().unwrap_or(ErrorBody {
-                error: format!("HTTP {}", resp.status()),
-                kind: "other".into(),
-            });
-            Err(match body.kind.as_str() {
-                "not_found" => ApiError::NotFound(body.error),
-                "not_connected" => ApiError::NotConnected(body.error),
-                _ => ApiError::Other(body.error),
-            })
-        }
+        answer(resp)
     }
 
     fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> ApiResult<T> {
-        let mut resp = self
+        let resp = self
             .agent
             .post(format!("{}{}", self.base, path))
             .send_json(body)
             .map_err(|e| ApiError::Other(format!("vr serve unreachable at {}: {e}", self.base)))?;
-        if resp.status().is_success() {
-            return resp
-                .body_mut()
-                .read_json::<T>()
-                .map_err(|e| ApiError::Other(format!("bad response: {e}")));
-        }
-        let body: ErrorBody = resp.body_mut().read_json().unwrap_or(ErrorBody {
-            error: format!("HTTP {}", resp.status()),
-            kind: "other".into(),
-        });
-        Err(ApiError::Other(body.error))
+        answer(resp)
     }
 
     pub fn control_status(&self) -> ApiResult<vr_server::control::ControlStatus> {
@@ -98,6 +74,10 @@ impl HttpClient {
         req: &vr_server::control::ControlRequest,
     ) -> ApiResult<vr_server::control::ControlReport> {
         self.post("/v1/control", req)
+    }
+
+    pub fn set_rival(&self, p: &vr_engine::RivalParams) -> ApiResult<vr_engine::RivalReport> {
+        self.post("/v1/rival", p)
     }
 
     pub fn health(&self) -> ApiResult<Health> {
@@ -140,6 +120,30 @@ impl HttpClient {
             }
         }
         Ok(())
+    }
+}
+
+/// The body of a reply, or the error the server named.
+fn answer<T: DeserializeOwned>(mut resp: ureq::http::Response<ureq::Body>) -> ApiResult<T> {
+    if resp.status().is_success() {
+        return resp
+            .body_mut()
+            .read_json::<T>()
+            .map_err(|e| ApiError::Other(format!("bad response: {e}")));
+    }
+    let body: ErrorBody = resp.body_mut().read_json().unwrap_or(ErrorBody {
+        error: format!("HTTP {}", resp.status()),
+        kind: "other".into(),
+    });
+    Err(error_of(body))
+}
+
+/// The error a server's error body names.
+fn error_of(body: ErrorBody) -> ApiError {
+    match body.kind.as_str() {
+        "not_found" => ApiError::NotFound(body.error),
+        "not_connected" => ApiError::NotConnected(body.error),
+        _ => ApiError::Other(body.error),
     }
 }
 
@@ -197,6 +201,10 @@ impl RaceApi for HttpClient {
     }
     fn driver(&self, p: &DriverParams) -> ApiResult<DriverReport> {
         self.get("/v1/driver", p)
+    }
+
+    fn rival(&self) -> ApiResult<RivalReport> {
+        self.get("/v1/rival", &())
     }
 }
 
@@ -314,4 +322,23 @@ pub fn load_local(src: &SourceArgs) -> anyhow::Result<RaceState> {
         }
     }
     Ok(st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_body_names_its_error() {
+        let of = |kind: &str| {
+            error_of(ErrorBody {
+                error: "why".into(),
+                kind: kind.into(),
+            })
+        };
+        assert!(matches!(of("not_found"), ApiError::NotFound(e) if e == "why"));
+        assert!(matches!(of("not_connected"), ApiError::NotConnected(e) if e == "why"));
+        assert!(matches!(of("other"), ApiError::Other(e) if e == "why"));
+        assert!(matches!(of("bogus"), ApiError::Other(e) if e == "why"));
+    }
 }

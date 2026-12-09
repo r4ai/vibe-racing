@@ -8,6 +8,7 @@ use crate::forecast::ForecastReport;
 use crate::handling::{Behaviour, HandlingLap};
 use crate::live::LiveReport;
 use crate::report::*;
+use crate::rival::RivalReport;
 use crate::state::{car_ref, is_multi_class};
 use crate::strategy::StrategyReport;
 
@@ -103,6 +104,8 @@ pub trait RaceApi {
     fn live(&self) -> ApiResult<LiveReport>;
     /// Everything about one car, anyone's.
     fn driver(&self, p: &DriverParams) -> ApiResult<DriverReport>;
+    /// The car followed as the rival (`vr rival`), if any.
+    fn rival(&self) -> ApiResult<RivalReport>;
 }
 
 /// Stretches of the lap that differ by less are the same.
@@ -555,6 +558,10 @@ impl RaceApi for RaceState {
         self.driver_report(p)
     }
 
+    fn rival(&self) -> ApiResult<RivalReport> {
+        Ok(self.rival_report())
+    }
+
     fn handling(&self, p: &HandlingParams) -> ApiResult<HandlingReport> {
         let n = p.last.unwrap_or(3).max(1);
         let tracker = self.handling_tracker();
@@ -633,4 +640,5 @@ delegate_locked! {
     strategy() -> StrategyReport;
     forecast() -> ForecastReport;
     driver(p: &DriverParams) -> DriverReport;
+    rival() -> RivalReport;
 }

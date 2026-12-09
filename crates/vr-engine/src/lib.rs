@@ -21,6 +21,7 @@ mod rating;
 pub mod render;
 mod render_car;
 mod report;
+mod rival;
 pub mod select;
 mod speech;
 mod state;
@@ -45,6 +46,7 @@ pub use gearing::{Gearing, OverRev, Shift};
 pub use handling::{Balance, Behaviour, HandlingLap, Phases, Tendency, Zone};
 pub use live::{LIVE_KEYS, LiveReport};
 pub use report::*;
+pub use rival::{RivalParams, RivalReport};
 pub use speech::{Speech, Topic as SpeechTopic, speak, speak_with};
 pub use state::*;
 pub use strategy::{
