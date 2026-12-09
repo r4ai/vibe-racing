@@ -96,6 +96,10 @@ pub enum PitCmd {
     /// Fuel to add at the stop, litres (none: the amount already set).
     Fuel {
         litres: Option<f64>,
+        /// What it takes to the finish at the pace of the laps so far, and
+        /// half a lap more (`add_with_margin_l` of `vr fuel`).
+        #[arg(long, conflicts_with = "litres")]
+        to_finish: bool,
         #[command(flatten)]
         ask: Ask,
     },
@@ -201,7 +205,7 @@ pub fn request(cmd: ControlCmd) -> anyhow::Result<Option<ControlRequest>> {
         ControlCmd::Adjust { id, value, ask } => (Command::Adjust { id, value }, ask),
         ControlCmd::Record { off, ask } => (Command::Record { on: !off }, ask),
         ControlCmd::Pit { cmd } => match cmd {
-            PitCmd::Fuel { litres, ask } => (Command::PitFuel { litres }, ask),
+            PitCmd::Fuel { litres, ask, .. } => (Command::PitFuel { litres }, ask),
             PitCmd::NoFuel { ask } => (Command::PitNoFuel, ask),
             PitCmd::Tyres {
                 corners: names,
@@ -228,6 +232,43 @@ pub fn request(cmd: ControlCmd) -> anyhow::Result<Option<ControlRequest>> {
     }))
 }
 
+/// The litres `pit fuel --to-finish` asks for: to the finish and half a lap.
+pub fn litres_to_finish(fuel: &vr_engine::FuelReport) -> anyhow::Result<f64> {
+    let f = fuel
+        .fuel
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("the game shows no fuel"))?;
+    f.add_with_margin_l.ok_or_else(|| {
+        anyhow::anyhow!(
+            "no fuel to the finish known yet: it takes the use of a lap and the laps or time left (`vr serve` keeps them)"
+        )
+    })
+}
+
+/// `pit fuel --to-finish` with its litres worked out, by `fuel`.
+fn with_fuel_to_finish(
+    cmd: ControlCmd,
+    fuel: impl FnOnce() -> anyhow::Result<vr_engine::FuelReport>,
+) -> anyhow::Result<ControlCmd> {
+    Ok(match cmd {
+        ControlCmd::Pit {
+            cmd:
+                PitCmd::Fuel {
+                    to_finish: true,
+                    ask,
+                    ..
+                },
+        } => ControlCmd::Pit {
+            cmd: PitCmd::Fuel {
+                litres: Some(litres_to_finish(&fuel()?)?),
+                to_finish: false,
+                ask,
+            },
+        },
+        other => other,
+    })
+}
+
 /// Settings move key by key: a call may take a few seconds.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -244,6 +285,10 @@ pub fn run(
         }
     );
     let setups = matches!(cmd, ControlCmd::Setup { .. });
+    let cmd = with_fuel_to_finish(cmd, || {
+        let backend = client::resolve(src, server)?;
+        backend.api().fuel().map_err(|e| anyhow::anyhow!("{e}"))
+    })?;
     let req = request(cmd)?;
     // A running server tells the game it reads; `--game` asks it here.
     let http = (!src.explicit())
@@ -369,6 +414,73 @@ mod tests {
         n.iter().map(|s| s.to_string()).collect()
     }
 
+    fn fuel_report(add: Option<f64>) -> vr_engine::FuelReport {
+        vr_engine::FuelReport {
+            meta: vr_engine::Meta {
+                game: "synthetic".into(),
+                source: vr_engine::SourceKind::Live,
+                connected: true,
+                age_ms: None,
+                history: true,
+                session_time_s: None,
+                capabilities: vr_core::Capabilities::ALL,
+            },
+            fuel: add.map(|a| vr_engine::FuelInfo {
+                fuel_l: None,
+                capacity_l: None,
+                per_lap_l: None,
+                basis: vr_engine::FuelBasis::History,
+                laps_sampled: 3,
+                laps_of_fuel: None,
+                laps_to_finish: None,
+                to_finish_l: None,
+                add_with_margin_l: Some(a),
+                last_lap_on_fuel: None,
+            }),
+        }
+    }
+
+    fn fuel_cmd(litres: Option<f64>, to_finish: bool) -> ControlCmd {
+        ControlCmd::Pit {
+            cmd: PitCmd::Fuel {
+                litres,
+                to_finish,
+                ask: Ask {
+                    yes: false,
+                    dry_run: true,
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn fuel_to_the_finish_is_worked_out_before_it_is_asked_for() {
+        let req = request(
+            with_fuel_to_finish(fuel_cmd(None, true), || Ok(fuel_report(Some(23.5)))).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(req.command, Command::PitFuel { litres: Some(23.5) });
+        assert!(req.dry_run);
+        // Litres given: the fuel is not looked at.
+        let req = request(
+            with_fuel_to_finish(fuel_cmd(Some(10.0), false), || panic!("not looked at")).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(req.command, Command::PitFuel { litres: Some(10.0) });
+        // Not known yet, or no fuel at all: said, nothing asked.
+        let e = with_fuel_to_finish(fuel_cmd(None, true), || Ok(fuel_report(None)))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e, "the game shows no fuel");
+        let mut r = fuel_report(Some(1.0));
+        r.fuel.as_mut().unwrap().add_with_margin_l = None;
+        let e = litres_to_finish(&r).unwrap_err().to_string();
+        assert!(e.starts_with("no fuel to the finish known yet"), "{e}");
+        assert!(with_fuel_to_finish(fuel_cmd(None, true), || anyhow::bail!("no server")).is_err());
+    }
+
     #[test]
     fn tyres_are_named_as_a_driver_says_them() {
         use Corner::*;
@@ -389,6 +501,7 @@ mod tests {
         let r = request(ControlCmd::Pit {
             cmd: PitCmd::Fuel {
                 litres: Some(30.0),
+                to_finish: false,
                 ask: ask(true, false),
             },
         })

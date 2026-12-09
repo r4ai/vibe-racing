@@ -1012,6 +1012,13 @@ fn the_game_is_told_under_the_capabilities() {
     let o = ctl(&["pit", "fuel", "30"]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(stdout(&o), "done: fuel 30 L at the stop\n");
+    // To the finish: the demo car has more than enough, so nothing to add.
+    let o = ctl(&["pit", "fuel", "--to-finish", "--dry-run"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "would: fuel 0 L at the stop\n");
+    let o = ctl(&["pit", "fuel", "5", "--to-finish"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("cannot be used with"), "{}", stderr(&o));
     let o = ctl(&["pit", "tyres", "rear", "--kpa", "170", "-f", "json"]);
     assert_eq!(
         json(&o),
