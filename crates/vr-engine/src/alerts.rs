@@ -373,12 +373,15 @@ impl Alerts {
         }
         self.pit_fast_told = true;
         let (speed_kmh, limit_kmh) = (speed * 3.6, limit * 3.6);
+        let limiter_on = p.car.warnings.contains(&Warning::PitLimiter);
+        let limiter = if limiter_on { "" } else { ", limiter off" };
         out.push((
             EventKind::PitSpeeding {
                 speed_kmh,
                 limit_kmh,
+                limiter_on,
             },
-            format!("pit lane speeding: {speed_kmh:.0} km/h, limit {limit_kmh:.0}"),
+            format!("pit lane speeding: {speed_kmh:.0} km/h, limit {limit_kmh:.0}{limiter}"),
         ));
     }
 
@@ -796,9 +799,10 @@ mod tests {
             vec![(
                 EventKind::PitSpeeding {
                     speed_kmh: fast * 3.6,
-                    limit_kmh: 72.0
+                    limit_kmh: 72.0,
+                    limiter_on: false,
                 },
-                "pit lane speeding: 73 km/h, limit 72".to_string()
+                "pit lane speeding: 73 km/h, limit 72, limiter off".to_string()
             )]
         );
         assert!(pit_at(&mut a, 22.0, fast, true).is_empty(), "once a visit");
@@ -821,6 +825,35 @@ mod tests {
         assert!(pit_at(&mut a, 45.0, fast, true).is_empty());
         assert!(pit_at(&mut a, 45.4, fast, true).is_empty());
         assert_eq!(pit_at(&mut a, 45.5, fast, true).len(), 1);
+        // With the limiter on (set too high): said so.
+        let mut a = Alerts::default();
+        let mut f = at(&base(), 60.0);
+        let me = f.player_car_idx.unwrap();
+        for c in &mut f.cars {
+            c.on_pit_road = c.idx == me;
+        }
+        let p = f.player.as_mut().unwrap();
+        p.speed_mps = Some(fast);
+        p.car.pit.speed_limit_mps = Some(20.0);
+        p.car.warnings = vec![Warning::PitLimiter];
+        a.ingest(&f, None);
+        let told = only(
+            a.ingest(&at(&f, 60.5), None)
+                .into_iter()
+                .filter(|(k, _)| matches!(k, EventKind::PitSpeeding { .. }))
+                .collect(),
+        );
+        assert_eq!(
+            told,
+            (
+                EventKind::PitSpeeding {
+                    speed_kmh: fast * 3.6,
+                    limit_kmh: 72.0,
+                    limiter_on: true,
+                },
+                "pit lane speeding: 73 km/h, limit 72".to_string()
+            )
+        );
     }
 
     #[test]
