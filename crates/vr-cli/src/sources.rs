@@ -25,6 +25,9 @@ pub enum Game {
     /// any OS.
     #[value(name = "f1-25")]
     F125,
+    /// Assetto Corsa Competizione via its shared memory, with the
+    /// broadcasting protocol for the other cars (Windows).
+    Acc,
     /// RaceRoom Racing Experience via its shared memory (Windows).
     R3e,
     /// Le Mans Ultimate via its shared memory, with its REST API for the pit
@@ -152,6 +155,7 @@ impl SourceArgs {
             Game::Ac | Game::AcUdp => vr_ac::GAME,
             Game::F125 => vr_f1::GAME,
             Game::R3e => vr_r3e::GAME,
+            Game::Acc => vr_acc::GAME,
             Game::Lmu => vr_rf2::GAME_LMU,
             Game::Rf2 => vr_rf2::GAME_RF2,
             Game::Replay => "replay",
@@ -177,6 +181,7 @@ impl SourceArgs {
             Game::Ams2 => Box::new(open_ams2),
             Game::Ac => Box::new(open_ac),
             Game::R3e => Box::new(open_r3e),
+            Game::Acc => Box::new(open_acc),
             Game::Lmu => Box::new(open_lmu),
             Game::Rf2 => Box::new(open_rf2),
             Game::AcUdp => {
@@ -227,6 +232,10 @@ fn open_r3e() -> Result<Box<dyn TelemetrySource>, SourceError> {
     vr_r3e::open_live().map(|s| Box::new(s) as Box<dyn TelemetrySource>)
 }
 
+fn open_acc() -> Result<Box<dyn TelemetrySource>, SourceError> {
+    vr_acc::open_live().map(|s| Box::new(s) as Box<dyn TelemetrySource>)
+}
+
 fn open_lmu() -> Result<Box<dyn TelemetrySource>, SourceError> {
     vr_rf2::open_lmu().map(|s| Box::new(s) as Box<dyn TelemetrySource>)
 }
@@ -247,6 +256,9 @@ fn open_any_live() -> Result<Box<dyn TelemetrySource>, SourceError> {
         &mut [
             &mut open_iracing,
             &mut open_ams2,
+            // Before Assetto Corsa: both games write pages of the same names,
+            // and only ACC's adapter tells them apart.
+            &mut open_acc,
             &mut open_ac,
             &mut open_r3e,
             &mut open_lmu,
@@ -436,6 +448,7 @@ mod tests {
                 any.contains("iRacing")
                     && any.contains("Automobilista 2")
                     && any.contains("Assetto Corsa")
+                    && any.contains("Assetto Corsa Competizione")
                     && any.contains("RaceRoom")
                     && any.contains("Le Mans Ultimate")
                     && any.contains("rFactor 2"),
@@ -455,7 +468,11 @@ mod tests {
                 one,
                 "not supported on this platform: RaceRoom telemetry is only available on Windows"
             );
-            for (game, name) in [("lmu", "Le Mans Ultimate"), ("rf2", "rFactor 2")] {
+            for (game, name) in [
+                ("acc", "Assetto Corsa Competizione"),
+                ("lmu", "Le Mans Ultimate"),
+                ("rf2", "rFactor 2"),
+            ] {
                 assert_eq!(
                     message(&["--game", game]),
                     format!(
@@ -502,7 +519,11 @@ mod tests {
 
     #[test]
     fn le_mans_ultimate_and_rfactor_2_are_live_games() {
-        for (arg, game, id) in [("lmu", Game::Lmu, "lmu"), ("rf2", Game::Rf2, "rf2")] {
+        for (arg, game, id) in [
+            ("acc", Game::Acc, "acc"),
+            ("lmu", Game::Lmu, "lmu"),
+            ("rf2", Game::Rf2, "rf2"),
+        ] {
             let s = parse(&["--game", arg]);
             assert_eq!(s.game(), game);
             assert_eq!(s.game_id(), id);

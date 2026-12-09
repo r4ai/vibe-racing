@@ -2,19 +2,19 @@
 
 ## 共通オプション
 
-| オプション                                                                  | 内容                                                                                                                                                                                                                                                                                                    |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-f, --format text\|json`                                                   | 既定 `text`（簡潔テキスト）。`json` は 1 オブジェクト                                                                                                                                                                                                                                                   |
-| `--select <パス>`                                                           | JSON の答えから指定した値だけを出す（`-f json` を含む）。例 `ahead.gap_s`、`rows[0].car.number`、`rows[-1]`、`laps[*].time_s`、`rows[is_player=true].car`、`frame.cars[number=23].extra`。カンマ区切りで複数（`{パス: 値}` の 1 オブジェクト）。文字と数値は裸で 1 行、それ以外は JSON。無い値は `null` |
-| `--server <URL>` / `VR_SERVER`                                              | 問い合わせ先の `vr serve`。既定は自動検出                                                                                                                                                                                                                                                               |
-| `--game iracing\|ams2\|ac\|ac-udp\|r3e\|lmu\|rf2\|f1-25\|replay\|synthetic` | データソースを明示（サーバーを使わずプロセス内で処理）                                                                                                                                                                                                                                                  |
-| `--host <PC[:port]>`                                                        | `ac-udp` の読み先（9996 番）、`f1-25` の待ち受け先（20777 番）。既定 `127.0.0.1`                                                                                                                                                                                                                        |
-| `--file <ndjson>` / `--speed <x>` / `--until <秒>`                          | 記録の再生、再生速度、停止するセッション時刻                                                                                                                                                                                                                                                            |
+| オプション                                                                       | 内容                                                                                                                                                                                                                                                                                                    |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-f, --format text\|json`                                                        | 既定 `text`（簡潔テキスト）。`json` は 1 オブジェクト                                                                                                                                                                                                                                                   |
+| `--select <パス>`                                                                | JSON の答えから指定した値だけを出す（`-f json` を含む）。例 `ahead.gap_s`、`rows[0].car.number`、`rows[-1]`、`laps[*].time_s`、`rows[is_player=true].car`、`frame.cars[number=23].extra`。カンマ区切りで複数（`{パス: 値}` の 1 オブジェクト）。文字と数値は裸で 1 行、それ以外は JSON。無い値は `null` |
+| `--server <URL>` / `VR_SERVER`                                                   | 問い合わせ先の `vr serve`。既定は自動検出                                                                                                                                                                                                                                                               |
+| `--game iracing\|ams2\|ac\|ac-udp\|acc\|r3e\|lmu\|rf2\|f1-25\|replay\|synthetic` | データソースを明示（サーバーを使わずプロセス内で処理）                                                                                                                                                                                                                                                  |
+| `--host <PC[:port]>`                                                             | `ac-udp` の読み先（9996 番）、`f1-25` の待ち受け先（20777 番）。既定 `127.0.0.1`                                                                                                                                                                                                                        |
+| `--file <ndjson>` / `--speed <x>` / `--until <秒>`                               | 記録の再生、再生速度、停止するセッション時刻                                                                                                                                                                                                                                                            |
 
 ## データの取り方
 
 1. `--game` / `--file` 指定なし: 起動中の `vr serve`（履歴あり）
-2. サーバー無し: iRacing、Automobilista 2、Assetto Corsa、RaceRoom、Le Mans Ultimate、rFactor 2、F1 25 の順に、セッション中のゲームを 1 回読む（`history=unavailable`）。F1 25 はこの時点で名前が分からないことがある
+2. サーバー無し: iRacing、Automobilista 2、Assetto Corsa Competizione、Assetto Corsa、RaceRoom、Le Mans Ultimate、rFactor 2、F1 25 の順に、セッション中のゲームを 1 回読む（`history=unavailable`）。F1 25 はこの時点で名前が分からないことがある
 3. `--file` / `--game synthetic`: 記録・デモレースを最後（または `--until`）まで流して回答
 
 ## コマンド
@@ -77,7 +77,7 @@
 - `car`: 自車の詳細（`vr car` の `car` と同じ）
 
 `car`: `car{tyres{lf,rf,lr,rr}{cold_kpa,hot_kpa,temp_c[外,中,内],tread[外,中,内],core_c,grip},live,tyre_compound,warnings[],pit{...,requested_kpa[4],requested_compound,stall_pct,planned,window,mandatory_done},controls[]{id,value},p2p_count,p2p_active,drs_active,drs_available,tc_active,battery_pct,damage{front,rear,left,right,aero,engine,suspension[4],brakes[4]},penalty_s,drivers_so_far,ffb,gear_grind,redline_rpm,...}`, `water_temp_c`, `oil_temp_c`, `adjustments[]`。
-`tyres.live` が真なら溝と温度は今の値（AMS2・Assetto Corsa・RaceRoom・LMU・rF2・F1 25）、偽ならピットで止まった時点の値（iRacing）。`damage` は 0〜1（四輪は LF・RF・LR・RR の順）。
+`tyres.live` が真なら溝と温度は今の値（AMS2・Assetto Corsa・ACC・RaceRoom・LMU・rF2・F1 25）、偽ならピットで止まった時点の値（iRacing）。`damage` は 0〜1（四輪は LF・RF・LR・RR の順）。
 
 `handling`: `ready`, `laps_sampled`, `mean{understeer{entry,mid,exit},oversteer{...},wheelspin_s,rear_lock_s,abs_s,max_slip_deg}`, `laps[]`, `zones[]`, `controls[]`, `adjustments[]`, `advice[]{place(in_car|pit|garage),target,current,change,reason,risk}`。
 

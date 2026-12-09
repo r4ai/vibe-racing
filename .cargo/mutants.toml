@@ -121,6 +121,15 @@ exclude_re = [
     # vr-rf2 Core::poll: with the deadline turned round the poll never
     # returns, so every test hangs to the timeout (a timeout, not a survivor).
     'vr-rf2/src/source\.rs:.*replace >= with < in Core::poll',
+    # vr-acc/src/lib.rs `open_live_in`: opens the live pages and the
+    # broadcast; off Windows it stops at the first page. The source it builds
+    # is tested over `MemoryImage` and a loopback fake game.
+    'vr-acc/src/lib\.rs:.*in open_live_in',
+    # vr-acc AccSource::poll: with the deadline turned round the poll never
+    # returns, so every test hangs to the timeout (a timeout, not a survivor).
+    'replace >= with < in <impl TelemetrySource for AccSource<M>>::poll',
+    # Equality boundary on a wall-clock silence (`now - heard > SILENT`).
+    'replace > with >= in Client::pump',
     # vr-ams2/src/shm.rs: passes reads on to `vr_core::shm::Mapped`, the live
     # mapping (its `imp::` is excluded above); tests read `MemoryImage`.
     'vr-ams2/src/shm\.rs:.*for Mapped>',
