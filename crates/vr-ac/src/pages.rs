@@ -2,8 +2,10 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use vr_core::SourceError;
+use vr_core::shm::{self, SharedMemory};
 
 use crate::layout::{CREWCHIEF, GRAPHICS, PHYSICS, STATIC, VEHICLE};
 
@@ -75,160 +77,61 @@ impl Pages for MemoryPages {
     }
 }
 
-#[cfg(windows)]
-mod imp {
-    use super::*;
-    use std::time::{Duration, Instant};
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::Memory::{
-        FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
-        OpenFileMappingW, UnmapViewOfFile, VirtualQuery,
-    };
+/// The live pages of a running Assetto Corsa.
+pub struct Mapped {
+    views: HashMap<Page, shm::Mapped>,
+    /// CrewChief's app may start later; look for it now and then.
+    crewchief_tried: Option<Instant>,
+}
 
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    /// One read-only mapping.
-    struct View {
-        mapping: HANDLE,
-        view: MEMORY_MAPPED_VIEW_ADDRESS,
-        size: usize,
-    }
-
-    // The handle and the read-only view are safe to use from any thread.
-    unsafe impl Send for View {}
-
-    impl View {
-        fn open(name: &str) -> Option<Self> {
-            let name = wide(name);
-            // SAFETY: plain Win32 calls with a valid NUL-terminated name; the
-            // handle and view are checked and released in Drop.
-            unsafe {
-                let mapping = OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr());
-                if mapping.is_null() {
-                    return None;
-                }
-                let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
-                if view.Value.is_null() {
-                    CloseHandle(mapping);
-                    return None;
-                }
-                let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
-                let got = VirtualQuery(
-                    view.Value,
-                    &mut info,
-                    std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
-                );
-                Some(Self {
-                    mapping,
-                    view,
-                    size: if got == 0 { 0 } else { info.RegionSize },
-                })
-            }
+impl Mapped {
+    pub fn open() -> Result<Self, SourceError> {
+        let mut views = HashMap::new();
+        for p in [Page::Physics, Page::Graphics, Page::Static] {
+            let v = shm::Mapped::open(p.mapping_name(), MISSING).map_err(|e| match e {
+                SourceError::Unsupported(_) => SourceError::Unsupported(
+                    "Assetto Corsa shared memory is only available on Windows (use --game ac-udp from another machine)".into(),
+                ),
+                e => e,
+            })?;
+            views.insert(p, v);
         }
-
-        fn read(&self, offset: usize, len: usize) -> Option<Vec<u8>> {
-            let end = offset.checked_add(len)?.min(self.size);
-            let len = end.checked_sub(offset)?;
-            let mut out = vec![0u8; len];
-            // SAFETY: bounds checked against the mapped region. The game may
-            // write meanwhile; the source checks the packet ids around it.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    (self.view.Value as *const u8).add(offset),
-                    out.as_mut_ptr(),
-                    len,
-                );
-            }
-            Some(out)
-        }
+        let mut m = Self {
+            views,
+            crewchief_tried: None,
+        };
+        m.find_crewchief();
+        Ok(m)
     }
 
-    impl Drop for View {
-        fn drop(&mut self) {
-            // SAFETY: releasing what `open` acquired.
-            unsafe {
-                UnmapViewOfFile(self.view);
-                CloseHandle(self.mapping);
-            }
+    fn find_crewchief(&mut self) {
+        if self.views.contains_key(&Page::CrewChief)
+            || self
+                .crewchief_tried
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+        {
+            return;
         }
-    }
-
-    /// The live pages of a running Assetto Corsa.
-    pub struct Mapped {
-        views: HashMap<Page, View>,
-        /// CrewChief's app may start later; look for it now and then.
-        crewchief_tried: Option<Instant>,
-    }
-
-    impl Mapped {
-        pub fn open() -> Result<Self, SourceError> {
-            let mut views = HashMap::new();
-            for p in [Page::Physics, Page::Graphics, Page::Static] {
-                let v = View::open(p.mapping_name()).ok_or_else(|| {
-                    SourceError::NotRunning(
-                        "Assetto Corsa shared memory not found (is the game running and are you on track?)".into(),
-                    )
-                })?;
-                views.insert(p, v);
-            }
-            let mut m = Self {
-                views,
-                crewchief_tried: None,
-            };
-            m.find_crewchief();
-            Ok(m)
-        }
-
-        fn find_crewchief(&mut self) {
-            if self.views.contains_key(&Page::CrewChief)
-                || self
-                    .crewchief_tried
-                    .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
-            {
-                return;
-            }
-            self.crewchief_tried = Some(Instant::now());
-            if let Some(v) = View::open(Page::CrewChief.mapping_name()) {
-                self.views.insert(Page::CrewChief, v);
-            }
-        }
-    }
-
-    impl Pages for Mapped {
-        fn read(&mut self, page: Page, offset: usize, len: usize) -> Option<Vec<u8>> {
-            if page == Page::CrewChief {
-                self.find_crewchief();
-            }
-            self.views.get(&page)?.read(offset, len)
+        self.crewchief_tried = Some(Instant::now());
+        if let Ok(v) = shm::Mapped::open(Page::CrewChief.mapping_name(), MISSING) {
+            self.views.insert(Page::CrewChief, v);
         }
     }
 }
 
-#[cfg(not(windows))]
-mod imp {
-    use super::*;
+const MISSING: &str =
+    "Assetto Corsa shared memory not found (is the game running and are you on track?)";
 
-    /// Assetto Corsa only runs on Windows; elsewhere use its UDP telemetry.
-    pub struct Mapped(pub(super) ());
-
-    impl Mapped {
-        pub fn open() -> Result<Self, SourceError> {
-            Err(SourceError::Unsupported(
-                "Assetto Corsa shared memory is only available on Windows (use --game ac-udp from another machine)".into(),
-            ))
+impl Pages for Mapped {
+    fn read(&mut self, page: Page, offset: usize, len: usize) -> Option<Vec<u8>> {
+        if page == Page::CrewChief {
+            self.find_crewchief();
         }
-    }
-
-    impl Pages for Mapped {
-        fn read(&mut self, _page: Page, _offset: usize, _len: usize) -> Option<Vec<u8>> {
-            None
-        }
+        // The game may write meanwhile; the source checks the packet ids
+        // around it.
+        self.views.get(&page)?.read_upto(offset, len)
     }
 }
-
-pub use imp::Mapped;
 
 #[cfg(test)]
 mod tests {
@@ -264,7 +167,9 @@ mod tests {
         let Err(e) = Mapped::open() else {
             panic!("opened")
         };
-        assert!(matches!(e, SourceError::Unsupported(_)), "{e}");
-        assert_eq!(Mapped(()).read(Page::Physics, 0, 4), None);
+        assert!(
+            matches!(e, SourceError::Unsupported(ref m) if m.contains("ac-udp")),
+            "{e}"
+        );
     }
 }

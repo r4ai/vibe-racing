@@ -11,10 +11,6 @@ rust-version.workspace = true
 vr-core.workspace = true
 serde_json.workspace = true
 
-[target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
-
-
 [dev-dependencies]
 tempfile.workspace = true
 vr-engine.workspace = true

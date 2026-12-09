@@ -9,6 +9,8 @@
 
 mod control;
 mod frame;
+pub mod layout;
+pub mod shm;
 mod source;
 
 pub use control::*;
