@@ -4,7 +4,8 @@
 //! (being lapped, lapping, a faster class), the track warming or cooling,
 //! how much of the race is left, out of a race how many laps the clock
 //! still allows, speeding in the pit lane, and water or oil running hotter
-//! than the car's usual where the game has no warning light for it.
+//! than the car's usual where the game has no warning light for it, and the
+//! places won or lost at the start.
 
 use std::collections::{HashMap, HashSet};
 
@@ -138,6 +139,9 @@ pub(crate) struct Alerts {
     pit_fast_told: bool,
     /// Water and oil.
     engine: [Usual; 2],
+    /// The player's place on the grid, and whether the start was told.
+    grid: Option<u32>,
+    start_told: bool,
 }
 
 type Found = Vec<(EventKind, String)>;
@@ -160,6 +164,7 @@ impl Alerts {
         self.clock(f, &mut out);
         self.pit_speed(f, &mut out);
         self.engine(f, &mut out);
+        self.start(f, &mut out);
         if let Some(near) = traffic {
             self.traffic_looked = Some(f.session.time_s);
             self.traffic(f, near, &mut out);
@@ -401,6 +406,38 @@ impl Alerts {
                 ));
             }
         }
+    }
+
+    /// Places won or lost at the start, at the end of the first lap of a
+    /// race. A server started after the green has no grid to tell from.
+    fn start(&mut self, f: &Frame, out: &mut Found) {
+        let s = &f.session;
+        if s.kind != SessionKind::Race || s.phase != SessionPhase::Racing || self.start_told {
+            return;
+        }
+        let Some(p) = f.player_car() else {
+            return;
+        };
+        let laps = p.laps_completed.unwrap_or(0);
+        if laps <= 0 {
+            if self.grid.is_none() {
+                self.grid = p.extra.grid_position.or(p.position).filter(|g| *g > 0);
+            }
+            return;
+        }
+        self.start_told = true;
+        let (Some(from), Some(to), 1) = (self.grid, p.position.filter(|p| *p > 0), laps) else {
+            return;
+        };
+        let how = match from.cmp(&to) {
+            std::cmp::Ordering::Greater => format!("gained {}", from - to),
+            std::cmp::Ordering::Less => format!("lost {}", to - from),
+            std::cmp::Ordering::Equal => "held".to_string(),
+        };
+        out.push((
+            EventKind::RaceStart { from, to },
+            format!("start: P{from} to P{to} ({how})"),
+        ));
     }
 
     fn track(&mut self, f: &Frame, out: &mut Found) {
@@ -909,6 +946,112 @@ mod tests {
         p.car.warnings = vec![Warning::WaterTemp];
         for t in [100.0, 104.0] {
             assert!(!types(&a.ingest(&at(&f, t), None)).contains(&"damage".into()));
+        }
+    }
+
+    /// What the start tells of a race frame at `t`: the player `laps` done
+    /// and at `place`, from `grid` on the game's grid.
+    fn start_at(
+        a: &mut Alerts,
+        t: f64,
+        phase: SessionPhase,
+        laps: i32,
+        place: u32,
+        grid: Option<u32>,
+    ) -> Vec<(EventKind, String)> {
+        let mut f = at(&base(), t);
+        f.session.kind = SessionKind::Race;
+        f.session.phase = phase;
+        let me = f.player_car_idx.unwrap();
+        let c = f.cars.iter_mut().find(|c| c.idx == me).unwrap();
+        c.laps_completed = Some(laps);
+        c.position = Some(place);
+        c.extra.grid_position = grid;
+        a.ingest(&f, None)
+            .into_iter()
+            .filter(|(k, _)| matches!(k, EventKind::RaceStart { .. }))
+            .collect()
+    }
+
+    #[test]
+    fn places_won_or_lost_at_the_start_are_told_after_the_first_lap() {
+        use SessionPhase::{ParadeLaps, Racing};
+        // From the game's grid, though the order moved before the line.
+        let mut a = Alerts::default();
+        assert!(start_at(&mut a, 1.0, ParadeLaps, 0, 9, Some(8)).is_empty());
+        assert!(start_at(&mut a, 2.0, Racing, 0, 7, Some(8)).is_empty());
+        assert!(start_at(&mut a, 3.0, Racing, 0, 6, Some(8)).is_empty());
+        assert_eq!(
+            start_at(&mut a, 90.0, Racing, 1, 5, Some(8)),
+            vec![(
+                EventKind::RaceStart { from: 8, to: 5 },
+                "start: P8 to P5 (gained 3)".to_string()
+            )]
+        );
+        assert!(
+            start_at(&mut a, 180.0, Racing, 2, 4, Some(8)).is_empty(),
+            "once"
+        );
+        // Without one, the place at the green, not on the pace laps.
+        let mut a = Alerts::default();
+        start_at(&mut a, 1.0, ParadeLaps, 0, 9, None);
+        start_at(&mut a, 2.0, Racing, 0, 4, None);
+        start_at(&mut a, 3.0, Racing, 0, 2, None);
+        assert_eq!(
+            start_at(&mut a, 90.0, Racing, 1, 6, None)[0].1,
+            "start: P4 to P6 (lost 2)"
+        );
+        let mut a = Alerts::default();
+        start_at(&mut a, 2.0, Racing, 0, 4, None);
+        assert_eq!(
+            start_at(&mut a, 90.0, Racing, 1, 4, None)[0].0,
+            EventKind::RaceStart { from: 4, to: 4 }
+        );
+        assert_eq!(
+            start_at(
+                &mut Alerts {
+                    grid: Some(4),
+                    ..Default::default()
+                },
+                9.0,
+                Racing,
+                1,
+                4,
+                None
+            )[0]
+            .1,
+            "start: P4 to P4 (held)"
+        );
+    }
+
+    #[test]
+    fn no_start_to_tell_joined_late_or_out_of_a_race() {
+        use SessionPhase::Racing;
+        // Joined after the first lap: no grid seen, nothing told, ever.
+        let mut a = Alerts::default();
+        assert!(start_at(&mut a, 500.0, Racing, 5, 3, Some(8)).is_empty());
+        assert!(start_at(&mut a, 600.0, Racing, 6, 3, Some(8)).is_empty());
+        // Joined during the first lap with the game's grid: from it.
+        let mut a = Alerts::default();
+        assert!(start_at(&mut a, 30.0, Racing, 0, 3, Some(8)).is_empty());
+        assert_eq!(start_at(&mut a, 90.0, Racing, 1, 3, Some(8)).len(), 1);
+        // A grid or place of nought is none.
+        let mut a = Alerts::default();
+        start_at(&mut a, 2.0, Racing, 0, 0, Some(0));
+        assert!(start_at(&mut a, 90.0, Racing, 1, 3, Some(0)).is_empty());
+        let mut a = Alerts::default();
+        start_at(&mut a, 2.0, Racing, 0, 3, None);
+        assert!(start_at(&mut a, 90.0, Racing, 1, 0, None).is_empty());
+        // Practice has no start.
+        let mut a = Alerts::default();
+        let mut f = base();
+        f.session.kind = SessionKind::Practice;
+        f.session.phase = Racing;
+        let me = f.player_car_idx.unwrap();
+        for (t, laps) in [(1.0, 0), (90.0, 1)] {
+            let c = f.cars.iter_mut().find(|c| c.idx == me).unwrap();
+            c.laps_completed = Some(laps);
+            assert!(!types(&a.ingest(&at(&f, t), None)).contains(&"race_start".into()));
         }
     }
 
