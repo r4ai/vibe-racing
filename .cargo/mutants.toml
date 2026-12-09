@@ -155,4 +155,7 @@ exclude_re = [
     # A first corner starting on the line itself would only add an empty
     # stretch before it; no track's first mark is a corner at 0.
     'vr-server/src/lake/mod\.rs:.*replace > with >= in Writer::lap',
+    # vr-r3e: equivalent. Every header field the session key reads is in
+    # every version this crate accepts, so its `unwrap_or(-1)` never runs.
+    'vr-r3e/src/convert\.rs:.*delete - in key$',
 ]

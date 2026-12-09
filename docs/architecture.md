@@ -61,6 +61,7 @@ flowchart TB
         AMS2["vr-ams2<br/>共有メモリ（PCARS2 形式）"]
         AC["vr-ac<br/>共有メモリ・UDP・結果ファイル"]
         F1["vr-f1<br/>UDP（F1 25）"]
+        R3E["vr-r3e<br/>共有メモリ（RaceRoom）"]
         Replay["vr-replay<br/>NDJSON 再生・合成レース"]
     end
     Core["vr-core<br/>Frame・TelemetrySource"]
@@ -78,7 +79,7 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    Game["iRacing / AMS2 / Assetto Corsa / F1 25<br/>（共有メモリ・UDP）"]
+    Game["iRacing / AMS2 / Assetto Corsa / RaceRoom / F1 25<br/>（共有メモリ・UDP）"]
     subgraph Serve["vr serve プロセス"]
         Col["コレクタースレッド"]
         St[("RaceState<br/>RwLock")]
@@ -120,6 +121,7 @@ flowchart LR
 | ゲーム → `vr`  | Automobilista 2 共有メモリ `$pcars2$`（読取専用）。通知は無く、書込の前後で進む番号を見る                                                                                                                                                                        | Automobilista 2                                                           |
 | ゲーム → `vr`  | Assetto Corsa 共有メモリ `Local\acpmf_*`（読取専用、4 ms ごとに確認）<br/>または UDP 9996、`race_out.json`（[一覧](../crates/vr-ac/docs/data.md)）                                                                                                               | Assetto Corsa・CrewChief のアプリ                                         |
 | ゲーム → `vr`  | F1 25 の UDP 20777（形式 2025）を待ち受け。`vr` からは送らない（[一覧](../crates/vr-f1/docs/data.md)）                                                                                                                                                           | F1 25                                                                     |
+| ゲーム → `vr`  | RaceRoom 共有メモリ `$R3E`（読取専用）。物理の刻みを複製の前後で比べ、書きかけを捨てる（[一覧](../crates/vr-r3e/docs/data.md)）                                                                                                                                  | RaceRoom                                                                  |
 | CLI → サーバー | HTTP/JSON、`127.0.0.1` 限定、既定ポート 47800                                                                                                                                                                                                                    | `vr-server`                                                               |
 | 過去の画面     | `GET /`（ブラウザ）と `/v1/sessions`、周の波形 `…/laps`。読み取り専用                                                                                                                                                                                            | `vr-server`                                                               |
 | イベント配信   | SSE `/v1/events/stream`（event 名 `race`）                                                                                                                                                                                                                       | `vr-server`                                                               |
@@ -155,6 +157,7 @@ flowchart BT
     ams2[vr-ams2] --> core
     assetto[vr-ac] --> core
     f1[vr-f1] --> core
+    r3e[vr-r3e] --> core
     replay[vr-replay] --> core
     engine[vr-engine] --> core
     server[vr-server] --> engine
@@ -166,6 +169,7 @@ flowchart BT
     cli --> ams2
     cli --> assetto
     cli --> f1
+    cli --> r3e
     cli --> replay
     cli --> core
     radio[vr-radio]
@@ -184,6 +188,7 @@ flowchart BT
 | 入力   | [`crates/vr-ac`](../crates/vr-ac)                                         | 全ページ・UDP の配置、`Frame` 変換、セッションの時計、Win32 マッピング                                                         | 中       |
 | 入力   | [`crates/vr-f1`](../crates/vr-f1)                                         | パケットの配置、最新のパケットの保持、`Frame` 変換、UDP の待ち受け                                                             | 中       |
 | 入力   | [`crates/vr-ams2`](../crates/vr-ams2)                                     | 共有メモリの配置・版の判定、`Frame` 変換、ゲームが出さない値の補完<br/>（[項目一覧](../crates/vr-ams2/docs/telemetry.md)）     | 中       |
+| 入力   | [`crates/vr-r3e`](../crates/vr-r3e)                                       | 共有メモリの配置・版の判定、`Frame` 変換、`-1` の番兵値を `None` に<br/>（[項目一覧](../crates/vr-r3e/docs/data.md)）          | 中       |
 | 入力   | [`crates/vr-replay`](../crates/vr-replay)                                 | NDJSON 記録・再生、ペーシング、合成レース                                                                                      | 低       |
 | 解析   | [`crates/vr-engine/src/state.rs`](../crates/vr-engine/src/state.rs)       | 周回確定、燃費・ギャップ・近傍車、イベント検出                                                                                 | 高       |
 | 解析   | [`crates/vr-engine/src/api.rs`](../crates/vr-engine/src/api.rs)           | `RaceApi` と引数型、`SharedState` への委譲                                                                                     | 中       |
