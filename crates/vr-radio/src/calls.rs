@@ -346,7 +346,7 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
             let trend = e.rest.get("trend_s_per_lap").and_then(Value::as_f64);
             if let Some(t) = trend.filter(|t| t.abs() >= RIVAL_TREND_S && laps == 0) {
                 let by = t.abs();
-                s.push_str(&match (ahead, t < 0.0) {
+                s.push_str(&match (ahead, t.is_sign_negative()) {
                     (true, true) => format!("、1周{by:.1}秒詰めてる"),
                     (true, false) => format!("、1周{by:.1}秒離されてる"),
                     (false, true) => format!("、1周{by:.1}秒詰められてる"),
