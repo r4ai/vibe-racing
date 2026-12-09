@@ -144,6 +144,10 @@ pub(crate) struct Alerts {
     start_told: bool,
     /// Whether push-to-pass was on at the last frame.
     p2p_on: Option<bool>,
+    /// Whether DRS could be opened at the last frame, and the lap it was
+    /// last told on.
+    drs_on: Option<bool>,
+    drs_told_lap: Option<i32>,
 }
 
 type Found = Vec<(EventKind, String)>;
@@ -168,6 +172,7 @@ impl Alerts {
         self.engine(f, &mut out);
         self.start(f, &mut out);
         self.push_to_pass(f, &mut out);
+        self.drs(f, &mut out);
         if let Some(near) = traffic {
             self.traffic_looked = Some(f.session.time_s);
             self.traffic(f, near, &mut out);
@@ -462,6 +467,22 @@ impl Alerts {
             None => "push to pass used".to_string(),
         };
         out.push((EventKind::PushToPass { left }, text));
+    }
+
+    /// DRS that may be opened, in a race: told as it becomes available, at
+    /// most once a lap (some games flicker it at the detection point).
+    fn drs(&mut self, f: &Frame, out: &mut Found) {
+        let on = f.player.as_ref().and_then(|p| p.car.drs_available);
+        let was = std::mem::replace(&mut self.drs_on, on);
+        if f.session.kind != SessionKind::Race || on != Some(true) || was == Some(true) {
+            return;
+        }
+        let lap = f.player_car().and_then(|c| c.laps_completed);
+        if lap.is_some() && lap == self.drs_told_lap {
+            return;
+        }
+        self.drs_told_lap = lap;
+        out.push((EventKind::DrsAvailable, "DRS available".to_string()));
     }
 
     fn track(&mut self, f: &Frame, out: &mut Found) {
@@ -1157,6 +1178,43 @@ mod tests {
         let mut a = Alerts::default();
         p2p_at(&mut a, 1.0, Practice, Some(true), Some(9));
         assert!(p2p_at(&mut a, 2.0, Practice, Some(false), Some(8)).is_empty());
+    }
+
+    /// What a frame at `t` on lap `lap` with DRS available `on` tells.
+    fn drs_at(a: &mut Alerts, t: f64, kind: SessionKind, lap: i32, on: Option<bool>) -> usize {
+        let mut f = at(&base(), t);
+        f.session.kind = kind;
+        let me = f.player_car_idx.unwrap();
+        f.cars
+            .iter_mut()
+            .find(|c| c.idx == me)
+            .unwrap()
+            .laps_completed = Some(lap);
+        f.player.as_mut().unwrap().car.drs_available = on;
+        a.ingest(&f, None)
+            .into_iter()
+            .filter(|(k, _)| matches!(k, EventKind::DrsAvailable))
+            .inspect(|(_, text)| assert_eq!(text, "DRS available"))
+            .count()
+    }
+
+    #[test]
+    fn drs_available_in_a_race_is_told_as_it_comes_once_a_lap() {
+        use SessionKind::{Practice, Race};
+        let mut a = Alerts::default();
+        assert_eq!(drs_at(&mut a, 1.0, Race, 2, Some(false)), 0);
+        assert_eq!(drs_at(&mut a, 2.0, Race, 2, Some(true)), 1);
+        assert_eq!(drs_at(&mut a, 3.0, Race, 2, Some(true)), 0, "still on");
+        // Flickering at the detection point: not again this lap.
+        assert_eq!(drs_at(&mut a, 4.0, Race, 2, Some(false)), 0);
+        assert_eq!(drs_at(&mut a, 5.0, Race, 2, Some(true)), 0);
+        // The next lap: told again, also after not knowing.
+        assert_eq!(drs_at(&mut a, 6.0, Race, 3, None), 0);
+        assert_eq!(drs_at(&mut a, 7.0, Race, 3, Some(true)), 1);
+        // Out of a race: nothing.
+        let mut a = Alerts::default();
+        assert_eq!(drs_at(&mut a, 1.0, Practice, 1, Some(false)), 0);
+        assert_eq!(drs_at(&mut a, 2.0, Practice, 1, Some(true)), 0);
     }
 
     #[test]

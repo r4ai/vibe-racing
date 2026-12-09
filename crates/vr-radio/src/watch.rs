@@ -84,7 +84,7 @@ impl Group {
             "fuel_low" => Self::Fuel,
             "weather_changed" => Self::Weather,
             "phase_changed" | "session_changed" => Self::Session,
-            "adjustment" | "push_to_pass" => Self::Adjustment,
+            "adjustment" | "push_to_pass" | "drs_available" => Self::Adjustment,
             "strategy" => Self::Strategy,
             // A car standing in the way is told as a flag would be.
             "stopped_ahead" | "pace" => Self::Flag,

@@ -204,6 +204,9 @@ pub enum EventKind {
     PushToPass {
         left: Option<i32>,
     },
+    /// DRS may be opened (now or at the next zone), in a race: once a lap at
+    /// most.
+    DrsAvailable,
     /// Where the player came out of the start, told at the end of the first
     /// lap of a race: from the grid (the game's, else the place at the green)
     /// to the place now.

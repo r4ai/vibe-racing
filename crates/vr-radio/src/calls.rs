@@ -292,6 +292,7 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
             Some(n) => Told::Say(format!("プッシュ・トゥ・パス、残り{n}。")),
             None => Told::Nothing,
         },
+        "drs_available" if driving => say("DRS使える。"),
         "race_start" => match (int(e, "from"), int(e, "to")) {
             (Some(from), Some(to)) if from > to => {
                 Told::Say(format!("いいスタート、{}つ上げてP{to}。", from - to))
@@ -1153,7 +1154,12 @@ mod tests {
             Told::Nothing
         );
 
+        let drs = r#"{"type":"drs_available","text":"t"}"#;
+        assert_eq!(said(drs, &v), "DRS使える。");
+        assert_eq!(tell(&event(drs), &parked), Told::Nothing);
+
         for (kind, group) in [
+            ("drs_available", Group::Adjustment),
             ("push_to_pass", Group::Adjustment),
             ("race_start", Group::Position),
             ("pit_speeding", Group::Pit),
