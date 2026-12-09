@@ -142,8 +142,8 @@ pub(crate) struct Alerts {
     /// The player's place on the grid, and whether the start was told.
     grid: Option<u32>,
     start_told: bool,
-    /// Push-to-pass left at the last frame.
-    p2p_left: Option<i32>,
+    /// Whether push-to-pass was on at the last frame.
+    p2p_on: Option<bool>,
 }
 
 type Found = Vec<(EventKind, String)>;
@@ -446,23 +446,22 @@ impl Alerts {
         ));
     }
 
-    /// One fewer push-to-pass than a frame ago, in a race: how many are left.
-    /// More (a new session, a reset) is only taken as the new count.
+    /// A push-to-pass that ended, in a race: what is left. Counted by its
+    /// switching off, not by the count, which runs down continuously in some
+    /// games (seconds, or percent of boost).
     fn push_to_pass(&mut self, f: &Frame, out: &mut Found) {
-        let now = f.player.as_ref().and_then(|p| p.car.p2p_count);
-        let before = std::mem::replace(&mut self.p2p_left, now);
-        if f.session.kind != SessionKind::Race {
+        let car = f.player.as_ref().map(|p| &p.car);
+        let on = car.and_then(|c| c.p2p_active);
+        let was = std::mem::replace(&mut self.p2p_on, on);
+        if f.session.kind != SessionKind::Race || was != Some(true) || on != Some(false) {
             return;
         }
-        if let (Some(was), Some(left)) = (before, now)
-            && left < was
-            && left >= 0
-        {
-            out.push((
-                EventKind::PushToPass { left },
-                format!("push to pass used: {left} left"),
-            ));
-        }
+        let left = car.and_then(|c| c.p2p_count).filter(|n| *n >= 0);
+        let text = match left {
+            Some(n) => format!("push to pass used: {n} left"),
+            None => "push to pass used".to_string(),
+        };
+        out.push((EventKind::PushToPass { left }, text));
     }
 
     fn track(&mut self, f: &Frame, out: &mut Found) {
@@ -1110,11 +1109,19 @@ mod tests {
         }
     }
 
-    /// What a race frame at `t` with `left` push-to-pass tells.
-    fn p2p_at(a: &mut Alerts, t: f64, kind: SessionKind, left: Option<i32>) -> Vec<String> {
+    /// What a frame at `t` with push-to-pass `on` and `left` tells.
+    fn p2p_at(
+        a: &mut Alerts,
+        t: f64,
+        kind: SessionKind,
+        on: Option<bool>,
+        left: Option<i32>,
+    ) -> Vec<String> {
         let mut f = at(&base(), t);
         f.session.kind = kind;
-        f.player.as_mut().unwrap().car.p2p_count = left;
+        let car = &mut f.player.as_mut().unwrap().car;
+        car.p2p_active = on;
+        car.p2p_count = left;
         a.ingest(&f, None)
             .into_iter()
             .filter(|(k, _)| matches!(k, EventKind::PushToPass { .. }))
@@ -1123,39 +1130,33 @@ mod tests {
     }
 
     #[test]
-    fn each_push_to_pass_used_in_a_race_tells_what_is_left() {
+    fn each_push_to_pass_used_in_a_race_is_told_once_as_it_ends() {
         use SessionKind::{Practice, Race};
         let mut a = Alerts::default();
-        assert!(
-            p2p_at(&mut a, 1.0, Race, Some(10)).is_empty(),
-            "the first count"
-        );
-        assert!(p2p_at(&mut a, 2.0, Race, Some(10)).is_empty());
+        assert!(p2p_at(&mut a, 1.0, Race, Some(false), Some(100)).is_empty());
+        // Running down while on (a boost in percent): nothing until it ends.
+        for (t, left) in [(2.0, 100), (2.5, 99), (3.0, 97), (3.5, 95)] {
+            assert!(p2p_at(&mut a, t, Race, Some(true), Some(left)).is_empty());
+        }
         assert_eq!(
-            p2p_at(&mut a, 3.0, Race, Some(9)),
-            vec!["push to pass used: 9 left"]
+            p2p_at(&mut a, 4.0, Race, Some(false), Some(94)),
+            vec!["push to pass used: 94 left"]
         );
-        assert!(p2p_at(&mut a, 4.0, Race, Some(9)).is_empty());
+        assert!(p2p_at(&mut a, 5.0, Race, Some(false), Some(94)).is_empty());
+        // No count shown, or below nought: told without one.
+        p2p_at(&mut a, 6.0, Race, Some(true), None);
         assert_eq!(
-            p2p_at(&mut a, 5.0, Race, Some(0)),
-            vec!["push to pass used: 0 left"]
+            p2p_at(&mut a, 7.0, Race, Some(false), Some(-1)),
+            vec!["push to pass used"]
         );
-        // More again (a reset): taken, not told; then counted from there.
-        assert!(p2p_at(&mut a, 6.0, Race, Some(10)).is_empty());
-        assert_eq!(p2p_at(&mut a, 7.0, Race, Some(9)).len(), 1);
-        // None shown, or a count below nought: nothing.
-        assert!(p2p_at(&mut a, 8.0, Race, None).is_empty());
-        assert!(p2p_at(&mut a, 9.0, Race, Some(8)).is_empty(), "after none");
-        assert!(p2p_at(&mut a, 10.0, Race, Some(-1)).is_empty());
-        // Out of a race: counted, not told.
+        // On and off unknown: nothing either way.
+        p2p_at(&mut a, 8.0, Race, Some(true), Some(5));
+        assert!(p2p_at(&mut a, 9.0, Race, None, Some(5)).is_empty());
+        assert!(p2p_at(&mut a, 10.0, Race, Some(false), Some(5)).is_empty());
+        // Out of a race: nothing.
         let mut a = Alerts::default();
-        p2p_at(&mut a, 1.0, Practice, Some(10));
-        assert!(p2p_at(&mut a, 2.0, Practice, Some(9)).is_empty());
-        assert!(
-            p2p_at(&mut a, 3.0, Race, Some(9)).is_empty(),
-            "from the count then"
-        );
-        assert_eq!(p2p_at(&mut a, 4.0, Race, Some(8)).len(), 1);
+        p2p_at(&mut a, 1.0, Practice, Some(true), Some(9));
+        assert!(p2p_at(&mut a, 2.0, Practice, Some(false), Some(8)).is_empty());
     }
 
     #[test]

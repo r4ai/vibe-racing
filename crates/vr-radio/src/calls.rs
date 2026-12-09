@@ -285,9 +285,11 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
             "one_more" => say("このあともう1周いける。"),
             _ => Told::Nothing,
         },
+        // The count is in the game's unit (uses, seconds, percent): said as
+        // a number only.
         "push_to_pass" if driving => match int(e, "left") {
-            Some(0) => say("プッシュ・トゥ・パス、これで最後。"),
-            Some(n) => Told::Say(format!("プッシュ・トゥ・パス、残り{n}回。")),
+            Some(0) => say("プッシュ・トゥ・パス、もう残ってない。"),
+            Some(n) => Told::Say(format!("プッシュ・トゥ・パス、残り{n}。")),
             None => Told::Nothing,
         },
         "race_start" => match (int(e, "from"), int(e, "to")) {
@@ -1143,8 +1145,8 @@ mod tests {
         );
 
         let p2p = |left: i32| format!(r#"{{"type":"push_to_pass","text":"t","left":{left}}}"#);
-        assert_eq!(said(&p2p(3), &v), "プッシュ・トゥ・パス、残り3回。");
-        assert_eq!(said(&p2p(0), &v), "プッシュ・トゥ・パス、これで最後。");
+        assert_eq!(said(&p2p(3), &v), "プッシュ・トゥ・パス、残り3。");
+        assert_eq!(said(&p2p(0), &v), "プッシュ・トゥ・パス、もう残ってない。");
         assert_eq!(tell(&event(&p2p(3)), &parked), Told::Nothing);
         assert_eq!(
             tell(&event(r#"{"type":"push_to_pass","text":"t"}"#), &v),
