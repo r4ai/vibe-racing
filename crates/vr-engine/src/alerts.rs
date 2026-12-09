@@ -44,6 +44,11 @@ pub const PIT_SPEED_MARGIN_MPS: f64 = 0.3;
 /// Speeding for this long, not a moment at the line.
 pub const PIT_SPEEDING_S: f64 = 0.5;
 
+/// Battery levels (of 1) told once each as the battery goes under them at
+/// the line, and how far over a level it must charge back to be told again.
+pub const BATTERY_LOW: [f64; 2] = [0.25, 0.10];
+pub const BATTERY_REARM: f64 = 0.10;
+
 /// The car's usual water and oil temperatures are learnt from this many
 /// samples, one a second at racing speed.
 pub const ENGINE_USUAL_SAMPLES: u32 = 60;
@@ -148,6 +153,11 @@ pub(crate) struct Alerts {
     /// last told on.
     drs_on: Option<bool>,
     drs_told_lap: Option<i32>,
+    /// The player's laps and battery at the last line crossed, and the
+    /// low levels already told.
+    battery_lap: Option<i32>,
+    battery_at_line: Option<f64>,
+    battery_told: Vec<f64>,
 }
 
 type Found = Vec<(EventKind, String)>;
@@ -173,6 +183,7 @@ impl Alerts {
         self.start(f, &mut out);
         self.push_to_pass(f, &mut out);
         self.drs(f, &mut out);
+        self.battery(f, &mut out);
         if let Some(near) = traffic {
             self.traffic_looked = Some(f.session.time_s);
             self.traffic(f, near, &mut out);
@@ -483,6 +494,52 @@ impl Alerts {
         }
         self.drs_told_lap = lap;
         out.push((EventKind::DrsAvailable, "DRS available".to_string()));
+    }
+
+    /// A hybrid's battery at the line in a race, told once as it goes under
+    /// each low level, with what the last lap used. Looked at only at the
+    /// line: in a lap it is spent and harvested all the time.
+    fn battery(&mut self, f: &Frame, out: &mut Found) {
+        let Some(p) = f.player_car() else {
+            return;
+        };
+        let before = std::mem::replace(&mut self.battery_lap, p.laps_completed);
+        let crossed = before.zip(p.laps_completed).is_some_and(|(a, b)| b > a);
+        if !crossed {
+            return;
+        }
+        let now = f.player.as_ref().and_then(|p| p.car.battery_pct);
+        let last = std::mem::replace(&mut self.battery_at_line, now);
+        let Some(now) = now else {
+            return;
+        };
+        // Charged back well over a level: told again if it goes under.
+        self.battery_told.retain(|l| now < l + BATTERY_REARM);
+        if f.session.kind != SessionKind::Race {
+            return;
+        }
+        let Some(level) = BATTERY_LOW
+            .into_iter()
+            .filter(|l| now < *l && !self.battery_told.contains(l))
+            .min_by(f64::total_cmp)
+        else {
+            return;
+        };
+        self.battery_told
+            .extend(BATTERY_LOW.into_iter().filter(|l| *l >= level));
+        let used = last.map(|l| l - now).filter(|u| *u > 0.0);
+        let pct = now * 100.0;
+        let text = match used {
+            Some(u) => format!("battery {pct:.0}%, {:.0}% used last lap", u * 100.0),
+            None => format!("battery {pct:.0}%"),
+        };
+        out.push((
+            EventKind::Battery {
+                pct,
+                used_pct: used.map(|u| u * 100.0),
+            },
+            text,
+        ));
     }
 
     fn track(&mut self, f: &Frame, out: &mut Found) {
@@ -1215,6 +1272,102 @@ mod tests {
         let mut a = Alerts::default();
         assert_eq!(drs_at(&mut a, 1.0, Practice, 1, Some(false)), 0);
         assert_eq!(drs_at(&mut a, 2.0, Practice, 1, Some(true)), 0);
+    }
+
+    /// What a frame at `t` on lap `lap` with the battery at `pct` tells.
+    fn battery_at(
+        a: &mut Alerts,
+        t: f64,
+        kind: SessionKind,
+        lap: i32,
+        pct: Option<f64>,
+    ) -> Vec<String> {
+        let mut f = at(&base(), t);
+        f.session.kind = kind;
+        let me = f.player_car_idx.unwrap();
+        f.cars
+            .iter_mut()
+            .find(|c| c.idx == me)
+            .unwrap()
+            .laps_completed = Some(lap);
+        f.player.as_mut().unwrap().car.battery_pct = pct;
+        a.ingest(&f, None)
+            .into_iter()
+            .filter(|(k, _)| matches!(k, EventKind::Battery { .. }))
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    #[test]
+    fn a_low_battery_is_told_at_the_line_once_a_level() {
+        use SessionKind::{Practice, Race};
+        let mut a = Alerts::default();
+        let none: Vec<String> = Vec::new();
+        assert_eq!(battery_at(&mut a, 1.0, Race, 1, Some(0.40)), none);
+        // Under a level within the lap: not looked at.
+        assert_eq!(battery_at(&mut a, 2.0, Race, 1, Some(0.05)), none);
+        assert_eq!(
+            battery_at(&mut a, 3.0, Race, 2, Some(0.30)),
+            none,
+            "over both"
+        );
+        assert_eq!(
+            battery_at(&mut a, 4.0, Race, 3, Some(0.25)),
+            none,
+            "at a level"
+        );
+        assert_eq!(
+            battery_at(&mut a, 5.0, Race, 4, Some(0.20)),
+            vec!["battery 20%, 5% used last lap"]
+        );
+        assert_eq!(battery_at(&mut a, 6.0, Race, 5, Some(0.15)), none, "told");
+        assert_eq!(
+            battery_at(&mut a, 7.0, Race, 6, Some(0.09)),
+            vec!["battery 9%, 6% used last lap"]
+        );
+        // Charged back: under 0.20 is not far enough over 0.10, 0.35 is
+        // well over 0.25.
+        assert_eq!(battery_at(&mut a, 8.0, Race, 7, Some(0.19)), none);
+        assert_eq!(battery_at(&mut a, 9.0, Race, 8, Some(0.09)), none);
+        assert_eq!(battery_at(&mut a, 10.0, Race, 9, Some(0.36)), none);
+        assert_eq!(
+            battery_at(&mut a, 11.0, Race, 10, Some(0.24)),
+            vec!["battery 24%, 12% used last lap"]
+        );
+        // Both levels passed in one lap: told once, for the lower.
+        let mut a = Alerts::default();
+        battery_at(&mut a, 0.5, Race, 0, Some(0.60));
+        battery_at(&mut a, 1.0, Race, 1, Some(0.50));
+        assert_eq!(
+            battery_at(&mut a, 2.0, Race, 2, Some(0.05)),
+            vec!["battery 5%, 45% used last lap"]
+        );
+        assert_eq!(battery_at(&mut a, 3.0, Race, 3, Some(0.04)), none);
+        // Gaining over the lap, or nothing known before: no use told.
+        let mut a = Alerts::default();
+        battery_at(&mut a, 1.0, Race, 1, None);
+        assert_eq!(
+            battery_at(&mut a, 2.0, Race, 2, Some(0.20)),
+            vec!["battery 20%"]
+        );
+        let mut a = Alerts::default();
+        battery_at(&mut a, 1.0, Race, 1, Some(0.15));
+        battery_at(&mut a, 2.0, Race, 2, Some(0.30));
+        assert_eq!(
+            battery_at(&mut a, 3.0, Race, 3, Some(0.20)),
+            vec!["battery 20%, 10% used last lap"]
+        );
+        let mut a = Alerts::default();
+        battery_at(&mut a, 1.0, Race, 1, Some(0.15));
+        assert_eq!(
+            battery_at(&mut a, 2.0, Race, 2, Some(0.20)),
+            vec!["battery 20%"],
+            "gained"
+        );
+        // Out of a race: nothing.
+        let mut a = Alerts::default();
+        battery_at(&mut a, 1.0, Practice, 1, Some(0.50));
+        assert_eq!(battery_at(&mut a, 2.0, Practice, 2, Some(0.05)), none);
     }
 
     #[test]
