@@ -2,8 +2,9 @@
 //!
 //! Everything is measured in the race itself: how fast lap times fade within
 //! a stint, what a stop costs, and what new tyres bring. The fade includes
-//! the fuel that burns off, which is what counts for the plan. Nothing is
-//! known about rules (mandatory stops, tyre sets): the engineer adds those.
+//! the fuel that burns off, which is what counts for the plan. Of the rules
+//! only a mandatory stop the game tells of is known (its window, and whether
+//! it was made); others (tyre sets) the engineer adds.
 
 use std::cmp::Ordering;
 
@@ -302,6 +303,44 @@ pub struct StrategyReport {
     /// Faster tyres others are on, and whether changing to them pays before the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tyre_call: Option<TyreCall>,
+    /// The stop the rules require, not made yet: every plan stops in its
+    /// window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mandatory: Option<Mandatory>,
+}
+
+/// A mandatory stop to make, as laps at the end of which it may be made.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Mandatory {
+    pub from_lap: i32,
+    pub to_lap: i32,
+    /// The window is in minutes: the laps are reckoned at the current pace.
+    pub estimated: bool,
+}
+
+/// The laps of a mandatory stop not made yet, from the lap in progress on.
+fn mandatory(frame: &Frame, lap: i32, pct: f64, reference: Option<f64>) -> Option<Mandatory> {
+    let pit = &frame.player.as_ref()?.car.pit;
+    if pit.mandatory_done != Some(false) {
+        return None;
+    }
+    let w = pit.window?;
+    let (from, to, estimated) = match w.unit {
+        vr_core::WindowUnit::Lap => (w.from.ceil() as i32, w.to.floor() as i32, false),
+        vr_core::WindowUnit::Minute => {
+            // The end of lap L comes (L - lap + 1 - pct) laps from now.
+            let lap_s = reference.filter(|r| *r > 0.0)?;
+            let at =
+                |min: f64| f64::from(lap - 1) + pct + (min * 60.0 - frame.session.time_s) / lap_s;
+            (at(w.from).ceil() as i32, at(w.to).floor() as i32, true)
+        }
+    };
+    let from = from.max(lap);
+    (from <= to).then_some(Mandatory {
+        from_lap: from,
+        to_lap: to,
+        estimated,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -639,7 +678,10 @@ fn enough(gains: &[f64], gap: f64) -> Option<usize> {
 /// What it costs to get somewhere, and the stops on the way.
 type Best = Option<(f64, Vec<usize>)>;
 
-/// The fastest plans for each number of stops, best first.
+/// The fastest plans for each number of stops, best first. With `must`, a
+/// mandatory stop not made yet, every plan stops at the end of a lap from
+/// its first to its last.
+#[allow(clippy::too_many_arguments)]
 fn plans(
     pace: &Pace,
     age: i32,
@@ -648,6 +690,7 @@ fn plans(
     loss: f64,
     now_laps: Option<f64>,
     full_laps: Option<f64>,
+    must: Option<(i32, i32)>,
 ) -> Vec<Plan> {
     let n = (last - lap + 1).max(0) as usize;
     if n == 0 {
@@ -669,25 +712,31 @@ fn plans(
             })
             .sum()
     };
-    // best[s][i]: i laps done, the last stop (if any) just before lap i.
-    let mut best: Vec<Vec<Best>> = vec![vec![None; n + 1]; MAX_STOPS + 1];
-    best[0][0] = Some((0.0, Vec::new()));
+    // A stop after `i` laps is at the end of this lap.
+    let in_window = |i: usize| must.is_some_and(|(a, b)| (a..=b).contains(&(lap + i as i32 - 1)));
+    // best[s][i][m]: i laps done, the last stop (if any) just before lap i;
+    // m: one of the stops was in the mandatory window.
+    let mut best: Vec<Vec<[Best; 2]>> = vec![vec![[None, None]; n + 1]; MAX_STOPS + 1];
+    best[0][0][0] = Some((0.0, Vec::new()));
     for s in 1..=MAX_STOPS {
         for to in 1..n {
-            let mut found: Best = None;
+            let mut found: [Best; 2] = [None, None];
             for (from, before) in best[s - 1].iter().enumerate().take(to) {
-                let Some((cost, stops)) = before else {
-                    continue;
-                };
                 let fresh = s > 1;
                 if to - from > if fresh { full } else { first_max } {
                     continue;
                 }
-                let total = cost + run(from, to, fresh) + loss;
-                if found.as_ref().is_none_or(|(b, _)| total < *b) {
-                    let mut all = stops.clone();
-                    all.push(to);
-                    found = Some((total, all));
+                for (m, entry) in before.iter().enumerate() {
+                    let Some((cost, stops)) = entry else {
+                        continue;
+                    };
+                    let m = usize::from(m == 1 || in_window(to));
+                    let total = cost + run(from, to, fresh) + loss;
+                    if found[m].as_ref().is_none_or(|(b, _)| total < *b) {
+                        let mut all = stops.clone();
+                        all.push(to);
+                        found[m] = Some((total, all));
+                    }
                 }
             }
             best[s][to] = found;
@@ -695,12 +744,17 @@ fn plans(
     }
     let mut out: Vec<(f64, Vec<usize>)> = Vec::new();
     for (s, row) in best.iter().enumerate() {
-        for (from, entry) in row.iter().enumerate().take(n) {
-            let Some((cost, stops)) = entry else { continue };
+        for (from, entries) in row.iter().enumerate().take(n) {
             if n - from > if s > 0 { full } else { first_max } {
                 continue;
             }
-            out.push((cost + run(from, n, s > 0), stops.clone()));
+            for (m, entry) in entries.iter().enumerate() {
+                let Some((cost, stops)) = entry else { continue };
+                if must.is_some() && m == 0 {
+                    continue;
+                }
+                out.push((cost + run(from, n, s > 0), stops.clone()));
+            }
         }
     }
     out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal));
@@ -770,6 +824,7 @@ pub(crate) fn strategy(state: &RaceState, prior_loss: Option<f64>) -> StrategyRe
         rivals: Vec::new(),
         calls: Vec::new(),
         tyre_call: None,
+        mandatory: None,
     };
     let Some(frame) = state.frame() else {
         report.missing.push("no data yet".into());
@@ -887,8 +942,10 @@ pub(crate) fn strategy(state: &RaceState, prior_loss: Option<f64>) -> StrategyRe
         })
     };
     let mine = pace_of(own);
+    report.mandatory = mandatory(frame, lap, pct, state.reference_lap(frame));
+    let must = report.mandatory.as_ref().map(|m| (m.from_lap, m.to_lap));
     // A stop that has to be made can be planned without knowing its cost.
-    let forced = report.fuel_to_end == Some(false);
+    let forced = report.fuel_to_end == Some(false) || must.is_some();
     let assumed = loss.or(forced.then_some(ASSUMED_LOSS_S));
     if loss.is_none() && forced {
         let what = format!(
@@ -898,11 +955,23 @@ pub(crate) fn strategy(state: &RaceState, prior_loss: Option<f64>) -> StrategyRe
     }
     match (mine, last, assumed) {
         (Some(p), Some(last), Some(loss)) => {
-            report.plans = plans(&p, report.tyre_age, lap, last, loss, now_laps, full_laps);
+            report.plans = plans(
+                &p,
+                report.tyre_age,
+                lap,
+                last,
+                loss,
+                now_laps,
+                full_laps,
+                must,
+            );
             if report.plans.is_empty() {
-                report
-                    .missing
-                    .push("no plan reaches the finish on fuel".into());
+                report.missing.push(if must.is_some() {
+                    "no plan reaches the finish on fuel with the mandatory stop in its window"
+                        .into()
+                } else {
+                    "no plan reaches the finish on fuel".into()
+                });
             }
         }
         (p, l, s) => {
@@ -1221,34 +1290,130 @@ mod tests {
     #[test]
     fn one_stop_splits_the_race() {
         // 20 laps to go on new tyres, fuel is no matter: equal stints.
-        let p = plans(&pace(0.2, 0.0), 1, 1, 20, 10.0, None, None);
+        let p = plans(&pace(0.2, 0.0), 1, 1, 20, 10.0, None, None, None);
         assert_eq!(p[0].stops, [10]);
         // Without fade nobody stops.
-        let p = plans(&pace(0.0, 0.0), 1, 1, 20, 20.0, None, None);
+        let p = plans(&pace(0.0, 0.0), 1, 1, 20, 20.0, None, None, None);
         assert_eq!(p[0].stops, Vec::<i32>::new());
         assert_eq!(p.len(), 1);
         // Worn tyres come off sooner.
-        let p = plans(&pace(0.2, 0.0), 8, 8, 20, 5.0, None, None);
+        let p = plans(&pace(0.2, 0.0), 8, 8, 20, 5.0, None, None, None);
         assert!(p[0].stops[0] < 14, "{p:?}");
     }
 
     #[test]
     fn fuel_limits_the_stints() {
         // 8.4 laps in the tank, 15 in a full one, 20 to go.
-        let p = plans(&pace(0.0, 0.0), 1, 1, 20, 20.0, Some(8.4), Some(15.0));
+        let p = plans(&pace(0.0, 0.0), 1, 1, 20, 20.0, Some(8.4), Some(15.0), None);
         assert!(p.iter().all(|p| !p.stops.is_empty()));
         assert!(
             p[0].stops.len() == 1 && (5..=8).contains(&p[0].stops[0]),
             "{p:?}"
         );
         // A faded tyre wants the stop late, the fuel allows lap 8.
-        let p = plans(&pace(-0.05, 0.0), 1, 1, 20, 20.0, Some(8.4), Some(15.0));
+        let p = plans(
+            &pace(-0.05, 0.0),
+            1,
+            1,
+            20,
+            20.0,
+            Some(8.4),
+            Some(15.0),
+            None,
+        );
         assert_eq!(p[0].stops.len(), 1);
         // Two stops when a tank does not reach.
-        let p = plans(&pace(0.0, 0.0), 1, 1, 20, 20.0, Some(8.4), Some(7.0));
+        let p = plans(&pace(0.0, 0.0), 1, 1, 20, 20.0, Some(8.4), Some(7.0), None);
         assert_eq!(p[0].stops.len(), 2);
         // Not even three stops.
-        assert!(plans(&pace(0.0, 0.0), 1, 1, 60, 20.0, Some(8.4), Some(7.0)).is_empty());
+        assert!(plans(&pace(0.0, 0.0), 1, 1, 60, 20.0, Some(8.4), Some(7.0), None).is_empty());
+    }
+
+    #[test]
+    fn a_mandatory_stop_is_made_inside_its_window() {
+        // No fade, no fuel: nobody would stop, but the rules want one.
+        let free = plans(&pace(0.0, 0.0), 1, 1, 20, 20.0, None, None, None);
+        assert_eq!(free[0].stops, Vec::<i32>::new());
+        let p = plans(&pace(0.0, 0.0), 1, 1, 20, 20.0, None, None, Some((12, 14)));
+        assert!(!p.is_empty());
+        for plan in &p {
+            assert!(plan.stops.iter().any(|s| (12..=14).contains(s)), "{plan:?}");
+        }
+        assert_eq!(p[0].stops.len(), 1);
+        // A fade that wants the stop at half distance: the window's edge.
+        let p = plans(&pace(0.2, 0.0), 1, 1, 20, 10.0, None, None, Some((14, 16)));
+        assert_eq!(p[0].stops, [14]);
+        let p = plans(&pace(0.2, 0.0), 1, 1, 20, 10.0, None, None, Some((2, 4)));
+        assert_eq!(p[0].stops[0], 4);
+        // The fuel does not reach the window: a stop before and one in it.
+        let p = plans(
+            &pace(0.0, 0.0),
+            1,
+            1,
+            20,
+            20.0,
+            Some(5.0),
+            Some(15.0),
+            Some((15, 16)),
+        );
+        assert_eq!(p[0].stops.len(), 2, "{p:?}");
+        assert!(p[0].stops[0] <= 5 && (15..=16).contains(&p[0].stops[1]));
+        // The last lap of the race is no stop.
+        assert!(plans(&pace(0.0, 0.0), 1, 1, 20, 20.0, None, None, Some((20, 20))).is_empty());
+    }
+
+    fn mandatory_frame(w: vr_core::PitWindow, done: Option<bool>, t: f64) -> Frame {
+        let mut f = vr_replay::synth_frames(vr_replay::SynthConfig::default(), Some(10.0))
+            .pop()
+            .unwrap();
+        f.session.time_s = t;
+        let pit = &mut f.player.as_mut().unwrap().car.pit;
+        pit.window = Some(w);
+        pit.mandatory_done = done;
+        f
+    }
+
+    #[test]
+    fn the_mandatory_window_in_laps_from_now() {
+        use vr_core::{PitWindow, WindowUnit};
+        let laps = PitWindow {
+            from: 5.0,
+            to: 10.0,
+            unit: WindowUnit::Lap,
+        };
+        let m = |f: &Frame, lap| mandatory(f, lap, 0.5, Some(100.0));
+        let f = mandatory_frame(laps, Some(false), 0.0);
+        let want = |from_lap, to_lap, estimated| Mandatory {
+            from_lap,
+            to_lap,
+            estimated,
+        };
+        assert_eq!(m(&f, 3), Some(want(5, 10, false)));
+        assert_eq!(m(&f, 7), Some(want(7, 10, false)));
+        assert_eq!(m(&f, 10), Some(want(10, 10, false)));
+        assert_eq!(m(&f, 11), None, "closed");
+        assert_eq!(m(&mandatory_frame(laps, Some(true), 0.0), 3), None);
+        assert_eq!(m(&mandatory_frame(laps, None, 0.0), 3), None);
+        // In minutes, at 100 s a lap, half way round lap 3 at 600 s: lap 3
+        // ends at 650 s, lap 4 at 750 s ... lap 14 at 1750 s.
+        let mins = PitWindow {
+            from: 15.0,
+            to: 30.0,
+            unit: WindowUnit::Minute,
+        };
+        let f = mandatory_frame(mins, Some(false), 600.0);
+        // 900 s is the middle of lap 6; 1800 s that of lap 15.
+        assert_eq!(m(&f, 3), Some(want(6, 14, true)));
+        assert_eq!(mandatory(&f, 3, 0.5, None), None, "no pace, no laps");
+        // At 120 s a lap, 900 s is the end of lap 5 to the second, 1980 s
+        // that of lap 14: both in.
+        let exact = PitWindow {
+            from: 15.0,
+            to: 33.0,
+            unit: WindowUnit::Minute,
+        };
+        let f = mandatory_frame(exact, Some(false), 600.0);
+        assert_eq!(mandatory(&f, 3, 0.5, Some(120.0)), Some(want(5, 14, true)));
     }
 
     #[test]
@@ -1262,7 +1427,7 @@ mod tests {
         let best = (1..25)
             .min_by(|a, b| cost(*a).total_cmp(&cost(*b)))
             .unwrap();
-        let got = plans(&p, 5, 6, 30, 18.0, None, None);
+        let got = plans(&p, 5, 6, 30, 18.0, None, None, None);
         let one = got.iter().find(|p| p.stops.len() == 1).unwrap();
         assert_eq!(one.stops, [5 + best]);
     }

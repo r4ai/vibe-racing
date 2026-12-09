@@ -52,6 +52,9 @@ pub enum EventKind {
         number: String,
         driver: String,
         is_player: bool,
+        /// The leader of the player's class (told even when not near).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_leader: bool,
     },
     PitExit {
         car_idx: usize,
@@ -70,6 +73,20 @@ pub enum EventKind {
     FuelLow {
         laps: f64,
     },
+    /// The fuel at half distance (or half time) of a race, told once: `ok`
+    /// (it reaches the finish with half a lap or more spare), `tight` (it
+    /// reaches with less), `save` (short, but at `target_per_lap_l`, at most
+    /// a tenth less than now, it needs one stop fewer), `stop` (`stops` for
+    /// fuel are needed whatever). `to_finish_l` as in `vr fuel`: positive is
+    /// short.
+    FuelCheck {
+        state: String,
+        per_lap_l: f64,
+        to_finish_l: f64,
+        stops: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_per_lap_l: Option<f64>,
+    },
     /// The track got wetter or drier.
     WeatherChanged {
         from: String,
@@ -78,6 +95,18 @@ pub enum EventKind {
     /// The car needs repairs, or runs too hot or short of pressure.
     Damage {
         warning: vr_core::Warning,
+    },
+    /// A part of the player's car hurt past a level: `minor` (15 %),
+    /// `major` (40 %), `destroyed` (90 %), once a level, after the damage
+    /// stood still for a second. `part` is the worst; `also` the others
+    /// that got worse with it.
+    PartDamage {
+        part: String,
+        level: String,
+        /// Percent.
+        pct: f64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<String>,
     },
     /// The stops: something to act on.
     Strategy {
@@ -101,6 +130,19 @@ pub enum EventKind {
         /// Metres along the track.
         ahead_m: f64,
     },
+    /// A car ahead of the player in trouble without standing: `off_track`,
+    /// or `slow` (under 30 % of the lap's average speed), for a second,
+    /// within 600 m; with the corner's name where the track is known.
+    IncidentAhead {
+        car_idx: usize,
+        number: String,
+        driver: String,
+        kind: String,
+        /// Metres along the track.
+        ahead_m: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        corner: Option<String>,
+    },
     /// Another driver took over a car of a team.
     DriverChanged {
         car_idx: usize,
@@ -113,6 +155,42 @@ pub enum EventKind {
     /// `waved around`, `end of line`.
     Pace {
         flag: String,
+    },
+    /// Behind the pace car (formation laps or a caution), where the game
+    /// gives the lines: the player's line (1 inside) of how many, the row
+    /// (1 at the front), and the car to follow in the line (none: the pace
+    /// car). Told when it changes and has held for two seconds.
+    PaceOrder {
+        line: i32,
+        row: i32,
+        lines: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        car_idx: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        driver: Option<String>,
+    },
+    /// A car near the player, or the leader of the class, came out on other
+    /// tyres (`from`, `to`: the game's names for them).
+    TyreChange {
+        car_idx: usize,
+        number: String,
+        driver: String,
+        from: String,
+        to: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_leader: bool,
+    },
+    /// Another car leads the player's class in a race, for five seconds;
+    /// `class_name` in a race of several classes.
+    LeaderChanged {
+        car_idx: usize,
+        number: String,
+        driver: String,
+        is_player: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        class_name: Option<String>,
     },
     /// A car near the player, or the leader of the class, is out.
     Retired {
@@ -136,6 +214,21 @@ pub enum EventKind {
     Penalty {
         added_s: f64,
         total_s: f64,
+    },
+    /// A penalty the player has to serve (`kind`: `drive_through`,
+    /// `stop_go`, `time`, `slow_down`): `new` when given (or more of it),
+    /// `last_lap` on the last lap to serve it where the game counts them,
+    /// `served` when it is gone after the pit lane, `cleared` when it is
+    /// gone without.
+    PenaltyToServe {
+        kind: String,
+        state: String,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seconds: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        laps_left: Option<i32>,
     },
     /// The player's lap will not count (track limits).
     LapInvalidated {
@@ -162,6 +255,17 @@ pub enum EventKind {
     PitWindow {
         open: bool,
     },
+    /// The stop the rules require is not made yet, in a race: `closing`
+    /// (the last lap of a window in laps, with `laps_left` 1; two minutes
+    /// or less before the end of one in minutes, with `time_left_s`), or
+    /// `missed` once the window closed without it.
+    MandatoryStop {
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        laps_left: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_left_s: Option<f64>,
+    },
     /// The track warmed or cooled by a few degrees.
     TrackTemp {
         from_c: f64,
@@ -182,13 +286,16 @@ pub enum EventKind {
         done: bool,
         detail: String,
     },
-    /// A car to let by or to pass: `being_lapped`, `lapping`, `faster_class`.
+    /// A car to let by or to pass: `being_lapped`, `lapping`, `faster_class`
+    /// (behind), `slower_class` (ahead; `battling` a car of its own class).
     Traffic {
         car_idx: usize,
         number: String,
         driver: String,
         kind: String,
         gap_s: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        battling: bool,
     },
     /// Out of a race, at the player's line, with the clock running out:
     /// `one_more` (time for another lap after this one) or `last_lap` (this
@@ -205,11 +312,34 @@ pub enum EventKind {
         left: Option<i32>,
     },
     /// A hybrid's battery under a low level (25 %, 10 %) at the line in a
-    /// race, once each: in percent, with what the last lap used.
+    /// race, once each: in percent, with what the last lap used and how
+    /// many laps that leaves at that use.
     Battery {
         pct: f64,
         used_pct: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        laps_left: Option<f64>,
     },
+    /// A wheel of the player's car locked on the brakes (25 % slower than
+    /// the car for 0.3 s), where the game tells the wheels' speeds while
+    /// driving: once a lap at most. `wheel` lf/rf/lr/rr, `axle`
+    /// front/rear, and the corner where the track is known.
+    LockUp {
+        wheel: String,
+        axle: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        corner: Option<String>,
+    },
+    /// A tyre losing air: 30 kPa under the highest it reached on this set
+    /// for 3 s while racing. In kPa.
+    TyrePressureLoss {
+        corner: String,
+        kpa: f64,
+        from_kpa: f64,
+    },
+    /// The player's engine stalled on the track while racing, for a second
+    /// (not in the pit lane): once a stall.
+    EngineStalled,
     /// DRS may be opened (now or at the next zone), in a race: once a lap at
     /// most.
     DrsAvailable,
@@ -219,6 +349,19 @@ pub enum EventKind {
     RaceStart {
         from: u32,
         to: u32,
+    },
+    /// The crew finished with the player's car in its box: go. With how
+    /// long they worked on it.
+    PitStopDone {
+        service_s: f64,
+    },
+    /// The player is about to enter the pit lane (the box was called for
+    /// this lap, the game has a stop planned, or a penalty is to be served)
+    /// with the pit limiter off: once a lap, a few percent of the lap before
+    /// where cars enter.
+    PitLimiterOff {
+        /// Part of the lap to the pit entry, 0-100.
+        to_pit_pct: f64,
     },
     /// The player over the pit lane's speed limit for a moment, once a visit.
     PitSpeeding {
@@ -255,6 +398,14 @@ pub enum EventKind {
         /// Change of the gap per lap; negative: shrinking.
         trend_s_per_lap: f64,
     },
+}
+
+fn one() -> u32 {
+    1
+}
+
+fn is_one(n: &u32) -> bool {
+    *n == 1
 }
 
 #[derive(Debug, Clone)]

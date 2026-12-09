@@ -53,7 +53,8 @@ pub use rival::{RivalParams, RivalReport};
 pub use speech::{Speech, Topic as SpeechTopic, speak, speak_with};
 pub use state::*;
 pub use strategy::{
-    Basis, Fade, PitLoss, Plan, Rejoin, Rival, StrategyCall, StrategyReport, TyreCall, pit_loss_of,
+    Basis, Fade, Mandatory, PitLoss, Plan, Rejoin, Rival, StrategyCall, StrategyReport, TyreCall,
+    pit_loss_of,
 };
 pub use trace::{
     BrakeShape, Corner, CornersReport, LapTrace, POINTS as TRACE_POINTS, Speeds, ThrottleShape,

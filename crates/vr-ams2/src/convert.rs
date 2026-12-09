@@ -1,9 +1,9 @@
 //! Automobilista 2 shared memory → normalized [`vr_core::Frame`].
 
 use vr_core::{
-    CarExtra, CarState, CarTelemetry, Control, Damage, Flag, Frame, PitState, PitWindow,
-    PlayerTelemetry, SessionKind, SessionPhase, SessionState, TrackInfo, TrackSurface, Tyre, Tyres,
-    Warning, Weather, Wheel, Wheels, WindowUnit,
+    CarExtra, CarState, CarTelemetry, Control, Damage, Flag, Frame, Penalty, PenaltyKind, PitState,
+    PitWindow, PlayerTelemetry, SessionKind, SessionPhase, SessionState, TrackInfo, TrackSurface,
+    Tyre, Tyres, Warning, Weather, Wheel, Wheels, WindowUnit,
 };
 
 use crate::layout::{PARTICIPANTS, Snapshot};
@@ -582,6 +582,17 @@ pub fn build_frame(
             in_stall: pit_mode.map(|p| p == PIT_MODE_IN_PIT),
             service_active: pit_mode.map(|p| p == PIT_MODE_IN_PIT),
             planned: planned(schedule),
+            penalty: match schedule {
+                Some(PIT_SCHEDULE_DRIVE_THROUGH) => Some(PenaltyKind::DriveThrough),
+                Some(PIT_SCHEDULE_STOP_GO) => Some(PenaltyKind::StopGo),
+                _ => None,
+            }
+            .map(|kind| Penalty {
+                kind,
+                count: 1,
+                seconds: None,
+                laps_left: None,
+            }),
             window: s
                 .i32("mEnforcedPitStopLap")
                 .filter(|l| *l > 0)
@@ -876,6 +887,10 @@ mod tests {
         );
         assert_eq!(car(&f).pit.open, Some(false));
         assert_eq!(car(&f).pit.planned.as_deref(), Some("drive through"));
+        assert_eq!(
+            car(&f).pit.penalty.map(|p| (p.kind, p.count)),
+            Some((PenaltyKind::DriveThrough, 1))
+        );
     }
 
     #[test]

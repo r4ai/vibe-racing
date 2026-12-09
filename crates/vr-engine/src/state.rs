@@ -35,6 +35,8 @@ const MAX_ADJUSTMENTS: usize = 200;
 const FUEL_WARN_LAPS: [u32; 3] = [5, 3, 1];
 /// How often the fuel is checked, in session time.
 const FUEL_CHECK_S: f64 = 1.0;
+/// Less than this many laps of fuel spare at the finish is tight.
+pub const FUEL_TIGHT_LAPS: f64 = 0.5;
 /// The game shows no laps for a moment while a car is towed.
 const LAP_DROP_S: f64 = 1.0;
 /// Session time going back by more than this is a restart.
@@ -191,6 +193,12 @@ struct CarTracker {
     last_stop_lap: Option<i32>,
     /// The last lap pushed went through the pits.
     last_lap_pit: bool,
+    /// The tyres the car was last seen on.
+    compound: Option<String>,
+    /// Since when the car is off the track or crawling (and which), and
+    /// whether the player was told.
+    trouble_since: Option<(&'static str, f64)>,
+    trouble_told: bool,
 }
 
 impl CarTracker {
@@ -279,6 +287,8 @@ pub struct RaceState {
     damage: BTreeSet<Warning>,
     wetness: Option<vr_core::Wetness>,
     fuel_warned: Option<u32>,
+    /// The fuel at half distance was told.
+    fuel_half_told: bool,
     fuel_checked_s: Option<f64>,
     /// The car and the player's lap when the gap ahead (0) and behind (1)
     /// was last told.
@@ -288,7 +298,25 @@ pub struct RaceState {
     /// The car followed as the rival, as it was named; kept from session to
     /// session.
     pub(crate) rival: Option<String>,
+    /// The leader of the player's class as last told (or first seen), and
+    /// the one leading now since when.
+    leader_told: Option<usize>,
+    leader_seen: Option<(usize, f64)>,
+    /// The lap the pit limiter was last reminded on.
+    limiter_told: Option<i32>,
 }
+
+/// A car off the track or crawling this long ahead is told.
+pub const TROUBLE_S: f64 = 1.0;
+/// Slower than this share of the lap's average speed is crawling.
+pub const CRAWLING: f64 = 0.3;
+
+/// The pit limiter is reminded within this part of the lap before the pit
+/// entry.
+pub const LIMITER_REMIND: f64 = 0.06;
+
+/// A new leader of the class is told once it has led this long.
+pub const LEADER_HOLD_S: f64 = 5.0;
 
 /// The gap to one side is told at most every this many laps.
 const GAP_CALL_LAPS: i32 = 3;
@@ -350,9 +378,13 @@ impl RaceState {
             damage: BTreeSet::new(),
             wetness: None,
             fuel_warned: None,
+            fuel_half_told: false,
             fuel_checked_s: None,
             finished: Vec::new(),
             rival: None,
+            leader_told: None,
+            leader_seen: None,
+            limiter_told: None,
         }
     }
 
@@ -534,11 +566,14 @@ impl RaceState {
         let traffic = self
             .alerts
             .wants_traffic(t)
-            .then(|| self.nearby(&frame, Some(crate::alerts::FASTER_CLASS_S)));
+            .then(|| self.nearby(&frame, Some(crate::alerts::TRAFFIC_WINDOW_S)));
         for (kind, text) in self.alerts.ingest(&frame, traffic.as_deref()) {
             self.events.push(t, ts, kind, text);
         }
 
+        if let Some(e) = self.limiter_reminder(&frame) {
+            self.events.push(t, ts, e.0, e.1);
+        }
         self.frame = Some(frame);
         self.ingested_at_ms = Some(now_ms);
         self.frames_ingested += 1;
@@ -778,6 +813,67 @@ impl RaceState {
             (None, Some(_)) => self.fuel_warned = None,
             _ => {}
         }
+        self.fuel_half_way(&fuel, t, ts);
+    }
+
+    /// The fuel told once, at half distance of a race (or half time): it
+    /// reaches the finish, just, with a lap's target, or not at all.
+    fn fuel_half_way(&mut self, fuel: &FuelInfo, t: f64, ts: i64) {
+        let Some(f) = &self.frame else { return };
+        let s = &f.session;
+        let half = match (
+            s.time_remaining_s,
+            s.time_total_s,
+            s.laps_remaining,
+            s.laps_total,
+        ) {
+            (Some(left), Some(total), _, _) if left > 0.0 && total > 0.0 => left <= total / 2.0,
+            (_, _, Some(left), Some(total)) if left > 0 && total > 0 => left * 2 <= total,
+            _ => false,
+        };
+        if self.fuel_half_told || !half || s.phase != SessionPhase::Racing {
+            return;
+        }
+        let (Some(per_lap), Some(to_finish), Some(stops)) =
+            (fuel.per_lap_l, fuel.to_finish_l, fuel.stops_needed)
+        else {
+            return;
+        };
+        self.fuel_half_told = true;
+        let saving = fuel.saving();
+        let state = if to_finish <= -FUEL_TIGHT_LAPS * per_lap {
+            "ok"
+        } else if to_finish <= 0.0 {
+            "tight"
+        } else if saving.is_some() {
+            "save"
+        } else {
+            "stop"
+        };
+        let target = fuel.save_target_l.filter(|_| state == "save");
+        let text = match (state, target) {
+            ("save", Some(l)) => format!(
+                "fuel at half distance: {l:.2}L/lap ({:.0}% less) for one stop fewer",
+                saving.unwrap_or(0.0) * 100.0
+            ),
+            ("stop", _) => format!("fuel at half distance: {stops} stop(s) needed"),
+            (s, _) => format!(
+                "fuel at half distance: {s}, {:+.1}L at the finish",
+                -to_finish
+            ),
+        };
+        self.events.push(
+            t,
+            ts,
+            EventKind::FuelCheck {
+                state: state.into(),
+                per_lap_l: per_lap,
+                to_finish_l: to_finish,
+                stops,
+                target_per_lap_l: target,
+            },
+            text,
+        );
     }
 
     fn reset_session(&mut self) {
@@ -807,8 +903,12 @@ impl RaceState {
         self.damage.clear();
         self.wetness = None;
         self.fuel_warned = None;
+        self.fuel_half_told = false;
         self.fuel_checked_s = None;
         self.gap_told = [None; 2];
+        self.leader_told = None;
+        self.leader_seen = None;
+        self.limiter_told = None;
     }
 
     fn detect_session_events(&mut self, frame: &Frame) {
@@ -866,6 +966,7 @@ impl RaceState {
         let player_idx = frame.player_car_idx;
         let player_fuel = frame.player.as_ref().and_then(|p| p.fuel_l);
         let neighbours = self.neighbour_idxs(frame);
+        let leader = class_leader(frame);
         let mut new_events = Vec::new();
         let mut player_completed: Option<i32> = None;
         let mut entered = Vec::new();
@@ -877,11 +978,14 @@ impl RaceState {
             // Pit road transitions.
             if let Some(prev) = tr.prev_on_pit_road
                 && prev != car.on_pit_road
-                && (is_player || neighbours.contains(&car.idx))
+                && (is_player || neighbours.contains(&car.idx) || leader == Some(car.idx))
             {
                 let (number, driver) = (car.number.clone(), car.driver.clone());
+                let is_leader = !is_player && leader == Some(car.idx);
                 let who = if is_player {
                     "you".to_string()
+                } else if is_leader {
+                    format!("the leader #{} {}", number, driver)
                 } else {
                     format!("#{} {}", number, driver)
                 };
@@ -892,6 +996,7 @@ impl RaceState {
                             number,
                             driver,
                             is_player,
+                            is_leader,
                         },
                         format!("pit in: {who}"),
                     ));
@@ -1307,7 +1412,30 @@ impl RaceState {
             if out.is_some() {
                 tr.out = out;
             }
+            // Another car near the player, or the leader, on other tyres.
+            let compound = car.extra.tyre_compound.clone();
+            if let (Some(from), Some(to)) = (&tr.compound, &compound)
+                && from != to
+                && !is_player
+                && (neighbours.contains(&car.idx) || leader == Some(car.idx))
+            {
+                new.push((
+                    EventKind::TyreChange {
+                        car_idx: car.idx,
+                        number: car.number.clone(),
+                        driver: car.driver.clone(),
+                        from: from.clone(),
+                        to: to.clone(),
+                        is_leader: leader == Some(car.idx),
+                    },
+                    format!("tyres #{} {}: {from} -> {to}", car.number, car.driver),
+                ));
+            }
+            if compound.is_some() {
+                tr.compound = compound;
+            }
         }
+        new.extend(self.new_leader(frame, leader));
         if let Some(me) = frame.player_car() {
             for flag in me
                 .extra
@@ -1327,6 +1455,64 @@ impl RaceState {
         }
     }
 
+    /// On the way into the pits with the limiter off: told once a lap, near
+    /// where cars enter (as learnt on this track). Into the pits: the box
+    /// called for this lap, a stop the game has planned, or a penalty.
+    fn limiter_reminder(&mut self, frame: &Frame) -> Option<(EventKind, String)> {
+        let car = frame.player_car()?;
+        let p = frame.player.as_ref()?;
+        let lap = car.lap?;
+        let going_in = self.box_told == Some(lap)
+            || p.car.pit.planned.is_some()
+            || p.car.pit.penalty.is_some();
+        let to_pit = (self.pit_entry()? - car.lap_dist_pct?).rem_euclid(1.0);
+        if !going_in
+            || car.on_pit_road
+            || !p.on_track
+            || p.car.warnings.contains(&Warning::PitLimiter)
+            || to_pit > LIMITER_REMIND + 1e-9
+            || self.limiter_told == Some(lap)
+        {
+            return None;
+        }
+        self.limiter_told = Some(lap);
+        let pct = to_pit * 100.0;
+        Some((
+            EventKind::PitLimiterOff { to_pit_pct: pct },
+            format!("pit limiter off, {pct:.1}% of the lap to the pit entry"),
+        ))
+    }
+
+    /// A new leader of the player's class in a race, once it has led for a
+    /// few seconds; the first one seen is no news.
+    fn new_leader(&mut self, frame: &Frame, leader: Option<usize>) -> Option<(EventKind, String)> {
+        let s = &frame.session;
+        let l =
+            leader.filter(|_| s.kind == SessionKind::Race && s.phase == SessionPhase::Racing)?;
+        let t = s.time_s;
+        let since = match self.leader_seen {
+            Some((i, since)) if i == l && since <= t => since,
+            _ => t,
+        };
+        self.leader_seen = Some((l, since));
+        if t - since < LEADER_HOLD_S || self.leader_told == Some(l) {
+            return None;
+        }
+        let first = self.leader_told.replace(l).is_none();
+        let car = frame.car(l).filter(|_| !first)?;
+        let is_player = Some(l) == frame.player_car_idx;
+        Some((
+            EventKind::LeaderChanged {
+                car_idx: l,
+                number: car.number.clone(),
+                driver: car.driver.clone(),
+                is_player,
+                class_name: car.class_name.clone().filter(|_| is_multi_class(frame)),
+            },
+            format!("new leader: #{} {}", car.number, car.driver),
+        ))
+    }
+
     /// A car that stands on the track ahead of the player, once per stop.
     fn detect_stopped(&mut self, frame: &Frame) {
         let length = frame.session.track.as_ref().and_then(|t| t.length_m);
@@ -1337,7 +1523,20 @@ impl RaceState {
         });
         let racing = frame.session.phase == SessionPhase::Racing;
         let t = frame.session.time_s;
+        let self_reference = self.reference_lap(frame);
+        let bends = frame
+            .session
+            .track
+            .as_ref()
+            .and_then(crate::tracks::of_track);
+        let corner = |at: Option<f64>| {
+            let (b, at) = (bends?, at?);
+            crate::tracks::name_at(b, at)
+                .map(str::to_string)
+                .or_else(|| crate::tracks::names_in(b, at, at))
+        };
         let mut told = Vec::new();
+        let mut trouble_told = Vec::new();
         for car in &frame.cars {
             let Some(tr) = self.cars.get_mut(&car.idx) else {
                 continue;
@@ -1352,6 +1551,45 @@ impl RaceState {
                 _ => {
                     tr.stopped_since = None;
                     tr.stop_told = false;
+                }
+            }
+            // Off the track, or crawling on it, without standing.
+            let lap_speed = length
+                .zip(self_reference)
+                .map(|(l, r)| l / r)
+                .filter(|v| *v > 0.0);
+            let trouble = match car.extra.speed_mps {
+                _ if car.on_pit_road || tr.stopped_since.is_some() => None,
+                Some(v) if v < STOPPED_MPS => None,
+                _ if car.surface == TrackSurface::OffTrack => Some("off_track"),
+                Some(v)
+                    if car.surface == TrackSurface::OnTrack
+                        && lap_speed.is_some_and(|l| v < CRAWLING * l) =>
+                {
+                    Some("slow")
+                }
+                _ => None,
+            };
+            match (trouble, tr.trouble_since) {
+                (Some(k), Some((was, _))) if k == was => {}
+                (Some(k), _) => tr.trouble_since = Some((k, t)),
+                (None, _) => {
+                    tr.trouble_since = None;
+                    tr.trouble_told = false;
+                }
+            }
+            if let (Some((kind, since)), Some((me, pct)), Some(length), Some(at)) =
+                (tr.trouble_since, me, length, car.lap_dist_pct)
+            {
+                let ahead_m = wrap_half(at - pct) * length;
+                if racing
+                    && car.idx != me
+                    && !tr.trouble_told
+                    && t - since >= TROUBLE_S
+                    && (0.0..=STOPPED_AHEAD_M).contains(&ahead_m)
+                {
+                    tr.trouble_told = true;
+                    trouble_told.push((car, kind, ahead_m));
                 }
             }
             let (Some(since), Some((me, pct)), Some(length), Some(at)) =
@@ -1369,6 +1607,31 @@ impl RaceState {
                 tr.stop_told = true;
                 told.push((car, ahead_m));
             }
+        }
+        for (car, kind, ahead_m) in trouble_told {
+            let corner = corner(car.lap_dist_pct);
+            let what = if kind == "slow" { "slow" } else { "off track" };
+            let at = corner
+                .as_ref()
+                .map(|c| format!(" at {c}"))
+                .unwrap_or_default();
+            let text = format!(
+                "car {what} {ahead_m:.0} m ahead{at}: #{} {}",
+                car.number, car.driver
+            );
+            self.events.push(
+                t,
+                frame.timestamp_ms,
+                EventKind::IncidentAhead {
+                    car_idx: car.idx,
+                    number: car.number.clone(),
+                    driver: car.driver.clone(),
+                    kind: kind.into(),
+                    ahead_m: (ahead_m * 10.0).round() / 10.0,
+                    corner,
+                },
+                text,
+            );
         }
         for (car, ahead_m) in told {
             let text = format!(
@@ -1852,6 +2115,19 @@ impl RaceState {
             .and_then(|c| c.laps_completed)
             .zip(laps_of_fuel)
             .map(|(done, lf)| done + (pct + lf).floor() as i32);
+        let capacity = p.fuel_capacity_l.filter(|c| *c > 0.0);
+        // Each stop fills the tank; without its size, one stop is assumed.
+        let stops_needed = to_finish_l.map(|short| match capacity {
+            _ if short <= 0.0 => 0,
+            Some(c) => (short / c - 1e-9).ceil().max(1.0) as u32,
+            None => 1,
+        });
+        let save_target_l = match (stops_needed, fuel, laps_to_finish) {
+            (Some(n @ 1..), Some(f), Some(l)) if l > 0.0 => {
+                Some((f + f64::from(n - 1) * capacity.unwrap_or(0.0)) / l)
+            }
+            _ => None,
+        };
 
         Some(FuelInfo {
             fuel_l: fuel,
@@ -1864,6 +2140,8 @@ impl RaceState {
             to_finish_l,
             add_with_margin_l,
             last_lap_on_fuel,
+            stops_needed,
+            save_target_l,
         })
     }
 }

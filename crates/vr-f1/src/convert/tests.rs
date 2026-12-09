@@ -409,6 +409,15 @@ fn penalties_flags_and_the_pit_window() {
     assert_eq!(p.incidents, Some(2));
     assert_eq!(p.car.penalty_s, Some(5.0));
     assert_eq!(p.car.pit.planned.as_deref(), Some("drive through"));
+    assert_eq!(
+        p.car.pit.penalty,
+        Some(Penalty {
+            kind: PenaltyKind::DriveThrough,
+            count: 1,
+            seconds: None,
+            laps_left: None,
+        })
+    );
     assert_eq!(p.car.pit.in_stall, Some(false));
     let f = st
         .ingest(

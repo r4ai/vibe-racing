@@ -436,6 +436,8 @@ mod tests {
                 to_finish_l: None,
                 add_with_margin_l: Some(a),
                 last_lap_on_fuel: None,
+                stops_needed: None,
+                save_target_l: None,
             }),
         }
     }

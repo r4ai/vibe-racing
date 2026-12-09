@@ -204,6 +204,28 @@ pub struct FuelInfo {
     pub add_with_margin_l: Option<f64>,
     /// Last lap number the car can complete before running dry.
     pub last_lap_on_fuel: Option<i32>,
+    /// Stops for fuel at `per_lap_l`, each filling the tank (0: it reaches
+    /// the finish).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stops_needed: Option<u32>,
+    /// Litres a lap that reach the finish with one stop for fuel fewer
+    /// (none: no stop at all), when a stop is needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_target_l: Option<f64>,
+}
+
+/// Saving more than this share of the fuel a lap costs too much pace: a
+/// target beyond it is not told as one to drive to.
+pub const FUEL_SAVE_MAX: f64 = 0.10;
+
+impl FuelInfo {
+    /// The share of a lap's fuel to save to reach `save_target_l`, when it
+    /// is no more than [`FUEL_SAVE_MAX`].
+    pub fn saving(&self) -> Option<f64> {
+        let (target, per_lap) = (self.save_target_l?, self.per_lap_l.filter(|p| *p > 0.0)?);
+        let share = 1.0 - target / per_lap;
+        (share <= FUEL_SAVE_MAX + 1e-9).then_some(share.max(0.0))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

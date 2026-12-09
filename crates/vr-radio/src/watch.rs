@@ -81,21 +81,24 @@ impl Group {
             "lap_completed" | "personal_best" => Self::Lap,
             "pit_entry" | "pit_exit" => Self::Pit,
             "incident" | "damage" => Self::Incident,
-            "fuel_low" | "battery" => Self::Fuel,
+            "fuel_low" | "battery" | "fuel_check" => Self::Fuel,
             "weather_changed" => Self::Weather,
             "phase_changed" | "session_changed" => Self::Session,
             "adjustment" | "push_to_pass" | "drs_available" => Self::Adjustment,
             "strategy" => Self::Strategy,
             // A car standing in the way is told as a flag would be.
-            "stopped_ahead" | "pace" => Self::Flag,
+            "stopped_ahead" | "incident_ahead" | "pace" | "pace_order" => Self::Flag,
             "retired" | "gap_trend" | "race_start" | "rival" => Self::Position,
-            "driver_changed" => Self::Pit,
+            "driver_changed" | "tyre_change" => Self::Pit,
+            "leader_changed" => Self::Position,
             "off_track" => Self::Incident,
             "fastest_lap" => Self::Lap,
-            "penalty" | "lap_invalidated" => Self::Incident,
+            "penalty" | "lap_invalidated" | "penalty_to_serve" => Self::Incident,
             // The car itself: told with its damage.
-            "tyre_temp" | "tyre_wear" | "brake_temp" => Self::Incident,
-            "pit_window" | "pit_speeding" => Self::Pit,
+            "tyre_temp" | "tyre_wear" | "brake_temp" | "part_damage" | "engine_stalled"
+            | "lock_up" | "tyre_pressure_loss" => Self::Incident,
+            "pit_window" | "pit_speeding" | "mandatory_stop" | "pit_stop_done"
+            | "pit_limiter_off" => Self::Pit,
             "track_temp" => Self::Weather,
             "race_progress" | "session_clock" => Self::Session,
             // Let by or pass: a blue flag's work.
@@ -264,7 +267,19 @@ impl RaceEvent {
     /// Does not wait for its turn.
     pub fn urgent(&self) -> bool {
         match self.kind.as_str() {
-            "incident" | "damage" | "fuel_low" | "stopped_ahead" | WATCH => true,
+            "incident" | "damage" | "fuel_low" | "stopped_ahead" | "incident_ahead"
+            | "mandatory_stop" | "pit_stop_done" | "pit_limiter_off" | "engine_stalled"
+            | "tyre_pressure_loss" | WATCH => true,
+            "part_damage" => matches!(
+                self.rest.get("level").and_then(|s| s.as_str()),
+                Some("major" | "destroyed")
+            ),
+            "penalty_to_serve" => {
+                matches!(
+                    self.rest.get("state").and_then(|s| s.as_str()),
+                    Some("new" | "last_lap")
+                )
+            }
             "strategy" => matches!(
                 self.advice(),
                 "box_this_lap" | "stay_out" | "answer" | "fuel_stop"

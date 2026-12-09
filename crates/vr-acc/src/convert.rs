@@ -2,9 +2,9 @@
 
 use vr_core::layout::View;
 use vr_core::{
-    CarExtra, CarState, CarTelemetry, Channel, Control, Damage, Flag, Frame, PitState, PitWindow,
-    PlayerTelemetry, SessionKind, SessionPhase, SessionState, TrackInfo, TrackSurface, Tyre, Tyres,
-    Warning, Weather, Wetness, Wheel, Wheels, WindowUnit,
+    CarExtra, CarState, CarTelemetry, Channel, Control, Damage, Flag, Frame, PenaltyKind, PitState,
+    PitWindow, PlayerTelemetry, SessionKind, SessionPhase, SessionState, TrackInfo, TrackSurface,
+    Tyre, Tyres, Warning, Weather, Wetness, Wheel, Wheels, WindowUnit,
 };
 
 use crate::broadcast::{self, CarSeen, State};
@@ -932,6 +932,20 @@ fn car_telemetry(
             }),
             window: race.then(|| pit_window(&s, total_s)).flatten(),
             mandatory_done: mandatory_done(&g, race),
+            penalty: penalty.and_then(|(p, _)| {
+                let (kind, seconds) = match p {
+                    Penalty::DriveThrough => (PenaltyKind::DriveThrough, None),
+                    Penalty::StopAndGo(s) => (PenaltyKind::StopGo, Some(f64::from(s))),
+                    Penalty::PostRaceTime => (PenaltyKind::Time, positive(g.f64("penaltyTime"))),
+                    Penalty::Disqualified | Penalty::LapRemoved => return None,
+                };
+                Some(vr_core::Penalty {
+                    kind,
+                    count: 1,
+                    seconds,
+                    laps_left: None,
+                })
+            }),
             ..Default::default()
         },
         controls: controls(&p, &g),
@@ -1428,13 +1442,26 @@ mod tests {
         let c = &f.player.as_ref().unwrap().car;
         assert_eq!(c.pit.planned.as_deref(), Some("stop and go 20 s"));
         assert_eq!(c.penalty_s, Some(20.0));
+        let serve = |c: &vr_core::CarTelemetry| c.pit.penalty.map(|p| (p.kind, p.seconds));
+        assert_eq!(serve(c), Some((PenaltyKind::StopGo, Some(20.0))));
         g.set("penalty", 1.0);
         let c = frame(&p, &g).player.unwrap().car;
         assert_eq!(c.pit.planned.as_deref(), Some("drive through"));
+        assert_eq!(serve(&c), Some((PenaltyKind::DriveThrough, None)));
+        g.set("penalty", 14.0).set("penaltyTime", 5.0);
+        let c = frame(&p, &g).player.unwrap().car;
+        assert_eq!(serve(&c), Some((PenaltyKind::Time, Some(5.0))));
+        g.set("penalty", 6.0);
+        assert_eq!(
+            serve(&frame(&p, &g).player.unwrap().car),
+            None,
+            "lap removed"
+        );
         g.set("penalty", 13.0);
         let f = frame(&p, &g);
         assert_eq!(f.player_car().unwrap().extra.flags, [Flag::Disqualify]);
-        assert_eq!(f.player.unwrap().car.pit.planned, None);
+        assert_eq!(f.player.as_ref().unwrap().car.pit.planned, None);
+        assert_eq!(f.player.unwrap().car.pit.penalty, None, "disqualified");
         assert_eq!(penalty(30), Some((Penalty::DriveThrough, "false start")));
         assert_eq!(penalty(6), Some((Penalty::LapRemoved, "cutting")));
         assert_eq!(penalty(14), Some((Penalty::PostRaceTime, "post race time")));

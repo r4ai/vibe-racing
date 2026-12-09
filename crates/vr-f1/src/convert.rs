@@ -9,9 +9,10 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::{Value, json};
 use vr_core::{
-    CarExtra, CarState, CarTelemetry, Control, Damage, Extras, Flag, Frame, PitState, PitWindow,
-    PlayerTelemetry, SessionKind, SessionPhase, SessionState, Setup, SetupItem, TrackInfo,
-    TrackSurface, Tyre, Tyres, Warning, Weather, Wetness, Wheel, Wheels, WindowUnit,
+    CarExtra, CarState, CarTelemetry, Control, Damage, Extras, Flag, Frame, Penalty, PenaltyKind,
+    PitState, PitWindow, PlayerTelemetry, SessionKind, SessionPhase, SessionState, Setup,
+    SetupItem, TrackInfo, TrackSurface, Tyre, Tyres, Warning, Weather, Wetness, Wheel, Wheels,
+    WindowUnit,
 };
 
 use crate::layout::{self, CARS, FORMAT, HEADER, View, id};
@@ -518,6 +519,23 @@ impl State {
         } else {
             None
         };
+        let (drive_through, stop_go) = (
+            u32::from(l.u8("numUnservedDriveThroughPens").unwrap_or(0)),
+            u32::from(l.u8("numUnservedStopGoPens").unwrap_or(0)),
+        );
+        // The drive-through first, as the planned stop says.
+        let penalty = [
+            (drive_through, PenaltyKind::DriveThrough),
+            (stop_go, PenaltyKind::StopGo),
+        ]
+        .into_iter()
+        .find(|(n, _)| *n > 0)
+        .map(|(count, kind)| Penalty {
+            kind,
+            count,
+            seconds: None,
+            laps_left: None,
+        });
         let pit = l.u8("pitStatus");
         Some(PlayerTelemetry {
             on_track: l.u8("driverStatus").is_some_and(|d| d != 0)
@@ -558,6 +576,7 @@ impl State {
                         .filter(|v| *v > 0.0)
                         .map(|v| v / KPH),
                     planned,
+                    penalty,
                     window: ideal.zip(latest).map(|(from, to)| PitWindow {
                         from,
                         to,
