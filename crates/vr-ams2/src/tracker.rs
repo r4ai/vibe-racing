@@ -116,6 +116,9 @@ pub struct Tracker {
     fuel_rate: Option<f64>,
     /// Metres per unit of `mTyreRPS`, per wheel.
     radius: [(f64, u32); 4],
+    /// The car had boost this session: none left is then none left, not a
+    /// car without it.
+    boost_seen: bool,
 }
 
 impl Tracker {
@@ -129,6 +132,24 @@ impl Tracker {
         self.fuel.clear();
         self.fuel_rate = None;
         self.player_laps = None;
+        self.boost_seen = false;
+    }
+
+    /// Boost left (percent, rounded) and whether it is on, from
+    /// `mBoostAmount` and `mBoostActive`. The game shows nought both for a
+    /// car without boost and for boost used up: nought is unknown until the
+    /// car has shown some this session, and none left after.
+    pub fn boost(
+        &mut self,
+        amount: Option<f64>,
+        active: Option<bool>,
+    ) -> (Option<i32>, Option<bool>) {
+        let some = amount.filter(|a| *a > 0.0);
+        self.boost_seen |= some.is_some();
+        if self.boost_seen {
+            return (amount.map(|a| a.max(0.0).round() as i32), active);
+        }
+        (None, active.filter(|on| *on))
     }
 
     /// Advance to the sample read at `now_s` (any monotonic clock, seconds).
@@ -536,6 +557,23 @@ mod tests {
         }
         assert_eq!(t.first.len(), LAPS_KEPT);
         assert_eq!(t.first.first_key_value(), Some((&2, &2.0)));
+    }
+
+    #[test]
+    fn boost_used_up_is_nought_only_after_some_was_shown() {
+        let mut t = Tracker::default();
+        // A car without boost: nothing known, whatever the flag says.
+        assert_eq!(t.boost(Some(0.0), Some(false)), (None, None));
+        assert_eq!(t.boost(None, None), (None, None));
+        assert_eq!(t.boost(Some(0.0), Some(true)), (None, Some(true)));
+        // Some shown: from then on, nought is none left.
+        assert_eq!(t.boost(Some(42.4), Some(true)), (Some(42), Some(true)));
+        assert_eq!(t.boost(Some(0.0), Some(false)), (Some(0), Some(false)));
+        assert_eq!(t.boost(Some(-1.0), Some(false)), (Some(0), Some(false)));
+        // A new session forgets it.
+        let img = Image::new();
+        t.new_session(&img.snapshot());
+        assert_eq!(t.boost(Some(0.0), Some(false)), (None, None));
     }
 
     #[test]

@@ -551,8 +551,7 @@ pub fn build_frame(
         _ => None,
     };
     let drs = s.u32("mDrsState").filter(|d| d & DRS_INSTALLED != 0);
-    let boost = s.f64("mBoostAmount").filter(|a| *a > 0.0);
-    let boost_on = s.bool("mBoostActive").filter(|on| *on || boost.is_some());
+    let (boost, boost_on) = t.boost(s.f64("mBoostAmount"), s.bool("mBoostActive"));
     let schedule = s.u32("mPitSchedule");
     let fuel_use_lph = t.fuel_flow(m.time_s, fuel_l.filter(|_| on_track));
     let forward = |name: &str| local(name, 2).map(|v| -v);
@@ -594,7 +593,7 @@ pub fn build_frame(
             ..Default::default()
         },
         controls: controls(s),
-        p2p_count: boost.map(|a| a.round() as i32),
+        p2p_count: boost,
         p2p_active: boost_on,
         drs_active: drs.map(|d| d & DRS_ACTIVE != 0),
         drs_available: drs.map(|d| d & DRS_AVAILABLE != 0),
@@ -1140,8 +1139,18 @@ mod tests {
         assert_eq!(c.controls.last().unwrap().id, "ers_mode");
         assert_eq!(c.controls.last().unwrap().value, 3.0);
         assert_eq!((c.drs_active, c.drs_available), (None, None), "no DRS");
-        assert_eq!((c.p2p_count, c.p2p_active), (None, None), "no boost");
+        // After boost earlier in the session, nought is used up...
+        assert_eq!(
+            (c.p2p_count, c.p2p_active),
+            (Some(0), Some(false)),
+            "used up"
+        );
         assert!(!f.player.as_ref().unwrap().on_track, "in the garage");
+        // ...and with none ever shown, a car without boost.
+        let mut fresh = Tracker::default();
+        let f2 = frame(&img, &mut fresh, 0.1);
+        let c = car(&f2);
+        assert_eq!((c.p2p_count, c.p2p_active), (None, None), "no boost");
     }
 
     #[test]
