@@ -296,6 +296,13 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
         "drs_available" if driving && v.get("drs_available").is_none_or(|on| *on > 0.0) => {
             say("DRS使える。")
         }
+        "battery" if driving => match e.rest.get("pct").and_then(Value::as_f64) {
+            Some(pct) => Told::Say(match e.rest.get("used_pct").and_then(Value::as_f64) {
+                Some(used) => format!("バッテリー残り{pct:.0}%、1周{used:.0}%使ってる。"),
+                None => format!("バッテリー残り{pct:.0}%。"),
+            }),
+            None => Told::Nothing,
+        },
         "race_start" => match (int(e, "from"), int(e, "to")) {
             (Some(from), Some(to)) if from > to => {
                 Told::Say(format!("いいスタート、{}つ上げてP{to}。", from - to))
@@ -1157,6 +1164,18 @@ mod tests {
             Told::Nothing
         );
 
+        let battery = r#"{"type":"battery","text":"t","pct":19.6,"used_pct":5.2}"#;
+        assert_eq!(said(battery, &v), "バッテリー残り20%、1周5%使ってる。");
+        assert_eq!(
+            said(r#"{"type":"battery","text":"t","pct":9.0}"#, &v),
+            "バッテリー残り9%。"
+        );
+        assert_eq!(tell(&event(battery), &parked), Told::Nothing);
+        assert_eq!(
+            tell(&event(r#"{"type":"battery","text":"t"}"#), &v),
+            Told::Nothing
+        );
+
         let drs = r#"{"type":"drs_available","text":"t"}"#;
         assert_eq!(said(drs, &v), "DRS使える。");
         assert_eq!(tell(&event(drs), &parked), Told::Nothing);
@@ -1168,6 +1187,7 @@ mod tests {
 
         for (kind, group) in [
             ("drs_available", Group::Adjustment),
+            ("battery", Group::Fuel),
             ("push_to_pass", Group::Adjustment),
             ("race_start", Group::Position),
             ("pit_speeding", Group::Pit),

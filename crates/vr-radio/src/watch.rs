@@ -81,7 +81,7 @@ impl Group {
             "lap_completed" | "personal_best" => Self::Lap,
             "pit_entry" | "pit_exit" => Self::Pit,
             "incident" | "damage" => Self::Incident,
-            "fuel_low" => Self::Fuel,
+            "fuel_low" | "battery" => Self::Fuel,
             "weather_changed" => Self::Weather,
             "phase_changed" | "session_changed" => Self::Session,
             "adjustment" | "push_to_pass" | "drs_available" => Self::Adjustment,

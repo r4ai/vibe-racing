@@ -204,6 +204,12 @@ pub enum EventKind {
     PushToPass {
         left: Option<i32>,
     },
+    /// A hybrid's battery under a low level (25 %, 10 %) at the line in a
+    /// race, once each: in percent, with what the last lap used.
+    Battery {
+        pct: f64,
+        used_pct: Option<f64>,
+    },
     /// DRS may be opened (now or at the next zone), in a race: once a lap at
     /// most.
     DrsAvailable,
