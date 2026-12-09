@@ -76,10 +76,6 @@ impl HttpClient {
         self.post("/v1/control", req)
     }
 
-    pub fn rival(&self) -> ApiResult<vr_engine::RivalReport> {
-        self.get("/v1/rival", &())
-    }
-
     pub fn set_rival(&self, p: &vr_engine::RivalParams) -> ApiResult<vr_engine::RivalReport> {
         self.post("/v1/rival", p)
     }
@@ -200,6 +196,10 @@ impl RaceApi for HttpClient {
     }
     fn driver(&self, p: &DriverParams) -> ApiResult<DriverReport> {
         self.get("/v1/driver", p)
+    }
+
+    fn rival(&self) -> ApiResult<RivalReport> {
+        self.get("/v1/rival", &())
     }
 }
 

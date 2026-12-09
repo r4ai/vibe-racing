@@ -177,41 +177,42 @@ flowchart BT
 
 ### 構成要素の対応
 
-| 層     | パス                                                                      | 責務                                                                                                                       | 変更頻度 |
-| ------ | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------- |
-| 共通型 | [`crates/vr-core`](../crates/vr-core)                                     | `Frame`・`TelemetrySource`・`Capabilities`                                                                                 | 低       |
-| 入力   | [`crates/vr-iracing`](../crates/vr-iracing)                               | ヘッダ・変数表の解析、YAML サニタイズ、`Frame` 変換、Win32 マッピング                                                      | 中       |
-| 入力   | [`crates/vr-ac`](../crates/vr-ac)                                         | 全ページ・UDP の配置、`Frame` 変換、セッションの時計、Win32 マッピング                                                     | 中       |
-| 入力   | [`crates/vr-f1`](../crates/vr-f1)                                         | パケットの配置、最新のパケットの保持、`Frame` 変換、UDP の待ち受け                                                         | 中       |
-| 入力   | [`crates/vr-ams2`](../crates/vr-ams2)                                     | 共有メモリの配置・版の判定、`Frame` 変換、ゲームが出さない値の補完<br/>（[項目一覧](../crates/vr-ams2/docs/telemetry.md)） | 中       |
-| 入力   | [`crates/vr-replay`](../crates/vr-replay)                                 | NDJSON 記録・再生、ペーシング、合成レース                                                                                  | 低       |
-| 解析   | [`crates/vr-engine/src/state.rs`](../crates/vr-engine/src/state.rs)       | 周回確定、燃費・ギャップ・近傍車、イベント検出                                                                             | 高       |
-| 解析   | [`crates/vr-engine/src/api.rs`](../crates/vr-engine/src/api.rs)           | `RaceApi` と引数型、`SharedState` への委譲                                                                                 | 中       |
-| 解析   | [`crates/vr-engine/src/report.rs`](../crates/vr-engine/src/report.rs)     | レスポンス型（JSON 契約）                                                                                                  | 低       |
-| 解析   | [`crates/vr-engine/src/render.rs`](../crates/vr-engine/src/render.rs)     | エージェント向けテキスト整形                                                                                               | 中       |
-| 解析   | [`crates/vr-engine/src/handling.rs`](../crates/vr-engine/src/handling.rs) | 挙動の傾向の推定                                                                                                           | 中       |
-| 解析   | [`crates/vr-engine/src/trace.rs`](../crates/vr-engine/src/trace.rs)       | 周ごとの波形、コーナーの比較（`vr sessions corners`）                                                                      | 中       |
-| 解析   | [`crates/vr-engine/src/strategy.rs`](../crates/vr-engine/src/strategy.rs) | 落ち方、ピットロス、止まる周の案、アンダーカット                                                                           | 中       |
-| 解析   | [`crates/vr-engine/src/timing.rs`](../crates/vr-engine/src/timing.rs)     | 全車の通過時刻、区間タイム、今この瞬間の差                                                                                 | 中       |
-| 解析   | [`crates/vr-engine/src/forecast.rs`](../crates/vr-engine/src/forecast.rs) | このままの着順、誰といつ会うか（`vr forecast`）                                                                            | 中       |
-| 解析   | [`crates/vr-engine/src/speech.rs`](../crates/vr-engine/src/speech.rs)     | 決まった質問への日本語の結論（`vr say`）                                                                                   | 中       |
-| 解析   | [`crates/vr-engine/src/live.rs`](../crates/vr-engine/src/live.rs)         | ライブ値                                                                                                                   | 低       |
-| 解析   | [`crates/vr-engine/src/alerts.rs`](../crates/vr-engine/src/alerts.rs)     | 聞かれずに伝えること（ファステストラップ、ペナルティ、タイヤ・ブレーキ温度、摩耗、ピットウィンドウ、トラフィック、残り）   | 中       |
-| 解析   | [`crates/vr-engine/src/driver.rs`](../crates/vr-engine/src/driver.rs)     | 1 台の詳細、車の指し方（番号・`ahead`・`p3`・名前）（`vr driver`）                                                         | 中       |
-| 解析   | [`crates/vr-engine/src/select.rs`](../crates/vr-engine/src/select.rs)     | 答えから値を選ぶパス（`--select`、`?select=`）                                                                             | 低       |
-| 解析   | [`crates/vr-engine/src/chassis.rs`](../crates/vr-engine/src/chassis.rs)   | 四輪の実測の集計                                                                                                           | 中       |
-| 解析   | [`crates/vr-engine/src/garage.rs`](../crates/vr-engine/src/garage.rs)     | ガレージの打ち手、変更の前後・走行どうしの比較                                                                             | 中       |
-| 解析   | [`crates/vr-engine/src/advice.rs`](../crates/vr-engine/src/advice.rs)     | 傾向からの変更案（経験則）                                                                                                 | 中       |
-| 解析   | [`crates/vr-engine/src/archive.rs`](../crates/vr-engine/src/archive.rs)   | `SessionRecord` の作成と結合                                                                                               | 低       |
-| 配信   | [`crates/vr-server`](../crates/vr-server)                                 | コレクター、HTTP・SSE、discovery、セッションの保存                                                                         | 低       |
-| 配信   | [`crates/vr-server/src/lake`](../crates/vr-server/src/lake)               | 走行の全記録（Parquet）と SQL の問い合わせ（`vr query`、DuckDB）                                                           | 中       |
-| 配信   | [`crates/vr-server/src/control.rs`](../crates/vr-server/src/control.rs)   | ゲームへの指示の権限（`control.json`）、キー操作での設定変更、セットアップファイルを車のフォルダへ、`POST /v1/control`     | 中       |
-| 入力   | [`crates/vr-iracing/src/control.rs`](../crates/vr-iracing/src/control.rs) | iRacing のブロードキャストメッセージ（ピット指示・マクロ・記録）、車のセットアップフォルダ                                 | 中       |
-| CLI    | [`crates/vr-cli`](../crates/vr-cli)                                       | コマンド定義、ソース登録、バックエンド選択、`doctor`、スキル同梱                                                           | 中       |
-| CLI    | [`crates/vr-cli/src/mcp.rs`](../crates/vr-cli/src/mcp.rs)                 | MCP サーバー（`vr mcp`）: コマンドからツール、呼び出しを `vr` の実行に                                                     | 中       |
-| スキル | [`skills/race-engineer`](../skills/race-engineer)                         | エージェントの手順と返答規範（`vr` バイナリに埋め込み）                                                                    | 中       |
-| 評価   | [`crates/vr-eval`](../crates/vr-eval)                                     | 音声無線の端から端までの評価                                                                                               | 中       |
-| 音声   | [`crates/vr-radio`](../crates/vr-radio)                                   | 録音・文字起こし・ACP クライアント・VOICEVOX 読み上げ・画面                                                                | 中       |
+| 層     | パス                                                                      | 責務                                                                                                                           | 変更頻度 |
+| ------ | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | -------- |
+| 共通型 | [`crates/vr-core`](../crates/vr-core)                                     | `Frame`・`TelemetrySource`・`Capabilities`                                                                                     | 低       |
+| 入力   | [`crates/vr-iracing`](../crates/vr-iracing)                               | ヘッダ・変数表の解析、YAML サニタイズ、`Frame` 変換、Win32 マッピング                                                          | 中       |
+| 入力   | [`crates/vr-ac`](../crates/vr-ac)                                         | 全ページ・UDP の配置、`Frame` 変換、セッションの時計、Win32 マッピング                                                         | 中       |
+| 入力   | [`crates/vr-f1`](../crates/vr-f1)                                         | パケットの配置、最新のパケットの保持、`Frame` 変換、UDP の待ち受け                                                             | 中       |
+| 入力   | [`crates/vr-ams2`](../crates/vr-ams2)                                     | 共有メモリの配置・版の判定、`Frame` 変換、ゲームが出さない値の補完<br/>（[項目一覧](../crates/vr-ams2/docs/telemetry.md)）     | 中       |
+| 入力   | [`crates/vr-replay`](../crates/vr-replay)                                 | NDJSON 記録・再生、ペーシング、合成レース                                                                                      | 低       |
+| 解析   | [`crates/vr-engine/src/state.rs`](../crates/vr-engine/src/state.rs)       | 周回確定、燃費・ギャップ・近傍車、イベント検出                                                                                 | 高       |
+| 解析   | [`crates/vr-engine/src/api.rs`](../crates/vr-engine/src/api.rs)           | `RaceApi` と引数型、`SharedState` への委譲                                                                                     | 中       |
+| 解析   | [`crates/vr-engine/src/report.rs`](../crates/vr-engine/src/report.rs)     | レスポンス型（JSON 契約）                                                                                                      | 低       |
+| 解析   | [`crates/vr-engine/src/render.rs`](../crates/vr-engine/src/render.rs)     | エージェント向けテキスト整形                                                                                                   | 中       |
+| 解析   | [`crates/vr-engine/src/handling.rs`](../crates/vr-engine/src/handling.rs) | 挙動の傾向の推定                                                                                                               | 中       |
+| 解析   | [`crates/vr-engine/src/trace.rs`](../crates/vr-engine/src/trace.rs)       | 周ごとの波形、コーナーの比較（`vr sessions corners`）                                                                          | 中       |
+| 解析   | [`crates/vr-engine/src/strategy.rs`](../crates/vr-engine/src/strategy.rs) | 落ち方、ピットロス、止まる周の案、アンダーカット                                                                               | 中       |
+| 解析   | [`crates/vr-engine/src/timing.rs`](../crates/vr-engine/src/timing.rs)     | 全車の通過時刻、区間タイム、今この瞬間の差                                                                                     | 中       |
+| 解析   | [`crates/vr-engine/src/forecast.rs`](../crates/vr-engine/src/forecast.rs) | このままの着順、誰といつ会うか（`vr forecast`）                                                                                | 中       |
+| 解析   | [`crates/vr-engine/src/speech.rs`](../crates/vr-engine/src/speech.rs)     | 決まった質問への日本語の結論（`vr say`）                                                                                       | 中       |
+| 解析   | [`crates/vr-engine/src/live.rs`](../crates/vr-engine/src/live.rs)         | ライブ値                                                                                                                       | 低       |
+| 解析   | [`crates/vr-engine/src/alerts.rs`](../crates/vr-engine/src/alerts.rs)     | 聞かれずに伝えること（ファステストラップ、ペナルティ、タイヤ・ブレーキ温度、摩耗、ピットウィンドウ、トラフィック、残り）       | 中       |
+| 解析   | [`crates/vr-engine/src/driver.rs`](../crates/vr-engine/src/driver.rs)     | 1 台の詳細、車の指し方（番号・`ahead`・`p3`・名前）（`vr driver`）                                                             | 中       |
+| 解析   | [`crates/vr-engine/src/rival.rs`](../crates/vr-engine/src/rival.rs)       | 指名したライバルの追跡（毎周の `rival`、ライブ値 `rival_*`）。読むのは `RaceApi::rival`、指名は `POST /v1/rival`（`vr rival`） | 低       |
+| 解析   | [`crates/vr-engine/src/select.rs`](../crates/vr-engine/src/select.rs)     | 答えから値を選ぶパス（`--select`、`?select=`）                                                                                 | 低       |
+| 解析   | [`crates/vr-engine/src/chassis.rs`](../crates/vr-engine/src/chassis.rs)   | 四輪の実測の集計                                                                                                               | 中       |
+| 解析   | [`crates/vr-engine/src/garage.rs`](../crates/vr-engine/src/garage.rs)     | ガレージの打ち手、変更の前後・走行どうしの比較                                                                                 | 中       |
+| 解析   | [`crates/vr-engine/src/advice.rs`](../crates/vr-engine/src/advice.rs)     | 傾向からの変更案（経験則）                                                                                                     | 中       |
+| 解析   | [`crates/vr-engine/src/archive.rs`](../crates/vr-engine/src/archive.rs)   | `SessionRecord` の作成と結合                                                                                                   | 低       |
+| 配信   | [`crates/vr-server`](../crates/vr-server)                                 | コレクター、HTTP・SSE、discovery、セッションの保存                                                                             | 低       |
+| 配信   | [`crates/vr-server/src/lake`](../crates/vr-server/src/lake)               | 走行の全記録（Parquet）と SQL の問い合わせ（`vr query`、DuckDB）                                                               | 中       |
+| 配信   | [`crates/vr-server/src/control.rs`](../crates/vr-server/src/control.rs)   | ゲームへの指示の権限（`control.json`）、キー操作での設定変更、セットアップファイルを車のフォルダへ、`POST /v1/control`         | 中       |
+| 入力   | [`crates/vr-iracing/src/control.rs`](../crates/vr-iracing/src/control.rs) | iRacing のブロードキャストメッセージ（ピット指示・マクロ・記録）、車のセットアップフォルダ                                     | 中       |
+| CLI    | [`crates/vr-cli`](../crates/vr-cli)                                       | コマンド定義、ソース登録、バックエンド選択、`doctor`、スキル同梱                                                               | 中       |
+| CLI    | [`crates/vr-cli/src/mcp.rs`](../crates/vr-cli/src/mcp.rs)                 | MCP サーバー（`vr mcp`）: コマンドからツール、呼び出しを `vr` の実行に                                                         | 中       |
+| スキル | [`skills/race-engineer`](../skills/race-engineer)                         | エージェントの手順と返答規範（`vr` バイナリに埋め込み）                                                                        | 中       |
+| 評価   | [`crates/vr-eval`](../crates/vr-eval)                                     | 音声無線の端から端までの評価                                                                                                   | 中       |
+| 音声   | [`crates/vr-radio`](../crates/vr-radio)                                   | 録音・文字起こし・ACP クライアント・VOICEVOX 読み上げ・画面                                                                    | 中       |
 
 ## 設計上の不変条件
 

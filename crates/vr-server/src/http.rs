@@ -359,8 +359,7 @@ async fn select(req: axum::extract::Request, next: axum::middleware::Next) -> Re
 }
 
 async fn rival(State(a): State<AppState>) -> R<RivalReport> {
-    let st = a.state.read().map_err(|_| poisoned())?;
-    Ok(Json(st.rival_report()))
+    r(a.state.rival())
 }
 
 /// Names the car to follow, or stops following.
