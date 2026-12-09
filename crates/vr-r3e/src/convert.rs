@@ -689,7 +689,12 @@ fn player(
     };
     let ptp = h.i64("PushToPass.Available").filter(|a| *a >= 1);
     let drs = h.i64("Drs.Equipped").filter(|e| *e == 1);
-    let lock = h.f64("SteerLockDegrees").filter(|d| *d > 0.0);
+    // Degrees from full left to full right at the steering wheel; the steer
+    // lock is the road-wheel angle and would understate the input.
+    let half_range = h
+        .f64("SteerWheelRangeDegrees")
+        .filter(|d| *d > 0.0)
+        .map(|d| d / 2.0);
     let weight: Vec<f64> = me
         .map(|d| {
             ["BasePenaltyWeight", "AidPenaltyWeight"]
@@ -702,11 +707,11 @@ fn player(
         clutch: nonneg(h.f64("ClutchRaw"))
             .or_else(|| nonneg(h.f64("Clutch")))
             .map(|c| 1.0 - c.clamp(0.0, 1.0)),
-        // Raw input -1 (left) .. 1 (right), turned into the angle at the
-        // wheel, positive to the left.
+        // Raw input -1 (left) .. 1 (right), turned into the steering wheel
+        // angle, positive to the left.
         steering_rad: h
             .f64("SteerInputRaw")
-            .zip(lock)
+            .zip(half_range)
             .map(|(r, l)| -r * l.to_radians()),
         // Local axes: +X left, +Y up, +Z back.
         yaw_rate_rps: h.f64("Player.LocalAngularVelocity.Y"),

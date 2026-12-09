@@ -426,7 +426,8 @@ fn the_player_car() {
         .set("BrakeRaw", 0.25)
         .set("ClutchRaw", 0.125)
         .set("SteerInputRaw", 0.5)
-        .set("SteerLockDegrees", 270.0)
+        .set("SteerLockDegrees", 16.0)
+        .set("SteerWheelRangeDegrees", 540.0)
         .set("FuelLeft", 42.5)
         .set("FuelCapacity", 110.0)
         .set("FuelPerLap", 3.25)
@@ -464,7 +465,10 @@ fn the_player_car() {
     assert_eq!(p.brake, Some(0.25));
     assert_eq!(p.car.clutch, Some(0.875), "1 is engaged");
     let steer = p.car.steering_rad.unwrap();
-    assert!((steer + 135f64.to_radians()).abs() < 1e-9, "right: {steer}");
+    assert!(
+        (steer + 135f64.to_radians()).abs() < 1e-9,
+        "half of the 540° wheel range, not the 16° lock: {steer}"
+    );
     assert_eq!(p.fuel_l, Some(42.5));
     assert_eq!(p.fuel_capacity_l, Some(110.0));
     assert_eq!(p.incidents, Some(4));
@@ -546,7 +550,7 @@ fn the_player_car_unknowns() {
     assert_eq!((p.car.p2p_count, p.car.p2p_active), (None, None));
     assert_eq!((p.car.drs_active, p.car.drs_available), (None, None));
     assert_eq!(p.car.battery_pct, None);
-    assert_eq!(p.car.steering_rad, None, "no steering lock");
+    assert_eq!(p.car.steering_rad, None, "no wheel range");
     assert_eq!(p.car.penalty_s, None);
     assert_eq!(p.car.weight_penalty_kg, Some(0.0), "0 kg is known");
     assert_eq!(p.car.damage, Some(Damage::default()), "-1: damage off");

@@ -177,40 +177,40 @@ UDP の出力は無い。共有メモリの構造は公式の `r3e.h`（`sector3
 
 ## 自車の状態
 
-| 項目                                                     | 単位・意味                 | Frame                                                                  |
-| -------------------------------------------------------- | -------------------------- | ---------------------------------------------------------------------- |
-| `VehicleInfo.*`                                          | 自車の `DriverInfo`        | 自車の判定（`SlotId`・`UserId`）、`info.vehicle`                       |
-| `PlayerName`                                             | 文字列                     | 自車の判定、`info.player`                                              |
-| `CarSpeed`                                               | m/s                        | `speed_mps`                                                            |
-| `EngineRps` / `MaxEngineRps` / `UpshiftRps`              | rad/s                      | `rpm` / `redline_rpm` / `shift_rpm`（×60/2π）                          |
-| `Gear` / `NumGears`                                      | -2 無し・-1 後退・0 中立   | `gear`（-2 は `None`）/ チャンネルのみ                                 |
-| `CarCgLocation` / `CarOrientation` / `LocalAcceleration` | m・rad・m/s²（単精度）     | チャンネルのみ（`Player` の倍精度を使う）                              |
-| `TotalMass`                                              | kg                         | チャンネルのみ                                                         |
-| `FuelLeft` / `FuelCapacity`                              | L                          | `fuel_l` / `fuel_capacity_l`                                           |
-| `FuelPerLap`                                             | L、ゲームの推定            | チャンネルのみ（解析は実測の周ごとの消費）                             |
-| `VirtualEnergyLeft` / `Capacity` / `PerLap`              | MJ                         | チャンネルのみ                                                         |
-| `EngineWaterTemp` / `EngineOilTemp`                      | ℃                          | `water_temp_c` / `oil_temp_c`                                          |
-| `EngineOilPressure` / `FuelPressure`                     | kPa                        | `oil_press_bar` / `fuel_press_bar`（÷100）                             |
-| `TurboPressure`                                          | bar                        | チャンネルのみ                                                         |
-| `ThrottleRaw` / `BrakeRaw` / `ClutchRaw`                 | 0〜1、ペダルそのもの       | `throttle` / `brake`、`clutch`（1 − ペダル、1 がつながり）。無ければ下 |
-| `Throttle` / `Brake` / `Clutch`                          | 0〜1、補助の後             | 生の値が無いときだけ使う                                               |
-| `SteerInputRaw` × `SteerLockDegrees`                     | -1〜1 × 中央から端までの度 | `steering_rad`（左を正）                                               |
-| `SteerWheelRangeDegrees` / `SteerWheelMaxRotation`       | 度                         | チャンネルのみ                                                         |
-| `AidSettings.Abs` / `Tc`                                 | 0 切・1 入・5 作動中       | `abs_active` / `tc_active`                                             |
-| `AidSettings.Esp` / `Countersteer` / `Cornering`         | 同上                       | チャンネルのみ                                                         |
-| `Drs.Equipped` / `Available` / `Engaged`                 | 0/1                        | 装備時だけ `drs_available` / `drs_active`                              |
-| `Drs.NumActivationsLeft` / `DrsNumActivationsTotal`      | 回                         | チャンネルのみ                                                         |
-| `PitLimiter`                                             | 0/1                        | 警告 `pit_limiter`                                                     |
-| `PushToPass.Available` / `Engaged`                       | 1 有り・2 充電中・3 充電済 | 有りの間 `p2p_active`                                                  |
-| `PtPNumActivationsTotal` / `PushToPass.AmountLeft`       | 回                         | `p2p_count`（前者を優先、CrewChief と同じ）                            |
-| `PushToPass.EngagedTimeLeft` / `WaitTimeLeft`            | s                          | チャンネルのみ                                                         |
-| `BrakeBias`                                              | 後ろへの配分（0.3 = 30 %） | 車内設定 `brake_bias`（前への %、100 × (1 − 値)）                      |
-| `TractionControlSetting`                                 | 段                         | 車内設定 `traction_control`                                            |
-| `AbsSetting`                                             | 段                         | 車内設定 `abs`                                                         |
-| `EngineMapSetting` / `EngineBrakeSetting`                | 段                         | 車内設定 `engine_map` / `engine_brake`                                 |
-| `TractionControlPercent`                                 | %                          | チャンネルのみ                                                         |
-| `BatterySoC`                                             | 0〜100 %                   | `battery_pct`（÷100）                                                  |
-| `WaterLeft` / `HeadLights`                               | L・0〜2                    | チャンネルのみ                                                         |
+| 項目                                                     | 単位・意味                         | Frame                                                                  |
+| -------------------------------------------------------- | ---------------------------------- | ---------------------------------------------------------------------- |
+| `VehicleInfo.*`                                          | 自車の `DriverInfo`                | 自車の判定（`SlotId`・`UserId`）、`info.vehicle`                       |
+| `PlayerName`                                             | 文字列                             | 自車の判定、`info.player`                                              |
+| `CarSpeed`                                               | m/s                                | `speed_mps`                                                            |
+| `EngineRps` / `MaxEngineRps` / `UpshiftRps`              | rad/s                              | `rpm` / `redline_rpm` / `shift_rpm`（×60/2π）                          |
+| `Gear` / `NumGears`                                      | -2 無し・-1 後退・0 中立           | `gear`（-2 は `None`）/ チャンネルのみ                                 |
+| `CarCgLocation` / `CarOrientation` / `LocalAcceleration` | m・rad・m/s²（単精度）             | チャンネルのみ（`Player` の倍精度を使う）                              |
+| `TotalMass`                                              | kg                                 | チャンネルのみ                                                         |
+| `FuelLeft` / `FuelCapacity`                              | L                                  | `fuel_l` / `fuel_capacity_l`                                           |
+| `FuelPerLap`                                             | L、ゲームの推定                    | チャンネルのみ（解析は実測の周ごとの消費）                             |
+| `VirtualEnergyLeft` / `Capacity` / `PerLap`              | MJ                                 | チャンネルのみ                                                         |
+| `EngineWaterTemp` / `EngineOilTemp`                      | ℃                                  | `water_temp_c` / `oil_temp_c`                                          |
+| `EngineOilPressure` / `FuelPressure`                     | kPa                                | `oil_press_bar` / `fuel_press_bar`（÷100）                             |
+| `TurboPressure`                                          | bar                                | チャンネルのみ                                                         |
+| `ThrottleRaw` / `BrakeRaw` / `ClutchRaw`                 | 0〜1、ペダルそのもの               | `throttle` / `brake`、`clutch`（1 − ペダル、1 がつながり）。無ければ下 |
+| `Throttle` / `Brake` / `Clutch`                          | 0〜1、補助の後                     | 生の値が無いときだけ使う                                               |
+| `SteerInputRaw` × `SteerWheelRangeDegrees` / 2           | -1〜1 × 左端から右端までの度の半分 | `steering_rad`（左を正）                                               |
+| `SteerWheelRangeDegrees` / `SteerWheelMaxRotation`       | 度                                 | チャンネルのみ                                                         |
+| `AidSettings.Abs` / `Tc`                                 | 0 切・1 入・5 作動中               | `abs_active` / `tc_active`                                             |
+| `AidSettings.Esp` / `Countersteer` / `Cornering`         | 同上                               | チャンネルのみ                                                         |
+| `Drs.Equipped` / `Available` / `Engaged`                 | 0/1                                | 装備時だけ `drs_available` / `drs_active`                              |
+| `Drs.NumActivationsLeft` / `DrsNumActivationsTotal`      | 回                                 | チャンネルのみ                                                         |
+| `PitLimiter`                                             | 0/1                                | 警告 `pit_limiter`                                                     |
+| `PushToPass.Available` / `Engaged`                       | 1 有り・2 充電中・3 充電済         | 有りの間 `p2p_active`                                                  |
+| `PtPNumActivationsTotal` / `PushToPass.AmountLeft`       | 回                                 | `p2p_count`（前者を優先、CrewChief と同じ）                            |
+| `PushToPass.EngagedTimeLeft` / `WaitTimeLeft`            | s                                  | チャンネルのみ                                                         |
+| `BrakeBias`                                              | 後ろへの配分（0.3 = 30 %）         | 車内設定 `brake_bias`（前への %、100 × (1 − 値)）                      |
+| `TractionControlSetting`                                 | 段                                 | 車内設定 `traction_control`                                            |
+| `AbsSetting`                                             | 段                                 | 車内設定 `abs`                                                         |
+| `EngineMapSetting` / `EngineBrakeSetting`                | 段                                 | 車内設定 `engine_map` / `engine_brake`                                 |
+| `TractionControlPercent`                                 | %                                  | チャンネルのみ                                                         |
+| `BatterySoC`                                             | 0〜100 %                           | `battery_pct`（÷100）                                                  |
+| `WaterLeft` / `HeadLights`                               | L・0〜2                            | チャンネルのみ                                                         |
 
 ## タイヤ・ブレーキ・損傷
 
