@@ -440,6 +440,26 @@ fn every_car_from_insim() {
 }
 
 #[test]
+fn a_closed_insim_no_longer_speaks_for_the_race() {
+    let mut st = insim_race();
+    assert_eq!(
+        cars(&mut st, T0, &two((110, 2, 2), (5, 3, 1))).cars.len(),
+        2
+    );
+    let og = Gauge::default().bytes();
+    assert_eq!(st.udp(&og, T0 + 10).unwrap().cars.len(), 2);
+    st.set_insim(false);
+    let f = st.udp(&og, T0 + 20).unwrap();
+    assert!(f.cars.len() <= 1, "{:?}", f.cars);
+    assert!(f.session.track.is_none());
+    // Open again: what it tells now, not what the last one did.
+    st.set_insim(true);
+    let f = st.udp(&og, T0 + 30).unwrap();
+    assert!(f.car(2).is_none(), "Grace is not told yet");
+    assert!(f.session.track.is_none());
+}
+
+#[test]
 fn players_come_and_go() {
     let mut st = insim_race();
     // A join request (NumP 0) is not a player.

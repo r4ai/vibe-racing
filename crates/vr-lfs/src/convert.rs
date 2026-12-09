@@ -123,9 +123,12 @@ impl State {
         (change == Change::Cars && quiet).then(|| self.frame(now_ms))
     }
 
-    /// Whether an InSim connection is open: it adds every car.
+    /// Whether an InSim connection is open: it adds every car. What an
+    /// earlier connection told is dropped either way: a closed one no longer
+    /// speaks for the race, and a new one tells it afresh.
     pub fn set_insim(&mut self, on: bool) {
         self.insim = on;
+        self.race = Race::default();
     }
 
     pub fn capabilities(&self) -> Capabilities {
