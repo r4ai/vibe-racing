@@ -458,9 +458,16 @@ impl<'a> View<'a> {
         let Some((f, at)) = self.layout.locate(path, self.version) else {
             return [None; N];
         };
+        // `a[2]` starts at the third element: only the rest of `a` is read.
+        let first = path
+            .rsplit('.')
+            .next()
+            .and_then(split_index)
+            .map_or(0, |(_, i)| i);
+        let left = f.count.saturating_sub(first);
         std::array::from_fn(|i| {
             let start = at + i * f.ty.size();
-            (i < f.count)
+            (i < left)
                 .then(|| self.bytes.get(start..start + f.ty.size()))
                 .flatten()
                 .and_then(|b| number(f.ty, b)?.f64())
@@ -780,6 +787,10 @@ mod tests {
         assert_eq!(v.arr::<2>("nope"), [None, None]);
         // An array shorter than asked.
         assert_eq!(v.arr::<4>("wheels[1].temp")[3], None);
+        // Starting inside an array reads only the rest of it, not the
+        // field after it.
+        assert_eq!(v.arr::<2>("wheels[1].temp[2]"), [Some(352.0), None]);
+        assert_eq!(v.arr::<2>("wheels[1].temp[1]"), [Some(351.0), Some(352.0)]);
     }
 
     #[test]
