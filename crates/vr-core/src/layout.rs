@@ -347,15 +347,14 @@ impl Num {
         match self {
             Self::Int(i) => json!(i),
             Self::Uint(u) => json!(u),
-            // `0.1f32` as `0.1`, not `0.10000000149011612`.
-            Self::F32(x) if x.is_finite() => x
+            // `0.1f32` as `0.1`, not `0.10000000149011612`. Not finite: null.
+            Self::F32(x) => x
                 .to_string()
                 .parse::<f64>()
                 .ok()
                 .and_then(serde_json::Number::from_f64)
                 .map_or(Value::Null, Value::Number),
-            Self::F64(x) if x.is_finite() => json!(x),
-            Self::F32(_) | Self::F64(_) => Value::Null,
+            Self::F64(x) => json!(x),
         }
     }
 }
@@ -375,8 +374,10 @@ fn text(ty: Ty, b: &[u8]) -> Option<String> {
         }
         Ty::Wide(_) => {
             let units: Vec<u16> = b
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
                 .take_while(|u| *u != 0)
                 .collect();
             String::from_utf16_lossy(&units)
@@ -705,6 +706,12 @@ mod tests {
         assert_eq!(at("_spare"), 176);
         assert_eq!(at("late"), 180);
         assert_eq!((CAR.size, CAR.align), (184, 8));
+        // Sizes of whole fields and of elements.
+        assert_eq!(CAR.field("wheels").unwrap().size(), 4 * 32);
+        assert_eq!(WHEEL.field("temp").unwrap().size(), 24);
+        assert_eq!(CAR.field("wide").unwrap().size(), 8);
+        assert_eq!(Ty::Wide(4).size(), 8);
+        assert_eq!(Ty::Str(5).size(), 5);
     }
 
     #[test]
@@ -761,6 +768,10 @@ mod tests {
         assert_eq!(v.sub("wheels[2]").unwrap().f64("pressure"), Some(180.5));
         // Out of range, a missing name, a struct read as a number.
         assert_eq!(v.f64("wheels[4].pressure"), None);
+        // One past the end, though the bytes are there (the flag after it).
+        assert_eq!(v.f64("wheels[1].temp[3]"), None);
+        assert_eq!(v.u32("late"), Some(9));
+        assert_eq!(v.u32("id"), None, "negative");
         assert_eq!(v.f64("nope"), None);
         assert_eq!(v.f64("wheels"), None);
         assert!(v.sub("time").is_none());
@@ -778,6 +789,7 @@ mod tests {
         assert_eq!(short.f64("time"), Some(83.125));
         assert_eq!(short.f64("wheels[3].pressure"), None);
         assert!(!short.has("big"));
+        assert!(short.has("time"));
         let v1 = View::new(&CAR, &w.bytes).with_version(1);
         assert_eq!(v1.i64("late"), None);
         assert_eq!(v1.with_version(2).i64("late"), Some(9));

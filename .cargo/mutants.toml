@@ -114,7 +114,13 @@ exclude_re = [
     'in (main|ask_once)$',
     # vr-ac: the live Win32 mapping (`imp::`) and `open_live` are matched by
     # the vr-iracing patterns above; the parsing is covered through
-    # `MemoryPages`.
+    # `MemoryPages`. The page set over `vr_core::shm::Mapped` (opening the
+    # pages, looking for CrewChief's page now and then) only acts against a
+    # running game; off Windows it cannot be opened at all.
+    'vr-ac/src/pages\.rs:.*(Mapped::|for Mapped>)',
+    # vr-ams2/src/shm.rs: passes reads on to `vr_core::shm::Mapped`, the live
+    # mapping (its `imp::` is excluded above); tests read `MemoryImage`.
+    'vr-ams2/src/shm\.rs:.*for Mapped>',
     # Equality boundary on a wall-clock silence (`elapsed() > SILENT`).
     'replace > with >= in <impl TelemetrySource for UdpSource>::poll',
     # vr-f1: socket errors other than "nothing to read" cannot be made in a
