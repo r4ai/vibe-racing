@@ -127,7 +127,7 @@ fuel(L) fuel_laps(周) fuel_spare(完走時に余るL、負は不足) stops tyre
 on_pit in_stall on_track off_track(0/1) to_stall(ピット枠までm、過ぎて100mまでは負) stopped_ahead_m(前方に止まった車までm) \
 incidents incident_limit(失格になる点) rating_change(今終わったときのレーティング増減の目安) ffb(ハンドルの力 0〜100、100で頭打ち) \
 water oil(℃) track_temp rain(0〜100) p2p \
-rival_gap(秒、vr rival の車が前なら正・後ろなら負) rival_laps(周の差) rival_trend(秒/周、負は縮む) rival_position rival_pit(0/1) rival_last_lap rival_lap_delta(相手の前周−自分の前周、秒) \
+rival_gap(秒、vr rival の車が前なら正・後ろなら負、レースのみ) rival_laps(周の差、レースのみ) rival_trend(秒/周、負は縮む、レースのみ) rival_position rival_pit(0/1) rival_last_lap rival_lap_delta(相手の前周−自分の前周、秒) \
 yellow caution blue white racing(0/1) start_lights(0なし 1準備 2点灯 3スタート)";
 
 /// Whether `vr live` tells a value of that name.

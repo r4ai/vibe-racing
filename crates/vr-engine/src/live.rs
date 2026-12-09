@@ -107,9 +107,12 @@ pub const LIVE_KEYS: &[(&str, &str)] = &[
     ("start_lights", "0 none, 1 ready, 2 set, 3 go"),
     (
         "rival_gap",
-        "s the rival (vr rival) is ahead, negative: behind",
+        "s the rival (vr rival) is ahead, negative: behind; races only",
     ),
-    ("rival_laps", "whole laps between the player and the rival"),
+    (
+        "rival_laps",
+        "whole laps between the player and the rival; races only",
+    ),
     (
         "rival_trend",
         "s/lap the gap to the rival changes, negative: shrinking",
@@ -329,8 +332,8 @@ fn values(state: &RaceState, f: &Frame) -> BTreeMap<&'static str, f64> {
         );
         if let Some(r) = state.rival_now(f) {
             put("rival_gap", r.ahead_s);
-            put("rival_laps", Some(f64::from(r.gap.laps)));
-            put("rival_trend", r.gap.trend_s_per_lap);
+            put("rival_laps", race.then_some(f64::from(r.gap.laps)));
+            put("rival_trend", r.gap.trend_s_per_lap.filter(|_| race));
             put("rival_position", r.place.map(f64::from));
             put("rival_pit", on(r.gap.on_pit_road));
             put("rival_last_lap", r.gap.their_last_lap_s);

@@ -2295,4 +2295,27 @@ fn a_rival_is_named_then_followed_lap_by_lap() {
     ));
     assert!(!st.live().unwrap().values.contains_key("rival_gap"));
     assert_eq!(st.rival_report().car, None);
+
+    // In practice the gap is a best-lap difference, not track separation:
+    // no side, no laps, no trend; the rest still told.
+    let mut st = state();
+    st.set_rival(&rival("12")).unwrap();
+    let mut b = b.clone();
+    b.best_lap_s = Some(100.0);
+    b.last_lap_s = Some(101.0);
+    for t in [1.0, 2.0] {
+        st.ingest(frame(
+            SessionKind::Practice,
+            t,
+            vec![a.clone(), me.clone(), b.clone()],
+            1,
+        ));
+    }
+    let v = st.live().unwrap().values;
+    for k in ["rival_gap", "rival_laps", "rival_trend"] {
+        assert!(!v.contains_key(k), "{k}");
+    }
+    assert_eq!(v["rival_position"], 3.0);
+    assert_eq!(v["rival_last_lap"], 101.0);
+    assert_eq!(st.rival_report().to_text(), "rival `12`: #12 Driver 2\n");
 }

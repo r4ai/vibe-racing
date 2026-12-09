@@ -2,7 +2,7 @@
 //! (`vr rival 12`), then in the live values (`rival_*`) and told each lap.
 
 use serde::{Deserialize, Serialize};
-use vr_core::{CarState, Frame};
+use vr_core::{CarState, Frame, SessionKind};
 
 use crate::driver::find_car;
 use crate::report::{CarRef, GapInfo, Meta};
@@ -86,7 +86,14 @@ impl RaceState {
         }
         let gap = self.gap_between(f, me, c);
         let ahead = c.position.zip(me.position).map(|(a, b)| a < b);
-        let ahead_s = gap.gap_s.zip(ahead).map(|(g, a)| if a { g } else { -g });
+        // Outside a race the gap is a best-lap difference, not track
+        // separation: it gets no side.
+        let race = f.session.kind == SessionKind::Race;
+        let ahead_s = gap
+            .gap_s
+            .zip(ahead)
+            .filter(|_| race)
+            .map(|(g, a)| if a { g } else { -g });
         let place = if is_multi_class(f) {
             c.class_position
         } else {
