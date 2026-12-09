@@ -156,7 +156,7 @@ pub(crate) struct Alerts {
     /// The player's laps and battery at the last line crossed, and the
     /// low levels already told.
     battery_lap: Option<i32>,
-    battery_at_line: Option<f64>,
+    battery_at_line: Option<(i32, f64)>,
     battery_told: Vec<f64>,
 }
 
@@ -508,11 +508,14 @@ impl Alerts {
         if !crossed {
             return;
         }
+        let lap = p.laps_completed.unwrap_or_default();
         let now = f.player.as_ref().and_then(|p| p.car.battery_pct);
-        let last = std::mem::replace(&mut self.battery_at_line, now);
+        let last = std::mem::replace(&mut self.battery_at_line, now.map(|b| (lap, b)));
         let Some(now) = now else {
             return;
         };
+        // Only the lap just done: laps not seen are not one lap's use.
+        let last = last.filter(|(l, _)| *l == lap - 1).map(|(_, b)| b);
         // Charged back well over a level: told again if it goes under.
         self.battery_told.retain(|l| now < l + BATTERY_REARM);
         if f.session.kind != SessionKind::Race {
@@ -1282,6 +1285,19 @@ mod tests {
         lap: i32,
         pct: Option<f64>,
     ) -> Vec<String> {
+        battery_events(a, t, kind, lap, pct)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    fn battery_events(
+        a: &mut Alerts,
+        t: f64,
+        kind: SessionKind,
+        lap: i32,
+        pct: Option<f64>,
+    ) -> Vec<(EventKind, String)> {
         let mut f = at(&base(), t);
         f.session.kind = kind;
         let me = f.player_car_idx.unwrap();
@@ -1294,7 +1310,6 @@ mod tests {
         a.ingest(&f, None)
             .into_iter()
             .filter(|(k, _)| matches!(k, EventKind::Battery { .. }))
-            .map(|(_, text)| text)
             .collect()
     }
 
@@ -1368,6 +1383,51 @@ mod tests {
         let mut a = Alerts::default();
         battery_at(&mut a, 1.0, Practice, 1, Some(0.50));
         assert_eq!(battery_at(&mut a, 2.0, Practice, 2, Some(0.05)), none);
+    }
+
+    #[test]
+    fn the_battery_s_use_is_of_the_lap_just_done_and_exact_at_the_edges() {
+        use SessionKind::{Practice, Race};
+        let none: Vec<String> = Vec::new();
+        // The event carries percent, as the text does.
+        let mut a = Alerts::default();
+        battery_at(&mut a, 0.5, Race, 0, Some(0.6));
+        battery_at(&mut a, 1.0, Race, 1, Some(0.5));
+        let got = battery_events(&mut a, 2.0, Race, 2, Some(0.25 - 0.0625));
+        assert_eq!(got.len(), 1);
+        match &got[0].0 {
+            EventKind::Battery { pct, used_pct } => {
+                assert_eq!(*pct, 18.75);
+                assert_eq!(*used_pct, Some(31.25));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Laps not seen between: no use told.
+        let mut a = Alerts::default();
+        battery_at(&mut a, 0.5, Race, 0, Some(0.6));
+        battery_at(&mut a, 1.0, Race, 1, Some(0.5));
+        assert_eq!(
+            battery_at(&mut a, 2.0, Race, 4, Some(0.2)),
+            vec!["battery 20%"]
+        );
+        // Nothing used over the lap: no use told.
+        let mut a = Alerts::default();
+        battery_at(&mut a, 0.5, Practice, 0, Some(0.2));
+        battery_at(&mut a, 1.0, Practice, 1, Some(0.2));
+        assert_eq!(
+            battery_at(&mut a, 2.0, Race, 2, Some(0.2)),
+            vec!["battery 20%"]
+        );
+        // Charged back to exactly a level and the margin: told again.
+        let mut a = Alerts::default();
+        battery_at(&mut a, 0.5, Race, 0, Some(0.3));
+        battery_at(&mut a, 1.0, Race, 1, Some(0.3));
+        assert_eq!(battery_at(&mut a, 2.0, Race, 2, Some(0.05)).len(), 1);
+        assert_eq!(battery_at(&mut a, 3.0, Race, 3, Some(0.1 + 0.1)), none);
+        assert_eq!(
+            battery_at(&mut a, 4.0, Race, 4, Some(0.09)),
+            vec!["battery 9%, 11% used last lap"]
+        );
     }
 
     #[test]
