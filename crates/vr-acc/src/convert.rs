@@ -539,7 +539,7 @@ fn broadcast_car(
         surface: surface(c.location),
         last_lap_s: lap_s(c.last.time_ms.map(i64::from)),
         best_lap_s: lap_s(c.best.time_ms.map(i64::from)),
-        gap_to_leader_s: gap.filter(|_| race && position.is_some()),
+        gap_to_leader_s: leader_gap(gap, race, position),
         est_lap_s: None,
         extra: CarExtra {
             gear: Some(c.gear),
@@ -589,12 +589,27 @@ fn placed_car(idx: usize, x: f64, z: f64, tracker: &Tracker) -> CarState {
     }
 }
 
-/// Positions within each class, by overall position.
+/// The gap to the leader, when it measures one: zero only for the leader,
+/// since a car alone on the tracker is always first over its own line.
+fn leader_gap(gap: Option<f64>, race: bool, position: Option<u32>) -> Option<f64> {
+    let position = position.filter(|_| race)?;
+    gap.filter(|g| *g > 0.0 || position == 1)
+}
+
+/// Positions within each class, by overall position; none unless every
+/// placed car's class is known and the standings run 1, 2, 3… unbroken.
 fn class_positions(cars: &mut [CarState]) {
     let mut order: Vec<usize> = (0..cars.len())
         .filter(|i| cars[*i].position.is_some())
         .collect();
     order.sort_by_key(|i| cars[*i].position);
+    let unbroken = order
+        .iter()
+        .zip(1..)
+        .all(|(i, n)| cars[*i].position == Some(n));
+    if !unbroken || order.iter().any(|i| cars[*i].class_name.is_none()) {
+        return;
+    }
     let mut seen: Vec<(Option<String>, u32)> = Vec::new();
     for i in order {
         let class = cars[i].class_name.clone();
@@ -663,7 +678,7 @@ pub fn build_frame(
         .i32("playerCarID")
         .and_then(|i| usize::try_from(i).ok())
         .unwrap_or(0);
-    let my_udp = udp.and_then(|u| u16::try_from(me).ok().and_then(|id| u.cars.get(&id)));
+    let my_udp = udp.and_then(|u| u16::try_from(me).ok().and_then(|id| u.live_car(id, now_ms)));
     let my_told = udp.and_then(|u| {
         let id = u16::try_from(me).ok()?;
         told(u, id, my_udp.map(|c| c.update.driver_index))
@@ -725,7 +740,7 @@ pub fn build_frame(
         },
         last_lap_s: lap_s(g.i64("iLastTime")),
         best_lap_s: lap_s(g.i64("iBestTime")),
-        gap_to_leader_s: my_gap.filter(|_| race && position.is_some()),
+        gap_to_leader_s: leader_gap(my_gap, race, position),
         est_lap_s: None,
         extra: CarExtra {
             tyre_compound: compound.clone(),
@@ -1089,7 +1104,8 @@ mod tests {
             ("5", "Ada Lovelace")
         );
         assert_eq!(me.car_name.as_deref(), Some("bmw_m4_gt3"));
-        assert_eq!((me.position, me.class_position), (Some(3), Some(1)));
+        // No classes nor other cars told: P3 overall, class place unknown.
+        assert_eq!((me.position, me.class_position), (Some(3), None));
         assert_eq!((me.lap, me.laps_completed), (Some(3), Some(2)));
         assert_eq!(me.lap_dist_pct, Some(0.30000001192092896));
         assert_eq!((me.on_pit_road, me.surface), (false, TrackSurface::OnTrack));
@@ -1631,8 +1647,9 @@ mod tests {
     #[test]
     fn crossings_seen_late_are_put_back() {
         // 0.0625 of 4 km at 180 km/h: crossed 5 s before it was seen.
-        assert_eq!(crossing_gap(0.0625, 180), Some(0.0), "first after all");
-        assert_eq!(crossing_gap(0.03125, 180), Some(0.0));
+        // First over the line after all, yet placed second: no gap to stand by.
+        assert_eq!(crossing_gap(0.0625, 180), None, "first after all");
+        assert_eq!(crossing_gap(0.03125, 180), None);
         // 0.015625 of 4 km at 180 km/h is 1.25 s.
         let g = crossing_gap(0.015625, 180).unwrap();
         assert!((g - 0.75).abs() < 1e-9, "{g}");
@@ -1640,7 +1657,7 @@ mod tests {
         assert_eq!(crossing_gap(0.125, 180), Some(2.0));
         assert_eq!(crossing_gap(0.015625, 3), Some(2.0));
         // At 4 km/h, 62.5 m took 56 s.
-        assert_eq!(crossing_gap(0.015625, 4), Some(0.0));
+        assert_eq!(crossing_gap(0.015625, 4), None);
         let g = crossing_gap(0.0001, 4).unwrap();
         assert!(
             (g - (2.0 - 0.0001_f32 as f64 * 4000.0 * 0.9)).abs() < 1e-6,
@@ -1672,6 +1689,57 @@ mod tests {
                 ApproachingPits
             ]
         );
+    }
+
+    #[test]
+    fn a_stale_broadcast_gives_way_to_the_pages() {
+        let (p, g, s) = pages();
+        let st = udp_state();
+        let mut t = Tracker::default();
+        // Told 2nd at 1 s, and fresh up to 10 s after.
+        let at = 1_000 + crate::broadcast::CAR_STALE_MS;
+        let f = build_frame(&snap(&p, &g, &s), Some(&st), &mut t, 1, at);
+        assert_eq!(f.player_car().unwrap().position, Some(2));
+        let f = build_frame(&snap(&p, &g, &s), Some(&st), &mut t, 2, at + 1);
+        let me = f.player_car().unwrap();
+        assert_eq!(me.position, Some(3), "the page's");
+        assert_eq!(f.player.unwrap().car.delta_to_session_best_s, None);
+    }
+
+    fn placed(position: Option<u32>, class: Option<&str>) -> CarState {
+        let mut c = placed_car(0, 0.0, 0.0, &Tracker::default());
+        c.position = position;
+        c.class_name = class.map(str::to_string);
+        c
+    }
+
+    #[test]
+    fn class_places_only_from_whole_standings() {
+        let places = |mut cars: Vec<CarState>| {
+            class_positions(&mut cars);
+            cars.iter().map(|c| c.class_position).collect::<Vec<_>>()
+        };
+        let (gt3, gt4) = (Some("GT3"), Some("GT4"));
+        assert_eq!(
+            places(vec![
+                placed(Some(2), gt4),
+                placed(Some(1), gt3),
+                placed(None, None)
+            ]),
+            vec![Some(1), Some(1), None]
+        );
+        // P2 missing: no class place can be told.
+        assert_eq!(
+            places(vec![placed(Some(1), gt3), placed(Some(3), gt3)]),
+            vec![None, None]
+        );
+        // A placed car of no known class: none either.
+        assert_eq!(
+            places(vec![placed(Some(1), gt3), placed(Some(2), None)]),
+            vec![None, None]
+        );
+        // Alone at P3: unknown, not first.
+        assert_eq!(places(vec![placed(Some(3), gt3)]), vec![None]);
     }
 
     #[test]
@@ -1712,15 +1780,22 @@ mod tests {
 
     #[test]
     fn the_players_gap_only_in_a_race() {
-        for (session, want) in [(2.0, Some(0.0)), (0.0, None)] {
+        // Alone on the tracker it is always first over its own line: a
+        // measured zero only for the leader.
+        for (session, position, want) in [(2.0, 1.0, Some(0.0)), (2.0, 3.0, None), (0.0, 1.0, None)]
+        {
             let (p, mut g, s) = pages();
-            g.set("session", session);
+            g.set("session", session).set("position", position);
             let mut t = Tracker::default();
             build_frame(&snap(&p, &g, &s), None, &mut t, 1, 1_000);
             g.set("completedLaps", 3.0)
                 .set("normalizedCarPosition", 0.01);
             let f = build_frame(&snap(&p, &g, &s), None, &mut t, 2, 1_100);
-            assert_eq!(f.player_car().unwrap().gap_to_leader_s, want, "{session}");
+            assert_eq!(
+                f.player_car().unwrap().gap_to_leader_s,
+                want,
+                "{session} P{position}"
+            );
         }
     }
 

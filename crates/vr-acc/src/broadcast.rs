@@ -919,6 +919,21 @@ impl State {
     }
 
     /// The cars heard of lately.
+    /// The broadcast fell silent: what it told of the session and the cars
+    /// no longer holds, so the pages alone speak until it is back.
+    pub fn forget_realtime(&mut self) {
+        self.connection_id = None;
+        self.session = None;
+        self.cars.clear();
+    }
+
+    /// The car's update, while it is fresh.
+    pub fn live_car(&self, car: u16, now_ms: i64) -> Option<&CarSeen> {
+        self.cars
+            .get(&car)
+            .filter(|c| now_ms - c.at_ms <= CAR_STALE_MS)
+    }
+
     pub fn live_cars(&self, now_ms: i64) -> impl Iterator<Item = &CarSeen> {
         self.cars
             .values()
@@ -1101,7 +1116,7 @@ impl Client {
     pub fn pump(&mut self, now_ms: i64) {
         let now = Instant::now();
         if self.heard.is_some_and(|t| now - t > SILENT) {
-            self.state.connection_id = None;
+            self.state.forget_realtime();
             self.heard = None;
         }
         if !self.registered() {
@@ -1543,6 +1558,10 @@ mod tests {
         client.asked = Some(Instant::now() - ASK_EVERY);
         client.pump(2_000);
         assert!(!client.registered());
+        // What it told no longer holds; who is entered still does.
+        assert_eq!(client.state.session, None);
+        assert!(client.state.cars.is_empty(), "cars forgotten");
+        assert!(!client.state.entries.is_empty(), "entries kept");
         let (n, _) = game.recv_from(&mut buf).unwrap();
         assert_eq!(buf[0], 1, "register: {:?}", &buf[..n]);
         // A refusal: asked less often.
