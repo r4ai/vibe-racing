@@ -44,7 +44,10 @@ pub use garage::{
 };
 pub use gearing::{Gearing, OverRev, Shift};
 pub use handling::{Balance, Behaviour, HandlingLap, Phases, Tendency, Zone};
-pub use live::{LIVE_KEYS, LiveReport};
+pub use live::{
+    HISTORY_DEFAULT_S, HISTORY_HZ, HISTORY_S, LIVE_KEYS, LiveHistoryParams, LiveHistoryReport,
+    LiveReport,
+};
 pub use report::*;
 pub use rival::{RivalParams, RivalReport};
 pub use speech::{Speech, Topic as SpeechTopic, speak, speak_with};

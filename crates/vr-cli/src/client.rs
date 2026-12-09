@@ -187,6 +187,9 @@ impl RaceApi for HttpClient {
     fn car(&self) -> ApiResult<CarReport> {
         self.get("/v1/car", &())
     }
+    fn live_history(&self, p: &LiveHistoryParams) -> ApiResult<LiveHistoryReport> {
+        self.get("/v1/live/history", p)
+    }
     fn channels(&self, p: &ChannelsParams) -> ApiResult<ChannelsReport> {
         self.get("/v1/channels", p)
     }

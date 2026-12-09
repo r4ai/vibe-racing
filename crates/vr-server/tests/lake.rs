@@ -476,6 +476,7 @@ fn the_race_as_it_is_now_can_be_asked_about() {
     let live = lake::Live {
         frame,
         channels: src.extras().unwrap().channels,
+        history: None,
     };
     let r = lake::query_live(
         store.dir(),
@@ -565,6 +566,7 @@ fn values_the_game_publishes_keep_their_json_type() {
             channel("Flag", serde_json::json!(true)),
             channel("Word", serde_json::json!("dry")),
         ],
+        history: None,
     };
     let r = lake::query_live(
         store.dir(),
@@ -622,6 +624,7 @@ fn the_tables_of_now_keep_their_columns_when_the_race_has_no_rows() {
     let empty = lake::Live {
         frame: None,
         channels: Vec::new(),
+        history: None,
     };
     for sql in [
         "SELECT number, driver, extra FROM now_cars",
@@ -629,6 +632,8 @@ fn the_tables_of_now_keep_their_columns_when_the_race_has_no_rows() {
         "SELECT kind, time_s, laps_remaining FROM now_session",
         "SELECT air_temp_c, track_temp_c FROM now_weather",
         "SELECT name, value, number FROM now_channels",
+        "SELECT key, value, unit FROM now_live",
+        "SELECT session_time_s, ago_s, key, value FROM now_history",
     ] {
         let r = lake::query_live(store.dir(), sql, Some(empty.clone()))
             .unwrap_or_else(|e| panic!("{sql}: {e:#}"));
@@ -651,6 +656,7 @@ fn the_tables_of_now_keep_their_columns_when_the_race_has_no_rows() {
         Some(lake::Live {
             frame: Some(frame),
             channels: Vec::new(),
+            history: None,
         }),
     )
     .unwrap();
@@ -688,5 +694,100 @@ fn a_stop_lasts_as_long_as_the_samples_say_whatever_their_rate() {
     assert_eq!(
         r.rows,
         vec![vec![serde_json::json!(10.0), serde_json::json!(6.0)]]
+    );
+}
+
+#[test]
+fn the_last_minutes_of_live_values_can_be_asked_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path());
+    let mut st = RaceState::new("synthetic", SourceKind::Synthetic, Capabilities::ALL);
+    let mut src = SynthSource::new(
+        SynthConfig {
+            dt: 1.0 / 60.0,
+            ..Default::default()
+        },
+        0.0,
+    );
+    while let Ok(vr_core::Poll::Frame(f)) = src.poll(std::time::Duration::ZERO) {
+        if f.session.time_s > 30.0 {
+            break;
+        }
+        st.ingest(*f);
+    }
+    let history = st
+        .live_history(&LiveHistoryParams {
+            seconds: Some(HISTORY_S),
+            ..Default::default()
+        })
+        .unwrap();
+    let speed_now = *history.values["speed"].last().unwrap();
+    let live = lake::Live {
+        frame: st.frame().cloned(),
+        channels: Vec::new(),
+        history: Some(history),
+    };
+    let r = lake::query_live(
+        store.dir(),
+        "SELECT value, unit FROM now_live WHERE key = 'speed'",
+        Some(live.clone()),
+    )
+    .unwrap();
+    assert_eq!(
+        r.rows[0],
+        vec![
+            serde_json::json!(speed_now.unwrap()),
+            serde_json::json!("km/h")
+        ]
+    );
+    // Twenty rows a second of each value; the newest is no time ago.
+    let r = lake::query_live(
+        store.dir(),
+        "SELECT count(*), min(ago_s), round(max(ago_s)) FROM now_history WHERE key = 'speed'",
+        Some(live.clone()),
+    )
+    .unwrap();
+    assert!((599.0..=602.0).contains(&number(&r, 0, 0)), "{:?}", r.rows);
+    assert_eq!((number(&r, 0, 1), number(&r, 0, 2)), (0.0, 30.0));
+    // Pivoted back into columns, the way a question about a moment reads.
+    let r = lake::query_live(
+        store.dir(),
+        "SELECT ago_s, max(value) FILTER (key = 'speed') AS speed, \
+         max(value) FILTER (key = 'throttle') AS throttle \
+         FROM now_history GROUP BY ago_s ORDER BY ago_s LIMIT 1",
+        Some(live),
+    )
+    .unwrap();
+    assert_eq!(r.rows[0][0], serde_json::json!(0.0));
+    assert_eq!(r.rows[0][1], serde_json::json!(speed_now.unwrap()));
+}
+
+#[test]
+fn channel_values_stay_json_when_every_one_is_a_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path());
+    let live = lake::Live {
+        frame: None,
+        channels: vec![vr_core::Channel {
+            name: "Rpm".into(),
+            unit: String::new(),
+            description: String::new(),
+            value: serde_json::json!(7000.5),
+        }],
+        history: None,
+    };
+    let r = lake::query_live(
+        store.dir(),
+        "SELECT typeof(value), typeof(number), number FROM now_channels",
+        Some(live),
+    )
+    .unwrap();
+    assert_eq!(
+        r.rows,
+        vec![vec![
+            serde_json::json!("JSON"),
+            serde_json::json!("DOUBLE"),
+            serde_json::json!(7000.5)
+        ]]
     );
 }

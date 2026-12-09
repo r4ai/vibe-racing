@@ -140,6 +140,14 @@ pub fn router(app: AppState) -> Router {
         )
         .route("/v1/live/stream", get(live_stream))
         .route(
+            "/v1/live/history",
+            get(
+                |State(a): State<AppState>, Query(p): Query<LiveHistoryParams>| async move {
+                    r(a.state.live_history(&p))
+                },
+            ),
+        )
+        .route(
             "/v1/snapshot",
             get(|State(a): State<AppState>| async move { r(a.state.snapshot()) }),
         )

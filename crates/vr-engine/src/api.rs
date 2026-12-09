@@ -6,7 +6,7 @@ use crate::RaceState;
 use crate::driver::{DriverParams, DriverReport, find_car};
 use crate::forecast::ForecastReport;
 use crate::handling::{Behaviour, HandlingLap};
-use crate::live::LiveReport;
+use crate::live::{LiveHistoryParams, LiveHistoryReport, LiveReport};
 use crate::report::*;
 use crate::rival::RivalReport;
 use crate::state::{car_ref, is_multi_class};
@@ -102,6 +102,10 @@ pub trait RaceApi {
     fn strategy(&self) -> ApiResult<StrategyReport>;
     fn forecast(&self) -> ApiResult<ForecastReport>;
     fn live(&self) -> ApiResult<LiveReport>;
+    /// The live values of the last seconds, 20 rows a second.
+    fn live_history(&self, _p: &LiveHistoryParams) -> ApiResult<LiveHistoryReport> {
+        Err(ApiError::Other("no history of the live values here".into()))
+    }
     /// Everything about one car, anyone's.
     fn driver(&self, p: &DriverParams) -> ApiResult<DriverReport>;
     /// The car followed as the rival (`vr rival`), if any.
@@ -554,6 +558,10 @@ impl RaceApi for RaceState {
         Ok(crate::live::live(self))
     }
 
+    fn live_history(&self, p: &LiveHistoryParams) -> ApiResult<LiveHistoryReport> {
+        self.live_history.report(self, p)
+    }
+
     fn driver(&self, p: &DriverParams) -> ApiResult<DriverReport> {
         self.driver_report(p)
     }
@@ -637,6 +645,7 @@ delegate_locked! {
     setup() -> SetupReport;
     handling(p: &HandlingParams) -> HandlingReport;
     live() -> LiveReport;
+    live_history(p: &LiveHistoryParams) -> LiveHistoryReport;
     strategy() -> StrategyReport;
     forecast() -> ForecastReport;
     driver(p: &DriverParams) -> DriverReport;

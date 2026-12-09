@@ -136,7 +136,9 @@ pub static SCHEMA: LazyLock<String> = LazyLock::new(|| {
          Live, only while `vr serve` runs (the race this instant, nested as in `vr snapshot -f json`; read fields with a dot, e.g. extra.tyre_compound):\n\
          now_cars (one row per car: idx, number, driver, position, class_position, lap, lap_dist_pct, on_pit_road, surface, last_lap_s, best_lap_s, gap_to_leader_s, est_lap_s, extra.*), \
          now_player (one row: speed_mps, rpm, gear, throttle, brake, fuel_l, car.tyres.lf.temp_c, car.pit.*, car.controls, car.damage.*...), \
-         now_session (one row: kind, phase, time_s, time_remaining_s, laps_remaining, flags, track.*), now_weather (one row), now_channels (name, unit, value: JSON, number)",
+         now_session (one row: kind, phase, time_s, time_remaining_s, laps_remaining, flags, track.*), now_weather (one row), now_channels (name, unit, value: JSON, number), \
+         now_live (key, value, unit: every `vr live` value this instant), \
+         now_history (session_time_s, ago_s, key, value: every `vr live` value 20 times a second over the last 120 s; pivot with max(value) FILTER (key = 'speed'))",
         CONDITIONS.names(),
         CHANNELS.names()
     );
@@ -156,6 +158,8 @@ pub const TIMEOUT: Duration = Duration::from_secs(20);
 pub struct Live {
     pub frame: Option<vr_core::Frame>,
     pub channels: Vec<vr_core::Channel>,
+    /// The live values of the last minutes (`now_live`, `now_history`).
+    pub history: Option<vr_engine::LiveHistoryReport>,
 }
 
 /// Answers a question in SQL over the saved sessions. Only reading.
@@ -219,7 +223,7 @@ impl Drop for Scratch {
 }
 
 /// The rows of each `now_*` table.
-fn live_rows(live: &Live) -> [(&'static str, Vec<Value>); 5] {
+fn live_rows(live: &Live) -> [(&'static str, Vec<Value>); 7] {
     let f = live.frame.as_ref();
     let one = |v: Option<Value>| v.into_iter().collect::<Vec<_>>();
     [
@@ -263,11 +267,44 @@ fn live_rows(live: &Live) -> [(&'static str, Vec<Value>); 5] {
                 })
                 .collect(),
         ),
+        ("now_live", now_live(live.history.as_ref())),
+        ("now_history", now_history(live.history.as_ref())),
     ]
 }
 
+/// The newest value of each live value, with its unit.
+fn now_live(h: Option<&vr_engine::LiveHistoryReport>) -> Vec<Value> {
+    let Some(h) = h else { return Vec::new() };
+    vr_engine::LIVE_KEYS
+        .iter()
+        .filter_map(|(key, unit)| {
+            let v = h.values.get(*key)?.last().copied().flatten()?;
+            Some(serde_json::json!({"key": key, "value": v, "unit": unit}))
+        })
+        .collect()
+}
+
+/// Every live value of the last minutes, a row per value and moment.
+fn now_history(h: Option<&vr_engine::LiveHistoryReport>) -> Vec<Value> {
+    let Some(h) = h else { return Vec::new() };
+    let end = h.t.last().copied().unwrap_or_default();
+    h.values
+        .iter()
+        .flat_map(|(key, col)| {
+            h.t.iter().zip(col).filter_map(move |(t, v)| {
+                Some(serde_json::json!({
+                    "session_time_s": t,
+                    "ago_s": ((end - t) * 1000.0).round() / 1000.0,
+                    "key": key,
+                    "value": (*v)?,
+                }))
+            })
+        })
+        .collect()
+}
+
 /// A race of the demo, as the shape every `now_*` table has.
-static TEMPLATE: std::sync::LazyLock<[(&'static str, Vec<Value>); 5]> =
+static TEMPLATE: std::sync::LazyLock<[(&'static str, Vec<Value>); 7]> =
     std::sync::LazyLock::new(|| {
         let mut src = vr_replay::SynthSource::new(vr_replay::SynthConfig::default(), 0.0);
         let mut frame = None;
@@ -281,7 +318,11 @@ static TEMPLATE: std::sync::LazyLock<[(&'static str, Vec<Value>); 5]> =
         let channels = vr_core::TelemetrySource::extras(&mut src)
             .map(|e| e.channels)
             .unwrap_or_default();
-        live_rows(&Live { frame, channels })
+        live_rows(&Live {
+            frame,
+            channels,
+            history: None,
+        })
     });
 
 /// The `now_*` tables over the race as it is: files DuckDB reads as JSON.
@@ -318,10 +359,17 @@ fn live_views(live: &Live) -> Result<(Scratch, String)> {
             text.push('\n');
         }
         std::fs::write(&path, text)?;
-        let columns = if name == "now_channels" {
-            ", columns = {name: 'VARCHAR', unit: 'VARCHAR', value: 'JSON', number: 'DOUBLE', _template: 'BOOLEAN'}"
-        } else {
-            ""
+        let columns = match name {
+            "now_channels" => {
+                ", columns = {name: 'VARCHAR', unit: 'VARCHAR', value: 'JSON', number: 'DOUBLE', _template: 'BOOLEAN'}"
+            }
+            "now_live" => {
+                ", columns = {key: 'VARCHAR', value: 'DOUBLE', unit: 'VARCHAR', _template: 'BOOLEAN'}"
+            }
+            "now_history" => {
+                ", columns = {session_time_s: 'DOUBLE', ago_s: 'DOUBLE', key: 'VARCHAR', value: 'DOUBLE', _template: 'BOOLEAN'}"
+            }
+            _ => "",
         };
         sql.push_str(&format!(
             "CREATE TABLE {name} AS SELECT * EXCLUDE (_template) FROM read_json('{}', \

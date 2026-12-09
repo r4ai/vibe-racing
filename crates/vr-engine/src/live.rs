@@ -1,12 +1,13 @@
 //! What changes from moment to moment, as one flat set of numbers: for rules
 //! that are checked many times a second.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use vr_core::{Flag, Frame, SessionKind, SessionPhase, TrackSurface};
 
 use crate::RaceState;
+use crate::api::{ApiError, ApiResult};
 use crate::report::Meta;
 use crate::state::is_multi_class;
 
@@ -146,8 +147,241 @@ pub(crate) fn live(state: &RaceState) -> LiveReport {
             .unwrap_or_default()
             .into_iter()
             .filter(|(_, v)| v.is_finite())
-            .map(|(k, v)| (k.to_string(), (v * 1000.0).round() / 1000.0))
+            .map(|(k, v)| (k.to_string(), round3(v)))
             .collect(),
+    }
+}
+
+/// How often the live values are kept, per second of session time.
+pub const HISTORY_HZ: f64 = 20.0;
+/// How far back they are kept, in seconds of session time.
+pub const HISTORY_S: f64 = 120.0;
+/// What is answered when not asked for how long.
+pub const HISTORY_DEFAULT_S: f64 = 10.0;
+
+/// The live values of the last minutes, a row every 1/20 s of session time:
+/// what just happened, before it is written to disk.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LiveHistory {
+    /// The column of each key, in the order first seen.
+    index: HashMap<&'static str, usize>,
+    /// Session time and a value per key (NaN: not known then).
+    rows: VecDeque<(f64, Vec<f64>)>,
+}
+
+impl LiveHistory {
+    /// The values of `state`'s moment as a row in the order of the keys.
+    fn row(&mut self, state: &RaceState, f: &Frame) -> Vec<f64> {
+        let mut row = vec![f64::NAN; self.index.len()];
+        for (k, v) in values(state, f) {
+            let next = self.index.len();
+            let i = *self.index.entry(k).or_insert(next);
+            if i >= row.len() {
+                row.resize(i + 1, f64::NAN);
+            }
+            row[i] = v;
+        }
+        row
+    }
+
+    /// Keeps the values at `t` if 1/20 s has passed; a jump back in time (a
+    /// new session, a restart) starts over.
+    pub(crate) fn sample(&mut self, state: &RaceState) {
+        let Some(f) = state.frame() else {
+            return;
+        };
+        let t = f.session.time_s;
+        if let Some((last, _)) = self.rows.back() {
+            if t < *last {
+                self.rows.clear();
+            } else if t - last < 1.0 / HISTORY_HZ - 1e-9 {
+                return;
+            }
+        }
+        let row = self.row(state, f);
+        self.rows.push_back((t, row));
+        while self.rows.front().is_some_and(|(t0, _)| t - t0 > HISTORY_S) {
+            self.rows.pop_front();
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.rows.clear();
+    }
+
+    /// The rows kept over the last seconds, the newest always the moment of
+    /// `state`.
+    pub(crate) fn report(
+        &self,
+        state: &RaceState,
+        p: &LiveHistoryParams,
+    ) -> ApiResult<LiveHistoryReport> {
+        let seconds = p.seconds.unwrap_or(HISTORY_DEFAULT_S);
+        if seconds.is_nan() || seconds <= 0.0 {
+            return Err(ApiError::Other(format!(
+                "seconds must be above 0, not {seconds}"
+            )));
+        }
+        let wanted: Vec<&str> = p
+            .keys
+            .as_deref()
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .collect();
+        if let Some(k) = wanted
+            .iter()
+            .find(|k| !LIVE_KEYS.iter().any(|(name, _)| name == *k))
+        {
+            return Err(ApiError::NotFound(format!(
+                "no live value {k} (`vr live` lists them)"
+            )));
+        }
+        // The moment itself, when it is newer than the last row kept.
+        let mut this = self.clone();
+        let now = state.frame().and_then(|f| {
+            let t = f.session.time_s;
+            this.rows
+                .back()
+                .is_none_or(|(last, _)| t > *last)
+                .then(|| (t, this.row(state, f)))
+        });
+        let rows: Vec<&(f64, Vec<f64>)> = this.rows.iter().chain(now.as_ref()).collect();
+        let end = rows.last().map_or(0.0, |(t, _)| *t);
+        // Spaced back from the newest, so the newest is always in.
+        let every = p.every.filter(|e| e.is_finite()).unwrap_or(0.0).max(0.0);
+        let mut picked = Vec::new();
+        let mut due = f64::INFINITY;
+        for r in rows
+            .iter()
+            .rev()
+            .take_while(|(t, _)| end - t <= seconds + 1e-9)
+        {
+            if r.0 <= due + 1e-9 {
+                picked.push(*r);
+                due = r.0 - every;
+            }
+        }
+        picked.reverse();
+        let values = LIVE_KEYS
+            .iter()
+            .map(|(k, _)| *k)
+            .filter(|k| wanted.is_empty() || wanted.contains(k))
+            .filter_map(|k| {
+                let i = *this.index.get(k)?;
+                let col: Vec<Option<f64>> = picked
+                    .iter()
+                    .map(|(_, r)| r.get(i).copied().filter(|v| v.is_finite()).map(round3))
+                    .collect();
+                col.iter()
+                    .any(Option::is_some)
+                    .then(|| (k.to_string(), col))
+            })
+            .collect();
+        Ok(LiveHistoryReport {
+            meta: state.meta(),
+            hz: HISTORY_HZ,
+            kept_s: HISTORY_S,
+            t: picked.iter().map(|(t, _)| *t).collect(),
+            values,
+        })
+    }
+}
+
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+/// The live values over the last seconds.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LiveHistoryParams {
+    /// How far back, in seconds of session time (default 10, kept 120).
+    pub seconds: Option<f64>,
+    /// Only these values, separated by commas (default: all).
+    pub keys: Option<String>,
+    /// At most one row per this many seconds (default: every row, 20 a second).
+    pub every: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveHistoryReport {
+    pub meta: Meta,
+    /// Rows kept per second of session time.
+    pub hz: f64,
+    /// Seconds kept at the most.
+    pub kept_s: f64,
+    /// Session time of each row, oldest first.
+    pub t: Vec<f64>,
+    /// Each value, a number or null per row. Values never known in the
+    /// period are left out.
+    pub values: BTreeMap<String, Vec<Option<f64>>>,
+}
+
+/// A table when this few values were asked for; a summary of each above.
+const TABLE_KEYS: usize = 6;
+
+fn num(v: Option<f64>) -> String {
+    v.map_or("--".into(), |v| format!("{v}"))
+}
+
+impl LiveHistoryReport {
+    pub fn to_text(&self) -> String {
+        use std::fmt::Write;
+        let mut out = format!("{}\n", crate::render::meta_line(&self.meta));
+        let (Some(first), Some(last)) = (self.t.first(), self.t.last()) else {
+            out.push_str("no live values kept yet\n");
+            return out;
+        };
+        let _ = writeln!(
+            out,
+            "last {:.1}s, {} rows (session time {first:.2}-{last:.2}s)",
+            last - first,
+            self.t.len()
+        );
+        if self.values.len() <= TABLE_KEYS {
+            let keys: Vec<&String> = self.values.keys().collect();
+            let _ = writeln!(
+                out,
+                "ago_s {}",
+                keys.iter()
+                    .map(|k| k.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            for (i, t) in self.t.iter().enumerate() {
+                let row: Vec<String> = keys.iter().map(|k| num(self.values[*k][i])).collect();
+                let _ = writeln!(out, "{:.2} {}", last - t, row.join(" "));
+            }
+            return out;
+        }
+        // In the order `vr live` lists them.
+        for (key, unit) in LIVE_KEYS {
+            let Some(col) = self.values.get(*key) else {
+                continue;
+            };
+            let known: Vec<f64> = col.iter().flatten().copied().collect();
+            let lo = known.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = known.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let first = col.iter().flatten().next().copied();
+            let now = col.last().copied().flatten();
+            let unit = if unit.is_empty() {
+                String::new()
+            } else {
+                format!(" | {unit}")
+            };
+            if lo == hi {
+                let _ = writeln!(out, "{key} {}{unit}", num(Some(lo)));
+            } else {
+                let _ = writeln!(
+                    out,
+                    "{key} {} -> {} (min {lo} max {hi}){unit}",
+                    num(first),
+                    num(now)
+                );
+            }
+        }
+        out
     }
 }
 

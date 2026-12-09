@@ -178,8 +178,17 @@ enum Cmd {
     /// What changes from moment to moment (speed, pedals, gaps...), as numbers.
     Live {
         /// Keep printing, so often per second (one JSON object per line).
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["last", "keys", "every"])]
         hz: Option<f64>,
+        /// The last N seconds instead of now, 20 rows a second (kept: 120).
+        #[arg(long)]
+        last: Option<f64>,
+        /// With `--last`: only these values, e.g. `speed,brake,steer`.
+        #[arg(long, requires = "last")]
+        keys: Option<String>,
+        /// With `--last`: at most one row per this many seconds.
+        #[arg(long, requires = "last")]
+        every: Option<f64>,
     },
     /// Full normalized telemetry frame plus metadata (large; prefer `brief`).
     Snapshot,
@@ -308,6 +317,7 @@ render! {
     HandlingReport => |r| r.meta.session_time_s.is_some(),
     StrategyReport => |r| r.lap.is_some(),
     LiveReport => |r| !r.values.is_empty(),
+    LiveHistoryReport => |r| !r.t.is_empty(),
     RivalReport => |r| r.spec.is_some(),
 }
 
@@ -329,7 +339,17 @@ fn live_tables(server: Option<&str>) -> Option<vr_server::lake::Live> {
         .channels(&ChannelsParams::default())
         .map(|r| r.channels)
         .unwrap_or_default();
-    Some(vr_server::lake::Live { frame, channels })
+    let history = c
+        .live_history(&LiveHistoryParams {
+            seconds: Some(HISTORY_S),
+            ..Default::default()
+        })
+        .ok();
+    Some(vr_server::lake::Live {
+        frame,
+        channels,
+        history,
+    })
 }
 
 fn query(
@@ -406,7 +426,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Cmd::Record { out, hz } => record(&cli.src, out, hz),
         Cmd::Watch => watch(&cli.src, server, fmt),
-        Cmd::Live { hz: Some(hz) } => live(&cli.src, server, hz),
+        Cmd::Live { hz: Some(hz), .. } => live(&cli.src, server, hz),
         Cmd::Doctor => doctor::run(server, fmt),
         Cmd::Control { cmd } => control::run(cmd, &cli.src, server, fmt),
         Cmd::Rival { car, off } => {
@@ -463,6 +483,19 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 Cmd::Fuel => emit(fmt, api.fuel()),
                 Cmd::Strategy => emit(fmt, api.strategy()),
                 Cmd::Forecast => emit(fmt, api.forecast()),
+                Cmd::Live {
+                    last: Some(seconds),
+                    keys,
+                    every,
+                    ..
+                } => emit(
+                    fmt,
+                    api.live_history(&LiveHistoryParams {
+                        seconds: Some(seconds),
+                        keys,
+                        every,
+                    }),
+                ),
                 Cmd::Live { .. } => emit(fmt, api.live()),
                 Cmd::Laps { car, last } => emit(
                     fmt,
