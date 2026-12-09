@@ -14,6 +14,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("vr-iracing", &["vr-core"]),
     ("vr-ams2", &["vr-core"]),
     ("vr-ac", &["vr-core"]),
+    ("vr-acc", &["vr-core"]),
     ("vr-f1", &["vr-core"]),
     ("vr-r3e", &["vr-core"]),
     ("vr-rf2", &["vr-core"]),
@@ -26,6 +27,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
         &[
             "vr-ams2",
             "vr-ac",
+            "vr-acc",
             "vr-core",
             "vr-f1",
             "vr-engine",

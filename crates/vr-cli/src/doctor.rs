@@ -17,6 +17,7 @@ struct Report {
     iracing: Check,
     ams2: Check,
     ac: Check,
+    acc: Check,
     r3e: Check,
     lmu: Check,
     rf2: Check,
@@ -40,6 +41,7 @@ pub fn run(server: Option<&str>, fmt: Format) -> anyhow::Result<ExitCode> {
 
     r.iracing = check(vr_iracing::open_live());
     r.ams2 = check(vr_ams2::open_live());
+    r.acc = check(vr_acc::open_live());
     r.r3e = check(vr_r3e::open_live());
     r.lmu = check(vr_rf2::open_lmu());
     r.rf2 = check(vr_rf2::open_rf2());
@@ -127,6 +129,7 @@ pub fn run(server: Option<&str>, fmt: Format) -> anyhow::Result<ExitCode> {
             println!("{}iracing: {}", mark(&r.iracing), r.iracing.detail);
             println!("{}ams2:    {}", mark(&r.ams2), r.ams2.detail);
             println!("{}ac:      {}", mark(&r.ac), r.ac.detail);
+            println!("{}acc:     {}", mark(&r.acc), r.acc.detail);
             println!("{}r3e:     {}", mark(&r.r3e), r.r3e.detail);
             println!("{}lmu:     {}", mark(&r.lmu), r.lmu.detail);
             println!("{}rf2:     {}", mark(&r.rf2), r.rf2.detail);
@@ -147,11 +150,12 @@ pub fn run(server: Option<&str>, fmt: Format) -> anyhow::Result<ExitCode> {
 
 impl Report {
     /// The checks of the games read through shared memory.
-    fn games(&self) -> [&Check; 6] {
+    fn games(&self) -> [&Check; 7] {
         [
             &self.iracing,
             &self.ams2,
             &self.ac,
+            &self.acc,
             &self.r3e,
             &self.lmu,
             &self.rf2,
@@ -167,7 +171,7 @@ fn hints(r: &Report) -> Vec<String> {
     }
     if r.games().iter().all(|c| !c.ok) {
         out.push(
-            "no live game session (iRacing, Automobilista 2, Assetto Corsa, RaceRoom, Le Mans Ultimate, rFactor 2); `vr serve --game synthetic --speed 10` gives a demo race"
+            "no live game session (iRacing, Automobilista 2, Assetto Corsa, Assetto Corsa Competizione, RaceRoom, Le Mans Ultimate, rFactor 2); `vr serve --game synthetic --speed 10` gives a demo race"
                 .into(),
         );
     }
@@ -235,6 +239,7 @@ mod tests {
             iracing: ok(),
             ams2: ok(),
             ac: ok(),
+            acc: ok(),
             r3e: ok(),
             lmu: ok(),
             rf2: ok(),
@@ -255,14 +260,15 @@ mod tests {
             ..Default::default()
         };
         assert!(no_game(&base()));
-        for i in 0..6 {
+        for i in 0..7 {
             let mut r = base();
             let c = match i {
                 0 => &mut r.iracing,
                 1 => &mut r.ams2,
                 2 => &mut r.ac,
-                3 => &mut r.r3e,
-                4 => &mut r.lmu,
+                3 => &mut r.acc,
+                4 => &mut r.r3e,
+                5 => &mut r.lmu,
                 _ => &mut r.rf2,
             };
             c.ok = true;

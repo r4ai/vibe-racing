@@ -1,0 +1,20 @@
+[package]
+name = "vr-acc"
+description = "Assetto Corsa Competizione shared-memory and broadcasting telemetry adapter for vibe-racing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vr-core.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+vr-engine.workspace = true
+
+[lints]
+workspace = true
