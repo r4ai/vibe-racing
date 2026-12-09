@@ -209,6 +209,10 @@ pub enum EventKind {
     PitSpeeding {
         speed_kmh: f64,
         limit_kmh: f64,
+        /// Whether the pit limiter was on (a limiter set too high, or none
+        /// on this car), as the game shows it.
+        #[serde(default)]
+        limiter_on: bool,
     },
     /// How the gap to the car ahead or behind goes, told every few laps of a
     /// race: `catching` (ahead, closing), `caught` (behind, closing),

@@ -285,7 +285,6 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
             "one_more" => say("このあともう1周いける。"),
             _ => Told::Nothing,
         },
-        // Moving, by what it is: no need to ask the speed.
         "race_start" => match (int(e, "from"), int(e, "to")) {
             (Some(from), Some(to)) if from > to => {
                 Told::Say(format!("いいスタート、{}つ上げてP{to}。", from - to))
@@ -297,6 +296,11 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
             (Some(_), Some(to)) => Told::Say(format!("スタートはポジションキープ、P{to}。")),
             _ => Told::Nothing,
         },
+        // Moving, by what it is: no need to ask the speed. The limiter left
+        // off is the likeliest cause: said first.
+        "pit_speeding" if e.rest.get("limiter_on") == Some(&Value::Bool(false)) => {
+            say("ピットレーン速度超過、リミッター入れて。")
+        }
         "pit_speeding" => match e.rest.get("limit_kmh").and_then(Value::as_f64) {
             Some(limit) => Told::Say(format!(
                 "ピットレーン速度超過、{limit:.0}キロまで落として。"
@@ -1114,6 +1118,10 @@ mod tests {
         );
         let no_limit = r#"{"type":"pit_speeding","text":"t"}"#;
         assert_eq!(said(no_limit, &v), "ピットレーン速度超過、落として。");
+        let off = r#"{"type":"pit_speeding","text":"t","limit_kmh":72.0,"limiter_on":false}"#;
+        assert_eq!(said(off, &v), "ピットレーン速度超過、リミッター入れて。");
+        let on = r#"{"type":"pit_speeding","text":"t","limit_kmh":72.0,"limiter_on":true}"#;
+        assert_eq!(said(on, &v), "ピットレーン速度超過、72キロまで落として。");
 
         let start = |from: u32, to: u32| {
             format!(r#"{{"type":"race_start","text":"t","from":{from},"to":{to}}}"#)
