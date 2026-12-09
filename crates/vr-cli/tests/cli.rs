@@ -165,7 +165,7 @@ fn every_query_command_emits_json() {
     ));
     let t = h["t"].as_array().unwrap();
     let span = t.last().unwrap().as_f64().unwrap() - t[0].as_f64().unwrap();
-    assert!((1.9..=2.0).contains(&span), "{h}");
+    assert!((1.9..=2.0 + 1e-9).contains(&span), "{h}");
     assert_eq!(h["values"].as_object().unwrap().len(), 1, "{h}");
     assert_eq!(h["values"]["speed"].as_array().unwrap().len(), t.len());
     let stream = run(
@@ -544,10 +544,16 @@ fn serve_then_query_through_discovery() {
     // All the two minutes the server keeps, not the default ten seconds.
     let q = json(&run(
         &disc,
-        &["query", "select min(ago_s) from now_history", "-f", "json"],
+        &[
+            "query",
+            "select min(ago_s), max(ago_s) from now_history",
+            "-f",
+            "json",
+        ],
     ));
-    let oldest = q["rows"][0][0].as_f64().unwrap();
-    assert!((-120.0..-119.0).contains(&oldest), "{q}");
+    assert_eq!(q["rows"][0][0], 0.0, "{q}");
+    let oldest = q["rows"][0][1].as_f64().unwrap();
+    assert!((119.0..=120.0).contains(&oldest), "{q}");
     // Commands go through the server, which was told to bypass asking.
     let o = run(&disc, &["control", "status"]);
     assert!(

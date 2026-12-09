@@ -351,7 +351,7 @@ impl LiveHistoryReport {
             );
             for (i, t) in self.t.iter().enumerate() {
                 let row: Vec<String> = keys.iter().map(|k| num(self.values[*k][i])).collect();
-                let _ = writeln!(out, "{:.2} {}", t - last, row.join(" "));
+                let _ = writeln!(out, "{:.2} {}", last - t, row.join(" "));
             }
             return out;
         }

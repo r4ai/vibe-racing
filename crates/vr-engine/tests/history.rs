@@ -279,7 +279,7 @@ fn the_text_is_a_table_of_a_few_values() {
         [
             "last 0.5s, 2 rows (session time 10.00-10.50s)",
             "ago_s speed",
-            "-0.50 --",
+            "0.50 --",
             "0.00 120.5",
         ]
     );
