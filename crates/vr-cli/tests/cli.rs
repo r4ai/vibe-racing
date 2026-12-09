@@ -159,6 +159,15 @@ fn every_query_command_emits_json() {
     assert!(s["lap"].is_i64() && s["rivals"].is_array());
     let l = json(&run(&disc, &with_syn(&["live", "-f", "json"])));
     assert_eq!(l["values"]["position"], 4.0);
+    let h = json(&run(
+        &disc,
+        &with_syn(&["live", "--last", "2", "--keys", "speed", "-f", "json"]),
+    ));
+    let t = h["t"].as_array().unwrap();
+    let span = t.last().unwrap().as_f64().unwrap() - t[0].as_f64().unwrap();
+    assert!((1.9..=2.0).contains(&span), "{h}");
+    assert_eq!(h["values"].as_object().unwrap().len(), 1, "{h}");
+    assert_eq!(h["values"]["speed"].as_array().unwrap().len(), t.len());
     let stream = run(
         &disc,
         &["live", "--hz", "2", "--game", "synthetic", "--speed", "0"],
@@ -532,6 +541,13 @@ fn serve_then_query_through_discovery() {
     assert!(q["rows"][0][0].as_i64().unwrap() > 1, "{q}");
     let o = run(&disc, &["query", "select 7 as seven"]);
     assert_eq!(stdout(&o), "seven\n7\n");
+    // All the two minutes the server keeps, not the default ten seconds.
+    let q = json(&run(
+        &disc,
+        &["query", "select min(ago_s) from now_history", "-f", "json"],
+    ));
+    let oldest = q["rows"][0][0].as_f64().unwrap();
+    assert!((-120.0..-119.0).contains(&oldest), "{q}");
     // Commands go through the server, which was told to bypass asking.
     let o = run(&disc, &["control", "status"]);
     assert!(

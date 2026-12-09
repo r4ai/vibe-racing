@@ -761,3 +761,33 @@ fn the_last_minutes_of_live_values_can_be_asked_about() {
     assert_eq!(r.rows[0][0], serde_json::json!(0.0));
     assert_eq!(r.rows[0][1], serde_json::json!(speed_now.unwrap()));
 }
+
+#[test]
+fn channel_values_stay_json_when_every_one_is_a_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path());
+    let live = lake::Live {
+        frame: None,
+        channels: vec![vr_core::Channel {
+            name: "Rpm".into(),
+            unit: String::new(),
+            description: String::new(),
+            value: serde_json::json!(7000.5),
+        }],
+        history: None,
+    };
+    let r = lake::query_live(
+        store.dir(),
+        "SELECT typeof(value), typeof(number), number FROM now_channels",
+        Some(live),
+    )
+    .unwrap();
+    assert_eq!(
+        r.rows,
+        vec![vec![
+            serde_json::json!("JSON"),
+            serde_json::json!("DOUBLE"),
+            serde_json::json!(7000.5)
+        ]]
+    );
+}
