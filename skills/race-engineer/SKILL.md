@@ -67,6 +67,7 @@ description: シムレース走行中のドライバーの無線（「前との�
 | 順位表全体／最速車／周回遅れ／2 つ上下       | `vr standings`（`--top 5` / `--around 2`）            |
 | ラップ履歴／ペース推移／他車のラップ         | `vr laps --last 5` / `vr laps --car <番号>`           |
 | 特定の車の詳細（ペース・ピット回数・タイヤ） | `vr driver <番号\|ahead\|p3\|名前>`                   |
+| 「◯号車をマークして」（毎周の差を伝える）    | `vr rival <番号>`（やめるときは `vr rival --off`）    |
 | どのコマンドでも値を 1 つだけ                | `--select <パス>`（例 `vr gap --select ahead.gap_s`） |
 | セクター比較／どこで勝ってる・負けてる       | `vr sectors`（`--car ahead\|behind\|<番号>`）         |
 | このままの着順／誰にいつ追いつくか           | `vr forecast`                                         |

@@ -2051,3 +2051,135 @@ fn closing_in_and_being_caught_are_told_every_few_laps() {
     assert_eq!(gap_calls(&[5.3, 5.0], &[9.0; 2]).len(), 1);
     assert!(gap_calls(&[5.4, 5.1], &[9.0; 2]).is_empty());
 }
+
+/// The rival events told: (lap, number, gap, laps, trend).
+fn rival_calls(st: &RaceState) -> Vec<(i32, String, f64, i32, Option<f64>)> {
+    st.event_log()
+        .last(500)
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::Rival {
+                number,
+                gap_s,
+                laps,
+                trend_s_per_lap,
+                ..
+            } => Some((
+                e.session_time_s as i32 / 100,
+                number,
+                (gap_s * 100.0).round() / 100.0,
+                laps,
+                trend_s_per_lap.map(|t| (t * 100.0).round() / 100.0),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_rival_is_named_then_followed_lap_by_lap() {
+    let mut st = state();
+    let rival = |car: &str| RivalParams {
+        car: Some(car.into()),
+    };
+    // Before the race is seen any name is kept.
+    let r = st.set_rival(&rival(" 10 ")).unwrap();
+    assert_eq!((r.spec.as_deref(), &r.car), (Some("10"), &None));
+    assert_eq!(r.to_text(), "rival `10`: not in the race now\n");
+
+    let mut a = car(0, 1, 0, 0.95);
+    a.gap_to_leader_s = Some(0.0);
+    let mut me = car(1, 2, 0, 0.8);
+    let mut b = car(2, 3, 0, 0.7);
+    st.ingest(frame(
+        SessionKind::Race,
+        1.0,
+        vec![a.clone(), me.clone(), b.clone()],
+        1,
+    ));
+
+    // A car not there, or the player: refused, the rival kept.
+    let err = st.set_rival(&rival("99")).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        ApiError::NotFound("car #99".into()).to_string()
+    );
+    let err = st.set_rival(&rival("me")).unwrap_err();
+    assert_eq!(err.to_string(), "the rival cannot be you");
+    assert_eq!(st.rival_report().spec.as_deref(), Some("10"));
+    let r = st.set_rival(&rival("behind")).unwrap();
+    assert_eq!(r.to_text(), "rival `behind`: #12 Driver 2\n");
+    st.set_rival(&rival("10")).unwrap();
+    assert_eq!(st.rival_report().to_text(), "rival `10`: #10 Driver 0\n");
+
+    // Closing on the leader 0.2 s a lap; the car behind 1.5 s back.
+    for (lap, gap) in [(1, 3.0), (2, 2.8), (3, 2.6)] {
+        me.gap_to_leader_s = Some(gap);
+        b.gap_to_leader_s = Some(gap + 1.5);
+        for c in [&mut a, &mut me, &mut b] {
+            c.laps_completed = Some(lap);
+        }
+        let t = f64::from(lap) * 100.0;
+        st.ingest(frame(
+            SessionKind::Race,
+            t,
+            vec![a.clone(), me.clone(), b.clone()],
+            1,
+        ));
+    }
+    let n = || "10".to_string();
+    assert_eq!(
+        rival_calls(&st),
+        vec![
+            (1, n(), 3.0, 0, None),
+            (2, n(), 2.8, 0, Some(-0.2)),
+            (3, n(), 2.6, 0, Some(-0.2)),
+        ]
+    );
+    let v = st.live().unwrap().values;
+    let got: Vec<(&str, f64)> = v
+        .iter()
+        .filter(|(k, _)| k.starts_with("rival_"))
+        .map(|(k, x)| (k.as_str(), *x))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("rival_gap", 2.6),
+            ("rival_lap_delta", 0.0),
+            ("rival_laps", 0.0),
+            ("rival_last_lap", 100.0),
+            ("rival_pit", 0.0),
+            ("rival_position", 1.0),
+            ("rival_trend", -0.2),
+        ]
+    );
+
+    // Behind: a negative gap.
+    st.set_rival(&rival("12")).unwrap();
+    assert_eq!(st.live().unwrap().values["rival_gap"], -1.5);
+
+    // Stopped: no values, no more calls.
+    for off in [
+        RivalParams { car: None },
+        rival(""),
+        rival("OFF"),
+        rival("none"),
+    ] {
+        st.set_rival(&rival("10")).unwrap();
+        let r = st.set_rival(&off).unwrap();
+        assert_eq!(r.spec, None);
+        assert_eq!(r.to_text(), "no rival followed\n");
+    }
+    assert!(!st.live().unwrap().values.contains_key("rival_gap"));
+    for c in [&mut a, &mut me, &mut b] {
+        c.laps_completed = Some(4);
+    }
+    st.ingest(frame(
+        SessionKind::Race,
+        400.0,
+        vec![a.clone(), me.clone(), b.clone()],
+        1,
+    ));
+    assert_eq!(rival_calls(&st).len(), 3);
+}

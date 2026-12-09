@@ -142,6 +142,18 @@ enum Cmd {
         #[arg(long, default_value_t = 5)]
         laps: usize,
     },
+    /// Follow one car as your rival: its gap each lap of a race (`rival`
+    /// event) and `rival_*` live values for radio watches. Without a car,
+    /// tells which is followed. Needs `vr serve`.
+    Rival {
+        /// The car: number, `#23`, `ahead`, `behind`, `leader`, `p3`, or part
+        /// of the driver's name. A number stays that car; `ahead` follows
+        /// whoever is ahead.
+        car: Option<String>,
+        /// Stop following.
+        #[arg(long, conflicts_with = "car")]
+        off: bool,
+    },
     /// Sector times of you and the cars around, and where the lap is lost.
     Sectors {
         /// Car number to compare with, or `ahead` / `behind` (default: the car ahead).
@@ -296,6 +308,7 @@ render! {
     HandlingReport => |r| r.meta.session_time_s.is_some(),
     StrategyReport => |r| r.lap.is_some(),
     LiveReport => |r| !r.values.is_empty(),
+    RivalReport => |r| r.spec.is_some(),
 }
 
 impl Render for SnapshotReport {
@@ -396,6 +409,16 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Cmd::Live { hz: Some(hz) } => live(&cli.src, server, hz),
         Cmd::Doctor => doctor::run(server, fmt),
         Cmd::Control { cmd } => control::run(cmd, &cli.src, server, fmt),
+        Cmd::Rival { car, off } => {
+            let Some(c) = client::find_server(server) else {
+                anyhow::bail!("following a rival needs `vr serve` running");
+            };
+            if car.is_none() && !off {
+                return emit(fmt, c.rival());
+            }
+            // `--off` sends no car: following stops.
+            emit(fmt, c.set_rival(&RivalParams { car }))
+        }
         Cmd::Mcp { timeout } => {
             let tools = mcp::tools(&<Cli as clap::CommandFactory>::command());
             let mut globals = cli.src.to_args();

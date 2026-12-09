@@ -13,6 +13,7 @@ CrewChief（レースエンジニア／スポッターの定番アプリ）が�
 | フラッグ（黄・青・赤・チェッカー）   | `flag_raised`・`flag_cleared`、前方の停止車 `stopped_ahead`、ペースカーの扱い `pace`、チェッカーで最終順位                            |
 | マルチクラス・周回遅れ               | `traffic`（`faster_class`・`being_lapped`・`lapping`）                                                                                |
 | ピット（窓・ボックス・速度）         | `pit_window`、作戦の `box_this_lap` 等（`strategy`）、ピットボックスまでの距離、`pit_speeding`（リミッターの入れ忘れを先に言う）      |
+| ライバルの追跡                       | `vr rival` で指名した車を毎周 `rival`（差・推移・前周の比較）。`vr live` の `rival_*` を無線の `when` に使える                        |
 | ライバルのピット                     | `pit_entry`・`pit_exit`（他車はレース中に「◯号車がピットイン」）、`driver_changed`、`retired`                                         |
 | 燃料・バッテリー                     | `fuel_low`、`vr fuel`（1 周の消費・完走までの量）、作戦の `fuel_stop`、ハイブリッドのバッテリー `battery`（25・10 %、前の周の使用量） |
 | タイヤ                               | `tyre_temp`（熱すぎ・冷えすぎ）、`tyre_wear`（50・30・15 %）                                                                          |
@@ -42,4 +43,4 @@ CrewChief のピットメニュー操作やマクロに当たるのが `vr contr
 
 ## 足りないもの
 
-- 特定のライバルを指名して追う「ウォッチ」。今は `vr driver` で聞かれたときに答える
+照合した範囲では、CrewChief の領域で対応するものが無いものは残っていない。

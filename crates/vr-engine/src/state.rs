@@ -283,6 +283,9 @@ pub struct RaceState {
     gap_told: [Option<(usize, i32)>; 2],
     /// Sessions that ended and were not taken away yet.
     finished: Vec<SessionRecord>,
+    /// The car followed as the rival, as it was named; kept from session to
+    /// session.
+    pub(crate) rival: Option<String>,
 }
 
 /// The gap to one side is told at most every this many laps.
@@ -346,6 +349,7 @@ impl RaceState {
             fuel_warned: None,
             fuel_checked_s: None,
             finished: Vec::new(),
+            rival: None,
         }
     }
 
@@ -1038,6 +1042,7 @@ impl RaceState {
         {
             self.sample_gaps(frame, lap);
             new_events.extend(self.gap_trends(frame, lap));
+            new_events.extend(self.rival_lap(frame));
         }
 
         for (kind, text) in new_events {
@@ -1107,6 +1112,38 @@ impl RaceState {
             ));
         }
         out
+    }
+
+    /// Where the rival is, at each of the player's laps of a race.
+    fn rival_lap(&self, frame: &Frame) -> Option<(EventKind, String)> {
+        let r = self.rival_now(frame)?;
+        let gap_s = r.ahead_s?;
+        let side = if gap_s > 0.0 { "ahead" } else { "behind" };
+        let mut text = format!(
+            "rival #{} {} {:.1}s {side}",
+            r.car.number,
+            r.car.driver,
+            gap_s.abs()
+        );
+        if r.gap.laps != 0 {
+            text.push_str(&format!(" ({} lap(s))", r.gap.laps));
+        }
+        if let Some(t) = r.gap.trend_s_per_lap {
+            text.push_str(&format!(", {t:+.2}s/lap"));
+        }
+        Some((
+            EventKind::Rival {
+                car_idx: r.car.idx,
+                number: r.car.number.clone(),
+                driver: r.car.driver.clone(),
+                gap_s,
+                laps: r.gap.laps,
+                trend_s_per_lap: r.gap.trend_s_per_lap,
+                last_lap_delta_s: r.gap.last_lap_delta_s,
+                place: r.place,
+            },
+            text,
+        ))
     }
 
     fn sample_gaps(&mut self, frame: &Frame, lap: i32) {

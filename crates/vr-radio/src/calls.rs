@@ -69,6 +69,9 @@ fn number(v: &Value, key: &str) -> Option<f64> {
     v.get(key)?.as_f64()
 }
 
+/// The gap to the rival changing less than this a lap is not told.
+const RIVAL_TREND_S: f64 = 0.05;
+
 /// A car this close is fought with.
 const CLOSE_S: f64 = 1.5;
 
@@ -325,6 +328,33 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
             )),
             None => say("ピットレーン速度超過、落として。"),
         },
+        "rival" if driving => {
+            let Some(gap) = e.rest.get("gap_s").and_then(Value::as_f64) else {
+                return Told::Nothing;
+            };
+            let ahead = gap > 0.0;
+            let laps = int(e, "laps").unwrap_or(0);
+            let mut s = format!("ライバルの{}号車、", text(e, "number"));
+            s.push_str(&match (ahead, laps) {
+                (true, 0) => format!("前に{:.1}秒", gap.abs()),
+                (false, 0) => format!("後ろ{:.1}秒", gap.abs()),
+                (true, n) => format!("{n}周前"),
+                (false, n) => format!("{n}周後ろ"),
+            });
+            // A gap that hardly moves is not worth the words.
+            let trend = e.rest.get("trend_s_per_lap").and_then(Value::as_f64);
+            if let Some(t) = trend.filter(|t| t.abs() >= RIVAL_TREND_S && laps == 0) {
+                let by = t.abs();
+                s.push_str(&match (ahead, t < 0.0) {
+                    (true, true) => format!("、1周{by:.1}秒詰めてる"),
+                    (true, false) => format!("、1周{by:.1}秒離されてる"),
+                    (false, true) => format!("、1周{by:.1}秒詰められてる"),
+                    (false, false) => format!("、1周{by:.1}秒広げてる"),
+                });
+            }
+            s.push('。');
+            Told::Say(s)
+        }
         "gap_trend" if driving => {
             let (Some(gap), Some(trend)) = (
                 e.rest.get("gap_s").and_then(Value::as_f64),
@@ -1164,6 +1194,47 @@ mod tests {
             Told::Nothing
         );
 
+        let rival = |gap: f64, laps: i32, trend: f64| {
+            format!(
+                r#"{{"type":"rival","text":"t","number":"12","gap_s":{gap},"laps":{laps},"trend_s_per_lap":{trend}}}"#
+            )
+        };
+        for ((gap, laps, trend), want) in [
+            (
+                (2.34, 0, -0.21),
+                "ライバルの12号車、前に2.3秒、1周0.2秒詰めてる。",
+            ),
+            (
+                (2.34, 0, 0.31),
+                "ライバルの12号車、前に2.3秒、1周0.3秒離されてる。",
+            ),
+            (
+                (-1.5, 0, -0.05),
+                "ライバルの12号車、後ろ1.5秒、1周0.1秒詰められてる。",
+            ),
+            (
+                (-1.5, 0, 0.06),
+                "ライバルの12号車、後ろ1.5秒、1周0.1秒広げてる。",
+            ),
+            ((-1.5, 0, 0.049), "ライバルの12号車、後ろ1.5秒。"),
+            ((95.0, 1, -0.5), "ライバルの12号車、1周前。"),
+            ((-95.0, 2, 0.5), "ライバルの12号車、2周後ろ。"),
+        ] {
+            assert_eq!(said(&rival(gap, laps, trend), &v), want);
+        }
+        assert_eq!(
+            said(
+                r#"{"type":"rival","text":"t","number":"12","gap_s":0.8}"#,
+                &v
+            ),
+            "ライバルの12号車、前に0.8秒。"
+        );
+        assert_eq!(tell(&event(&rival(1.0, 0, 0.0)), &parked), Told::Nothing);
+        assert_eq!(
+            tell(&event(r#"{"type":"rival","text":"t","number":"12"}"#), &v),
+            Told::Nothing
+        );
+
         let battery = r#"{"type":"battery","text":"t","pct":19.6,"used_pct":5.2}"#;
         assert_eq!(said(battery, &v), "バッテリー残り20%、1周5%使ってる。");
         assert_eq!(
@@ -1188,6 +1259,7 @@ mod tests {
         for (kind, group) in [
             ("drs_available", Group::Adjustment),
             ("battery", Group::Fuel),
+            ("rival", Group::Position),
             ("push_to_pass", Group::Adjustment),
             ("race_start", Group::Position),
             ("pit_speeding", Group::Pit),

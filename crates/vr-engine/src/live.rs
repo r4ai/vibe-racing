@@ -105,6 +105,22 @@ pub const LIVE_KEYS: &[(&str, &str)] = &[
     ("racing", "a race under way, 0/1"),
     ("chequered", "the chequered flag is out, 0/1"),
     ("start_lights", "0 none, 1 ready, 2 set, 3 go"),
+    (
+        "rival_gap",
+        "s the rival (vr rival) is ahead, negative: behind",
+    ),
+    ("rival_laps", "whole laps between the player and the rival"),
+    (
+        "rival_trend",
+        "s/lap the gap to the rival changes, negative: shrinking",
+    ),
+    ("rival_position", "of the rival, in class"),
+    ("rival_pit", "the rival on pit road, 0/1"),
+    ("rival_last_lap", "s, last lap of the rival"),
+    (
+        "rival_lap_delta",
+        "s, the rival's last lap minus the player's",
+    ),
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -311,6 +327,15 @@ fn values(state: &RaceState, f: &Frame) -> BTreeMap<&'static str, f64> {
                     .filter(|s| race && *s > 0.0),
             ),
         );
+        if let Some(r) = state.rival_now(f) {
+            put("rival_gap", r.ahead_s);
+            put("rival_laps", Some(f64::from(r.gap.laps)));
+            put("rival_trend", r.gap.trend_s_per_lap);
+            put("rival_position", r.place.map(f64::from));
+            put("rival_pit", on(r.gap.on_pit_road));
+            put("rival_last_lap", r.gap.their_last_lap_s);
+            put("rival_lap_delta", r.gap.last_lap_delta_s);
+        }
         let laps = state.car_laps(car.idx);
         if let Some(lap) = lap {
             let (stops, age) = crate::strategy::stint(&laps, lap);

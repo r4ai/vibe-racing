@@ -945,3 +945,27 @@ fn the_setups_are_found_from_the_game_s_own_description() {
     let (code, v) = s.get("/v1/control/setups?select=loaded");
     assert_eq!((code, v), (200, serde_json::json!("mx5")));
 }
+
+#[test]
+fn a_rival_is_named_asked_about_and_let_go() {
+    let (state, _) = collected(None);
+    let s = Server::start(state.clone());
+    let (code, v) = s.get("/v1/rival");
+    assert_eq!(
+        (code, &v["spec"], &v["car"]),
+        (200, &serde_json::Value::Null, &serde_json::Value::Null)
+    );
+
+    let (code, v) = post(&s, "/v1/rival", serde_json::json!({"car": "leader"}));
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["spec"], "leader");
+    assert_eq!(v["car"]["position"], 1);
+    let (_, asked) = s.get("/v1/rival");
+    assert_eq!(asked["car"], v["car"]);
+    assert!(state.live().unwrap().values.contains_key("rival_position"));
+
+    let (code, v) = post(&s, "/v1/rival", serde_json::json!({"car": "nobody-at-all"}));
+    assert_eq!((code, v["kind"].as_str()), (404, Some("not_found")));
+    let (code, v) = post(&s, "/v1/rival", serde_json::json!({}));
+    assert_eq!((code, &v["spec"]), (200, &serde_json::Value::Null));
+}
