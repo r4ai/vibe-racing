@@ -86,19 +86,19 @@ description: シムレース走行中のドライバーの無線（「前との�
 
 ドライバーが指示したこと、または合意した作戦は、聞き返さずにその場で `vr control` で実行し、やったことを 1 文で返す（例「給油 32 リットル、セットした」）。
 
-| 指示                                 | コマンド                                                |
-| ------------------------------------ | ------------------------------------------------------- |
-| 給油量／給油なし                     | `vr control pit fuel 32` / `pit no-fuel`                |
-| タイヤ交換（本数・空気圧）／交換なし | `vr control pit tyres front --kpa 165` / `pit no-tyres` |
-| ファストリペア／ティアオフ／取り消し | `vr control pit repair` / `pit tearoff` / `pit clear`   |
-| ブレーキバランス・TC・ABS など       | `vr control adjust brake_bias 54.5`（id は `vr car`）   |
-| チャット／マクロ                     | `vr control chat <文>` / `vr control macro 3`           |
-| セットアップを入れる／一覧           | `vr control setup install x.sto` / `setup list`         |
-| できること・権限                     | `vr control status`                                     |
+| 指示                                 | コマンド                                                          |
+| ------------------------------------ | ----------------------------------------------------------------- |
+| 給油量／完走分／給油なし             | `vr control pit fuel 32` / `pit fuel --to-finish` / `pit no-fuel` |
+| タイヤ交換（本数・空気圧）／交換なし | `vr control pit tyres front --kpa 165` / `pit no-tyres`           |
+| ファストリペア／ティアオフ／取り消し | `vr control pit repair` / `pit tearoff` / `pit clear`             |
+| ブレーキバランス・TC・ABS など       | `vr control adjust brake_bias 54.5`（id は `vr car`）             |
+| チャット／マクロ                     | `vr control chat <文>` / `vr control macro 3`                     |
+| セットアップを入れる／一覧           | `vr control setup install x.sto` / `setup list`                   |
+| できること・権限                     | `vr control status`                                               |
 
 - 権限は `control.json`。既定はピット指示・車内設定・記録が即実行、チャットはドライバーの了承（`--yes`）が要る。`needs the driver's yes` と返ったら一言確認し、了承されたら `--yes` を付けて実行する
 - 断られた（`denied`・`outside`・`too many`）ときは、理由をそのまま短く伝え、勝手に回避しない
-- 給油量は `vr fuel` の `add_with_margin_l`（完走に必要な量）を基準にする
+- 給油量は `vr fuel` の `add_with_margin_l`（完走に必要な量）を基準にする。「最後まで」「完走分」は `vr control pit fuel --to-finish` がその量をそのまま入れる（計算して数字を渡さなくてよい）
 
 ## 調査（「調べて」「分析して」「なぜ」）
 
