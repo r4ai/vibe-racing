@@ -16,7 +16,7 @@ CLI `vr` がゲームのテレメトリを解析し、Claude Code / Codex 用ス
 - **常駐コレクター**: `vr serve` が 60 Hz で読み続け、周回・燃費・ギャップ推移を蓄積
 - **1 コマンド回答**: エージェントは原則 `vr brief` だけを実行
 - **スキル**: 返答の長さ・丸め・推測禁止の規範
-- **ゲーム非依存**: ゲーム固有の処理は入力アダプタに限定。対応は iRacing（Windows）、Automobilista 2（Windows）、Assetto Corsa（Windows、UDP なら他の PC から）、Assetto Corsa Competizione（Windows）、RaceRoom（Windows）、Le Mans Ultimate・rFactor 2（Windows）、F1 25（UDP、コンソールも可）
+- **ゲーム非依存**: ゲーム固有の処理は入力アダプタに限定。対応は iRacing（Windows）、Automobilista 2（Windows）、Assetto Corsa（Windows、UDP なら他の PC から）、Assetto Corsa Competizione（Windows）、RaceRoom（Windows）、Le Mans Ultimate・rFactor 2（Windows）、F1 25・Forza Motorsport・Forza Horizon（UDP、コンソールも可）
 
 ```mermaid
 flowchart LR
@@ -24,7 +24,7 @@ flowchart LR
     Agent["Claude Code / Codex<br/>＋ race-engineer スキル"]
     Vr["vr"]
     Serve["vr serve<br/>（履歴を保持）"]
-    Game["iRacing / AMS2 / Assetto Corsa / ACC / RaceRoom / LMU / rF2 / F1 25"]
+    Game["iRacing / AMS2 / Assetto Corsa / ACC / RaceRoom / LMU / rF2 / F1 25 / Forza"]
 
     Driver -->|質問| Agent
     Agent -->|返答| Driver
@@ -127,19 +127,20 @@ flowchart LR
 
 ソースからビルド。
 
-| ツール                     | バージョン           | 補足                         |
-| -------------------------- | -------------------- | ---------------------------- |
-| Rust                       | stable（1.88 以上）  | [rustup](https://rustup.rs/) |
-| iRacing                    | 現行版               | 実走時のみ。Windows 専用     |
-| Automobilista 2            | 共有メモリ v14 以降  | 実走時のみ。Windows 専用     |
-| Assetto Corsa              | 1.14 以上            | 実走時のみ                   |
-| Assetto Corsa Competizione | 現行版               | 実走時のみ。Windows 専用     |
-| RaceRoom                   | 共有メモリ主版 3     | 実走時のみ。Windows 専用     |
-| Le Mans Ultimate           | 現行版               | 実走時のみ。Windows 専用     |
-| rFactor 2                  | 共有メモリプラグイン | 実走時のみ。Windows 専用     |
-| F1 25                      | UDP 形式 2025        | 実走時のみ                   |
-| Claude Code または Codex   | 現行版               |                              |
-| VOICEVOX                   | 0.25 以上            | 音声無線のみ                 |
+| ツール                     | バージョン             | 補足                         |
+| -------------------------- | ---------------------- | ---------------------------- |
+| Rust                       | stable（1.88 以上）    | [rustup](https://rustup.rs/) |
+| iRacing                    | 現行版                 | 実走時のみ。Windows 専用     |
+| Automobilista 2            | 共有メモリ v14 以降    | 実走時のみ。Windows 専用     |
+| Assetto Corsa              | 1.14 以上              | 実走時のみ                   |
+| Assetto Corsa Competizione | 現行版                 | 実走時のみ。Windows 専用     |
+| RaceRoom                   | 共有メモリ主版 3       | 実走時のみ。Windows 専用     |
+| Le Mans Ultimate           | 現行版                 | 実走時のみ。Windows 専用     |
+| rFactor 2                  | 共有メモリプラグイン   | 実走時のみ。Windows 専用     |
+| F1 25                      | UDP 形式 2025          | 実走時のみ                   |
+| Forza Motorsport・Horizon  | Data Out（Sled・Dash） | 実走時のみ                   |
+| Claude Code または Codex   | 現行版                 |                              |
+| VOICEVOX                   | 0.25 以上              | 音声無線のみ                 |
 
 ### インストール
 
@@ -180,7 +181,7 @@ vr serve
 
 ### Assetto Corsa で使う
 
-コースに出て `vr serve` を起動する（`--game` 無しなら iRacing・Automobilista 2・Assetto Corsa Competizione・Assetto Corsa・RaceRoom・Le Mans Ultimate・rFactor 2・F1 25 の順に、セッション中のものを探す）。
+コースに出て `vr serve` を起動する（`--game` 無しなら iRacing・Automobilista 2・Assetto Corsa Competizione・Assetto Corsa・RaceRoom・Le Mans Ultimate・rFactor 2・F1 25・Forza の順に、セッション中のものを探す）。
 
 ```powershell
 vr serve --game ac
@@ -224,6 +225,15 @@ rFactor 2 は [rF2SharedMemoryMapPlugin](https://github.com/TheIronWolfModding/r
 - `vr-radio` で使うときは、設定の起動コマンドを `vr serve --if-needed --game f1-25 --host 0.0.0.0` にする（同じ PC なら不要）
 - 舵角を出さないため、挙動の傾向と変更案は使えない
 - 何がどう読めるかは [crates/vr-f1/docs/data.md](crates/vr-f1/docs/data.md)
+
+### Forza Motorsport・Forza Horizon で使う
+
+ゲームの設定の HUD とゲームプレイ（Horizon）またはテレメトリ（Motorsport）で Data Out を On、IP を `127.0.0.1`、ポートを 5300 にする（ゲームに既定値は無く、5300 は慣例）。
+あとは `vr serve` を起動する。パケットが届いていれば自動で選ばれる（`--game forza` で固定。ほかのポートは `--host 127.0.0.1:ポート`）。
+
+- Xbox・別の PC からは、ゲームの IP にこの PC を指定して `vr serve --game forza --host 0.0.0.0`
+- 送られるのは自車だけ。他車・差・フラッグ・燃料の量（割合のみ）・コース長は読めない
+- 何がどう読めるかは [crates/vr-forza/docs/data.md](crates/vr-forza/docs/data.md)
 
 ### 声で聞く
 
