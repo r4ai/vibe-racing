@@ -18,6 +18,12 @@ impl Mapped {
              Options > System > Shared Memory set to \"Project CARS 2\"?)",
         )
         .map(Self)
+        .map_err(|e| match e {
+            SourceError::Unsupported(_) => SourceError::Unsupported(
+                "Automobilista 2 telemetry is only available on Windows".into(),
+            ),
+            e => e,
+        })
     }
 }
 
@@ -26,8 +32,8 @@ impl SharedMemory for Mapped {
         self.0.read(offset, len)
     }
 
-    fn len(&self) -> Option<usize> {
-        self.0.len()
+    fn size(&self) -> Option<usize> {
+        self.0.size()
     }
 }
 
@@ -39,7 +45,7 @@ mod tests {
     #[test]
     fn live_mapping_is_windows_only() {
         assert!(
-            matches!(Mapped::open(), Err(SourceError::Unsupported(m)) if m.contains("$pcars2$"))
+            matches!(Mapped::open(), Err(SourceError::Unsupported(m)) if m.contains("Automobilista 2"))
         );
     }
 }

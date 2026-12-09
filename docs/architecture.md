@@ -179,7 +179,7 @@ flowchart BT
 
 | 層     | パス                                                                      | 責務                                                                                                                           | 変更頻度 |
 | ------ | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | -------- |
-| 共通型 | [`crates/vr-core`](../crates/vr-core)                                     | `Frame`・`TelemetrySource`・`Capabilities`                                                                                     | 低       |
+| 共通型 | [`crates/vr-core`](../crates/vr-core)                                     | `Frame`・`TelemetrySource`・`Capabilities`、C 構造体の配置（`layout`）、共有メモリの読取（`shm`）                              | 低       |
 | 入力   | [`crates/vr-iracing`](../crates/vr-iracing)                               | ヘッダ・変数表の解析、YAML サニタイズ、`Frame` 変換、Win32 マッピング                                                          | 中       |
 | 入力   | [`crates/vr-ac`](../crates/vr-ac)                                         | 全ページ・UDP の配置、`Frame` 変換、セッションの時計、Win32 マッピング                                                         | 中       |
 | 入力   | [`crates/vr-f1`](../crates/vr-f1)                                         | パケットの配置、最新のパケットの保持、`Frame` 変換、UDP の待ち受け                                                             | 中       |
@@ -290,6 +290,7 @@ sequenceDiagram
 ### 拡張方式
 
 - **ゲーム追加**: `TelemetrySource` を実装する crate を作り、`crates/vr-cli/src/sources.rs` の `Game` に登録。未提供の値は `None`、可否は `Capabilities` で宣言
+- **構造体の宣言**: 共有メモリ・UDP の構造体は [`vr_core::layout`](../crates/vr-core/src/layout.rs) に C の順で 1 回だけ書く。`#pragma pack` に従って位置を決め、パスで読み（`mWheels[2].mPressure`）、全項目をチャンネルに出し、テストの像を書く。Win32 の共有メモリは [`vr_core::shm`](../crates/vr-core/src/shm.rs) で読取専用に開く
 - **MCP**: `vr mcp` は CLI の定義（clap）からツールを作り、呼び出しごとに `vr` 自身を実行する。コマンドを足せばそのままツールになり、答えは CLI と同じ（`RaceApi` 経由）
 
 ### ゲームが出さない値

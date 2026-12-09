@@ -16,7 +16,7 @@ pub trait SharedMemory: Send {
     /// Copy up to `len` bytes at `offset`: fewer when the mapping is smaller
     /// (an older game version), `None` when `offset` is past its end.
     fn read_upto(&self, offset: usize, len: usize) -> Option<Vec<u8>> {
-        let len = match self.len() {
+        let len = match self.size() {
             Some(n) => len.min(n.checked_sub(offset)?),
             None => len,
         };
@@ -24,7 +24,7 @@ pub trait SharedMemory: Send {
     }
 
     /// Bytes mapped, when known.
-    fn len(&self) -> Option<usize> {
+    fn size(&self) -> Option<usize> {
         None
     }
 }
@@ -105,7 +105,7 @@ mod imp {
             Some(out)
         }
 
-        fn len(&self) -> Option<usize> {
+        fn size(&self) -> Option<usize> {
             Some(self.size)
         }
     }
@@ -167,7 +167,7 @@ impl SharedMemory for MemoryImage {
         b.get(offset..offset.checked_add(len)?).map(<[u8]>::to_vec)
     }
 
-    fn len(&self) -> Option<usize> {
+    fn size(&self) -> Option<usize> {
         self.0.lock().ok().map(|b| b.len())
     }
 }
@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(m.read(1, 2), Some(vec![2, 3]));
         assert_eq!(m.read(3, 2), None);
         assert_eq!(m.read(usize::MAX, 2), None);
-        assert_eq!(m.len(), Some(4));
+        assert_eq!(m.size(), Some(4));
         m.set(vec![9; 8]);
         assert_eq!(m.read(6, 2), Some(vec![9, 9]));
     }
@@ -204,7 +204,7 @@ mod tests {
         };
         assert!(msg.contains("Local\\x"));
         assert_eq!(Mapped(()).read(0, 1), None);
-        assert_eq!(Mapped(()).len(), None);
+        assert_eq!(Mapped(()).size(), None);
         assert_eq!(Mapped(()).read_upto(0, 1), None);
     }
 }
