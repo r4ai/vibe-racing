@@ -17,6 +17,7 @@ struct Report {
     iracing: Check,
     ams2: Check,
     ac: Check,
+    r3e: Check,
     server: Check,
     skills: Vec<String>,
     hints: Vec<String>,
@@ -37,6 +38,7 @@ pub fn run(server: Option<&str>, fmt: Format) -> anyhow::Result<ExitCode> {
 
     r.iracing = check(vr_iracing::open_live());
     r.ams2 = check(vr_ams2::open_live());
+    r.r3e = check(vr_r3e::open_live());
 
     r.ac = match vr_ac::open_live(None) {
         Err(e) => Check {
@@ -121,6 +123,7 @@ pub fn run(server: Option<&str>, fmt: Format) -> anyhow::Result<ExitCode> {
             println!("{}iracing: {}", mark(&r.iracing), r.iracing.detail);
             println!("{}ams2:    {}", mark(&r.ams2), r.ams2.detail);
             println!("{}ac:      {}", mark(&r.ac), r.ac.detail);
+            println!("{}r3e:     {}", mark(&r.r3e), r.r3e.detail);
             println!("{}server:  {}", mark(&r.server), r.server.detail);
             if r.skills.is_empty() {
                 println!("-- skill:   not installed");
@@ -142,9 +145,9 @@ fn hints(r: &Report) -> Vec<String> {
     if !r.server.ok {
         out.push("run `vr serve` in a separate terminal while racing for lap history, fuel averages and gap trends".into());
     }
-    if !r.iracing.ok && !r.ams2.ok && !r.ac.ok {
+    if !r.iracing.ok && !r.ams2.ok && !r.ac.ok && !r.r3e.ok {
         out.push(
-            "no live iRacing, Automobilista 2 or Assetto Corsa session; `vr serve --game synthetic --speed 10` gives a demo race"
+            "no live iRacing, Automobilista 2, Assetto Corsa or RaceRoom session; `vr serve --game synthetic --speed 10` gives a demo race"
                 .into(),
         );
     }
@@ -212,12 +215,13 @@ mod tests {
             iracing: ok(),
             ams2: ok(),
             ac: ok(),
+            r3e: ok(),
             server: ok(),
             skills: vec!["claude: x".into()],
             ..Default::default()
         };
         assert!(hints(&all).is_empty());
-        let game = |iracing: bool, ams2: bool, ac: bool| {
+        let game = |iracing: bool, ams2: bool, ac: bool, r3e: bool| {
             let r = Report {
                 iracing: Check {
                     ok: iracing,
@@ -225,18 +229,23 @@ mod tests {
                 },
                 ams2: Check { ok: ams2, ..ok() },
                 ac: Check { ok: ac, ..ok() },
+                r3e: Check { ok: r3e, ..ok() },
                 server: ok(),
                 skills: vec!["x".into()],
                 ..Default::default()
             };
             hints(&r)
                 .iter()
-                .any(|h| h.contains("no live iRacing, Automobilista 2 or Assetto Corsa"))
+                .any(|h| h.contains("no live iRacing, Automobilista 2, Assetto Corsa or RaceRoom"))
         };
-        assert!(!game(true, false, false), "iRacing is enough");
-        assert!(!game(false, true, false), "Automobilista 2 is enough");
-        assert!(!game(false, false, true), "Assetto Corsa is enough");
-        assert!(game(false, false, false));
+        assert!(!game(true, false, false, false), "iRacing is enough");
+        assert!(
+            !game(false, true, false, false),
+            "Automobilista 2 is enough"
+        );
+        assert!(!game(false, false, true, false), "Assetto Corsa is enough");
+        assert!(!game(false, false, false, true), "RaceRoom is enough");
+        assert!(game(false, false, false, false));
         let none = hints(&Report::default());
         assert_eq!(none.len(), 3, "{none:?}");
         assert!(none[0].contains("vr serve") && none[2].contains("vr skill install"));
