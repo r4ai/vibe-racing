@@ -255,6 +255,8 @@ pub struct RaceState {
     session_start_seq: u64,
     extras: Option<Extras>,
     handling: HandlingTracker,
+    /// The live values of the last minutes (`vr live --last`).
+    pub(crate) live_history: crate::live::LiveHistory,
     traces: TraceRecorder,
     timing: Timing,
     chassis: ChassisTracker,
@@ -330,6 +332,7 @@ impl RaceState {
             session_start_seq: 0,
             extras: None,
             handling: HandlingTracker::default(),
+            live_history: Default::default(),
             traces: TraceRecorder::default(),
             timing: Timing::default(),
             chassis: ChassisTracker::default(),
@@ -556,6 +559,9 @@ impl RaceState {
             self.strategy_at = t;
             self.watch_strategy();
         }
+        let mut history = std::mem::take(&mut self.live_history);
+        history.sample(self);
+        self.live_history = history;
     }
 
     /// Track and car, once both are known.
@@ -787,6 +793,7 @@ impl RaceState {
         self.rain.clear();
         self.session_start_seq = self.events.last_seq();
         self.handling = HandlingTracker::default();
+        self.live_history.clear();
         self.traces.restart();
         self.timing.restart();
         self.chassis = ChassisTracker::default();
