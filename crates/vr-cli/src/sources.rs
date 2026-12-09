@@ -438,7 +438,10 @@ mod tests {
             let one = message(&["--game", "ac"]);
             assert!(one.contains("Assetto") && !one.contains("iRacing"), "{one}");
             let one = message(&["--game", "r3e"]);
-            assert_eq!(one, "RaceRoom telemetry is only available on Windows");
+            assert_eq!(
+                one,
+                "not supported on this platform: RaceRoom telemetry is only available on Windows"
+            );
         }
     }
 
