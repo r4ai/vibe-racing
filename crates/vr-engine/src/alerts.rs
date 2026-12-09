@@ -5,7 +5,7 @@
 //! how much of the race is left, out of a race how many laps the clock
 //! still allows, speeding in the pit lane, and water or oil running hotter
 //! than the car's usual where the game has no warning light for it, and the
-//! places won or lost at the start.
+//! places won or lost at the start, and the push-to-pass left after each use.
 
 use std::collections::{HashMap, HashSet};
 
@@ -142,6 +142,8 @@ pub(crate) struct Alerts {
     /// The player's place on the grid, and whether the start was told.
     grid: Option<u32>,
     start_told: bool,
+    /// Push-to-pass left at the last frame.
+    p2p_left: Option<i32>,
 }
 
 type Found = Vec<(EventKind, String)>;
@@ -165,6 +167,7 @@ impl Alerts {
         self.pit_speed(f, &mut out);
         self.engine(f, &mut out);
         self.start(f, &mut out);
+        self.push_to_pass(f, &mut out);
         if let Some(near) = traffic {
             self.traffic_looked = Some(f.session.time_s);
             self.traffic(f, near, &mut out);
@@ -441,6 +444,25 @@ impl Alerts {
             EventKind::RaceStart { from, to },
             format!("start: P{from} to P{to} ({how})"),
         ));
+    }
+
+    /// One fewer push-to-pass than a frame ago, in a race: how many are left.
+    /// More (a new session, a reset) is only taken as the new count.
+    fn push_to_pass(&mut self, f: &Frame, out: &mut Found) {
+        let now = f.player.as_ref().and_then(|p| p.car.p2p_count);
+        let before = std::mem::replace(&mut self.p2p_left, now);
+        if f.session.kind != SessionKind::Race {
+            return;
+        }
+        if let (Some(was), Some(left)) = (before, now)
+            && left < was
+            && left >= 0
+        {
+            out.push((
+                EventKind::PushToPass { left },
+                format!("push to pass used: {left} left"),
+            ));
+        }
     }
 
     fn track(&mut self, f: &Frame, out: &mut Found) {
@@ -1086,6 +1108,54 @@ mod tests {
             c.laps_completed = Some(laps);
             assert!(!types(&a.ingest(&at(&f, t), None)).contains(&"race_start".into()));
         }
+    }
+
+    /// What a race frame at `t` with `left` push-to-pass tells.
+    fn p2p_at(a: &mut Alerts, t: f64, kind: SessionKind, left: Option<i32>) -> Vec<String> {
+        let mut f = at(&base(), t);
+        f.session.kind = kind;
+        f.player.as_mut().unwrap().car.p2p_count = left;
+        a.ingest(&f, None)
+            .into_iter()
+            .filter(|(k, _)| matches!(k, EventKind::PushToPass { .. }))
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    #[test]
+    fn each_push_to_pass_used_in_a_race_tells_what_is_left() {
+        use SessionKind::{Practice, Race};
+        let mut a = Alerts::default();
+        assert!(
+            p2p_at(&mut a, 1.0, Race, Some(10)).is_empty(),
+            "the first count"
+        );
+        assert!(p2p_at(&mut a, 2.0, Race, Some(10)).is_empty());
+        assert_eq!(
+            p2p_at(&mut a, 3.0, Race, Some(9)),
+            vec!["push to pass used: 9 left"]
+        );
+        assert!(p2p_at(&mut a, 4.0, Race, Some(9)).is_empty());
+        assert_eq!(
+            p2p_at(&mut a, 5.0, Race, Some(0)),
+            vec!["push to pass used: 0 left"]
+        );
+        // More again (a reset): taken, not told; then counted from there.
+        assert!(p2p_at(&mut a, 6.0, Race, Some(10)).is_empty());
+        assert_eq!(p2p_at(&mut a, 7.0, Race, Some(9)).len(), 1);
+        // None shown, or a count below nought: nothing.
+        assert!(p2p_at(&mut a, 8.0, Race, None).is_empty());
+        assert!(p2p_at(&mut a, 9.0, Race, Some(8)).is_empty(), "after none");
+        assert!(p2p_at(&mut a, 10.0, Race, Some(-1)).is_empty());
+        // Out of a race: counted, not told.
+        let mut a = Alerts::default();
+        p2p_at(&mut a, 1.0, Practice, Some(10));
+        assert!(p2p_at(&mut a, 2.0, Practice, Some(9)).is_empty());
+        assert!(
+            p2p_at(&mut a, 3.0, Race, Some(9)).is_empty(),
+            "from the count then"
+        );
+        assert_eq!(p2p_at(&mut a, 4.0, Race, Some(8)).len(), 1);
     }
 
     #[test]

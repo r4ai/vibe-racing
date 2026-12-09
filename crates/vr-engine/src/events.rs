@@ -198,6 +198,11 @@ pub enum EventKind {
         time_left_s: f64,
         lap_s: f64,
     },
+    /// A push-to-pass (or overtake button) used in a race: how many are left,
+    /// in the game's own unit.
+    PushToPass {
+        left: i32,
+    },
     /// Where the player came out of the start, told at the end of the first
     /// lap of a race: from the grid (the game's, else the place at the green)
     /// to the place now.
