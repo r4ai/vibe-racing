@@ -37,11 +37,10 @@ impl SharedMemory for Mapped {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 
-    #[cfg(not(windows))]
     #[test]
     fn live_mapping_is_windows_only() {
         assert!(
