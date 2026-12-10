@@ -236,6 +236,7 @@ pub enum Message {
     Pin(bool),
     /// Lists the stretches by time lost, or round the lap.
     ByLoss(bool),
+    Nav(Nav),
     /// The last run of the same car on the same track, for the setup.
     Previous(String, Option<Box<SessionRecord>>),
     CoachInput(String),
@@ -243,6 +244,60 @@ pub enum Message {
     Ask,
     StopCoach,
     Coach(coach::Event),
+}
+
+/// What the keyboard does, away from the text boxes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Nav {
+    /// Moves the cursor along the lap, metres; the window follows it.
+    Step(f64),
+    /// Narrows (below 1) or widens the window around the cursor.
+    Zoom(f64),
+    /// The whole lap.
+    Reset,
+    /// The stretch before (-1) or after (1) the one at the cursor.
+    Stretch(i32),
+    Mode(Mode),
+}
+
+/// Metres the cursor moves on an arrow, and with Shift.
+pub const STEP_M: f64 = 10.0;
+pub const LEAP_M: f64 = 100.0;
+
+impl Nav {
+    /// The key pressed, as a move: arrows step the cursor (Shift for
+    /// further), up and down zoom, Escape shows the whole lap, `[` and `]`
+    /// go from stretch to stretch, 1 to 6 open the tabs.
+    pub fn of(key: &iced::keyboard::Key, shift: bool) -> Option<Nav> {
+        use iced::keyboard::Key;
+        use iced::keyboard::key::Named;
+        let step = if shift { LEAP_M } else { STEP_M };
+        Some(match key {
+            Key::Named(Named::ArrowLeft) => Nav::Step(-step),
+            Key::Named(Named::ArrowRight) => Nav::Step(step),
+            Key::Named(Named::ArrowUp) => Nav::Zoom(0.8),
+            Key::Named(Named::ArrowDown) => Nav::Zoom(1.25),
+            Key::Named(Named::Escape) => Nav::Reset,
+            Key::Character(c) => match c.as_str() {
+                "[" => Nav::Stretch(-1),
+                "]" => Nav::Stretch(1),
+                d => {
+                    let n: usize = d.parse().ok()?;
+                    Nav::Mode(*Mode::ALL.get(n.checked_sub(1)?)?)
+                }
+            },
+            _ => return None,
+        })
+    }
+}
+
+fn key_pressed(e: iced::keyboard::Event) -> Option<Message> {
+    match e {
+        iced::keyboard::Event::KeyPressed { key, modifiers, .. } => {
+            Nav::of(&key, modifiers.shift()).map(Message::Nav)
+        }
+        _ => None,
+    }
 }
 
 /// Who said a line of the coach's conversation.
@@ -671,6 +726,7 @@ impl App {
                 self.rebuild();
             }
             Message::ByLoss(on) => self.by_loss = on,
+            Message::Nav(nav) => return self.nav(nav),
             Message::Pin(on) => {
                 self.pinned = if on {
                     self.picked.first().cloned()
@@ -922,6 +978,44 @@ impl App {
         self.scatter_cache.clear();
     }
 
+    fn nav(&mut self, nav: Nav) -> Task<Message> {
+        let (a, b) = self.window;
+        let at = self.cursor.unwrap_or((a + b) / 2.0);
+        match nav {
+            Nav::Step(dm) => {
+                let m = (at + dm).clamp(0.0, self.length());
+                self.cursor = Some(m);
+                if m < a {
+                    self.pan(m - a);
+                } else if m > b {
+                    self.pan(m - b);
+                }
+                self.graph_cache.clear();
+            }
+            Nav::Zoom(f) => self.zoom(at, f),
+            Nav::Reset => self.reset(),
+            Nav::Mode(m) => return self.update(Message::Mode(m)),
+            Nav::Stretch(d) => {
+                let Some(v) = &self.view else {
+                    return Task::none();
+                };
+                let now = v
+                    .rows
+                    .iter()
+                    .position(|r| at < r.segment.to_m)
+                    .unwrap_or(v.rows.len().saturating_sub(1));
+                let Some(i) = now.checked_add_signed(d as isize) else {
+                    return Task::none();
+                };
+                if let Some(r) = v.rows.get(i) {
+                    self.cursor = Some((r.segment.from_m + r.segment.to_m) / 2.0);
+                    return self.update(Message::Segment(i));
+                }
+            }
+        }
+        Task::none()
+    }
+
     fn zoom(&mut self, at: f64, factor: f64) {
         let (a, b) = self.window;
         self.set_window(at - (at - a) * factor, at + (b - at) * factor);
@@ -1135,6 +1229,11 @@ impl App {
         if !same {
             self.window = (0.0, length);
         }
+    }
+
+    /// The keys pressed outside the text boxes, as moves.
+    pub fn subscription(&self) -> iced::Subscription<Message> {
+        iced::keyboard::listen().filter_map(key_pressed)
     }
 
     pub fn title(&self) -> String {
@@ -1922,6 +2021,126 @@ mod tests {
             "its own session: {:?}",
             app.picked
         );
+    }
+
+    #[test]
+    fn keys_move_the_cursor_zoom_and_open_tabs() {
+        use iced::keyboard::{Key as K, key::Named};
+        let c = |s: &str| K::Character(s.into());
+        assert_eq!(
+            Nav::of(&K::Named(Named::ArrowLeft), false),
+            Some(Nav::Step(-10.0))
+        );
+        assert_eq!(
+            Nav::of(&K::Named(Named::ArrowRight), true),
+            Some(Nav::Step(100.0))
+        );
+        assert_eq!(
+            Nav::of(&K::Named(Named::ArrowRight), false),
+            Some(Nav::Step(10.0))
+        );
+        assert_eq!(
+            Nav::of(&K::Named(Named::ArrowUp), false),
+            Some(Nav::Zoom(0.8))
+        );
+        assert_eq!(
+            Nav::of(&K::Named(Named::ArrowDown), false),
+            Some(Nav::Zoom(1.25))
+        );
+        assert_eq!(Nav::of(&K::Named(Named::Escape), false), Some(Nav::Reset));
+        assert_eq!(Nav::of(&c("["), false), Some(Nav::Stretch(-1)));
+        assert_eq!(Nav::of(&c("]"), false), Some(Nav::Stretch(1)));
+        assert_eq!(Nav::of(&c("1"), false), Some(Nav::Mode(Mode::Graphs)));
+        assert_eq!(Nav::of(&c("6"), false), Some(Nav::Mode(Mode::Coach)));
+        assert_eq!(Nav::of(&c("0"), false), None);
+        assert_eq!(Nav::of(&c("7"), false), None);
+        assert_eq!(Nav::of(&c("a"), false), None);
+        assert_eq!(Nav::of(&K::Named(Named::Enter), false), None);
+        let pressed = |key| iced::keyboard::Event::KeyPressed {
+            key,
+            modified_key: c("x"),
+            physical_key: iced::keyboard::key::Physical::Unidentified(
+                iced::keyboard::key::NativeCode::Unidentified,
+            ),
+            location: iced::keyboard::Location::Standard,
+            modifiers: iced::keyboard::Modifiers::SHIFT,
+            text: None,
+            repeat: false,
+        };
+        assert!(matches!(
+            key_pressed(pressed(K::Named(Named::ArrowLeft))),
+            Some(Message::Nav(Nav::Step(-100.0)))
+        ));
+        assert!(key_pressed(pressed(c("a"))).is_none());
+        assert!(
+            key_pressed(iced::keyboard::Event::ModifiersChanged(
+                iced::keyboard::Modifiers::SHIFT
+            ))
+            .is_none()
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(SessionStore::new(dir.path()));
+        // Nothing open: nothing moves.
+        let _ = app.update(Message::Nav(Nav::Stretch(1)));
+        assert_eq!(app.cursor, None);
+        keep(dir.path(), 3);
+        let _ = app.update(Message::Library(load_library(&app.store)));
+        let _ = app.update(Message::Opened(open_session(&app.store, ID)));
+        settle(&mut app);
+        let len = app.length();
+        let rows: Vec<(f64, f64)> = app
+            .view
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .map(|r| (r.segment.from_m, r.segment.to_m))
+            .collect();
+
+        // From the middle of the lap, then along it; never past the ends.
+        let _ = app.update(Message::Nav(Nav::Step(10.0)));
+        assert_eq!(app.cursor, Some(len / 2.0 + 10.0));
+        let _ = app.update(Message::Nav(Nav::Step(-1e9)));
+        assert_eq!(app.cursor, Some(0.0));
+        let _ = app.update(Message::Nav(Nav::Step(1e9)));
+        assert_eq!(app.cursor, Some(len));
+
+        // Zoomed round the cursor; the window follows the cursor out.
+        app.cursor = Some(1000.0);
+        let _ = app.update(Message::Nav(Nav::Zoom(0.5)));
+        assert_eq!(app.window, (500.0, 500.0 + len / 2.0));
+        let _ = app.update(Message::Nav(Nav::Step(-600.0)));
+        assert_eq!(
+            (app.cursor, app.window),
+            (Some(400.0), (400.0, 400.0 + len / 2.0))
+        );
+        let _ = app.update(Message::Nav(Nav::Step(len / 2.0 + 10.0)));
+        assert_eq!(app.window, (410.0, 410.0 + len / 2.0));
+        let _ = app.update(Message::Nav(Nav::Reset));
+        assert_eq!(app.window, (0.0, len));
+
+        // Stretch to stretch from the one at the cursor.
+        app.cursor = Some(rows[1].0 + 1.0);
+        let _ = app.update(Message::Nav(Nav::Stretch(1)));
+        assert_eq!(app.cursor, Some((rows[2].0 + rows[2].1) / 2.0));
+        let pad = ((rows[2].1 - rows[2].0) * 0.15).max(20.0);
+        assert_eq!(app.window, (rows[2].0 - pad, rows[2].1 + pad));
+        let _ = app.update(Message::Nav(Nav::Stretch(-1)));
+        assert_eq!(app.cursor, Some((rows[1].0 + rows[1].1) / 2.0));
+        // Before the first and after the last: nowhere to go.
+        app.cursor = Some(1.0);
+        let _ = app.update(Message::Nav(Nav::Stretch(-1)));
+        assert_eq!(app.cursor, Some(1.0));
+        app.cursor = Some(len);
+        let _ = app.update(Message::Nav(Nav::Stretch(1)));
+        assert_eq!(app.cursor, Some(len));
+        let _ = app.update(Message::Nav(Nav::Stretch(-1)));
+        let last = rows.len() - 2;
+        assert_eq!(app.cursor, Some((rows[last].0 + rows[last].1) / 2.0));
+
+        let _ = app.update(Message::Nav(Nav::Mode(Mode::Sheet)));
+        assert_eq!(app.mode, Mode::Sheet);
     }
 
     #[test]

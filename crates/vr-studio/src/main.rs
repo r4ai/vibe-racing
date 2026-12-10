@@ -40,6 +40,7 @@ fn main() -> iced::Result {
         App::view,
     )
     .title(App::title)
+    .subscription(App::subscription)
     .theme(|_: &App| shadcn_iced::theme::zinc(Mode::Dark).build())
     .window(iced::window::Settings {
         size: iced::Size::new(1440.0, 900.0),
