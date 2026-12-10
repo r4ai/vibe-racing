@@ -57,6 +57,26 @@ fn keep(dir: &std::path::Path, id: &str, laps: i32, epoch_ms: i64) {
     let mut r = SessionRecord::of(&state).unwrap();
     r.id = id.into();
     r.tags = vec!["demo".into(), "baseline".into()];
+    // The garage of a GT3 car, as a game tells it.
+    let item = |path: &str, value: &str| vr_core::SetupItem {
+        path: path.into(),
+        value: value.into(),
+    };
+    r.setup = Some(vr_core::Setup {
+        name: Some("baseline".into()),
+        modified: Some(false),
+        passed_tech: Some(true),
+        items: vec![
+            item("Tyres/LeftFront/ColdPressure", "1.65 bar"),
+            item("Tyres/RightFront/ColdPressure", "1.65 bar"),
+            item("Chassis/Front/ArbBlades", "3"),
+            item("Chassis/Front/RideHeight", "52 mm"),
+            item("Chassis/Rear/WingAngle", "7 deg"),
+            item("Chassis/Rear/RideHeight", "68 mm"),
+            item("Brakes/BrakeBias", "56.0%"),
+        ],
+        unavailable: Vec::new(),
+    });
     SessionStore::new(dir).save(r).unwrap();
     lake.seal(dir, id).unwrap();
 }
@@ -148,6 +168,19 @@ fn main() {
 
     let _ = app.update(Message::Mode(Show::Sheet));
     render("sheet", &app, &theme);
+    let _ = app.update(Message::Mode(Show::Race));
+    render("race", &app, &theme);
+    // Against the run before, with the wing one click up.
+    let r = vr_studio::app::open_session(&store, id).unwrap();
+    let mut before = (*r).clone();
+    before.started_ms -= 86_400_000;
+    if let Some(s) = before.setup.as_mut() {
+        s.items[4].value = "6 deg".into();
+        s.items[6].value = "56.5%".into();
+    }
+    let _ = app.update(Message::Previous(id.into(), Some(Box::new(before))));
+    let _ = app.update(Message::Mode(Show::Setup));
+    render("setup", &app, &theme);
     let _ = app.update(Message::Mode(Show::Graphs));
 
     // A channel worked out from two others.

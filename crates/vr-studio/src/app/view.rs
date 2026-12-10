@@ -153,7 +153,7 @@ impl App {
 
         // The sheet is the list of laps itself and needs the width; the map
         // and the corners are about the graphs.
-        let body = if self.mode == Mode::Sheet {
+        let body = if !self.mode.beside() {
             row![container(self.middle()).width(Fill).height(Fill)]
         } else {
             row![
@@ -278,11 +278,204 @@ impl App {
             Mode::Graphs => self.graphs(),
             Mode::Sheet => self.sheet_view(),
             Mode::Scatter => self.scatter_view(),
+            Mode::Race => self.race_view(),
+            Mode::Setup => self.setup_view(),
             Mode::Coach => self.coach_view(),
         };
         column![
             container(modes).padding(iced::Padding::new(0.0).top(10).left(12)),
             content
+        ]
+        .into()
+    }
+
+    fn race_view(&self) -> Element<'_, Message> {
+        let Some(r) = &self.record else {
+            return Space::new().into();
+        };
+        let head = |t: &'static str, w: f32| {
+            text(t)
+                .size(style::text::XS)
+                .style(muted)
+                .width(w)
+                .align_x(iced::alignment::Horizontal::Right)
+        };
+        let cell = |t: String, w: f32| {
+            text(t)
+                .size(style::text::SM)
+                .font(font::mono())
+                .width(w)
+                .align_x(iced::alignment::Horizontal::Right)
+        };
+        let mut laps = column![
+            row![
+                head("周", 44.0),
+                head("タイム", 84.0),
+                head("順位", 48.0),
+                text("出来事").size(style::text::XS).style(muted)
+            ]
+            .spacing(10)
+        ]
+        .spacing(4);
+        for l in self.race_log() {
+            let mut marks = Vec::new();
+            for (on, m) in [(l.pit, "ピット"), (l.caution, "黄旗"), (l.invalid, "無効")] {
+                if on {
+                    marks.push(m.to_string());
+                }
+            }
+            marks.extend(l.events);
+            laps = laps.push(
+                row![
+                    cell(format!("L{}", l.lap), 44.0),
+                    cell(l.time_s.map_or("走行中".into(), fmt_lap), 84.0),
+                    cell(l.position.map_or("--".into(), |p| format!("P{p}")), 48.0),
+                    text(marks.join(" · ")).size(style::text::SM),
+                ]
+                .spacing(10)
+                .align_y(Center),
+            );
+        }
+        let mut table = column![
+            row![
+                head("順位", 40.0),
+                text("車").size(style::text::XS).style(muted).width(Fill),
+                head("周", 40.0),
+                head("差", 72.0),
+                head("ベスト", 80.0),
+            ]
+            .spacing(10)
+        ]
+        .spacing(4);
+        for s in &r.standings {
+            let who = format!("#{} {}", s.car.number, s.car.driver);
+            let line = row![
+                cell(s.car.position.map_or("--".into(), |p| p.to_string()), 40.0),
+                text(who)
+                    .size(style::text::SM)
+                    .width(Fill)
+                    .font(if s.is_player {
+                        font::semibold()
+                    } else {
+                        font::sans()
+                    }),
+                cell(
+                    s.laps_completed.map_or("--".into(), |n| n.to_string()),
+                    40.0
+                ),
+                cell(
+                    s.gap_to_leader_s
+                        .map_or("--".into(), |g| if g.abs() < 0.0005 {
+                            "トップ".into()
+                        } else {
+                            format!("+{g:.3}")
+                        }),
+                    72.0
+                ),
+                cell(s.best_lap_s.map_or("--".into(), fmt_lap), 80.0),
+            ]
+            .spacing(10)
+            .align_y(Center);
+            table = table.push(container(line).padding([2, 6]).style(move |theme: &Theme| {
+                container::Style {
+                    background: s
+                        .is_player
+                        .then(|| shadcn_iced::tokens(theme).palette.accent.into()),
+                    border: iced::border::rounded(4),
+                    ..Default::default()
+                }
+            }));
+        }
+        row![
+            scroll_area(
+                column![text("周ごと").font(font::semibold()), laps]
+                    .spacing(8)
+                    .padding(16)
+            )
+            .width(Fill)
+            .height(Fill),
+            vertical_separator(),
+            scroll_area(
+                column![text("最終順位").font(font::semibold()), table]
+                    .spacing(8)
+                    .padding(16)
+            )
+            .width(520)
+            .height(Fill),
+        ]
+        .into()
+    }
+
+    fn setup_view(&self) -> Element<'_, Message> {
+        let Some(r) = &self.record else {
+            return Space::new().into();
+        };
+        let Some(setup) = &r.setup else {
+            return container(text("このセッションにはセットアップが残っていません").style(muted))
+                .center(Fill)
+                .into();
+        };
+        let amber = Color::from_rgb8(0xfb, 0xbf, 0x24);
+        let mut title = format!("セットアップ {}", setup.name.as_deref().unwrap_or(""));
+        if let Some(p) = &self.previous {
+            title.push_str(&format!(
+                "　（前回 {} と比べて）",
+                vr_engine::fmt_utc(p.started_ms)
+            ));
+        }
+        let mut items = column![text(title).font(font::semibold())].spacing(4);
+        let mut group = None;
+        for row_ in self.setup_rows() {
+            if group.as_ref() != Some(&row_.group) {
+                items = items.push(
+                    container(
+                        text(row_.group.replace('/', " / "))
+                            .size(style::text::XS)
+                            .style(muted),
+                    )
+                    .padding(iced::Padding::new(0.0).top(8)),
+                );
+                group = Some(row_.group.clone());
+            }
+            let changed = row_.before.is_some();
+            let mut line = row![
+                text(row_.name).size(style::text::SM).width(260),
+                text(row_.value)
+                    .size(style::text::SM)
+                    .font(if changed {
+                        font::semibold()
+                    } else {
+                        font::mono()
+                    })
+                    .color_maybe(changed.then_some(amber))
+                    .width(160),
+            ]
+            .spacing(10);
+            if let Some(b) = row_.before {
+                line = line.push(text(format!("← {b}")).size(style::text::SM).style(muted));
+            }
+            items = items.push(line);
+        }
+        let mut side = column![text("走行中の調整").font(font::semibold())].spacing(4);
+        if r.adjustments.is_empty() {
+            side = side.push(text("なし").size(style::text::SM).style(muted));
+        }
+        for a in &r.adjustments {
+            side = side.push(
+                text(format!(
+                    "{} {}: {} → {}",
+                    a.lap.map_or("--".into(), |l| format!("L{l}")),
+                    a.control,
+                    graph::short(a.from),
+                    graph::short(a.to)
+                ))
+                .size(style::text::SM),
+            );
+        }
+        row![
+            scroll_area(items.padding(16)).width(Fill).height(Fill),
+            vertical_separator(),
+            scroll_area(side.padding(16)).width(360).height(Fill),
         ]
         .into()
     }

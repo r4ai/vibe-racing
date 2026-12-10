@@ -103,18 +103,37 @@ pub enum Mode {
     Sheet,
     /// One channel against another.
     Scatter,
+    /// The session as it went: each lap, its place and what happened.
+    Race,
+    /// The garage setup, against the last run of the car on the track.
+    Setup,
     /// Questions to the AI coach about what is on screen.
     Coach,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 4] = [Mode::Graphs, Mode::Sheet, Mode::Scatter, Mode::Coach];
+    /// The modes about the laps compared, with the lap list and the map
+    /// beside them; the others are tables of the whole session.
+    pub fn beside(self) -> bool {
+        matches!(self, Mode::Graphs | Mode::Scatter | Mode::Coach)
+    }
+
+    pub const ALL: [Mode; 6] = [
+        Mode::Graphs,
+        Mode::Sheet,
+        Mode::Scatter,
+        Mode::Race,
+        Mode::Setup,
+        Mode::Coach,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Mode::Graphs => "グラフ",
             Mode::Sheet => "ランシート",
             Mode::Scatter => "散布図",
+            Mode::Race => "レース",
+            Mode::Setup => "セットアップ",
             Mode::Coach => "AI コーチ",
         }
     }
@@ -210,6 +229,8 @@ pub enum Message {
     AddTag,
     RemoveTag(String),
     Tagged(Result<Box<SessionRecord>, String>),
+    /// The last run of the same car on the same track, for the setup.
+    Previous(String, Option<Box<SessionRecord>>),
     CoachInput(String),
     /// Asks the coach what is typed, or the usual question.
     Ask,
@@ -273,6 +294,8 @@ pub struct App {
     math: Vec<Definition>,
     math_input: String,
     coach: Coach,
+    /// The last run of the open session's car on its track.
+    previous: Option<SessionRecord>,
 }
 
 /// The colors of the laps, the reference first: white, then colors that
@@ -304,6 +327,10 @@ pub fn load_lap(store: &SessionStore, key: &Key) -> Result<Arc<LapData>, String>
     vr_lab::lap::load(store, &key.session, key.lap, &Want::default())
         .map(Arc::new)
         .map_err(err)
+}
+
+pub fn previous(store: &SessionStore, r: &SessionRecord) -> Option<Box<SessionRecord>> {
+    vr_lab::race::previous(store, r).map(Box::new)
 }
 
 pub fn load_sheet(store: &SessionStore, id: &str) -> Result<Box<Sheet>, String> {
@@ -349,6 +376,7 @@ impl App {
             math: Vec::new(),
             math_input: String::new(),
             coach: Coach::default(),
+            previous: None,
         }
     }
 
@@ -446,6 +474,7 @@ impl App {
                 self.view = None;
                 self.cursor = None;
                 self.sheet = None;
+                self.previous = None;
                 let mut tasks: Vec<Task<Message>> = self
                     .picked
                     .clone()
@@ -460,6 +489,13 @@ impl App {
                     }),
                     |(id, s)| Message::Sheet(id, s),
                 ));
+                if let Some(r) = self.record.clone() {
+                    let store = self.store.clone();
+                    tasks.push(Task::perform(
+                        blocking(move || (r.id.clone(), previous(&store, &r))),
+                        |(id, p)| Message::Previous(id, p),
+                    ));
+                }
                 self.rebuild();
                 return Task::batch(tasks);
             }
@@ -592,6 +628,11 @@ impl App {
                 self.math.retain(|m| m.name != name);
                 self.channels.retain(|k| *k != name);
                 self.rebuild();
+            }
+            Message::Previous(id, p) => {
+                if self.record.as_ref().is_some_and(|r| r.id == id) {
+                    self.previous = p.map(|b| *b);
+                }
             }
             Message::CoachInput(t) => self.coach.input = t,
             Message::Ask => return self.ask(),
@@ -766,6 +807,21 @@ impl App {
             }
             coach::Event::Agent(_) => {}
         }
+    }
+
+    /// The open session lap by lap.
+    pub fn race_log(&self) -> Vec<vr_lab::race::LapLog> {
+        self.record
+            .as_ref()
+            .map_or_else(Vec::new, vr_lab::race::log)
+    }
+
+    /// The setup of the open session against the last run's.
+    pub fn setup_rows(&self) -> Vec<vr_lab::race::SetupRow> {
+        let Some(now) = self.record.as_ref().and_then(|r| r.setup.as_ref()) else {
+            return Vec::new();
+        };
+        vr_lab::race::setup_rows(now, self.previous.as_ref().and_then(|p| p.setup.as_ref()))
     }
 
     pub fn coach(&self) -> &Coach {
@@ -1301,7 +1357,14 @@ mod tests {
         assert_eq!(Pair::Steering.keys(), ("speed_kmh", "steer_deg"));
         assert_eq!(
             Mode::ALL.map(Mode::label),
-            ["グラフ", "ランシート", "散布図", "AI コーチ"]
+            [
+                "グラフ",
+                "ランシート",
+                "散布図",
+                "レース",
+                "セットアップ",
+                "AI コーチ"
+            ]
         );
         let _ = app.update(Message::Mode(Mode::Sheet));
         assert_eq!(app.mode, Mode::Sheet);
@@ -1459,6 +1522,48 @@ mod tests {
         let _ = app.update(Message::Opened(open_session(&app.store, ID)));
         settle(&mut app);
         let _ = app.update(Message::Sheet(ID.into(), load_sheet(&app.store, ID)));
+
+        // The race lap by lap, and the setup against the last run.
+        app.record.as_mut().unwrap().setup = Some(vr_core::Setup {
+            name: None,
+            modified: None,
+            passed_tech: None,
+            items: vec![
+                vr_core::SetupItem {
+                    path: "Chassis/Front/ArbBlades".into(),
+                    value: "3".into(),
+                },
+                vr_core::SetupItem {
+                    path: "Chassis/Rear/WingAngle".into(),
+                    value: "7 deg".into(),
+                },
+            ],
+            unavailable: vec![],
+        });
+        let record = app.record.clone().unwrap();
+        assert_eq!(app.race_log(), vr_lab::race::log(&record));
+        assert!(app.race_log().len() >= record.laps.len());
+        assert!(previous(&app.store, &record).is_none(), "the only run");
+        assert!(app.setup_rows().iter().all(|r| r.before.is_none()));
+        assert_eq!(
+            app.setup_rows().len(),
+            record.setup.as_ref().unwrap().items.len()
+        );
+        let mut before = record.clone();
+        before.setup.as_mut().unwrap().items[0].value = "old".into();
+        let _ = app.update(Message::Previous(
+            "other".into(),
+            Some(Box::new(before.clone())),
+        ));
+        assert!(app.previous.is_none(), "for another session");
+        let _ = app.update(Message::Previous(ID.into(), Some(Box::new(before))));
+        assert_eq!(app.setup_rows()[0].before.as_deref(), Some("old"));
+        assert!(Mode::Graphs.beside() && Mode::Scatter.beside() && Mode::Coach.beside());
+        assert!(!Mode::Sheet.beside() && !Mode::Race.beside() && !Mode::Setup.beside());
+        let mut bare = App::new(app.store.clone());
+        assert!(bare.race_log().is_empty() && bare.setup_rows().is_empty());
+        let _ = bare.update(Message::Opened(Ok(Box::new(record))));
+        assert!(bare.previous.is_none());
 
         // The brief: the laps by their spec, the corners, the sheet.
         let v = app.view.clone().unwrap();

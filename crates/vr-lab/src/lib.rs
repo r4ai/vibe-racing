@@ -11,6 +11,7 @@ pub mod compare;
 pub mod lap;
 pub mod library;
 pub mod math;
+pub mod race;
 pub mod sheet;
 pub mod stats;
 
