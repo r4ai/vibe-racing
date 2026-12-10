@@ -1570,13 +1570,10 @@ impl RaceState {
                 }
             }
             // Off the track, or crawling on it, without standing.
-            let lap_speed = length
-                .zip(self_reference)
-                .map(|(l, r)| l / r)
-                .filter(|v| *v > 0.0);
+            let lap_speed = length.zip(self_reference).map(|(l, r)| l / r);
             let trouble = match car.extra.speed_mps {
+                // Standing (on or off the track) is told as stopped.
                 _ if car.on_pit_road || tr.stopped_since.is_some() => None,
-                Some(v) if v < STOPPED_MPS => None,
                 _ if car.surface == TrackSurface::OffTrack => Some("off_track"),
                 Some(v)
                     if car.surface == TrackSurface::OnTrack
@@ -2136,7 +2133,8 @@ impl RaceState {
             None => 1,
         });
         let save_target_l = match (stops_needed, fuel, laps_to_finish) {
-            (Some(n @ 1..), Some(f), Some(l)) if l > 0.0 => {
+            // Short of fuel means laps to go: `l` is above zero.
+            (Some(n @ 1..), Some(f), Some(l)) => {
                 Some((f + f64::from(n - 1) * capacity.unwrap_or(0.0)) / l)
             }
             _ => None,

@@ -29,6 +29,9 @@ exclude_re = [
     # Equivalent: the fuel baseline is only ever read for the player's car,
     # so also storing it for other cars is unobservable.
     'replace match guard is_player with true in RaceState::track_laps',
+    # Equivalent: `to_pit` would have to equal the reminder distance plus
+    # its float tolerance exactly, which no lap position reaches.
+    'replace > with >= in RaceState::limiter_reminder',
     # Equivalent: CAUTION and CAUTION_WAVING are disjoint bits, so `|` and `^`
     # build the same mask.
     'replace \| with \^ in flags',

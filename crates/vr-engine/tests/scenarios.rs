@@ -999,6 +999,13 @@ fn incidents_and_pit_events_for_player() {
     )));
     assert!(ev.iter().any(|e| e.text == "pit in: you"));
     assert!(ev.iter().any(|e| e.text == "pit out: you"));
+    let entry = events_of(&st, &["pit_entry"]);
+    assert_eq!(entry[0]["is_player"], true);
+    assert_eq!(
+        entry[0].get("is_leader"),
+        None,
+        "the player is not the leader"
+    );
 }
 
 #[test]
@@ -1869,6 +1876,14 @@ fn margin_is_half_a_lap_on_top_of_shortfall() {
         ..fi.clone()
     };
     assert_eq!(no_use.saving(), None, "no fuel a lap: nothing to save");
+    // A tank of no size is not known: one stop assumed.
+    let mut f = frame(SessionKind::Race, 10.0, vec![car(0, 1, 2, 0.25)], 0);
+    f.session.laps_remaining = Some(5);
+    let p = f.player.as_mut().unwrap();
+    (p.fuel_l, p.fuel_use_lph, p.fuel_capacity_l) = (Some(5.0), Some(72.0), Some(0.0));
+    let mut st = state();
+    st.ingest(f);
+    assert_eq!(st.fuel().unwrap().fuel.unwrap().stops_needed, Some(1));
     // A 2 L tank: 4.5 L short is three fills; two at 9 L over 4.75 laps.
     let mut f = frame(SessionKind::Race, 10.0, vec![car(0, 1, 2, 0.25)], 0);
     f.session.laps_remaining = Some(5);
@@ -2646,6 +2661,22 @@ fn a_new_leader_is_told_once_it_has_led_for_a_while() {
     let told = events_of(&st, &["leader_changed"]);
     assert_eq!(told.len(), 2);
     assert_eq!(told[1]["is_player"], true);
+    // Outside a race, or a race not under way: no leader to tell.
+    for (kind, phase) in [
+        (SessionKind::Practice, SessionPhase::Racing),
+        (SessionKind::Race, SessionPhase::Checkered),
+    ] {
+        let mut st = state();
+        for (t, cars) in [(0.0, field.clone()), (10.0, field.clone())]
+            .into_iter()
+            .chain([20.0, 30.0, 40.0].map(|t| (t, swapped(0, 1))))
+        {
+            let mut f = frame(kind, t, cars, 3);
+            f.session.phase = phase;
+            st.ingest(f);
+        }
+        assert!(events_of(&st, &["leader_changed"]).is_empty(), "{kind:?}");
+    }
 }
 
 #[test]
@@ -2731,6 +2762,22 @@ fn the_pit_limiter_is_reminded_on_the_way_in() {
         .push(Warning::PitLimiter);
     st2.ingest(f);
     assert_eq!(events_of(&st2, &["pit_limiter_off"]).len(), 1);
+    // Off the track, or already on pit road: nothing either.
+    for (off, pit) in [(true, false), (false, true)] {
+        let mut st3 = st.clone();
+        let mut me = car(0, 1, 5, 0.87);
+        me.on_pit_road = pit;
+        let mut f = frame(SessionKind::Race, 7.0, vec![me, other.clone()], 0);
+        let p = f.player.as_mut().unwrap();
+        p.car.pit.planned = Some("player requested".into());
+        p.on_track = !off;
+        st3.ingest(f);
+        assert_eq!(
+            events_of(&st3, &["pit_limiter_off"]).len(),
+            1,
+            "{off} {pit}"
+        );
+    }
     // The next lap, without it: again.
     let mut f = frame(
         SessionKind::Race,
@@ -2878,6 +2925,30 @@ fn a_car_in_trouble_ahead_is_told_with_the_corner() {
         st.ingest(at(t, 0.65, 63.0, TrackSurface::OnTrack));
     }
     assert!(told(&st).is_empty());
+    // Nor is exactly the crawling speed.
+    let mut st = state();
+    for t in [1.0, 2.0, 3.0] {
+        let mut f = at(t, 0.65, 0.0, TrackSurface::OnTrack);
+        f.cars[1].extra.speed_mps = Some(CRAWLING * (5780.0 / 100.0));
+        st.ingest(f);
+    }
+    assert!(told(&st).is_empty());
+    // On pit road nothing is trouble.
+    let mut st = state();
+    for t in [1.0, 2.0, 3.0] {
+        let mut f = at(t, 0.65, 100.0, TrackSurface::OffTrack);
+        f.cars[1].on_pit_road = true;
+        st.ingest(f);
+    }
+    assert!(told(&st).is_empty());
+    // Off, then slow: the second starts its own second.
+    let mut st = state();
+    st.ingest(at(1.0, 0.65, 100.0, TrackSurface::OffTrack));
+    st.ingest(at(1.5, 0.65, 50.0, TrackSurface::OnTrack));
+    st.ingest(at(2.0, 0.65, 50.0, TrackSurface::OnTrack));
+    assert!(told(&st).is_empty());
+    st.ingest(at(2.5, 0.65, 50.0, TrackSurface::OnTrack));
+    assert_eq!(told(&st)[0]["kind"], "slow");
     // A standing car is the stopped call, not this one.
     let mut st = state();
     for t in [1.0, 2.0, 3.0] {

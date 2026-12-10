@@ -1325,6 +1325,9 @@ mod tests {
         // Two stops when a tank does not reach.
         let p = plans(&pace(0.0, 0.0), 1, 1, 20, 20.0, Some(8.4), Some(7.0), None);
         assert_eq!(p[0].stops.len(), 2);
+        // Of equal plans the earliest stop before the next is kept.
+        let stops: Vec<_> = p.iter().map(|p| p.stops.clone()).collect();
+        assert_eq!(stops, [[6, 13], [7, 14], [8, 15]]);
         // Not even three stops.
         assert!(plans(&pace(0.0, 0.0), 1, 1, 60, 20.0, Some(8.4), Some(7.0), None).is_empty());
     }
@@ -1405,6 +1408,7 @@ mod tests {
         // 900 s is the middle of lap 6; 1800 s that of lap 15.
         assert_eq!(m(&f, 3), Some(want(6, 14, true)));
         assert_eq!(mandatory(&f, 3, 0.5, None), None, "no pace, no laps");
+        assert_eq!(mandatory(&f, 3, 0.5, Some(0.0)), None);
         // At 120 s a lap, 900 s is the end of lap 5 to the second, 1980 s
         // that of lap 14: both in.
         let exact = PitWindow {
