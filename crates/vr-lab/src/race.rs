@@ -20,7 +20,42 @@ pub struct LapLog {
     pub pit: bool,
     pub invalid: bool,
     pub caution: bool,
+    pub fuel_used_l: Option<f64>,
+    /// The player had an incident or went off on the lap.
+    pub incident: bool,
     pub events: Vec<String>,
+}
+
+impl LapLog {
+    /// The lap says nothing about pace: the pits, a flag, an incident or
+    /// a time that does not count.
+    pub fn compromised(&self) -> bool {
+        self.pit || self.invalid || self.caution || self.incident
+    }
+}
+
+/// The gap to the leader on the final standings: laps down for a car
+/// lapped, as timing screens show it, else the time.
+pub fn gap_text(laps: Option<i32>, leader_laps: Option<i32>, gap_s: Option<f64>) -> String {
+    if let (Some(n), Some(lead)) = (laps, leader_laps)
+        && n < lead
+    {
+        return format!("+{} 周", lead - n);
+    }
+    match gap_s {
+        None => "--".into(),
+        Some(g) if g.abs() < 0.0005 => "トップ".into(),
+        Some(g) => format!("+{g:.3}"),
+    }
+}
+
+/// The best lap of a session that counts.
+pub fn best_lap(r: &SessionRecord) -> Option<f64> {
+    r.laps
+        .iter()
+        .filter(|l| !l.invalid)
+        .filter_map(|l| l.time_s)
+        .min_by(f64::total_cmp)
 }
 
 /// A flag by its name on a Japanese timing screen.
@@ -94,6 +129,8 @@ pub fn log(r: &SessionRecord) -> Vec<LapLog> {
             pit: l.pit,
             invalid: l.invalid,
             caution: l.caution,
+            fuel_used_l: l.fuel_used_l,
+            incident: false,
             events: Vec::new(),
         })
         .collect();
@@ -107,6 +144,14 @@ pub fn log(r: &SessionRecord) -> Vec<LapLog> {
             .iter()
             .position(|end| e.session_time_s <= *end)
             .unwrap_or(laps.len());
+        if i < laps.len()
+            && matches!(
+                e.kind,
+                EventKind::Incident { .. } | EventKind::OffTrack { .. }
+            )
+        {
+            laps[i].incident = true;
+        }
         let into = if i < laps.len() {
             &mut laps[i].events
         } else {
@@ -147,6 +192,8 @@ pub fn log(r: &SessionRecord) -> Vec<LapLog> {
             pit: false,
             invalid: false,
             caution: false,
+            fuel_used_l: None,
+            incident: false,
             events: running,
         });
     }
@@ -163,6 +210,35 @@ pub struct SetupRow {
     /// The value in the setup compared with, when it differs (`--` where
     /// it had none).
     pub before: Option<String>,
+    /// How far the value moved, with its unit, where both are numbers:
+    /// `+1 deg`, `-0.5 %`.
+    pub delta: Option<String>,
+}
+
+/// `now - before` where both start with a number and share a unit.
+pub fn delta(before: &str, now: &str) -> Option<String> {
+    fn split(v: &str) -> Option<(f64, &str, usize)> {
+        let v = v.trim();
+        let end = v
+            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
+            .unwrap_or(v.len());
+        let num = &v[..end];
+        let decimals = num.split_once('.').map_or(0, |(_, d)| d.len());
+        Some((num.parse().ok()?, v[end..].trim(), decimals))
+    }
+    let (b, unit_b, db) = split(before)?;
+    let (n, unit, dn) = split(now)?;
+    if unit != unit_b {
+        return None;
+    }
+    let d = n - b;
+    let places = db.max(dn);
+    let mut out = format!("{d:+.places$}");
+    if !unit.is_empty() {
+        out.push(' ');
+        out.push_str(unit);
+    }
+    Some(out)
 }
 
 /// The items of `now`, each with what `before` had where it differs.
@@ -172,15 +248,17 @@ pub fn setup_rows(now: &Setup, before: Option<&Setup>) -> Vec<SetupRow> {
         .map(|i| {
             let (group, name) = i.path.rsplit_once('/').unwrap_or(("", &i.path));
             let was = before.map(|b| b.items.iter().find(|o| o.path == i.path));
+            let before = match was {
+                Some(Some(o)) if o.value != i.value => Some(o.value.clone()),
+                Some(None) => Some("--".into()),
+                _ => None,
+            };
             SetupRow {
                 group: group.to_string(),
                 name: name.to_string(),
                 value: i.value.clone(),
-                before: match was {
-                    Some(Some(o)) if o.value != i.value => Some(o.value.clone()),
-                    Some(None) => Some("--".into()),
-                    _ => None,
-                },
+                delta: before.as_deref().and_then(|b| delta(b, &i.value)),
+                before,
             }
         })
         .collect()
@@ -390,6 +468,7 @@ mod tests {
     fn each_event_goes_to_the_lap_it_happened_on() {
         let mut r = record();
         r.laps = vec![lap(1, 100.0), lap(2, 190.0), lap(3, 280.0)];
+        r.laps[0].fuel_used_l = Some(2.5);
         r.events = vec![
             event(50.0, EventKind::FlagRaised { flag: Flag::Green }),
             // A fight: two places gained, one lost back, on the lap.
@@ -422,8 +501,11 @@ mod tests {
         assert_eq!(l[0].events, ["緑旗", "P4 → P3"]);
         assert!(l[1].events.is_empty() && l[1].pit && !l[1].caution);
         assert_eq!(l[2].events, ["コースアウト"]);
-        assert!(l[2].invalid && l[2].caution);
+        assert!(l[2].invalid && l[2].caution && l[2].incident);
+        assert!(!l[0].incident && !l[0].compromised());
+        assert!(l[1].compromised() && !l[1].incident);
         assert_eq!((l[2].position, l[2].time_s), (Some(3), Some(90.0)));
+        assert_eq!(l[0].fuel_used_l, Some(2.5));
         assert_eq!(
             l[3],
             LapLog {
@@ -433,6 +515,8 @@ mod tests {
                 pit: false,
                 invalid: false,
                 caution: false,
+                fuel_used_l: None,
+                incident: false,
                 events: vec!["チェッカー".into(), "P3 → P2".into()],
             }
         );
@@ -486,6 +570,45 @@ mod tests {
             ]
         );
         assert!(setup_rows(&now, None).iter().all(|r| r.before.is_none()));
+        assert_eq!(rows[1].delta.as_deref(), Some("+1 deg"));
+        assert_eq!(rows[2].delta, None);
+    }
+
+    #[test]
+    fn a_change_is_told_by_how_far_it_moved() {
+        assert_eq!(delta("7 deg", "8 deg").as_deref(), Some("+1 deg"));
+        assert_eq!(delta("56.5%", "56.0%").as_deref(), Some("-0.5 %"));
+        assert_eq!(delta("1.65 bar", "1.7 bar").as_deref(), Some("+0.05 bar"));
+        assert_eq!(delta("3", "5").as_deref(), Some("+2"));
+        assert_eq!(delta("-2", "-2.5").as_deref(), Some("-0.5"));
+        assert_eq!(delta("3", "3").as_deref(), Some("+0"));
+        assert_eq!(delta("7 deg", "8 mm"), None);
+        assert_eq!(delta("--", "8 mm"), None);
+        assert_eq!(delta("Soft", "Hard"), None);
+        assert_eq!(delta("7", "x"), None);
+    }
+
+    #[test]
+    fn a_lapped_car_is_laps_down_not_seconds() {
+        assert_eq!(gap_text(Some(5), Some(6), Some(1.04)), "+1 周");
+        assert_eq!(gap_text(Some(4), Some(6), Some(1.04)), "+2 周");
+        assert_eq!(gap_text(Some(6), Some(6), Some(1.04)), "+1.040");
+        assert_eq!(gap_text(Some(6), Some(6), Some(0.0004)), "トップ");
+        assert_eq!(gap_text(Some(6), Some(6), Some(0.0005)), "+0.001");
+        assert_eq!(gap_text(None, Some(6), Some(2.0)), "+2.000");
+        assert_eq!(gap_text(Some(5), None, None), "--");
+    }
+
+    #[test]
+    fn the_best_lap_is_the_fastest_that_counts() {
+        let mut r = record();
+        assert_eq!(best_lap(&r), None);
+        r.laps = vec![lap(1, 100.0), lap(2, 190.0), lap(3, 280.0)];
+        r.laps[0].time_s = Some(95.0);
+        r.laps[1].time_s = None;
+        // Lap 3 is invalid.
+        r.laps[2].time_s = Some(80.0);
+        assert_eq!(best_lap(&r), Some(95.0));
     }
 
     #[test]

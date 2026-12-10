@@ -210,10 +210,10 @@ fn main() {
     }));
     let _ = app.update(agent(AgentEvent::Chunk {
         turn: 1,
-        text: "L2 は T1 と T6 で 0.1 秒ずつ失っています。\n\n\
-               1. T1: ブレーキを 3 m 奥へ。L1 と同じ減速 G で止まれています。\n\
-               2. T6: 最低速度が 2 km/h 低い。ブレーキを早めに抜いて転がす。\n\
-               3. T9 出口: 全開が 6 m 遅い。舵を早く戻してから踏む。"
+        text: "L2 が L1 に負けているのは T5（+0.040）と T7（+0.026）です。\n\n\
+               1. T5: ブレーキが 2 m 早い。L1 と同じ減速 G で止まれているので、2 m 奥まで我慢する。\n\
+               2. T7: ブレーキが 2 m 早く、最低速度も 1.6 km/h 低い。踏力を早めに抜いて転がす。\n\
+               3. T1 は L2 のほうが 0.021 速い。この進入はそのまま。"
             .into(),
     }));
     let _ = app.update(agent(AgentEvent::TurnEnd {
@@ -222,7 +222,7 @@ fn main() {
         usage: None,
     }));
     let _ = app.update(Message::CoachInput(
-        "T6 のブレーキの抜き方をもっと詳しく".into(),
+        "T7 のブレーキの抜き方をもっと詳しく".into(),
     ));
     let _ = app.update(Message::Ask);
     let _ = app.update(agent(AgentEvent::Tool {

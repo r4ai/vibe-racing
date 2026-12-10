@@ -212,6 +212,8 @@ pub enum Message {
     Opened(Result<Box<SessionRecord>, String>),
     Toggle(i32),
     Reference(Key),
+    /// Opens a lap of the race log in the graphs, against the reference.
+    Inspect(i32),
     Loaded(Key, Result<Arc<LapData>, String>),
     Graph(Interaction),
     Pick(f64),
@@ -542,6 +544,25 @@ impl App {
                     self.picked.insert(0, k);
                     self.rebuild();
                 }
+            }
+            Message::Inspect(lap) => {
+                let Some(r) = &self.record else {
+                    return Task::none();
+                };
+                let key = Key {
+                    session: r.id.clone(),
+                    lap,
+                };
+                self.mode = Mode::Graphs;
+                self.picked.truncate(1);
+                let task = if self.picked.first() == Some(&key) {
+                    Task::none()
+                } else {
+                    self.picked.push(key.clone());
+                    self.load(key)
+                };
+                self.rebuild();
+                return task;
             }
             Message::Loaded(key, result) => {
                 self.loading.remove(&key);
@@ -1596,6 +1617,31 @@ mod tests {
         assert!(app.previous.is_none(), "for another session");
         let _ = app.update(Message::Previous(ID.into(), Some(Box::new(before))));
         assert_eq!(app.setup_rows()[0].before.as_deref(), Some("old"));
+
+        // A lap of the log opens in the graphs against the reference.
+        let reference = app.picked[0].clone();
+        let _ = app.update(Message::Mode(Mode::Race));
+        let lap = if reference.lap == 2 { 3 } else { 2 };
+        let _ = app.update(Message::Inspect(lap));
+        settle(&mut app);
+        assert_eq!(app.mode, Mode::Graphs);
+        assert_eq!(
+            app.picked,
+            [
+                reference.clone(),
+                Key {
+                    session: ID.into(),
+                    lap
+                }
+            ]
+        );
+        assert_eq!(app.view.as_ref().unwrap().names.len(), 2);
+        // The reference itself: only the reference.
+        let _ = app.update(Message::Inspect(reference.lap));
+        assert_eq!(app.picked, [reference]);
+        assert_eq!(app.view.as_ref().unwrap().names.len(), 1);
+        let _ = app.update(Message::Inspect(lap));
+        settle(&mut app);
         assert!(Mode::Graphs.beside() && Mode::Scatter.beside() && Mode::Coach.beside());
         assert!(!Mode::Sheet.beside() && !Mode::Race.beside() && !Mode::Setup.beside());
         let mut bare = App::new(app.store.clone());

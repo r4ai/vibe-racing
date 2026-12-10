@@ -350,6 +350,7 @@ impl App {
                 head("周", 44.0),
                 head("タイム", 84.0),
                 head("順位", 48.0),
+                head("燃料", 56.0),
                 text("出来事").size(style::text::XS).style(muted)
             ]
             .spacing(10)
@@ -362,17 +363,37 @@ impl App {
                     marks.push(m.to_string());
                 }
             }
-            marks.extend(l.events);
-            laps = laps.push(
-                row![
-                    cell(format!("L{}", l.lap), 44.0),
-                    cell(l.time_s.map_or("走行中".into(), fmt_lap), 84.0),
-                    cell(l.position.map_or("--".into(), |p| format!("P{p}")), 48.0),
-                    text(marks.join(" · ")).size(style::text::SM),
-                ]
-                .spacing(10)
-                .align_y(Center),
-            );
+            marks.extend(l.events.iter().cloned());
+            let compromised = l.compromised();
+            let line = row![
+                cell(format!("L{}", l.lap), 44.0),
+                cell(l.time_s.map_or("走行中".into(), fmt_lap), 84.0).style(
+                    move |theme: &Theme| {
+                        text::Style {
+                            color: compromised
+                                .then(|| shadcn_iced::tokens(theme).palette.muted_foreground),
+                        }
+                    }
+                ),
+                cell(l.position.map_or("--".into(), |p| format!("P{p}")), 48.0),
+                cell(
+                    l.fuel_used_l.map_or("--".into(), |f| format!("{f:.2}")),
+                    56.0
+                ),
+                text(marks.join(" · ")).size(style::text::SM),
+            ]
+            .spacing(10)
+            .align_y(Center);
+            let lap = l.lap;
+            laps = laps.push(if l.time_s.is_some() {
+                Element::from(
+                    iced::widget::mouse_area(container(line).padding([2, 0]).width(Fill))
+                        .interaction(iced::mouse::Interaction::Pointer)
+                        .on_press(Message::Inspect(lap)),
+                )
+            } else {
+                container(line).padding([2, 0]).into()
+            });
         }
         let mut table = column![
             row![
@@ -385,6 +406,7 @@ impl App {
             .spacing(10)
         ]
         .spacing(4);
+        let leader_laps = r.standings.iter().filter_map(|s| s.laps_completed).max();
         for s in &r.standings {
             let who = format!("#{} {}", s.car.number, s.car.driver);
             let line = row![
@@ -402,12 +424,7 @@ impl App {
                     40.0
                 ),
                 cell(
-                    s.gap_to_leader_s
-                        .map_or("--".into(), |g| if g.abs() < 0.0005 {
-                            "トップ".into()
-                        } else {
-                            format!("+{g:.3}")
-                        }),
+                    vr_lab::race::gap_text(s.laps_completed, leader_laps, s.gap_to_leader_s),
                     72.0
                 ),
                 cell(s.best_lap_s.map_or("--".into(), fmt_lap), 80.0),
@@ -426,7 +443,13 @@ impl App {
         }
         row![
             scroll_area(
-                column![text("周ごと").font(font::semibold()), laps]
+                column![
+                    text("周ごと").font(font::semibold()),
+                    text("周をクリックするとグラフで基準と比べます。灰色のタイムはピット・旗・インシデント・無効の周です。")
+                        .size(style::text::XS)
+                        .style(muted),
+                    laps
+                ]
                     .spacing(8)
                     .padding(16)
             )
@@ -454,16 +477,36 @@ impl App {
                 .into();
         };
         let amber = Color::from_rgb8(0xfb, 0xbf, 0x24);
-        let mut title = format!("セットアップ {}", setup.name.as_deref().unwrap_or(""));
-        if let Some(p) = &self.previous {
-            title.push_str(&format!(
-                "　（前回 {} と比べて）",
-                vr_engine::fmt_utc(p.started_ms)
-            ));
-        }
+        let rows = self.setup_rows();
+        let title = format!("セットアップ {}", setup.name.as_deref().unwrap_or(""));
         let mut items = column![text(title).font(font::semibold())].spacing(4);
+        if let Some(p) = &self.previous {
+            let changed = rows.iter().filter(|r| r.before.is_some()).count();
+            let best = |r: &SessionRecord| vr_lab::race::best_lap(r);
+            let result = match (best(p), best(r)) {
+                (Some(a), Some(b)) => format!(
+                    "ベスト {} → {}（{}）",
+                    fmt_lap(a),
+                    fmt_lap(b),
+                    signed(b - a)
+                ),
+                _ => String::new(),
+            };
+            items = items.push(
+                row![
+                    text(format!("前回との違い {changed} 項目　{result}")).size(style::text::SM),
+                    Space::new().width(Fill),
+                    button(format!("前回 {} を開く", vr_engine::fmt_utc(p.started_ms)))
+                        .variant(Variant::Outline)
+                        .size(button::Size::Sm)
+                        .on_press(Message::Open(p.id.clone())),
+                ]
+                .spacing(10)
+                .align_y(Center),
+            );
+        }
         let mut group = None;
-        for row_ in self.setup_rows() {
+        for row_ in rows {
             if group.as_ref() != Some(&row_.group) {
                 items = items.push(
                     container(
@@ -490,7 +533,12 @@ impl App {
             ]
             .spacing(10);
             if let Some(b) = row_.before {
-                line = line.push(text(format!("← {b}")).size(style::text::SM).style(muted));
+                let moved = row_.delta.map_or(String::new(), |d| format!("（{d}）"));
+                line = line.push(
+                    text(format!("前回 {b}{moved}"))
+                        .size(style::text::SM)
+                        .style(muted),
+                );
             }
             items = items.push(line);
         }
