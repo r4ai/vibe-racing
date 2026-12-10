@@ -234,6 +234,8 @@ pub enum Message {
     /// Keeps the reference lap when another session of the track opens,
     /// or lets it go.
     Pin(bool),
+    /// Lists the stretches by time lost, or round the lap.
+    ByLoss(bool),
     /// The last run of the same car on the same track, for the setup.
     Previous(String, Option<Box<SessionRecord>>),
     CoachInput(String),
@@ -303,6 +305,8 @@ pub struct App {
     previous: Option<SessionRecord>,
     /// A reference lap kept across sessions of its track.
     pinned: Option<Key>,
+    /// The stretches by time lost instead of round the lap.
+    pub by_loss: bool,
 }
 
 /// The colors of the laps, the reference first: white, then colors that
@@ -385,6 +389,7 @@ impl App {
             coach: Coach::default(),
             previous: None,
             pinned: None,
+            by_loss: false,
         }
     }
 
@@ -665,6 +670,7 @@ impl App {
                 self.channels.retain(|k| *k != name);
                 self.rebuild();
             }
+            Message::ByLoss(on) => self.by_loss = on,
             Message::Pin(on) => {
                 self.pinned = if on {
                     self.picked.first().cloned()
@@ -872,6 +878,26 @@ impl App {
             return Vec::new();
         };
         vr_lab::race::setup_rows(now, self.previous.as_ref().and_then(|p| p.setup.as_ref()))
+    }
+
+    /// The stretches in the order listed: round the lap, or by what the
+    /// first lap compared lost against the reference, most first (gains
+    /// last, stretches with nothing to compare at the end).
+    pub fn stretch_order(&self) -> Vec<usize> {
+        let Some(v) = &self.view else {
+            return Vec::new();
+        };
+        let mut order: Vec<usize> = (0..v.rows.len()).collect();
+        if self.by_loss {
+            let loss = |i: usize| {
+                v.rows[i]
+                    .laps
+                    .get(1)
+                    .map_or(f64::NEG_INFINITY, |l| l.delta_s)
+            };
+            order.sort_by(|a, b| loss(*b).total_cmp(&loss(*a)));
+        }
+        order
     }
 
     /// The reference lap kept across sessions.
@@ -1354,6 +1380,22 @@ mod tests {
             .position(|r| r.segment.name == "T1")
             .unwrap();
         let _ = app.update(Message::Segment(t1_index));
+
+        // The stretches by time lost: the most first, gains last.
+        let rows = app.view.as_ref().unwrap().rows.len();
+        assert_eq!(app.stretch_order(), (0..rows).collect::<Vec<_>>());
+        let _ = app.update(Message::ByLoss(true));
+        let lost: Vec<f64> = app
+            .stretch_order()
+            .iter()
+            .map(|&i| app.view.as_ref().unwrap().rows[i].laps[1].delta_s)
+            .collect();
+        assert_eq!(lost.len(), rows);
+        assert!(lost.windows(2).all(|w| w[0] >= w[1]), "{lost:?}");
+        assert!(lost[0] > 0.0 && lost[rows - 1] < 0.0, "{lost:?}");
+        let _ = app.update(Message::ByLoss(false));
+        assert!(!app.by_loss);
+        assert!(App::new(app.store.clone()).stretch_order().is_empty());
         let pad = ((t1.segment.to_m - t1.segment.from_m) * 0.15).max(20.0);
         assert!(close(
             app.window,

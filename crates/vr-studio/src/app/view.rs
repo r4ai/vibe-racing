@@ -978,7 +978,20 @@ impl App {
             cache: &self.map_cache,
             on_pick: Box::new(Message::Pick),
         };
-        let mut head = row![text("区間").size(style::text::XS).style(muted).width(Fill)].spacing(6);
+        let mut head = row![
+            text("区間").size(style::text::XS).style(muted),
+            button(if self.by_loss {
+                "損の順"
+            } else {
+                "周の順"
+            })
+            .variant(Variant::Ghost)
+            .size(button::Size::Sm)
+            .on_press(Message::ByLoss(!self.by_loss)),
+            Space::new().width(Fill)
+        ]
+        .spacing(6)
+        .align_y(Center);
         for (k, name) in v.names.iter().enumerate().skip(1).take(3) {
             head = head.push(
                 text(name.clone())
@@ -998,7 +1011,8 @@ impl App {
             .collect();
         worst.sort_by(|a, b| b.1.total_cmp(&a.1));
         worst.truncate(3);
-        for (i, r) in v.rows.iter().enumerate() {
+        for i in self.stretch_order() {
+            let r = &v.rows[i];
             let mut line = row![
                 iced::widget::mouse_area(
                     text(r.segment.name.clone())
