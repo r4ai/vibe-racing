@@ -587,6 +587,58 @@ pub struct PitState {
     /// The stop the rules require has been made.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mandatory_done: Option<bool>,
+    /// A penalty the driver still has to serve, where the game tells it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub penalty: Option<Penalty>,
+}
+
+/// A penalty to serve.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Penalty {
+    pub kind: PenaltyKind,
+    /// How many of this kind are to be served, where more than one.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub count: u32,
+    /// Seconds to stand (stop and go), added (time) or to give back (slow
+    /// down), where the game tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+    /// Laps left to serve it in, where the game tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub laps_left: Option<i32>,
+}
+
+fn one() -> u32 {
+    1
+}
+
+fn is_one(n: &u32) -> bool {
+    *n == 1
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PenaltyKind {
+    /// Through the pit lane at its limit, without stopping.
+    DriveThrough,
+    /// Stop in the box for some seconds, without service.
+    StopGo,
+    /// Seconds added, served at a stop or at the end.
+    Time,
+    /// Give back time or a place on track.
+    SlowDown,
+}
+
+impl PenaltyKind {
+    /// As it is written in JSON, e.g. `"drive_through"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DriveThrough => "drive_through",
+            Self::StopGo => "stop_go",
+            Self::Time => "time",
+            Self::SlowDown => "slow_down",
+        }
+    }
 }
 
 /// From and to, both included, in laps or in minutes of the session.
@@ -753,6 +805,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_penalty_names_its_count_only_above_one() {
+        let mut pen = Penalty {
+            kind: PenaltyKind::StopGo,
+            count: 1,
+            seconds: None,
+            laps_left: None,
+        };
+        let one = serde_json::to_value(pen).unwrap();
+        assert_eq!(one, serde_json::json!({"kind": "stop_go"}));
+        assert_eq!(serde_json::from_value::<Penalty>(one).unwrap(), pen);
+        pen.count = 2;
+        assert_eq!(serde_json::to_value(pen).unwrap()["count"], 2);
+    }
+
+    #[test]
     fn wetness_is_written_as_before() {
         for w in Wetness::ALL {
             let json = serde_json::to_string(&w).unwrap();
@@ -863,6 +930,31 @@ mod ams2_tests {
         assert!(json["tyres"].get("live").is_none());
         assert!(json["tyres"]["lf"].get("core_c").is_none());
         assert!(json["pit"].get("planned").is_none());
+        assert!(json["pit"].get("penalty").is_none());
+        let p = Penalty {
+            kind: PenaltyKind::StopGo,
+            count: 1,
+            seconds: Some(10.0),
+            laps_left: None,
+        };
+        assert_eq!(
+            serde_json::to_value(p).unwrap(),
+            serde_json::json!({"kind": "stop_go", "seconds": 10.0})
+        );
+        let back: Penalty =
+            serde_json::from_value(serde_json::json!({"kind": "drive_through"})).unwrap();
+        assert_eq!((back.kind, back.count), (PenaltyKind::DriveThrough, 1));
+        for k in [
+            PenaltyKind::DriveThrough,
+            PenaltyKind::StopGo,
+            PenaltyKind::Time,
+            PenaltyKind::SlowDown,
+        ] {
+            assert_eq!(
+                serde_json::to_value(k).unwrap(),
+                serde_json::json!(k.as_str())
+            );
+        }
         let json = serde_json::to_value(CarExtra::default()).unwrap();
         assert_eq!(json, serde_json::json!({}));
         let t = Tyres {

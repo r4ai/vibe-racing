@@ -16,7 +16,7 @@ CLI `vr` がゲームのテレメトリを解析し、Claude Code / Codex 用ス
 - **常駐コレクター**: `vr serve` が 60 Hz で読み続け、周回・燃費・ギャップ推移を蓄積
 - **1 コマンド回答**: エージェントは原則 `vr brief` だけを実行
 - **スキル**: 返答の長さ・丸め・推測禁止の規範
-- **ゲーム非依存**: ゲーム固有の処理は入力アダプタに限定。対応は iRacing（Windows）、Automobilista 2（Windows）、Assetto Corsa（Windows、UDP なら他の PC から）、Assetto Corsa Competizione（Windows）、RaceRoom（Windows）、Le Mans Ultimate・rFactor 2（Windows）、F1 25（UDP、コンソールも可）
+- **ゲーム非依存**: ゲーム固有の処理は入力アダプタに限定。対応は iRacing（Windows）、Automobilista 2（Windows）、Assetto Corsa（Windows、UDP なら他の PC から）、Assetto Corsa Competizione（Windows）、RaceRoom（Windows）、Le Mans Ultimate・rFactor 2（Windows）、F1 25・Forza Motorsport・Forza Horizon（UDP、コンソールも可）、Live for Speed（UDP・InSim、どの OS でも）
 
 ```mermaid
 flowchart LR
@@ -24,7 +24,7 @@ flowchart LR
     Agent["Claude Code / Codex<br/>＋ race-engineer スキル"]
     Vr["vr"]
     Serve["vr serve<br/>（履歴を保持）"]
-    Game["iRacing / AMS2 / Assetto Corsa / ACC / RaceRoom / LMU / rF2 / F1 25"]
+    Game["iRacing / AMS2 / Assetto Corsa / ACC / RaceRoom / LMU / rF2 / F1 25 / Forza / LFS"]
 
     Driver -->|質問| Agent
     Agent -->|返答| Driver
@@ -81,7 +81,7 @@ flowchart LR
 - フラッグ、順位変動、ピットイン・アウト、インシデント、周回、自己ベスト
 - ファステストラップ、ペナルティ、トラックリミット、タイヤ・ブレーキの温度、摩耗、ピットウィンドウ、路面温度、レースの残り、周回遅れ・速いクラスの接近
 - 燃料不足、損傷、路面の変化、車内設定の変更、作戦の助言
-- 差分取得（`vr events --since`）とストリーム（`vr watch`）
+- 差分取得（`vr events --since`）とストリーム（`vr watch`）、条件が揃うまでの待機（`vr wait --event pit_stop_done`、`vr wait --when fuel<3`）
 
 ### 出力
 
@@ -127,19 +127,21 @@ flowchart LR
 
 ソースからビルド。
 
-| ツール                     | バージョン           | 補足                         |
-| -------------------------- | -------------------- | ---------------------------- |
-| Rust                       | stable（1.88 以上）  | [rustup](https://rustup.rs/) |
-| iRacing                    | 現行版               | 実走時のみ。Windows 専用     |
-| Automobilista 2            | 共有メモリ v14 以降  | 実走時のみ。Windows 専用     |
-| Assetto Corsa              | 1.14 以上            | 実走時のみ                   |
-| Assetto Corsa Competizione | 現行版               | 実走時のみ。Windows 専用     |
-| RaceRoom                   | 共有メモリ主版 3     | 実走時のみ。Windows 専用     |
-| Le Mans Ultimate           | 現行版               | 実走時のみ。Windows 専用     |
-| rFactor 2                  | 共有メモリプラグイン | 実走時のみ。Windows 専用     |
-| F1 25                      | UDP 形式 2025        | 実走時のみ                   |
-| Claude Code または Codex   | 現行版               |                              |
-| VOICEVOX                   | 0.25 以上            | 音声無線のみ                 |
+| ツール                     | バージョン             | 補足                         |
+| -------------------------- | ---------------------- | ---------------------------- |
+| Rust                       | stable（1.88 以上）    | [rustup](https://rustup.rs/) |
+| iRacing                    | 現行版                 | 実走時のみ。Windows 専用     |
+| Automobilista 2            | 共有メモリ v14 以降    | 実走時のみ。Windows 専用     |
+| Assetto Corsa              | 1.14 以上              | 実走時のみ                   |
+| Assetto Corsa Competizione | 現行版                 | 実走時のみ。Windows 専用     |
+| RaceRoom                   | 共有メモリ主版 3       | 実走時のみ。Windows 専用     |
+| Le Mans Ultimate           | 現行版                 | 実走時のみ。Windows 専用     |
+| rFactor 2                  | 共有メモリプラグイン   | 実走時のみ。Windows 専用     |
+| F1 25                      | UDP 形式 2025          | 実走時のみ                   |
+| Forza Motorsport・Horizon  | Data Out（Sled・Dash） | 実走時のみ                   |
+| Live for Speed             | 0.7 以降（InSim 10）   | 実走時のみ                   |
+| Claude Code または Codex   | 現行版                 |                              |
+| VOICEVOX                   | 0.25 以上              | 音声無線のみ                 |
 
 ### インストール
 
@@ -180,7 +182,7 @@ vr serve
 
 ### Assetto Corsa で使う
 
-コースに出て `vr serve` を起動する（`--game` 無しなら iRacing・Automobilista 2・Assetto Corsa Competizione・Assetto Corsa・RaceRoom・Le Mans Ultimate・rFactor 2・F1 25 の順に、セッション中のものを探す）。
+コースに出て `vr serve` を起動する（`--game` 無しなら iRacing・Automobilista 2・Assetto Corsa Competizione・Assetto Corsa・RaceRoom・Le Mans Ultimate・rFactor 2・F1 25・Forza・Live for Speed の順に、セッション中のものを探す）。
 
 ```powershell
 vr serve --game ac
@@ -225,6 +227,26 @@ rFactor 2 は [rF2SharedMemoryMapPlugin](https://github.com/TheIronWolfModding/r
 - 舵角を出さないため、挙動の傾向と変更案は使えない
 - 何がどう読めるかは [crates/vr-f1/docs/data.md](crates/vr-f1/docs/data.md)
 
+### Forza Motorsport・Forza Horizon で使う
+
+ゲームの設定の HUD とゲームプレイ（Horizon）またはテレメトリ（Motorsport）で Data Out を On、IP を `127.0.0.1`、ポートを 5300 にする（ゲームに既定値は無く、5300 は慣例）。
+あとは `vr serve` を起動する。パケットが届いていれば自動で選ばれる（`--game forza` で固定。ほかのポートは `--host 127.0.0.1:ポート`）。
+
+- Xbox・別の PC からは、ゲームの IP にこの PC を指定して `vr serve --game forza --host 0.0.0.0`
+- 送られるのは自車だけ。他車・差・フラッグ・燃料の量（割合のみ）・コース長は読めない
+- 何がどう読めるかは [crates/vr-forza/docs/data.md](crates/vr-forza/docs/data.md)
+
+### Live for Speed で使う
+
+LFS の `cfg.txt` で OutGauge（ポート 30000）と OutSim（ポート 30001、`OutSim Opts 1ff`）の Mode を 1、IP を `127.0.0.1` にして LFS を起動し直し、チャットで `/insim 29999` と打つ。
+あとは `vr serve` を起動する。パケットが届いていれば自動で選ばれる（`--game lfs` で固定）。
+
+- 別の PC の LFS は、OutGauge と OutSim の IP をこの PC にして `vr serve --game lfs --host LFSのPC`（InSim のポートは `--host PC:ポート`）
+- OutGauge だけでも自車は読める。InSim があると全車の周回・差・ピット・ペナルティ・旗・結果が加わる
+- InSim だけでも自車のピット・ペナルティ・速度は読める（回転数やギアなどダッシュボードの値は OutGauge か OutSim から）
+- 燃料は割合だけ（タンク容量が出ない）、タイヤの温度・空気圧・摩耗とコース長は読めない
+- 何がどう読めるかは [crates/vr-lfs/docs/data.md](crates/vr-lfs/docs/data.md)
+
 ### 声で聞く
 
 [VOICEVOX](https://voicevox.hiroshiba.jp/) を導入し、[OpenRouter](https://openrouter.ai/) のキーを設定して起動する。
@@ -264,25 +286,26 @@ $env:OPENROUTER_API_KEY = "<key>"; cargo run --release -p vr-radio
 
 ### コマンド
 
-| コマンド                               | 内容                           |
-| -------------------------------------- | ------------------------------ |
-| `vr brief`                             | 無線回答用サマリ               |
-| `vr gap [--car 23]`                    | 前後・指定車との差、近くの車   |
-| `vr fuel`                              | 燃料と給油量                   |
-| `vr strategy`                          | 作戦                           |
-| `vr standings [--top N \| --around N]` | 順位表                         |
-| `vr laps [--car N] [--last N]`         | ラップ履歴                     |
-| `vr car` / `vr setup` / `vr handling`  | 車の状態・セットアップ・挙動   |
-| `vr sessions list`                     | 過去のセッション               |
-| `vr sessions analyse`                  | セットアップの分析             |
-| `vr channels [語]` / `vr info [パス]`  | ゲームの全データ               |
-| `vr sectors [--car 23]`                | セクタータイムと失った場所     |
-| `vr say <話題>`                        | 決まった質問への結論           |
-| `vr forecast`                          | このままの着順、いつ追いつくか |
-| `vr sessions corners`                  | コーナーごとの損の原因         |
-| `vr events [--since SEQ]` / `vr watch` | イベント                       |
-| `vr live [--hz N]`                     | 刻々と変わる値                 |
-| `vr record --out x.ndjson`             | 記録のみ                       |
+| コマンド                                | 内容                           |
+| --------------------------------------- | ------------------------------ |
+| `vr brief`                              | 無線回答用サマリ               |
+| `vr gap [--car 23]`                     | 前後・指定車との差、近くの車   |
+| `vr fuel`                               | 燃料と給油量                   |
+| `vr strategy`                           | 作戦                           |
+| `vr standings [--top N \| --around N]`  | 順位表                         |
+| `vr laps [--car N] [--last N]`          | ラップ履歴                     |
+| `vr car` / `vr setup` / `vr handling`   | 車の状態・セットアップ・挙動   |
+| `vr sessions list`                      | 過去のセッション               |
+| `vr sessions analyse`                   | セットアップの分析             |
+| `vr channels [語]` / `vr info [パス]`   | ゲームの全データ               |
+| `vr sectors [--car 23]`                 | セクタータイムと失った場所     |
+| `vr say <話題>`                         | 決まった質問への結論           |
+| `vr forecast`                           | このままの着順、いつ追いつくか |
+| `vr sessions corners`                   | コーナーごとの損の原因         |
+| `vr events [--since SEQ]` / `vr watch`  | イベント                       |
+| `vr wait --event 種類` / `--when 値<数` | イベント・閾値まで待つ         |
+| `vr live [--hz N]`                      | 刻々と変わる値                 |
+| `vr record --out x.ndjson`              | 記録のみ                       |
 
 詳細は [commands.md](skills/race-engineer/references/commands.md)。
 

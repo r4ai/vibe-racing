@@ -252,6 +252,18 @@ fn pit_line(p: &vr_core::PitState) -> String {
         Some(false) => s.push_str(" | mandatory stop NOT done"),
         None => {}
     }
+    if let Some(pen) = &p.penalty {
+        let _ = write!(s, " | TO SERVE: {}", pen.kind.as_str().replace('_', " "));
+        if let Some(sec) = pen.seconds {
+            let _ = write!(s, " {sec:.0}s");
+        }
+        if pen.count > 1 {
+            let _ = write!(s, " x{}", pen.count);
+        }
+        if let Some(l) = pen.laps_left {
+            let _ = write!(s, " within {l} lap(s)");
+        }
+    }
     s
 }
 
@@ -521,6 +533,19 @@ impl StrategyReport {
         }
         if let Some((a, b)) = self.fuel_window {
             let _ = writeln!(out, "fuel window for a single stop: end of lap {a} to {b}");
+        }
+        if let Some(m) = &self.mandatory {
+            let _ = writeln!(
+                out,
+                "mandatory stop NOT done: the plans stop in its window, end of lap {} to {}{}",
+                m.from_lap,
+                m.to_lap,
+                if m.estimated {
+                    " (from minutes, at the current pace)"
+                } else {
+                    ""
+                }
+            );
         }
         if !self.plans.is_empty() {
             out.push_str("plans (stop at the end of lap):\n");
@@ -1058,6 +1083,24 @@ mod tests {
         };
         let line = pit_line(&fuel_only);
         assert!(!line.contains("kPa") && !line.contains("Wet"), "{line}");
+        // One penalty is told without a count; more with it.
+        let mut pen = vr_core::Penalty {
+            kind: vr_core::PenaltyKind::DriveThrough,
+            count: 1,
+            seconds: None,
+            laps_left: None,
+        };
+        let served = |pen| PitState {
+            penalty: Some(pen),
+            ..Default::default()
+        };
+        assert!(
+            pit_line(&served(pen)).ends_with(" | TO SERVE: drive through"),
+            "{}",
+            pit_line(&served(pen))
+        );
+        pen.count = 2;
+        assert!(pit_line(&served(pen)).ends_with(" | TO SERVE: drive through x2"));
         let c = CarTelemetry {
             ffb: Some(1.0),
             gear_grind: Some(true),
@@ -1108,6 +1151,12 @@ mod tests {
                     unit: WindowUnit::Lap,
                 }),
                 mandatory_done: Some(false),
+                penalty: Some(vr_core::Penalty {
+                    kind: vr_core::PenaltyKind::StopGo,
+                    count: 2,
+                    seconds: Some(10.0),
+                    laps_left: Some(3),
+                }),
                 ..Default::default()
             },
             ..Default::default()
@@ -1122,7 +1171,9 @@ mod tests {
         );
         assert!(text.contains("penalty: 5.0s\n"), "{text}");
         assert!(
-            text.contains("| window lap 10-20 | mandatory stop NOT done\n"),
+            text.contains(
+                "| window lap 10-20 | mandatory stop NOT done | TO SERVE: stop go 10s x2 within 3 lap(s)\n"
+            ),
             "{text}"
         );
         assert!(text.contains(" | core 85C\n"), "{text}");
@@ -1144,6 +1195,7 @@ mod tests {
             unit: WindowUnit::Minute,
         });
         c.pit.mandatory_done = Some(true);
+        c.pit.penalty = None;
         let text = report(c.clone()).to_text();
         assert!(!text.contains("brakes:"), "{text}");
         assert!(!text.contains("damage RF"), "{text}");

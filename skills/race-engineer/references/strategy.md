@@ -1,7 +1,7 @@
 # レース戦略・ピット判断
 
 `vr strategy` の実測データから、ピット時期・前後への対応・タイヤ交換の判断を一つに決める。
-規則（必須ストップ・タイヤ使用義務）は自動計算に含まれないため、`vr info WeekendInfo` とドライバーの発言で補う。
+規則のうち、ゲームが窓と消化済みかを出す義務ピットは計算に入る（全ての案が窓の中で 1 回止まる）。それ以外（タイヤ使用義務など）は自動計算に含まれないため、`vr info WeekendInfo` とドライバーの発言で補う。
 
 ## 出力の読み方
 
@@ -11,6 +11,7 @@
 | `new tyres -0.90s at 3 stops`         | ピット前後の新品タイヤのゲイン                                                                     |
 | `a stop costs 25.1s (field, 4 stops)` | ピット 1 回の損失（`own`・`field`・`earlier sessions` の順で採用）                                 |
 | `fuel window for a single stop`       | 1 ストップで完走できるピット周の範囲                                                               |
+| `mandatory stop NOT done`             | 義務ピットが未消化。案はどれもこの周の範囲で止まる。分の窓は今のペースで周に直した見込み           |
 | `plans`                               | 止まる周（その周の終わり）と最速案からの遅れ                                                       |
 | `stopping now rejoins P6 ... TRAFFIC` | 今入った場合の復帰位置と前後の車。`TRAFFIC` は 2.5 秒以内に他車あり                                |
 | `net`                                 | 同じストップ回数に揃えた実質差。ピット回数が違う相手とは見た目の差ではなく `net` で比べる          |
@@ -22,7 +23,7 @@
 
 ## 判断の優先順位
 
-1. **燃料の制約**: `fuel does not reach the end` と `fuel window` を最優先で確認する
+1. **燃料と義務ピットの制約**: `fuel does not reach the end`・`fuel window`・`mandatory stop NOT done` を最優先で確認する
 2. **プラン差と復帰位置**: 最速案と次点の差が 2 秒以内なら、前後との駆け引きと `rejoin_now`（クリアエアか `TRAFFIC` か）で決める
 3. **アンダーカット防衛**: 後ろの `passes after` が 1〜2 なら、先に入られる前に先手を打つか、入られた次の周でカバーする
 4. **アンダーカット攻撃**: 前の `enough after` が 1〜2 なら仕掛ける。ただし復帰位置が `TRAFFIC` なら見送る

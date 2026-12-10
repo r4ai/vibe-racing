@@ -8,9 +8,9 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 use vr_core::layout::View;
 use vr_core::{
-    CarExtra, CarState, CarTelemetry, Channel, Control, Damage, Flag, Frame, PitState, PitWindow,
-    PlayerTelemetry, SessionKind, SessionPhase, SessionState, TrackInfo, TrackSurface, Tyre, Tyres,
-    Warning, Wheel, Wheels, WindowUnit,
+    CarExtra, CarState, CarTelemetry, Channel, Control, Damage, Flag, Frame, Penalty, PenaltyKind,
+    PitState, PitWindow, PlayerTelemetry, SessionKind, SessionPhase, SessionState, TrackInfo,
+    TrackSurface, Tyre, Tyres, Warning, Wheel, Wheels, WindowUnit,
 };
 
 use crate::GAME;
@@ -64,6 +64,8 @@ const PIT_STOPPED: i64 = 3;
 const PENALTY_DRIVE_THROUGH: i64 = 0;
 const PENALTY_STOP_AND_GO: i64 = 1;
 const PENALTY_PIT_STOP: i64 = 2;
+const PENALTY_TIME: i64 = 3;
+const PENALTY_SLOW_DOWN: i64 = 4;
 const PENALTY_DISQUALIFY: i64 = 5;
 
 // r3e_session_length_format
@@ -224,6 +226,31 @@ fn penalty_stop(d: &View<'_>) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// The penalty the car has to serve, by its time or by its type, the
+/// heaviest first.
+fn to_serve(d: &View<'_>) -> Option<Penalty> {
+    let ty = d.i64("PenaltyType");
+    [
+        (
+            "DriveThrough",
+            PENALTY_DRIVE_THROUGH,
+            PenaltyKind::DriveThrough,
+        ),
+        ("StopAndGo", PENALTY_STOP_AND_GO, PenaltyKind::StopGo),
+        ("PitStop", PENALTY_PIT_STOP, PenaltyKind::StopGo),
+        ("TimeDeduction", PENALTY_TIME, PenaltyKind::Time),
+        ("SlowDown", PENALTY_SLOW_DOWN, PenaltyKind::SlowDown),
+    ]
+    .into_iter()
+    .find(|(name, t, _)| pending(d, name) || ty == Some(*t))
+    .map(|(_, _, kind)| Penalty {
+        kind,
+        count: 1,
+        seconds: None,
+        laps_left: None,
+    })
 }
 
 /// Flags shown to one car.
@@ -580,6 +607,7 @@ fn pit(h: &View<'_>, me: Option<&View<'_>>) -> PitState {
                 unit: window_unit(h),
             }),
         mandatory_done,
+        penalty: me.and_then(to_serve),
         ..Default::default()
     }
 }

@@ -31,6 +31,7 @@ mod trace;
 pub mod tracks;
 pub(crate) mod tyres;
 mod util;
+mod wait;
 
 pub use advice::{Advice, MIN_LAPS as ADVICE_MIN_LAPS, Place};
 pub use api::*;
@@ -53,10 +54,12 @@ pub use rival::{RivalParams, RivalReport};
 pub use speech::{Speech, Topic as SpeechTopic, speak, speak_with};
 pub use state::*;
 pub use strategy::{
-    Basis, Fade, PitLoss, Plan, Rejoin, Rival, StrategyCall, StrategyReport, TyreCall, pit_loss_of,
+    Basis, Fade, Mandatory, PitLoss, Plan, Rejoin, Rival, StrategyCall, StrategyReport, TyreCall,
+    pit_loss_of,
 };
 pub use trace::{
     BrakeShape, Corner, CornersReport, LapTrace, POINTS as TRACE_POINTS, Speeds, ThrottleShape,
     compare as compare_laps, compare_on as compare_laps_on,
 };
 pub use util::now_ms;
+pub use wait::{Condition, Hit, Op, Wait, WaitReport, kind_name};

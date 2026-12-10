@@ -329,6 +329,8 @@ fn penalties_and_finish() {
     let p = f.player.unwrap();
     assert_eq!(p.car.pit.planned.as_deref(), Some("drive through"));
     assert_eq!(p.car.penalty_s, Some(5.0));
+    let kind = p.car.pit.penalty.map(|p| (p.kind, p.count));
+    assert_eq!(kind, Some((PenaltyKind::DriveThrough, 1)));
 
     for (field, ty, want) in [
         ("StopAndGo", 1.0, "stop and go"),
@@ -348,7 +350,9 @@ fn penalties_and_finish() {
         .set("DriverData[1].PenaltyType", 4.0);
     let f = frame_of(&w);
     assert!(car(&f, 4).extra.flags.is_empty());
-    assert_eq!(f.player.unwrap().car.pit.planned, None);
+    let pit = f.player.unwrap().car.pit;
+    assert_eq!(pit.planned, None);
+    assert_eq!(pit.penalty.map(|p| p.kind), Some(PenaltyKind::SlowDown));
     // Disqualified.
     let mut w = race();
     w.set("DriverData[1].PenaltyType", 5.0)
@@ -971,6 +975,21 @@ fn a_penalty_by_its_time_or_by_its_type() {
         let planned = frame_of(&w).player.unwrap().car.pit.planned;
         assert_eq!(planned.as_deref(), Some(want), "{field} by type");
     }
+    // Served on track: no stop, but still a penalty to serve.
+    for (field, ty, kind) in [
+        ("TimeDeduction", 3.0, PenaltyKind::Time),
+        ("SlowDown", 4.0, PenaltyKind::SlowDown),
+    ] {
+        let mut w = race();
+        w.set(&format!("DriverData[1].Penalties.{field}"), 0.0);
+        let by_time = frame_of(&w).player.unwrap().car.pit.penalty;
+        assert_eq!(by_time.map(|p| p.kind), Some(kind), "{field} by time");
+        let mut w = race();
+        w.set("DriverData[1].PenaltyType", ty);
+        let by_type = frame_of(&w).player.unwrap().car.pit.penalty;
+        assert_eq!(by_type.map(|p| p.kind), Some(kind), "{field} by type");
+    }
+    assert_eq!(frame_of(&race()).player.unwrap().car.pit.penalty, None);
 }
 
 #[test]

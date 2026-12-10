@@ -126,7 +126,7 @@ UDP にだけある値は、各車の今の周のタイムと最後のセクタ�
 | `mPersonalFastestLapTime`・`mWorldFastestLapTime`、各セクターの記録 | channel（セッション外の記録）                                                                                                                                         |
 | `mFastestSector1〜3Time`（セッション最速）                          | channel                                                                                                                                                               |
 | `mPitMode`                                                          | `pit.in_stall`・`pit.service_active`（停止中）                                                                                                                        |
-| `mPitSchedule`                                                      | `pit.planned`（自分・エンジニア・損傷・義務・ドライブスルー・ストップ＆ゴー・枠の空き待ち）                                                                           |
+| `mPitSchedule`                                                      | `pit.planned`（自分・エンジニア・損傷・義務・ドライブスルー・ストップ＆ゴー・枠の空き待ち）。ドライブスルー・ストップ＆ゴーは `pit.penalty` にも                      |
 | `mEnforcedPitStopLap`                                               | `pit.window`（その周だけの窓）                                                                                                                                        |
 | `mCarFlags`                                                         | ABS → `abs_active`、TCS → `tc_active`、リミッター → `pit_limiter`、エンジン警告 → `engine`、エンジン停止（走行中）→ `stalled`。ライト・サイドブレーキ・SCS は channel |
 | `mOilTempCelsius`・`mWaterTempCelsius`                              | `oil_temp_c`・`water_temp_c`                                                                                                                                          |

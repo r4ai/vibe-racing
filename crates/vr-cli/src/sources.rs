@@ -25,6 +25,13 @@ pub enum Game {
     /// any OS.
     #[value(name = "f1-25")]
     F125,
+    /// Forza Motorsport / Forza Horizon "Data Out" telemetry, listened for
+    /// on `--host` (port 5300 unless given), from any OS. The player's car
+    /// only.
+    Forza,
+    /// Live for Speed: OutGauge and OutSim listened for, InSim connected
+    /// to, on `--host` (InSim port 29999 unless given), from any OS.
+    Lfs,
     /// Assetto Corsa Competizione via its shared memory, with the
     /// broadcasting protocol for the other cars (Windows).
     Acc,
@@ -52,12 +59,15 @@ impl Game {
 pub struct SourceArgs {
     /// Telemetry source. Without it, query commands use a running `vr serve`
     /// and fall back to a one-shot read of the game in a session: iRacing,
-    /// Automobilista 2, Assetto Corsa or RaceRoom.
+    /// Automobilista 2, Assetto Corsa Competizione, Assetto Corsa, RaceRoom,
+    /// Le Mans Ultimate, rFactor 2, F1 25, Forza or Live for Speed.
     #[arg(long, value_enum, global = true)]
     pub game: Option<Game>,
     /// The game's PC for `--game ac-udp` (port 9996 unless given); for
-    /// `--game f1-25`, the address to listen on (port 20777 unless given;
-    /// `0.0.0.0` for a console or another PC).
+    /// `--game f1-25` and `--game forza`, the address to listen on (port
+    /// 20777 and 5300 unless given; `0.0.0.0` for a console or another PC);
+    /// for `--game lfs`, the PC running Live for Speed (InSim port 29999
+    /// unless given).
     #[arg(long, global = true, default_value = "127.0.0.1")]
     pub host: String,
     /// Recording to replay (implies `--game replay`).
@@ -154,6 +164,8 @@ impl SourceArgs {
             Game::Ams2 => "ams2",
             Game::Ac | Game::AcUdp => vr_ac::GAME,
             Game::F125 => vr_f1::GAME,
+            Game::Forza => vr_forza::GAME,
+            Game::Lfs => vr_lfs::GAME,
             Game::R3e => vr_r3e::GAME,
             Game::Acc => vr_acc::GAME,
             Game::Lmu => vr_rf2::GAME_LMU,
@@ -194,6 +206,18 @@ impl SourceArgs {
                 let addr = self.host.clone();
                 Box::new(move || {
                     vr_f1::open_udp(&addr).map(|s| Box::new(s) as Box<dyn TelemetrySource>)
+                })
+            }
+            Game::Forza => {
+                let addr = self.host.clone();
+                Box::new(move || {
+                    vr_forza::open_udp(&addr).map(|s| Box::new(s) as Box<dyn TelemetrySource>)
+                })
+            }
+            Game::Lfs => {
+                let host = self.host.clone();
+                Box::new(move || {
+                    vr_lfs::open(&host).map(|s| Box::new(s) as Box<dyn TelemetrySource>)
                 })
             }
             Game::Replay => {
@@ -264,6 +288,8 @@ fn open_any_live() -> Result<Box<dyn TelemetrySource>, SourceError> {
             &mut open_lmu,
             &mut open_rf2,
             &mut open_f1_sending,
+            &mut open_forza_sending,
+            &mut open_lfs_sending,
         ],
         PROBE,
     )
@@ -273,6 +299,16 @@ fn open_any_live() -> Result<Box<dyn TelemetrySource>, SourceError> {
 /// port alone says nothing about the game.
 fn open_f1_sending() -> Result<Box<dyn TelemetrySource>, SourceError> {
     sending(vr_f1::open_udp("127.0.0.1")?, PROBE)
+}
+
+/// Forza at the conventional port, likewise only when packets arrive.
+fn open_forza_sending() -> Result<Box<dyn TelemetrySource>, SourceError> {
+    sending(vr_forza::open_udp("127.0.0.1")?, PROBE)
+}
+
+/// Live for Speed on this computer, likewise only when it sends.
+fn open_lfs_sending() -> Result<Box<dyn TelemetrySource>, SourceError> {
+    sending(vr_lfs::open("127.0.0.1")?, PROBE)
 }
 
 pub(crate) fn sending(
@@ -501,6 +537,33 @@ mod tests {
             .unwrap();
         let src = open().unwrap();
         assert_eq!(src.game(), "f1-25");
+    }
+
+    #[test]
+    fn forza_is_a_live_game() {
+        let s = parse(&["--game", "forza"]);
+        assert_eq!(s.game(), Game::Forza);
+        assert_eq!(s.game_id(), "forza");
+        assert_eq!(s.source_kind(true), SourceKind::Live);
+        assert_eq!(s.recordings(Some(Path::new("docs"))), None, "no files");
+        assert!(s.controller().is_none());
+        assert!(s.live_game());
+        // Listening: any free port works without a game.
+        let mut open = parse(&["--game", "forza", "--host", "127.0.0.1:0"])
+            .factory(1.0)
+            .unwrap();
+        assert_eq!(open().unwrap().game(), "forza");
+    }
+
+    #[test]
+    fn lfs_is_a_live_game() {
+        let s = parse(&["--game", "lfs"]);
+        assert_eq!(s.game(), Game::Lfs);
+        assert_eq!(s.game_id(), "lfs");
+        assert_eq!(s.source_kind(true), SourceKind::Live);
+        assert_eq!(s.recordings(Some(Path::new("docs"))), None, "no files");
+        assert!(s.controller().is_none());
+        assert!(s.live_game());
     }
 
     #[test]

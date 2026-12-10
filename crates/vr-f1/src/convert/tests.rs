@@ -409,7 +409,19 @@ fn penalties_flags_and_the_pit_window() {
     assert_eq!(p.incidents, Some(2));
     assert_eq!(p.car.penalty_s, Some(5.0));
     assert_eq!(p.car.pit.planned.as_deref(), Some("drive through"));
+    assert_eq!(
+        p.car.pit.penalty,
+        Some(Penalty {
+            kind: PenaltyKind::DriveThrough,
+            count: 1,
+            seconds: None,
+            laps_left: None,
+        })
+    );
     assert_eq!(p.car.pit.in_stall, Some(false));
+    // No unserved penalties: none, not a drive-through of zero.
+    let f = st.ingest(&with_player_lap(&s, |_| {}), 0).unwrap();
+    assert_eq!(f.player.unwrap().car.pit.penalty, None);
     let f = st
         .ingest(
             &with_player_lap(&s, |l| {
@@ -419,9 +431,16 @@ fn penalties_flags_and_the_pit_window() {
         )
         .unwrap();
     assert_eq!(f.player_car().unwrap().extra.retired, Some(true));
+    let p = f.player.unwrap();
+    assert_eq!(p.car.pit.planned.as_deref(), Some("stop and go"));
     assert_eq!(
-        f.player.unwrap().car.pit.planned.as_deref(),
-        Some("stop and go")
+        p.car.pit.penalty,
+        Some(Penalty {
+            kind: PenaltyKind::StopGo,
+            count: 1,
+            seconds: None,
+            laps_left: None,
+        })
     );
     // In the garage: not on track.
     let f = st

@@ -5,11 +5,13 @@
 //! how much of the race is left, out of a race how many laps the clock
 //! still allows, speeding in the pit lane, and water or oil running hotter
 //! than the car's usual where the game has no warning light for it, and the
-//! places won or lost at the start, and the push-to-pass left after each use.
+//! places won or lost at the start, the push-to-pass left after each use,
+//! a mandatory stop not made as its window closes, a penalty to serve, and
+//! the place behind the pace car.
 
 use std::collections::{HashMap, HashSet};
 
-use vr_core::{Frame, SessionKind, SessionPhase, Warning, WindowUnit};
+use vr_core::{Frame, SessionKind, SessionPhase, TrackSurface, Warning, WindowUnit};
 
 use crate::events::EventKind;
 use crate::report::RelativeCar;
@@ -33,6 +35,13 @@ pub const TRACK_TEMP_STEP_C: f64 = 3.0;
 pub const TRAFFIC_S: f64 = 1.5;
 /// A faster class is called from further back.
 pub const FASTER_CLASS_S: f64 = 3.0;
+/// A slower class is called this far ahead.
+pub const SLOWER_CLASS_S: f64 = 3.0;
+/// Two cars this close (seconds on track) are fighting.
+pub const BATTLE_S: f64 = 1.0;
+/// How far around the player cars are looked at for traffic: the farthest
+/// call, and a car fighting it.
+pub const TRAFFIC_WINDOW_S: f64 = FASTER_CLASS_S + BATTLE_S;
 /// The same car is called again only after this long.
 const TRAFFIC_AGAIN_S: f64 = 60.0;
 /// Traffic is looked at this often.
@@ -49,6 +58,16 @@ pub const PIT_SPEEDING_S: f64 = 0.5;
 pub const BATTERY_LOW: [f64; 2] = [0.25, 0.10];
 pub const BATTERY_REARM: f64 = 0.10;
 
+/// A window in minutes is told closing this long before its end.
+pub const MANDATORY_CLOSING_S: f64 = 120.0;
+/// The window closed without the stop for this long (off pit road) before it
+/// is told missed: the game may mark the stop done a moment after it.
+pub const MANDATORY_MISSED_S: f64 = 5.0;
+
+/// A place behind the pace car is told once it holds this long: the game
+/// shuffles the lines for a moment as cars pit or are waved around.
+pub const PACE_HOLD_S: f64 = 2.0;
+
 /// The car's usual water and oil temperatures are learnt from this many
 /// samples, one a second at racing speed.
 pub const ENGINE_USUAL_SAMPLES: u32 = 60;
@@ -57,6 +76,22 @@ pub const ENGINE_USUAL_SAMPLES: u32 = 60;
 pub const ENGINE_HOT_OVER_C: (f64, f64) = (15.0, 10.0);
 
 const CORNERS: [&str; 4] = ["lf", "rf", "lr", "rr"];
+/// Damage to a part (0..1) from which it is `minor`, `major`, `destroyed`.
+pub const DAMAGE_LEVELS: [(f64, &str); 3] = [(0.15, "minor"), (0.4, "major"), (0.9, "destroyed")];
+/// A wheel this much slower than the car on the brakes is locked...
+pub const LOCK_SLIP: f64 = 0.25;
+/// ...for this long, from this speed, on this much brake.
+pub const LOCK_S: f64 = 0.3;
+const LOCK_MIN_MPS: f64 = 15.0;
+const LOCK_BRAKE: f64 = 0.2;
+/// A tyre this far under the highest it reached on the set is losing air
+/// (hot tyres rise as they warm; a puncture falls), told after `LASTS_S`;
+/// told again once back within the second value.
+pub const PRESSURE_LOSS_KPA: (f64, f64) = (30.0, 10.0);
+/// A stalled engine on the track this long is told.
+pub const STALLED_S: f64 = 1.0;
+/// Damage comes in over a few frames: told once it has not grown this long.
+pub const DAMAGE_SETTLE_S: f64 = 1.0;
 
 /// A state that holds for a while before it is said.
 #[derive(Debug, Clone, Default)]
@@ -124,6 +159,11 @@ pub(crate) struct Alerts {
     /// The fastest lap of each class (by class id).
     fastest: HashMap<Option<i32>, f64>,
     penalty_s: Option<f64>,
+    /// The penalty to serve at the last frame, whether the car was in the
+    /// pit lane since it was given, and whether its last lap was told.
+    to_serve: Option<vr_core::Penalty>,
+    to_serve_pitted: bool,
+    to_serve_last_told: bool,
     invalid: Option<bool>,
     hot: [Spell; 4],
     cold: [Spell; 4],
@@ -132,6 +172,12 @@ pub(crate) struct Alerts {
     tread: [Option<f64>; 4],
     worn: [usize; 4],
     in_window: Option<bool>,
+    /// The mandatory stop: seen before its window closed, closing told,
+    /// since when it looks missed, and missed told.
+    mandatory_armed: bool,
+    mandatory_closing_told: bool,
+    mandatory_missed_since: Option<f64>,
+    mandatory_missed_told: bool,
     track_c: Option<f64>,
     said: HashSet<String>,
     traffic_at: HashMap<usize, f64>,
@@ -144,6 +190,14 @@ pub(crate) struct Alerts {
     pit_fast_told: bool,
     /// Water and oil.
     engine: [Usual; 2],
+    /// The place behind the pace car (line, row, car to follow): as last
+    /// told, and as seen now since when.
+    /// Since when the crew has been at work on the car.
+    service_since: Option<f64>,
+    /// In the box at the last frame.
+    service_in_box: bool,
+    pace_told: Option<PacePlace>,
+    pace_seen: Option<(PacePlace, f64)>,
     /// The player's place on the grid, and whether the start was told.
     grid: Option<u32>,
     start_told: bool,
@@ -158,6 +212,22 @@ pub(crate) struct Alerts {
     battery_lap: Option<i32>,
     battery_at_line: Option<(i32, f64)>,
     battery_told: Vec<f64>,
+    /// The level told for each damaged part (index into `DAMAGE_LEVELS` + 1),
+    /// whether damage was seen yet, and since when a part has been worse
+    /// than told (with the damage then, summed).
+    damage_told: HashMap<&'static str, usize>,
+    damage_seen: bool,
+    /// Since when the engine has been stalled, and whether it was told.
+    stalled_since: Option<f64>,
+    stalled_told: bool,
+    /// Since when each wheel has been locked, and the lap a lock was last
+    /// told on.
+    locked_since: [Option<f64>; 4],
+    lock_told_lap: Option<i32>,
+    /// The highest pressure of each tyre on this set, and its loss.
+    pressure_max: [Option<f64>; 4],
+    pressure_loss: [Spell; 4],
+    damage_worse_since: Option<(f64, f64)>,
 }
 
 type Found = Vec<(EventKind, String)>;
@@ -173,8 +243,12 @@ impl Alerts {
         let mut out = Vec::new();
         self.fastest_laps(f, &mut out);
         self.penalties(f, &mut out);
+        self.penalty_to_serve(f, &mut out);
         self.tyres_and_brakes(f, &mut out);
         self.pit_window(f, &mut out);
+        self.mandatory_stop(f, &mut out);
+        self.pace_order(f, &mut out);
+        self.pit_service(f, &mut out);
         self.track(f, &mut out);
         self.progress(f, &mut out);
         self.clock(f, &mut out);
@@ -184,6 +258,10 @@ impl Alerts {
         self.push_to_pass(f, &mut out);
         self.drs(f, &mut out);
         self.battery(f, &mut out);
+        self.part_damage(f, &mut out);
+        self.stalled(f, &mut out);
+        self.lock_up(f, &mut out);
+        self.pressure(f, &mut out);
         if let Some(near) = traffic {
             self.traffic_looked = Some(f.session.time_s);
             self.traffic(f, near, &mut out);
@@ -274,6 +352,69 @@ impl Alerts {
         }
     }
 
+    /// A penalty to serve: told when given (or more of it), on the last lap
+    /// to serve it when the game counts them, and when it is gone: served
+    /// if the car went down the pit lane since, else cleared.
+    fn penalty_to_serve(&mut self, f: &Frame, out: &mut Found) {
+        let Some(p) = &f.player else {
+            return;
+        };
+        let now = p.car.pit.penalty;
+        let was = std::mem::replace(&mut self.to_serve, now);
+        let in_lane = f.player_car().is_some_and(|c| c.on_pit_road);
+        let event = |state: &str, p: &vr_core::Penalty| EventKind::PenaltyToServe {
+            kind: p.kind.as_str().into(),
+            state: state.into(),
+            count: p.count,
+            seconds: p.seconds,
+            laps_left: p.laps_left,
+        };
+        match (was, now) {
+            (Some(w), None) => {
+                let state = if self.to_serve_pitted || in_lane {
+                    "served"
+                } else {
+                    "cleared"
+                };
+                out.push((
+                    event(state, &w),
+                    format!("penalty {state}: {}", w.kind.as_str().replace('_', " ")),
+                ));
+            }
+            (w, Some(n)) if w.is_none_or(|w| w.kind != n.kind || n.count > w.count) => {
+                self.to_serve_pitted = in_lane;
+                self.to_serve_last_told = false;
+                let mut text = format!("penalty to serve: {}", n.kind.as_str().replace('_', " "));
+                if let Some(s) = n.seconds {
+                    text.push_str(&format!(" {s:.0}s"));
+                }
+                if n.count > 1 {
+                    text.push_str(&format!(" x{}", n.count));
+                }
+                if let Some(l) = n.laps_left {
+                    text.push_str(&format!(", {l} lap(s) left to serve it"));
+                }
+                out.push((event("new", &n), text));
+            }
+            _ => {}
+        }
+        let Some(n) = now else {
+            self.to_serve_pitted = false;
+            return;
+        };
+        self.to_serve_pitted |= in_lane;
+        if n.laps_left == Some(1) && !self.to_serve_last_told && !in_lane {
+            self.to_serve_last_told = true;
+            out.push((
+                event("last_lap", &n),
+                format!(
+                    "penalty to serve: {}, this is the last lap to serve it",
+                    n.kind.as_str().replace('_', " ")
+                ),
+            ));
+        }
+    }
+
     fn tyres_and_brakes(&mut self, f: &Frame, out: &mut Found) {
         let Some(p) = &f.player else {
             return;
@@ -359,6 +500,180 @@ impl Alerts {
                 } else {
                     "pit window closed".to_string()
                 },
+            ));
+        }
+    }
+
+    /// The stop the rules require, in a race, while it is not made: told as
+    /// its window is about to close (the last lap of a window in laps, two
+    /// minutes before the end of one in minutes), and once if the window
+    /// closed without it. Only where the game tells whether it was made.
+    fn mandatory_stop(&mut self, f: &Frame, out: &mut Found) {
+        let Some(pit) = f.player.as_ref().map(|p| &p.car.pit) else {
+            return;
+        };
+        let (Some(w), Some(car)) = (pit.window.as_ref(), f.player_car()) else {
+            return;
+        };
+        if f.session.kind != SessionKind::Race || f.session.phase != SessionPhase::Racing {
+            return;
+        }
+        let t = f.session.time_s;
+        // Laps or seconds left in the window, the current one counted.
+        let (left, closed, closing) = match w.unit {
+            WindowUnit::Lap => {
+                let Some(lap) = car.lap.map(f64::from) else {
+                    return;
+                };
+                let left = (w.to - lap).floor() as i32 + 1;
+                (Left::Laps(left), lap > w.to, lap >= w.from && left == 1)
+            }
+            WindowUnit::Minute => {
+                let left = w.to * 60.0 - t;
+                (
+                    Left::Seconds(left),
+                    left < 0.0,
+                    t >= w.from * 60.0 && (0.0..=MANDATORY_CLOSING_S).contains(&left),
+                )
+            }
+        };
+        if pit.mandatory_done != Some(false) {
+            // Made, or not told: nothing to say.
+            self.mandatory_missed_since = None;
+            if pit.mandatory_done == Some(true) {
+                self.mandatory_closing_told = true;
+                self.mandatory_missed_told = true;
+            }
+            return;
+        }
+        if !closed {
+            self.mandatory_armed = true;
+            self.mandatory_missed_since = None;
+        }
+        if car.on_pit_road {
+            // Making it now.
+            self.mandatory_missed_since = None;
+            return;
+        }
+        if closing && !self.mandatory_closing_told {
+            self.mandatory_closing_told = true;
+            let (laps_left, time_left_s, text) = match left {
+                Left::Laps(n) => (
+                    Some(n),
+                    None,
+                    "mandatory stop not made: last lap of the window".to_string(),
+                ),
+                Left::Seconds(s) => (
+                    None,
+                    Some(s),
+                    format!("mandatory stop not made: window closes in {s:.0}s"),
+                ),
+            };
+            out.push((
+                EventKind::MandatoryStop {
+                    kind: "closing".into(),
+                    laps_left,
+                    time_left_s,
+                },
+                text,
+            ));
+        }
+        if !closed || !self.mandatory_armed || self.mandatory_missed_told {
+            return;
+        }
+        let since = match self.mandatory_missed_since {
+            Some(s) if s <= t => s,
+            _ => t,
+        };
+        self.mandatory_missed_since = Some(since);
+        if t - since < MANDATORY_MISSED_S {
+            return;
+        }
+        self.mandatory_missed_told = true;
+        out.push((
+            EventKind::MandatoryStop {
+                kind: "missed".into(),
+                laps_left: None,
+                time_left_s: None,
+            },
+            "mandatory stop missed: the window closed".to_string(),
+        ));
+    }
+
+    /// Behind the pace car (formation laps or a caution), where the game
+    /// gives the lines: which line, and whom to follow, told when it changes
+    /// and has held for a moment.
+    fn pace_order(&mut self, f: &Frame, out: &mut Found) {
+        let pacing = f.session.phase == SessionPhase::ParadeLaps
+            || f.session.flags.contains(&vr_core::Flag::Caution);
+        let me = f.player_car();
+        let place = me.and_then(|c| Some((c.extra.pace_line?, c.extra.pace_row?)));
+        let (Some((line, row)), true, Some(me)) = (place, pacing, me) else {
+            // Green again: the next caution is told afresh.
+            if !pacing {
+                self.pace_told = None;
+            }
+            self.pace_seen = None;
+            return;
+        };
+        let lines = f
+            .cars
+            .iter()
+            .filter_map(|c| c.extra.pace_line)
+            .max()
+            .unwrap_or(line)
+            .max(line);
+        let ahead = f.cars.iter().find(|c| {
+            c.idx != me.idx && c.extra.pace_line == Some(line) && c.extra.pace_row == Some(row - 1)
+        });
+        let key = (line, row, ahead.map(|c| c.idx));
+        let t = f.session.time_s;
+        let since = match self.pace_seen {
+            Some((k, s)) if k == key && s <= t => s,
+            _ => t,
+        };
+        self.pace_seen = Some((key, since));
+        if t - since < PACE_HOLD_S || self.pace_told == Some(key) {
+            return;
+        }
+        self.pace_told = Some(key);
+        let who = ahead.map_or("the pace car".to_string(), |c| {
+            format!("#{} {}", c.number, c.driver)
+        });
+        out.push((
+            EventKind::PaceOrder {
+                line,
+                row,
+                lines,
+                car_idx: ahead.map(|c| c.idx),
+                number: ahead.map(|c| c.number.clone()),
+                driver: ahead.map(|c| c.driver.clone()),
+            },
+            format!("pace order: line {line} of {lines}, row {row}, follow {who}"),
+        ));
+    }
+
+    /// The crew done with the car in its box: time to go, with how long
+    /// they took. In the box as of the service's last moment, since a game
+    /// may end the service and the stall together (AMS2 tells both from
+    /// one value); still in the pit lane now.
+    fn pit_service(&mut self, f: &Frame, out: &mut Found) {
+        let t = f.session.time_s;
+        let pit = f.player.as_ref().map(|p| &p.car.pit);
+        let active = pit.and_then(|p| p.service_active);
+        let on_pit_road = f.player_car().is_some_and(|c| c.on_pit_road);
+        let in_box = on_pit_road && pit.is_some_and(|p| p.in_stall != Some(false));
+        let since = self.service_since.filter(|s| *s <= t);
+        let was_in_box = std::mem::replace(&mut self.service_in_box, in_box);
+        self.service_since = match active {
+            Some(true) => Some(since.unwrap_or(t)),
+            _ => None,
+        };
+        if let (Some(since), Some(false), true) = (since, active, was_in_box && on_pit_road) {
+            let service_s = t - since;
+            out.push((
+                EventKind::PitStopDone { service_s },
+                format!("pit stop done: {service_s:.1}s of service, go"),
             ));
         }
     }
@@ -532,6 +847,8 @@ impl Alerts {
             .extend(BATTERY_LOW.into_iter().filter(|l| *l >= level));
         let used = last.map(|l| l - now).filter(|u| *u > 0.0);
         let pct = now * 100.0;
+        // At the last lap's use: laps of it left, to a tenth.
+        let laps_left = used.map(|u| (now / u * 10.0).floor() / 10.0);
         let text = match used {
             Some(u) => format!("battery {pct:.0}%, {:.0}% used last lap", u * 100.0),
             None => format!("battery {pct:.0}%"),
@@ -540,9 +857,207 @@ impl Alerts {
             EventKind::Battery {
                 pct,
                 used_pct: used.map(|u| u * 100.0),
+                laps_left,
             },
             text,
         ));
+    }
+
+    /// Parts of the player's car hurt past a level (minor, major,
+    /// destroyed), once each level. The damage seen when reading starts is
+    /// no news; a repair lowers what was told.
+    fn part_damage(&mut self, f: &Frame, out: &mut Found) {
+        let Some(d) = f.player.as_ref().and_then(|p| p.car.damage.as_ref()) else {
+            return;
+        };
+        let level = |v: f64| DAMAGE_LEVELS.iter().filter(|(l, _)| v >= *l).count();
+        let parts: Vec<(&'static str, f64, usize)> = d
+            .parts()
+            .into_iter()
+            .filter_map(|(n, v)| Some((n, v?, level(v?))))
+            .collect();
+        if !std::mem::replace(&mut self.damage_seen, true) {
+            self.damage_told = parts.iter().map(|(n, _, l)| (*n, *l)).collect();
+            return;
+        }
+        for (n, _, l) in &parts {
+            let told = self.damage_told.entry(n).or_default();
+            *told = (*told).min(*l);
+        }
+        let worse = |p: &&(&'static str, f64, usize)| {
+            p.2 > self.damage_told.get(p.0).copied().unwrap_or_default()
+        };
+        let t = f.session.time_s;
+        if !parts.iter().any(|p| worse(&p)) {
+            self.damage_worse_since = None;
+            return;
+        }
+        // The worse damage must stand still for a moment: a crash comes in
+        // over several frames, and is told once.
+        let total: f64 = parts.iter().map(|p| p.1).sum();
+        match self.damage_worse_since {
+            Some((since, was)) if (total - was).abs() < 1e-6 && t >= since => {
+                if t - since < DAMAGE_SETTLE_S {
+                    return;
+                }
+            }
+            _ => {
+                self.damage_worse_since = Some((t, total));
+                return;
+            }
+        }
+        let mut news: Vec<(&'static str, f64, usize)> =
+            parts.iter().filter(|p| worse(p)).copied().collect();
+        news.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.total_cmp(&a.1)));
+        for (n, _, l) in &news {
+            self.damage_told.insert(n, *l);
+        }
+        self.damage_worse_since = None;
+        let (part, pct, l) = news[0];
+        let level = DAMAGE_LEVELS[l - 1].1;
+        let also: Vec<String> = news[1..].iter().map(|(n, _, _)| n.to_string()).collect();
+        let more = if also.is_empty() {
+            String::new()
+        } else {
+            format!(" (also {})", also.join(", "))
+        };
+        out.push((
+            EventKind::PartDamage {
+                part: part.into(),
+                level: level.into(),
+                pct: (pct * 1000.0).round() / 10.0,
+                also,
+            },
+            format!("damage: {part} {level} {:.0}%{more}", pct * 100.0),
+        ));
+    }
+
+    /// The engine stalled on the track while racing (not in the pit lane,
+    /// where it is switched off on purpose): once a stall.
+    fn stalled(&mut self, f: &Frame, out: &mut Found) {
+        let on_track = f.player.as_ref().is_some_and(|p| p.on_track)
+            && f.player_car().is_some_and(|c| !c.on_pit_road);
+        let stalled = f
+            .player
+            .as_ref()
+            .is_some_and(|p| p.car.warnings.contains(&Warning::Stalled));
+        let t = f.session.time_s;
+        if !stalled || !on_track || f.session.phase != SessionPhase::Racing {
+            self.stalled_since = None;
+            if !stalled {
+                self.stalled_told = false;
+            }
+            return;
+        }
+        let since = *self.stalled_since.get_or_insert(t);
+        if self.stalled_told || t - since < STALLED_S {
+            return;
+        }
+        self.stalled_told = true;
+        out.push((EventKind::EngineStalled, "engine stalled".into()));
+    }
+
+    /// A wheel locked on the brakes for a moment, where the game tells the
+    /// wheels' speeds while driving: once a lap at most, with the corner
+    /// where the track is known.
+    fn lock_up(&mut self, f: &Frame, out: &mut Found) {
+        let Some(p) = &f.player else {
+            return;
+        };
+        let t = f.session.time_s;
+        let car = f.player_car();
+        let speed = p.speed_mps.unwrap_or(0.0);
+        let braking = p.on_track
+            && car.is_some_and(|c| !c.on_pit_road && c.surface == TrackSurface::OnTrack)
+            && speed >= LOCK_MIN_MPS
+            && p.brake.is_some_and(|b| b > LOCK_BRAKE);
+        let wheels = p.car.wheels.as_ref();
+        let speeds = wheels.map(|w| [&w.lf, &w.rf, &w.lr, &w.rr].map(|w| w.speed_mps));
+        let mut locked = None;
+        for i in 0..4 {
+            let lock = braking
+                && speeds
+                    .and_then(|s| s[i])
+                    .is_some_and(|v| v < speed * (1.0 - LOCK_SLIP));
+            if !lock {
+                self.locked_since[i] = None;
+                continue;
+            }
+            let since = *self.locked_since[i].get_or_insert(t);
+            if t - since >= LOCK_S && locked.is_none() {
+                locked = Some(i);
+            }
+        }
+        let lap = car.and_then(|c| c.lap);
+        let Some(i) = locked else {
+            return;
+        };
+        if self.lock_told_lap.is_some() && self.lock_told_lap == lap {
+            return;
+        }
+        self.lock_told_lap = lap;
+        let axle = if i < 2 { "front" } else { "rear" };
+        let corner = f
+            .session
+            .track
+            .as_ref()
+            .and_then(crate::tracks::of_track)
+            .zip(car.and_then(|c| c.lap_dist_pct))
+            .and_then(|(b, at)| crate::tracks::name_at(b, at))
+            .map(str::to_string);
+        let at = corner
+            .as_ref()
+            .map(|c| format!(" at {c}"))
+            .unwrap_or_default();
+        out.push((
+            EventKind::LockUp {
+                wheel: CORNERS[i].to_string(),
+                axle: axle.into(),
+                corner,
+            },
+            format!("lock-up {}{at}", CORNERS[i].to_uppercase()),
+        ));
+    }
+
+    /// A tyre losing air: well under the highest it reached on this set,
+    /// while racing. A stop starts the set again.
+    fn pressure(&mut self, f: &Frame, out: &mut Found) {
+        let Some(p) = &f.player else {
+            return;
+        };
+        if f.player_car().is_some_and(|c| c.on_pit_road) {
+            self.pressure_max = [None; 4];
+            self.pressure_loss = Default::default();
+            return;
+        }
+        let t = f.session.time_s;
+        let racing = p.on_track && p.speed_mps.is_some_and(|v| v >= RACING_MPS);
+        let tyres = p.car.tyres.all();
+        let wheels = p.car.wheels.as_ref().map(|w| [&w.lf, &w.rf, &w.lr, &w.rr]);
+        for i in 0..4 {
+            let kpa = wheels
+                .and_then(|w| w[i].pressure_kpa)
+                .or_else(|| p.car.tyres.live.then_some(tyres[i].1.hot_kpa).flatten());
+            let Some(kpa) = kpa.filter(|k| *k > 0.0) else {
+                continue;
+            };
+            let max = self.pressure_max[i].map_or(kpa, |m| m.max(kpa));
+            self.pressure_max[i] = Some(max);
+            let low = racing && kpa < max - PRESSURE_LOSS_KPA.0;
+            if self.pressure_loss[i].update(t, low, kpa >= max - PRESSURE_LOSS_KPA.1) {
+                out.push((
+                    EventKind::TyrePressureLoss {
+                        corner: CORNERS[i].to_string(),
+                        kpa,
+                        from_kpa: max,
+                    },
+                    format!(
+                        "tyre losing air {}: {kpa:.0} kPa, was {max:.0}",
+                        CORNERS[i].to_uppercase()
+                    ),
+                ));
+            }
+        }
     }
 
     fn track(&mut self, f: &Frame, out: &mut Found) {
@@ -667,15 +1182,26 @@ impl Alerts {
             }
             let behind = r.rel_s < 0.0;
             let gap = r.rel_s.abs();
-            let faster_class = !r.same_class
-                && behind
-                && gap <= FASTER_CLASS_S
-                && match (best(&car.class_name), mine.as_ref().and_then(best)) {
-                    (Some(theirs), Some(ours)) => theirs < ours,
-                    _ => false,
-                };
+            let faster = match (best(&car.class_name), mine.as_ref().and_then(best)) {
+                (Some(theirs), Some(ours)) => Some(theirs < ours),
+                _ => None,
+            };
+            let faster_class =
+                !r.same_class && behind && gap <= FASTER_CLASS_S && faster == Some(true);
+            let slower_class =
+                !r.same_class && !behind && gap <= SLOWER_CLASS_S && faster == Some(false);
+            // Fighting a car of its own class, either side of it.
+            let battling = slower_class
+                && near.iter().any(|o| {
+                    o.car.idx != car.idx
+                        && o.car.class_name == car.class_name
+                        && (o.rel_s - r.rel_s).abs() <= BATTLE_S
+                        && f.car(o.car.idx).is_some_and(|c| !c.on_pit_road)
+                });
             let kind = if faster_class {
                 "faster_class"
+            } else if slower_class {
+                "slower_class"
             } else if r.same_class && behind && r.lap_diff > 0 && gap <= TRAFFIC_S {
                 "being_lapped"
             } else if r.same_class && !behind && r.lap_diff < 0 && gap <= TRAFFIC_S {
@@ -692,6 +1218,13 @@ impl Alerts {
             }
             self.traffic_at.insert(car.idx, t);
             let what = match kind {
+                "slower_class" => format!(
+                    "slower class ahead: #{} {} ({}) {gap:.1}s{}",
+                    car.number,
+                    car.driver,
+                    car.class_name.as_deref().unwrap_or("?"),
+                    if battling { ", battling" } else { "" }
+                ),
                 "faster_class" => format!(
                     "faster class behind: #{} {} ({}) {gap:.1}s",
                     car.number,
@@ -713,11 +1246,21 @@ impl Alerts {
                     driver: car.driver.clone(),
                     kind: kind.to_string(),
                     gap_s: gap,
+                    battling,
                 },
                 what,
             ));
         }
     }
+}
+
+/// Line, row, and the car to follow behind the pace car.
+type PacePlace = (i32, i32, Option<usize>);
+
+/// What is left of a window, in its unit.
+enum Left {
+    Laps(i32),
+    Seconds(f64),
 }
 
 fn tyre_temp(corner: &str, temp_c: f64, state: &str) -> (EventKind, String) {
@@ -1396,9 +1939,15 @@ mod tests {
         let got = battery_events(&mut a, 2.0, Race, 2, Some(0.25 - 0.0625));
         assert_eq!(got.len(), 1);
         match &got[0].0 {
-            EventKind::Battery { pct, used_pct } => {
+            EventKind::Battery {
+                pct,
+                used_pct,
+                laps_left,
+            } => {
                 assert_eq!(*pct, 18.75);
                 assert_eq!(*used_pct, Some(31.25));
+                // 0.1875 / 0.3125: 0.6 laps of it left.
+                assert_eq!(*laps_left, Some(0.6));
             }
             other => panic!("{other:?}"),
         }
@@ -1428,6 +1977,33 @@ mod tests {
             battery_at(&mut a, 4.0, Race, 4, Some(0.09)),
             vec!["battery 9%, 11% used last lap"]
         );
+        // Laps left are rounded down to a tenth: 0.2 / 0.1 is 2.0, and
+        // 0.24 / 0.11 (2.18...) is 2.1.
+        let laps = |a: &mut Alerts, t: f64, lap: i32, pct: f64| match battery_events(
+            a,
+            t,
+            Race,
+            lap,
+            Some(pct),
+        )
+        .pop()
+        .map(|e| e.0)
+        {
+            Some(EventKind::Battery { laps_left, .. }) => laps_left,
+            other => panic!("{other:?}"),
+        };
+        let mut a = Alerts::default();
+        battery_at(&mut a, 0.5, Race, 0, Some(0.3));
+        battery_at(&mut a, 1.0, Race, 1, Some(0.3));
+        assert_eq!(laps(&mut a, 2.0, 2, 0.2), Some(2.0));
+        let mut a = Alerts::default();
+        battery_at(&mut a, 0.5, Race, 0, Some(0.35));
+        battery_at(&mut a, 1.0, Race, 1, Some(0.35));
+        assert_eq!(laps(&mut a, 2.0, 2, 0.24), Some(2.1));
+        let mut a = Alerts::default();
+        battery_at(&mut a, 0.5, Race, 0, None);
+        battery_at(&mut a, 1.0, Race, 1, None);
+        assert_eq!(laps(&mut a, 2.0, 2, 0.24), None, "no use known");
     }
 
     #[test]
@@ -1636,6 +2212,320 @@ mod tests {
         assert_eq!(types(&b.ingest(&at(&f, 25.0 * 60.0), None)), ["pit_window"]);
     }
 
+    /// The mandatory stop told by a race frame at `t` on lap `lap` with
+    /// this window, made or not, in the pits or not.
+    fn mandatory_at(
+        a: &mut Alerts,
+        w: PitWindow,
+        t: f64,
+        lap: i32,
+        done: Option<bool>,
+        in_pits: bool,
+    ) -> Vec<(EventKind, String)> {
+        let mut f = at(&base(), t);
+        f.session.kind = SessionKind::Race;
+        f.session.phase = SessionPhase::Racing;
+        let me = f.player_car_idx.unwrap();
+        for c in &mut f.cars {
+            if c.idx == me {
+                c.lap = Some(lap);
+                c.on_pit_road = in_pits;
+            }
+        }
+        let pit = &mut f.player.as_mut().unwrap().car.pit;
+        pit.window = Some(w);
+        pit.mandatory_done = done;
+        a.ingest(&f, None)
+            .into_iter()
+            .filter(|(k, _)| matches!(k, EventKind::MandatoryStop { .. }))
+            .collect()
+    }
+
+    #[test]
+    fn a_mandatory_stop_not_made_is_told_on_the_last_lap_and_when_missed() {
+        let laps = PitWindow {
+            from: 5.0,
+            to: 10.0,
+            unit: WindowUnit::Lap,
+        };
+        let mut a = Alerts::default();
+        assert!(mandatory_at(&mut a, laps, 100.0, 4, Some(false), false).is_empty());
+        assert!(mandatory_at(&mut a, laps, 200.0, 9, Some(false), false).is_empty());
+        assert_eq!(
+            mandatory_at(&mut a, laps, 300.0, 10, Some(false), false),
+            vec![(
+                EventKind::MandatoryStop {
+                    kind: "closing".into(),
+                    laps_left: Some(1),
+                    time_left_s: None,
+                },
+                "mandatory stop not made: last lap of the window".to_string()
+            )]
+        );
+        assert!(
+            mandatory_at(&mut a, laps, 301.0, 10, Some(false), false).is_empty(),
+            "once"
+        );
+        // Closed: told once it has lasted, not in the pits.
+        assert!(mandatory_at(&mut a, laps, 400.0, 11, Some(false), false).is_empty());
+        assert!(mandatory_at(&mut a, laps, 404.9, 11, Some(false), true).is_empty());
+        assert!(mandatory_at(&mut a, laps, 405.0, 11, Some(false), false).is_empty());
+        assert!(
+            mandatory_at(
+                &mut a,
+                laps,
+                405.0 + MANDATORY_MISSED_S - 0.01,
+                11,
+                Some(false),
+                false
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            mandatory_at(
+                &mut a,
+                laps,
+                405.0 + MANDATORY_MISSED_S,
+                11,
+                Some(false),
+                false
+            ),
+            vec![(
+                EventKind::MandatoryStop {
+                    kind: "missed".into(),
+                    laps_left: None,
+                    time_left_s: None,
+                },
+                "mandatory stop missed: the window closed".to_string()
+            )]
+        );
+        assert!(mandatory_at(&mut a, laps, 500.0, 12, Some(false), false).is_empty());
+
+        // Made in time: nothing; in the pits on the last lap: nothing yet.
+        let mut a = Alerts::default();
+        assert!(mandatory_at(&mut a, laps, 300.0, 10, Some(false), true).is_empty());
+        assert!(mandatory_at(&mut a, laps, 310.0, 11, Some(true), false).is_empty());
+        assert!(mandatory_at(&mut a, laps, 400.0, 11, Some(true), false).is_empty());
+        // Not told by the game: nothing.
+        let mut a = Alerts::default();
+        assert!(mandatory_at(&mut a, laps, 300.0, 10, None, false).is_empty());
+        assert!(mandatory_at(&mut a, laps, 400.0, 11, None, false).is_empty());
+        assert!(mandatory_at(&mut a, laps, 410.0, 11, None, false).is_empty());
+        // First seen closed: nothing known of it.
+        let mut a = Alerts::default();
+        assert!(mandatory_at(&mut a, laps, 400.0, 11, Some(false), false).is_empty());
+        assert!(mandatory_at(&mut a, laps, 410.0, 11, Some(false), false).is_empty());
+    }
+
+    #[test]
+    fn a_mandatory_window_in_minutes_closes_two_minutes_ahead() {
+        let mins = PitWindow {
+            from: 20.0,
+            to: 30.0,
+            unit: WindowUnit::Minute,
+        };
+        let end = 30.0 * 60.0;
+        let mut a = Alerts::default();
+        let at = |a: &mut Alerts, t: f64| mandatory_at(a, mins, t, 12, Some(false), false);
+        assert!(at(&mut a, end - MANDATORY_CLOSING_S - 0.01).is_empty());
+        assert_eq!(
+            at(&mut a, end - MANDATORY_CLOSING_S),
+            vec![(
+                EventKind::MandatoryStop {
+                    kind: "closing".into(),
+                    laps_left: None,
+                    time_left_s: Some(MANDATORY_CLOSING_S),
+                },
+                "mandatory stop not made: window closes in 120s".to_string()
+            )]
+        );
+        assert!(at(&mut a, end).is_empty());
+        assert!(at(&mut a, end + 0.01).is_empty());
+        assert_eq!(at(&mut a, end + 0.01 + MANDATORY_MISSED_S).len(), 1);
+        // A window shorter than the warning: told as it opens, not before.
+        let short = PitWindow {
+            from: 29.0,
+            to: 30.0,
+            unit: WindowUnit::Minute,
+        };
+        let mut a = Alerts::default();
+        assert!(mandatory_at(&mut a, short, 29.0 * 60.0 - 0.01, 12, Some(false), false).is_empty());
+        assert_eq!(
+            mandatory_at(&mut a, short, 29.0 * 60.0, 12, Some(false), false).len(),
+            1
+        );
+    }
+
+    /// The penalty calls of a frame with this penalty to serve, in the pit
+    /// lane or not.
+    fn serve_at(a: &mut Alerts, p: Option<vr_core::Penalty>, in_lane: bool) -> Vec<String> {
+        let mut f = base();
+        let me = f.player_car_idx.unwrap();
+        for c in &mut f.cars {
+            c.on_pit_road = c.idx == me && in_lane;
+        }
+        f.player.as_mut().unwrap().car.pit.penalty = p;
+        a.ingest(&f, None)
+            .into_iter()
+            .filter_map(|(k, text)| match k {
+                EventKind::PenaltyToServe { .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_penalty_to_serve_is_told_given_on_its_last_lap_and_served() {
+        use vr_core::{Penalty, PenaltyKind};
+        let dt = |laps_left: Option<i32>| Penalty {
+            kind: PenaltyKind::DriveThrough,
+            count: 1,
+            seconds: None,
+            laps_left,
+        };
+        let mut a = Alerts::default();
+        assert!(serve_at(&mut a, None, false).is_empty());
+        assert_eq!(
+            serve_at(&mut a, Some(dt(Some(3))), false),
+            ["penalty to serve: drive through, 3 lap(s) left to serve it"]
+        );
+        assert!(serve_at(&mut a, Some(dt(Some(2))), false).is_empty());
+        assert_eq!(
+            serve_at(&mut a, Some(dt(Some(1))), false),
+            ["penalty to serve: drive through, this is the last lap to serve it"]
+        );
+        assert!(
+            serve_at(&mut a, Some(dt(Some(1))), false).is_empty(),
+            "once"
+        );
+        assert!(serve_at(&mut a, Some(dt(Some(1))), true).is_empty());
+        assert_eq!(
+            serve_at(&mut a, None, false),
+            ["penalty served: drive through"]
+        );
+        // A stop and go of ten seconds, twice, then one less: no news; gone
+        // without the pit lane: cleared. The JSON as `vr events` gives it.
+        let sg = |count| Penalty {
+            kind: PenaltyKind::StopGo,
+            count,
+            seconds: Some(10.0),
+            laps_left: None,
+        };
+        let mut a = Alerts::default();
+        let mut f = base();
+        f.player.as_mut().unwrap().car.pit.penalty = Some(sg(2));
+        let (kind, text) = only(a.ingest(&f, None));
+        assert_eq!(text, "penalty to serve: stop go 10s x2");
+        assert_eq!(
+            serde_json::to_value(&kind).unwrap(),
+            serde_json::json!({
+                "type": "penalty_to_serve",
+                "kind": "stop_go",
+                "state": "new",
+                "count": 2,
+                "seconds": 10.0
+            })
+        );
+        assert!(serve_at(&mut a, Some(sg(1)), false).is_empty());
+        assert_eq!(
+            serve_at(&mut a, Some(sg(2)), false),
+            ["penalty to serve: stop go 10s x2"]
+        );
+        assert_eq!(serve_at(&mut a, None, false), ["penalty cleared: stop go"]);
+        // Another kind is news; in the lane as it goes, served.
+        assert_eq!(serve_at(&mut a, Some(dt(None)), false).len(), 1);
+        assert_eq!(
+            serve_at(&mut a, Some(sg(1)), false),
+            ["penalty to serve: stop go 10s"]
+        );
+        assert_eq!(serve_at(&mut a, None, true), ["penalty served: stop go"]);
+        // Given in the lane: the last lap is not told there.
+        let mut a = Alerts::default();
+        assert_eq!(serve_at(&mut a, Some(dt(Some(1))), true).len(), 1);
+        assert!(serve_at(&mut a, Some(dt(Some(1))), true).is_empty());
+    }
+
+    /// The pace order told by a frame at `t`, pacing or not, with these
+    /// (line, row) of the first cars in the list, the player among them.
+    fn pace_at(a: &mut Alerts, t: f64, pacing: bool, places: &[(i32, i32)]) -> Vec<EventKind> {
+        let mut f = at(&base(), t);
+        f.session.phase = if pacing {
+            SessionPhase::ParadeLaps
+        } else {
+            SessionPhase::Racing
+        };
+        for (c, place) in f
+            .cars
+            .iter_mut()
+            .zip(places.iter().map(Some).chain(std::iter::repeat(None)))
+        {
+            c.extra.pace_line = place.map(|p| p.0);
+            c.extra.pace_row = place.map(|p| p.1);
+        }
+        a.ingest(&f, None)
+            .into_iter()
+            .filter(|(k, _)| matches!(k, EventKind::PaceOrder { .. }))
+            .map(|(k, _)| k)
+            .collect()
+    }
+
+    #[test]
+    fn the_place_behind_the_pace_car_is_told_when_it_changes_and_holds() {
+        let f = base();
+        let me = f.cars.iter().position(|c| c.is_player).unwrap();
+        let other = (me + 1) % f.cars.len();
+        let (other_idx, other_number) = (f.cars[other].idx, f.cars[other].number.clone());
+        // The player behind `other` in line 2 of 2.
+        let mut places = vec![(1, 1); f.cars.len()];
+        places[me] = (2, 3);
+        places[other] = (2, 2);
+        let mut a = Alerts::default();
+        assert!(pace_at(&mut a, 10.0, true, &places).is_empty());
+        assert!(pace_at(&mut a, 10.0 + PACE_HOLD_S - 0.01, true, &places).is_empty());
+        let told = pace_at(&mut a, 10.0 + PACE_HOLD_S, true, &places);
+        assert_eq!(
+            told,
+            [EventKind::PaceOrder {
+                line: 2,
+                row: 3,
+                lines: 2,
+                car_idx: Some(other_idx),
+                number: Some(other_number),
+                driver: Some(f.cars[other].driver.clone()),
+            }]
+        );
+        assert!(pace_at(&mut a, 20.0, true, &places).is_empty(), "the same");
+        // Moved up to the front of the line for a moment: not told.
+        let mut front = places.clone();
+        front[me] = (2, 1);
+        front[other] = (1, 1);
+        assert!(pace_at(&mut a, 21.0, true, &front).is_empty());
+        assert!(pace_at(&mut a, 22.0, true, &places).is_empty());
+        // For good: behind the pace car.
+        assert!(pace_at(&mut a, 30.0, true, &front).is_empty());
+        let told = pace_at(&mut a, 32.0, true, &front);
+        assert!(
+            matches!(
+                told[..],
+                [EventKind::PaceOrder {
+                    line: 2,
+                    row: 1,
+                    car_idx: None,
+                    ..
+                }]
+            ),
+            "{told:?}"
+        );
+        // Green: nothing; the next caution tells the same place again.
+        assert!(pace_at(&mut a, 40.0, false, &front).is_empty());
+        assert!(pace_at(&mut a, 50.0, true, &front).is_empty());
+        assert_eq!(pace_at(&mut a, 52.0, true, &front).len(), 1);
+        // No lines from the game: nothing.
+        let mut a = Alerts::default();
+        assert!(pace_at(&mut a, 10.0, true, &[]).is_empty());
+        assert!(pace_at(&mut a, 20.0, true, &[]).is_empty());
+    }
+
     #[test]
     fn the_track_warming_by_a_few_degrees() {
         let mut a = Alerts::default();
@@ -1829,6 +2719,7 @@ mod tests {
                 driver: f.cars[other].driver.clone(),
                 kind: "being_lapped".into(),
                 gap_s: TRAFFIC_S,
+                battling: false,
             }
         );
         assert!(text.starts_with("blue: leader-lap car #"), "{text}");
@@ -1875,6 +2766,68 @@ mod tests {
                 .iter()
                 .all(|(k, _)| !matches!(k, EventKind::Traffic { .. }))
         );
+        // A slower class ahead, alone or fighting its own class.
+        let fourth = (me + 3) % f.cars.len();
+        f.cars[third].class_name = Some("GT4".into());
+        f.cars[third].best_lap_s = Some(100.0);
+        f.cars[fourth].class_name = Some("GT4".into());
+        f.cars[fourth].on_pit_road = false;
+        f.cars[third].on_pit_road = false;
+        let ahead = near(&f, third, SLOWER_CLASS_S, false, 0);
+        let mut g = Alerts::default();
+        let (kind, text) = only(g.ingest(&f, Some(std::slice::from_ref(&ahead))));
+        assert_eq!(
+            kind,
+            EventKind::Traffic {
+                car_idx: f.cars[third].idx,
+                number: f.cars[third].number.clone(),
+                driver: f.cars[third].driver.clone(),
+                kind: "slower_class".into(),
+                gap_s: SLOWER_CLASS_S,
+                battling: false,
+            }
+        );
+        assert!(text.ends_with("(GT4) 3.0s"), "{text}");
+        let fight = near(&f, fourth, SLOWER_CLASS_S + BATTLE_S, false, 0);
+        let mut g = Alerts::default();
+        let (kind, text) = only(g.ingest(&f, Some(&[ahead.clone(), fight.clone()])));
+        assert!(
+            matches!(kind, EventKind::Traffic { battling: true, .. }),
+            "{kind:?}"
+        );
+        assert!(text.ends_with("(GT4) 3.0s, battling"), "{text}");
+        // Just too far apart, or the other in the pits: not a fight.
+        let apart = near(&f, fourth, SLOWER_CLASS_S + BATTLE_S + 0.01, false, 0);
+        let mut g = Alerts::default();
+        let found = g.ingest(&f, Some(&[ahead.clone(), apart]));
+        assert!(matches!(
+            found[0].0,
+            EventKind::Traffic {
+                battling: false,
+                ..
+            }
+        ));
+        f.cars[fourth].on_pit_road = true;
+        let mut g = Alerts::default();
+        let found = g.ingest(&f, Some(&[ahead.clone(), fight]));
+        assert!(matches!(
+            found[0].0,
+            EventKind::Traffic {
+                battling: false,
+                ..
+            }
+        ));
+        // Too far ahead: not yet.
+        let mut g = Alerts::default();
+        assert!(
+            g.ingest(
+                &f,
+                Some(&[near(&f, third, SLOWER_CLASS_S + 0.01, false, 0)])
+            )
+            .is_empty()
+        );
+        f.cars[third].class_name = Some("GT3".into());
+        f.cars[fourth].class_name = Some("GT3".into());
         // A car in the pits is not traffic.
         let mut e = Alerts::default();
         f.cars[third].on_pit_road = true;

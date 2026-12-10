@@ -999,6 +999,13 @@ fn incidents_and_pit_events_for_player() {
     )));
     assert!(ev.iter().any(|e| e.text == "pit in: you"));
     assert!(ev.iter().any(|e| e.text == "pit out: you"));
+    let entry = events_of(&st, &["pit_entry"]);
+    assert_eq!(entry[0]["is_player"], true);
+    assert_eq!(
+        entry[0].get("is_leader"),
+        None,
+        "the player is not the leader"
+    );
 }
 
 #[test]
@@ -1860,6 +1867,44 @@ fn margin_is_half_a_lap_on_top_of_shortfall() {
         Some(4),
         "0.25 + 2.5 laps of fuel -> 2 more full laps"
     );
+    // One stop at 2 L a lap; none at 5 L over 4.75 laps.
+    assert_eq!(fi.stops_needed, Some(1));
+    assert_eq!(fi.save_target_l, Some(5.0 / 4.75));
+    assert_eq!(fi.saving(), None, "a fifth less is too much");
+    let no_use = FuelInfo {
+        per_lap_l: Some(0.0),
+        ..fi.clone()
+    };
+    assert_eq!(no_use.saving(), None, "no fuel a lap: nothing to save");
+    // A tank of no size is not known: one stop assumed.
+    let mut f = frame(SessionKind::Race, 10.0, vec![car(0, 1, 2, 0.25)], 0);
+    f.session.laps_remaining = Some(5);
+    let p = f.player.as_mut().unwrap();
+    (p.fuel_l, p.fuel_use_lph, p.fuel_capacity_l) = (Some(5.0), Some(72.0), Some(0.0));
+    let mut st = state();
+    st.ingest(f);
+    assert_eq!(st.fuel().unwrap().fuel.unwrap().stops_needed, Some(1));
+    // A 2 L tank: 4.5 L short is three fills; two at 9 L over 4.75 laps.
+    let mut f = frame(SessionKind::Race, 10.0, vec![car(0, 1, 2, 0.25)], 0);
+    f.session.laps_remaining = Some(5);
+    let p = f.player.as_mut().unwrap();
+    (p.fuel_l, p.fuel_use_lph, p.fuel_capacity_l) = (Some(5.0), Some(72.0), Some(2.0));
+    let mut st = state();
+    st.ingest(f.clone());
+    let fi = st.fuel().unwrap().fuel.unwrap();
+    assert_eq!(fi.stops_needed, Some(3));
+    assert_eq!(fi.save_target_l, Some(9.0 / 4.75));
+    assert!((fi.saving().unwrap() - (1.0 - 9.0 / 9.5)).abs() < 1e-12);
+    // Exactly a full tank short is one stop; enough is none and no target.
+    f.player.as_mut().unwrap().fuel_capacity_l = Some(4.5);
+    let mut st = state();
+    st.ingest(f.clone());
+    assert_eq!(st.fuel().unwrap().fuel.unwrap().stops_needed, Some(1));
+    f.player.as_mut().unwrap().fuel_l = Some(9.5);
+    let mut st = state();
+    st.ingest(f);
+    let fi = st.fuel().unwrap().fuel.unwrap();
+    assert_eq!((fi.stops_needed, fi.save_target_l), (Some(0), None));
 }
 
 #[test]
@@ -2318,4 +2363,958 @@ fn a_rival_is_named_then_followed_lap_by_lap() {
     assert_eq!(v["rival_position"], 3.0);
     assert_eq!(v["rival_last_lap"], 101.0);
     assert_eq!(st.rival_report().to_text(), "rival `12`: #12 Driver 2\n");
+}
+
+/// The events of these types in the log, as JSON.
+fn events_of(st: &RaceState, types: &[&str]) -> Vec<serde_json::Value> {
+    st.event_log()
+        .last(200)
+        .into_iter()
+        .map(|e| serde_json::to_value(&e).unwrap())
+        .filter(|e| types.contains(&e["type"].as_str().unwrap()))
+        .collect()
+}
+
+/// The mandatory stop calls of these frames: (time, laps done, made).
+fn mandatory_calls(
+    kind: SessionKind,
+    w: PitWindow,
+    frames: &[(f64, i32, Option<bool>)],
+) -> Vec<String> {
+    let mut st = state();
+    for &(t, lap, done) in frames {
+        let mut f = frame(kind, t, vec![car(0, 1, lap, 0.5)], 0);
+        let pit = &mut f.player.as_mut().unwrap().car.pit;
+        (pit.window, pit.mandatory_done) = (Some(w), done);
+        st.ingest(f);
+    }
+    events_of(&st, &["mandatory_stop"])
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_mandatory_stop_is_told_in_races_from_its_window() {
+    let laps = PitWindow {
+        from: 2.0,
+        to: 3.0,
+        unit: WindowUnit::Lap,
+    };
+    let no = Some(false);
+    let through = [(0.0, 2, no), (10.0, 3, no), (20.0, 4, no), (30.0, 4, no)];
+    assert_eq!(
+        mandatory_calls(SessionKind::Race, laps, &through),
+        ["closing", "missed"]
+    );
+    assert!(mandatory_calls(SessionKind::Practice, laps, &through).is_empty());
+    // Not told whether made at first: told closing once it is.
+    assert_eq!(
+        mandatory_calls(SessionKind::Race, laps, &[(0.0, 1, None), (10.0, 2, no)]),
+        ["closing"]
+    );
+    // In minutes: the window's last second is still in it.
+    let mins = PitWindow {
+        from: 1.0,
+        to: 2.0,
+        unit: WindowUnit::Minute,
+    };
+    assert_eq!(
+        mandatory_calls(
+            SessionKind::Race,
+            mins,
+            &[(60.0, 2, no), (120.0, 2, no), (125.0, 2, no)]
+        ),
+        ["closing"]
+    );
+    assert_eq!(
+        mandatory_calls(
+            SessionKind::Race,
+            mins,
+            &[
+                (60.0, 2, no),
+                (120.0, 2, no),
+                (120.1, 2, no),
+                (125.1, 2, no)
+            ]
+        ),
+        ["closing", "missed"]
+    );
+    // The clock went back a little (not a restart) while the window was
+    // closed: counted from then.
+    let missed = |end: f64| {
+        let back = [(0.0, 1, no), (100.0, 3, no), (97.0, 3, no), (end, 3, no)];
+        mandatory_calls(SessionKind::Race, laps, &back).contains(&"missed".to_string())
+    };
+    assert!(!missed(101.9));
+    assert!(missed(102.0));
+}
+
+#[test]
+fn a_mandatory_stop_not_made_is_told_closing_then_missed() {
+    let mut st = state();
+    let other = car(0, 1, 2, 0.5);
+    let window = PitWindow {
+        from: 2.0,
+        to: 3.0,
+        unit: WindowUnit::Lap,
+    };
+    // Lap 2 to lap 4 at 10 s a frame, never in the pits.
+    for (i, (laps, pct)) in [(1, 0.5), (2, 0.1), (2, 0.6), (3, 0.1), (3, 0.2)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut f = frame(
+            SessionKind::Race,
+            10.0 * i as f64,
+            vec![other.clone(), car(1, 2, laps, pct)],
+            1,
+        );
+        let pit = &mut f.player.as_mut().unwrap().car.pit;
+        pit.window = Some(window);
+        pit.mandatory_done = Some(false);
+        st.ingest(f);
+        if laps == 2 {
+            // On the last lap of the window: the plans must stop on it.
+            let r = st.strategy().unwrap();
+            assert_eq!(
+                r.mandatory,
+                Some(Mandatory {
+                    from_lap: 3,
+                    to_lap: 3,
+                    estimated: false
+                })
+            );
+        }
+    }
+    let told = events_of(&st, &["mandatory_stop"]);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(told[0]["kind"], "closing");
+    assert_eq!(told[0]["laps_left"], 1);
+    assert_eq!(told[0]["session_time_s"], 10.0);
+    assert_eq!(told[1]["kind"], "missed");
+    assert_eq!(told[1]["session_time_s"], 40.0);
+}
+
+/// The fuel told at half distance of a 20 lap race, 2 L a lap, with this
+/// much in the tank at the line of lap 10.
+fn fuel_at_half(fuel_at_10: f64) -> Vec<serde_json::Value> {
+    let mut st = state();
+    for (i, done) in [8, 9, 10].into_iter().enumerate() {
+        let mut me = car(0, 1, done, 0.0);
+        me.last_lap_s = Some(100.0 + i as f64);
+        let mut f = frame(SessionKind::Race, 100.0 * (i + 1) as f64, vec![me], 0);
+        f.session.laps_total = Some(20);
+        f.session.laps_remaining = Some(20 - done);
+        let p = f.player.as_mut().unwrap();
+        p.fuel_l = Some(fuel_at_10 + 2.0 * (10 - done) as f64);
+        p.fuel_capacity_l = Some(100.0);
+        st.ingest(f);
+        if done == 9 {
+            assert!(events_of(&st, &["fuel_check"]).is_empty(), "not half yet");
+        }
+    }
+    events_of(&st, &["fuel_check"])
+}
+
+/// Whether the fuel is told when the line of lap 10 of a race (21 L in the
+/// tank, 2 L a lap) has these time and laps left of these totals.
+fn half_told(time: Option<(f64, f64)>, laps: Option<(i32, i32)>) -> bool {
+    let mut st = state();
+    for (i, done) in [8, 9, 10].into_iter().enumerate() {
+        let mut me = car(0, 1, done, 0.0);
+        me.last_lap_s = Some(100.0 + i as f64);
+        let mut f = frame(SessionKind::Race, 100.0 * (i + 1) as f64, vec![me], 0);
+        let s = &mut f.session;
+        if done == 10 {
+            (s.time_remaining_s, s.time_total_s) = (time.map(|t| t.0), time.map(|t| t.1));
+            (s.laps_remaining, s.laps_total) = (laps.map(|l| l.0), laps.map(|l| l.1));
+        } else {
+            (s.laps_remaining, s.laps_total) = (Some(20 - done), Some(20));
+        }
+        let p = f.player.as_mut().unwrap();
+        p.fuel_l = Some(21.0 + 2.0 * (10 - done) as f64);
+        p.fuel_capacity_l = Some(100.0);
+        st.ingest(f);
+    }
+    !events_of(&st, &["fuel_check"]).is_empty()
+}
+
+#[test]
+fn half_distance_is_half_the_time_or_half_the_laps() {
+    // Half the time left, whatever the laps.
+    assert!(half_told(Some((1800.0, 3600.0)), Some((15, 20))));
+    assert!(!half_told(Some((1801.0, 3600.0)), Some((15, 20))));
+    // No time left or no total known: the laps decide.
+    assert!(!half_told(Some((0.0, 3600.0)), Some((15, 20))));
+    assert!(half_told(Some((1800.0, 0.0)), Some((10, 20))));
+    assert!(half_told(None, Some((10, 20))));
+    assert!(!half_told(None, Some((0, 20))));
+    assert!(!half_told(None, None));
+}
+
+#[test]
+fn the_fuel_is_told_at_half_distance() {
+    let one = |fuel: f64| {
+        let told = fuel_at_half(fuel);
+        assert_eq!(told.len(), 1, "{told:?}");
+        told.into_iter().next().unwrap()
+    };
+    // Ten laps to go at 2 L: 20 L to the flag.
+    let ok = one(21.0);
+    assert_eq!(ok["state"], "ok");
+    assert_eq!(ok["to_finish_l"], -1.0);
+    assert_eq!(ok["stops"], 0);
+    assert_eq!(ok["per_lap_l"], 2.0);
+    assert!(ok.get("target_per_lap_l").is_none());
+    assert_eq!(one(20.99)["state"], "tight");
+    assert_eq!(one(20.0)["state"], "tight");
+    let save = one(18.0);
+    assert_eq!(save["state"], "save");
+    assert_eq!(save["stops"], 1);
+    assert!((save["target_per_lap_l"].as_f64().unwrap() - 1.8).abs() < 1e-9);
+    assert_eq!(
+        save["text"],
+        "fuel at half distance: 1.80L/lap (10% less) for one stop fewer"
+    );
+    let stop = one(17.9);
+    assert_eq!(stop["state"], "stop");
+    assert!(stop.get("target_per_lap_l").is_none());
+    assert_eq!(stop["text"], "fuel at half distance: 1 stop(s) needed");
+}
+
+#[test]
+fn a_penalty_to_serve_is_told_given_and_served() {
+    let mut st = state();
+    let pen = Penalty {
+        kind: PenaltyKind::DriveThrough,
+        count: 1,
+        seconds: None,
+        laps_left: None,
+    };
+    for (t, penalty, in_lane) in [
+        (1.0, None, false),
+        (2.0, Some(pen), false),
+        (3.0, Some(pen), true),
+        (4.0, None, true),
+    ] {
+        let mut me = car(0, 1, 3, 0.5);
+        me.on_pit_road = in_lane;
+        let mut f = frame(SessionKind::Race, t, vec![me], 0);
+        f.player.as_mut().unwrap().car.pit.penalty = penalty;
+        st.ingest(f);
+    }
+    let told = events_of(&st, &["penalty_to_serve"]);
+    let states: Vec<(&str, f64)> = told
+        .iter()
+        .map(|e| {
+            (
+                e["state"].as_str().unwrap(),
+                e["session_time_s"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(states, [("new", 2.0), ("served", 4.0)]);
+    assert_eq!(told[0]["kind"], "drive_through");
+    assert_eq!(told[0]["text"], "penalty to serve: drive through");
+}
+
+#[test]
+fn the_place_behind_the_pace_car_is_told_under_caution() {
+    let mut st = state();
+    let mut cars = vec![car(0, 1, 5, 0.5), car(1, 2, 5, 0.49), car(2, 3, 5, 0.48)];
+    for (c, (line, row)) in cars.iter_mut().zip([(1, 1), (2, 1), (1, 2)]) {
+        (c.extra.pace_line, c.extra.pace_row) = (Some(line), Some(row));
+    }
+    for t in [10.0, 11.0, 12.0, 13.0] {
+        let mut f = frame(SessionKind::Race, t, cars.clone(), 2);
+        f.session.flags = vec![Flag::Caution];
+        st.ingest(f);
+    }
+    let told = events_of(&st, &["pace_order"]);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["session_time_s"], 12.0);
+    assert_eq!(
+        (&told[0]["line"], &told[0]["row"], &told[0]["lines"]),
+        (&1.into(), &2.into(), &2.into())
+    );
+    assert_eq!(told[0]["number"], "10");
+    assert_eq!(
+        told[0]["text"],
+        "pace order: line 1 of 2, row 2, follow #10 Driver 0"
+    );
+    // The car to follow is the one a row ahead in the player's own line,
+    // not the first car a row ahead.
+    let mut st = state();
+    let mut cars = vec![car(0, 2, 5, 0.5), car(1, 1, 5, 0.49), car(2, 3, 5, 0.48)];
+    for (c, (line, row)) in cars.iter_mut().zip([(2, 1), (1, 1), (1, 2)]) {
+        (c.extra.pace_line, c.extra.pace_row) = (Some(line), Some(row));
+    }
+    for t in [10.0, 11.0, 12.0, 13.0] {
+        let mut f = frame(SessionKind::Race, t, cars.clone(), 2);
+        f.session.flags = vec![Flag::Caution];
+        st.ingest(f);
+    }
+    assert_eq!(events_of(&st, &["pace_order"])[0]["number"], "11");
+}
+
+#[test]
+fn the_leader_pitting_is_told_however_far_ahead() {
+    let field: Vec<CarState> = (0..8).map(|i| car(i, i as u32 + 1, 3, 0.5)).collect();
+    // The player P6: the leader is told, P2 is not.
+    assert!(pit_reported(field.clone(), 5, 0));
+    assert!(!pit_reported(field.clone(), 5, 1));
+    let mut st = state();
+    st.ingest(frame(SessionKind::Race, 1.0, field.clone(), 5));
+    let mut cars = field;
+    cars[0].on_pit_road = true;
+    st.ingest(frame(SessionKind::Race, 2.0, cars, 5));
+    let told = events_of(&st, &["pit_entry"]);
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0]["is_leader"], true);
+    assert_eq!(told[0]["text"], "pit in: the leader #10 Driver 0");
+}
+
+#[test]
+fn cars_near_or_leading_on_other_tyres_are_told() {
+    let mut field: Vec<CarState> = (0..8).map(|i| car(i, i as u32 + 1, 3, 0.5)).collect();
+    for c in &mut field {
+        c.extra.tyre_compound = Some("soft".into());
+    }
+    let mut st = state();
+    st.ingest(frame(SessionKind::Race, 1.0, field.clone(), 5));
+    // The leader, a car next to the player, one far off and the player.
+    for i in [0, 4, 1, 5] {
+        field[i].extra.tyre_compound = Some("hard".into());
+    }
+    st.ingest(frame(SessionKind::Race, 2.0, field.clone(), 5));
+    // The game not telling for a frame is no change.
+    field[4].extra.tyre_compound = None;
+    st.ingest(frame(SessionKind::Race, 3.0, field.clone(), 5));
+    field[4].extra.tyre_compound = Some("hard".into());
+    st.ingest(frame(SessionKind::Race, 4.0, field, 5));
+    let told = events_of(&st, &["tyre_change"]);
+    let who: Vec<(&str, bool)> = told
+        .iter()
+        .map(|e| (e["number"].as_str().unwrap(), e["is_leader"] == true))
+        .collect();
+    assert_eq!(who, [("10", true), ("14", false)]);
+    assert_eq!(told[0]["from"], "soft");
+    assert_eq!(told[0]["to"], "hard");
+    assert_eq!(told[0]["text"], "tyres #10 Driver 0: soft -> hard");
+}
+
+#[test]
+fn a_new_leader_is_told_once_it_has_led_for_a_while() {
+    let field: Vec<CarState> = (0..4).map(|i| car(i, i as u32 + 1, 3, 0.5)).collect();
+    let mut st = state();
+    let swapped = |a: usize, b: usize| {
+        let mut cars = field.clone();
+        let (pa, pb) = (cars[a].position, cars[b].position);
+        (cars[a].position, cars[a].class_position) = (pb, pb);
+        (cars[b].position, cars[b].class_position) = (pa, pa);
+        cars
+    };
+    // The first leader is no news, however long.
+    for t in [0.0, LEADER_HOLD_S, 20.0] {
+        st.ingest(frame(SessionKind::Race, t, field.clone(), 3));
+    }
+    // P2 leads for less than the hold, then for good.
+    st.ingest(frame(SessionKind::Race, 30.0, swapped(0, 1), 3));
+    st.ingest(frame(
+        SessionKind::Race,
+        30.0 + LEADER_HOLD_S - 0.01,
+        swapped(0, 1),
+        3,
+    ));
+    st.ingest(frame(SessionKind::Race, 36.0, field.clone(), 3));
+    assert!(events_of(&st, &["leader_changed"]).is_empty());
+    st.ingest(frame(SessionKind::Race, 40.0, swapped(0, 1), 3));
+    st.ingest(frame(
+        SessionKind::Race,
+        40.0 + LEADER_HOLD_S,
+        swapped(0, 1),
+        3,
+    ));
+    st.ingest(frame(SessionKind::Race, 50.0, swapped(0, 1), 3));
+    let told = events_of(&st, &["leader_changed"]);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["session_time_s"], 45.0);
+    assert_eq!(told[0]["number"], "11");
+    assert_eq!(told[0]["is_player"], false);
+    assert!(told[0].get("class_name").is_none(), "one class");
+    // The player in the lead.
+    st.ingest(frame(SessionKind::Race, 60.0, swapped(0, 3), 3));
+    st.ingest(frame(SessionKind::Race, 70.0, swapped(0, 3), 3));
+    let told = events_of(&st, &["leader_changed"]);
+    assert_eq!(told.len(), 2);
+    assert_eq!(told[1]["is_player"], true);
+    // Outside a race, or a race not under way: no leader to tell.
+    for (kind, phase) in [
+        (SessionKind::Practice, SessionPhase::Racing),
+        (SessionKind::Race, SessionPhase::Checkered),
+    ] {
+        let mut st = state();
+        for (t, cars) in [(0.0, field.clone()), (10.0, field.clone())]
+            .into_iter()
+            .chain([20.0, 30.0, 40.0].map(|t| (t, swapped(0, 1))))
+        {
+            let mut f = frame(kind, t, cars, 3);
+            f.session.phase = phase;
+            st.ingest(f);
+        }
+        assert!(events_of(&st, &["leader_changed"]).is_empty(), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_slower_class_ahead_fighting_beyond_the_call_is_battling() {
+    let mut me = car(0, 1, 5, 0.50);
+    me.best_lap_s = Some(99.0);
+    let gt4 = |idx: usize, pct: f64| {
+        let mut c = car(idx, idx as u32 + 1, 5, pct);
+        (c.class_name, c.class_id, c.best_lap_s) = (Some("GT4".into()), Some(2), Some(105.0));
+        c
+    };
+    // 100 s laps: 2.9 s and 3.8 s ahead.
+    let mut st = state();
+    st.ingest(frame(
+        SessionKind::Race,
+        10.0,
+        vec![me.clone(), gt4(1, 0.529), gt4(2, 0.538)],
+        0,
+    ));
+    let told = events_of(&st, &["traffic"]);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["kind"], "slower_class");
+    assert_eq!(told[0]["number"], "11");
+    assert_eq!(told[0]["battling"], true);
+    assert!((told[0]["gap_s"].as_f64().unwrap() - 2.9).abs() < 1e-9);
+}
+
+#[test]
+fn the_pit_limiter_is_reminded_on_the_way_in() {
+    let mut st = state();
+    // Another car drives into pit road at 90 % of the lap.
+    let mut other = car(1, 2, 3, 0.895);
+    let me = |pct: f64| car(0, 1, 4, pct);
+    st.ingest(frame(
+        SessionKind::Race,
+        1.0,
+        vec![me(0.5), other.clone()],
+        0,
+    ));
+    other.lap_dist_pct = Some(0.90);
+    other.on_pit_road = true;
+    st.ingest(frame(
+        SessionKind::Race,
+        2.0,
+        vec![me(0.51), other.clone()],
+        0,
+    ));
+    assert_eq!(st.live().unwrap().values["pit_entry"], 90.0);
+    let ingest = |st: &mut RaceState, t: f64, pct: f64, planned: bool, limiter: bool| {
+        let mut f = frame(SessionKind::Race, t, vec![me(pct), other.clone()], 0);
+        let car = &mut f.player.as_mut().unwrap().car;
+        car.pit.planned = planned.then(|| "player requested".to_string());
+        if limiter {
+            car.warnings.push(Warning::PitLimiter);
+        }
+        st.ingest(f);
+    };
+    // Not going in: nothing, however near.
+    ingest(&mut st, 3.0, 0.88, false, false);
+    // Going in: told within 6 % of the lap, once.
+    ingest(&mut st, 4.0, 0.8399, true, false);
+    assert!(events_of(&st, &["pit_limiter_off"]).is_empty());
+    ingest(&mut st, 5.0, 0.84, true, false);
+    ingest(&mut st, 6.0, 0.86, true, false);
+    let told = events_of(&st, &["pit_limiter_off"]);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["session_time_s"], 5.0);
+    assert!((told[0]["to_pit_pct"].as_f64().unwrap() - 6.0).abs() < 1e-9);
+    // With the limiter on: nothing.
+    let mut st2 = st.clone();
+    let mut f = frame(
+        SessionKind::Race,
+        7.0,
+        vec![car(0, 1, 5, 0.87), other.clone()],
+        0,
+    );
+    f.player.as_mut().unwrap().car.pit.planned = Some("player requested".into());
+    f.player
+        .as_mut()
+        .unwrap()
+        .car
+        .warnings
+        .push(Warning::PitLimiter);
+    st2.ingest(f);
+    assert_eq!(events_of(&st2, &["pit_limiter_off"]).len(), 1);
+    // Off the track, or already on pit road: nothing either.
+    for (off, pit) in [(true, false), (false, true)] {
+        let mut st3 = st.clone();
+        let mut me = car(0, 1, 5, 0.87);
+        me.on_pit_road = pit;
+        let mut f = frame(SessionKind::Race, 7.0, vec![me, other.clone()], 0);
+        let p = f.player.as_mut().unwrap();
+        p.car.pit.planned = Some("player requested".into());
+        p.on_track = !off;
+        st3.ingest(f);
+        assert_eq!(
+            events_of(&st3, &["pit_limiter_off"]).len(),
+            1,
+            "{off} {pit}"
+        );
+    }
+    // The next lap, without it: again.
+    let mut f = frame(
+        SessionKind::Race,
+        7.0,
+        vec![car(0, 1, 5, 0.87), other.clone()],
+        0,
+    );
+    f.player.as_mut().unwrap().car.pit.planned = Some("player requested".into());
+    st.ingest(f);
+    assert_eq!(events_of(&st, &["pit_limiter_off"]).len(), 2);
+    // A penalty served in the pit lane takes the car in; one given back on
+    // track or added to the time does not.
+    for (kind, told) in [
+        (PenaltyKind::DriveThrough, 3),
+        (PenaltyKind::StopGo, 3),
+        (PenaltyKind::Time, 2),
+        (PenaltyKind::SlowDown, 2),
+    ] {
+        let mut st = st.clone();
+        let mut f = frame(
+            SessionKind::Race,
+            8.0,
+            vec![car(0, 1, 6, 0.87), other.clone()],
+            0,
+        );
+        f.player.as_mut().unwrap().car.pit.penalty = Some(Penalty {
+            kind,
+            count: 1,
+            seconds: None,
+            laps_left: None,
+        });
+        st.ingest(f);
+        let n = events_of(&st, &["pit_limiter_off"]).len();
+        assert_eq!(n, told, "{kind:?}");
+    }
+    // On another track the entry learnt here says nothing.
+    let mut st = st.clone();
+    let mut f = frame(
+        SessionKind::Race,
+        8.0,
+        vec![car(0, 1, 6, 0.87), other.clone()],
+        0,
+    );
+    f.session.track.as_mut().unwrap().name = "Elsewhere".into();
+    f.player.as_mut().unwrap().car.pit.planned = Some("player requested".into());
+    st.ingest(f);
+    assert_eq!(events_of(&st, &["pit_limiter_off"]).len(), 2);
+    assert_eq!(st.live().unwrap().values.get("pit_entry"), None);
+}
+
+#[test]
+fn the_end_of_the_service_in_the_box_is_told() {
+    let mut st = state();
+    let mut me = car(0, 1, 4, 0.1);
+    me.on_pit_road = true;
+    for (t, active) in [
+        (1.0, Some(false)),
+        (2.0, Some(true)),
+        (9.5, Some(true)),
+        (10.0, Some(false)),
+    ] {
+        let mut f = frame(SessionKind::Race, t, vec![me.clone()], 0);
+        let pit = &mut f.player.as_mut().unwrap().car.pit;
+        (pit.service_active, pit.in_stall) = (active, Some(true));
+        st.ingest(f);
+    }
+    let told = events_of(&st, &["pit_stop_done"]);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["service_s"], 8.0);
+    assert_eq!(told[0]["text"], "pit stop done: 8.0s of service, go");
+}
+
+#[test]
+fn the_end_of_the_service_is_told_when_the_stall_ends_with_it() {
+    // AMS2 tells the service and the stall from one value: both end at once.
+    let run = |serviced_on_pit_road: bool, last_on_pit_road: bool| {
+        let mut st = state();
+        for (t, active) in [(2.0, true), (9.5, true), (10.0, false)] {
+            let mut me = car(0, 1, 4, 0.1);
+            me.on_pit_road = if active {
+                serviced_on_pit_road
+            } else {
+                last_on_pit_road
+            };
+            let mut f = frame(SessionKind::Race, t, vec![me], 0);
+            let pit = &mut f.player.as_mut().unwrap().car.pit;
+            (pit.service_active, pit.in_stall) = (Some(active), Some(active));
+            st.ingest(f);
+        }
+        events_of(&st, &["pit_stop_done"])
+    };
+    let told = run(true, true);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["service_s"], 8.0);
+    // Already out of the pit lane: no call to go.
+    assert!(run(true, false).is_empty());
+    // Never in the pit lane while it ran: not a stop in the box.
+    assert!(run(false, true).is_empty());
+}
+
+#[test]
+fn a_car_in_trouble_ahead_is_told_with_the_corner() {
+    // Suzuka, 5780 m, a 100 s lap: 57.8 m/s on average, crawling under 17.34.
+    let at = |t: f64, other_pct: f64, kmh: f64, surface: TrackSurface| {
+        let me = car(0, 2, 3, 0.6);
+        let mut other = car(1, 1, 3, other_pct);
+        other.extra.speed_mps = Some(kmh / 3.6);
+        other.surface = surface;
+        let mut f = frame(SessionKind::Race, t, vec![me, other], 0);
+        let track = f.session.track.as_mut().unwrap();
+        track.name = "Suzuka".into();
+        track.length_m = Some(5780.0);
+        f.player.as_mut().unwrap().speed_mps = Some(150.0 / 3.6);
+        f
+    };
+    let told = |st: &RaceState| events_of(st, &["incident_ahead"]);
+    // Off the track at 100 km/h in Spoon, 289 m ahead, for a second.
+    let mut st = state();
+    st.ingest(at(1.0, 0.65, 100.0, TrackSurface::OffTrack));
+    st.ingest(at(1.9, 0.65, 100.0, TrackSurface::OffTrack));
+    assert!(told(&st).is_empty(), "not for a second yet");
+    st.ingest(at(2.0, 0.65, 100.0, TrackSurface::OffTrack));
+    let e = told(&st);
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0]["kind"], "off_track");
+    assert_eq!(e[0]["car_idx"], 1);
+    assert_eq!(e[0]["number"], "11");
+    assert_eq!(e[0]["ahead_m"], 289.0);
+    assert_eq!(e[0]["corner"], "スプーン");
+    let text = &st.event_log().last(1)[0].text;
+    assert_eq!(text, "car off track 289 m ahead at スプーン: #11 Driver 1");
+    // Still off: once.
+    st.ingest(at(5.0, 0.65, 100.0, TrackSurface::OffTrack));
+    assert_eq!(told(&st).len(), 1);
+    // Back on, then crawling at 62 km/h (17.2 m/s): slow, told again.
+    st.ingest(at(6.0, 0.65, 100.0, TrackSurface::OnTrack));
+    st.ingest(at(7.0, 0.65, 62.0, TrackSurface::OnTrack));
+    st.ingest(at(8.0, 0.65, 62.0, TrackSurface::OnTrack));
+    let e = told(&st);
+    assert_eq!(e.len(), 2);
+    assert_eq!(e[1]["kind"], "slow");
+    // 63 km/h (17.5 m/s) is not crawling.
+    let mut st = state();
+    for t in [1.0, 2.0, 3.0] {
+        st.ingest(at(t, 0.65, 63.0, TrackSurface::OnTrack));
+    }
+    assert!(told(&st).is_empty());
+    // Nor is exactly the crawling speed.
+    let mut st = state();
+    for t in [1.0, 2.0, 3.0] {
+        let mut f = at(t, 0.65, 0.0, TrackSurface::OnTrack);
+        f.cars[1].extra.speed_mps = Some(CRAWLING * (5780.0 / 100.0));
+        st.ingest(f);
+    }
+    assert!(told(&st).is_empty());
+    // On pit road nothing is trouble.
+    let mut st = state();
+    for t in [1.0, 2.0, 3.0] {
+        let mut f = at(t, 0.65, 100.0, TrackSurface::OffTrack);
+        f.cars[1].on_pit_road = true;
+        st.ingest(f);
+    }
+    assert!(told(&st).is_empty());
+    // Off, then slow: the second starts its own second.
+    let mut st = state();
+    st.ingest(at(1.0, 0.65, 100.0, TrackSurface::OffTrack));
+    st.ingest(at(1.5, 0.65, 50.0, TrackSurface::OnTrack));
+    st.ingest(at(2.0, 0.65, 50.0, TrackSurface::OnTrack));
+    assert!(told(&st).is_empty());
+    st.ingest(at(2.5, 0.65, 50.0, TrackSurface::OnTrack));
+    assert_eq!(told(&st)[0]["kind"], "slow");
+    // A standing car is the stopped call, not this one.
+    let mut st = state();
+    for t in [1.0, 2.0, 3.0] {
+        st.ingest(at(t, 0.65, 10.0, TrackSurface::OffTrack));
+    }
+    assert!(told(&st).is_empty());
+    // Over 600 m ahead (0.71: 636 m), or behind: not told.
+    let mut st = state();
+    for t in [1.0, 2.0] {
+        st.ingest(at(t, 0.71, 100.0, TrackSurface::OffTrack));
+        st.ingest(at(t + 0.5, 0.55, 100.0, TrackSurface::OffTrack));
+    }
+    assert!(told(&st).is_empty());
+    // Between named places: the nearest one.
+    let mut st = state();
+    for t in [1.0, 2.0] {
+        st.ingest(at(t, 0.61, 100.0, TrackSurface::OffTrack));
+    }
+    let e = told(&st);
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0]["ahead_m"], 57.8);
+    assert_eq!(e[0]["corner"], "スプーン付近");
+}
+
+#[test]
+fn damage_to_a_part_is_told_once_a_level_after_it_settles() {
+    let at = |t: f64, front: f64, rf: f64| {
+        let mut f = frame(SessionKind::Race, t, vec![car(0, 1, 3, 0.5)], 0);
+        f.player.as_mut().unwrap().car.damage = Some(Damage {
+            front: Some(front),
+            suspension: [Some(0.0), Some(rf), Some(0.0), Some(0.0)],
+            ..Default::default()
+        });
+        f
+    };
+    let told = |st: &RaceState| events_of(st, &["part_damage"]);
+    // Worse and still growing: the second starts again with each change.
+    let mut st = state();
+    for (t, front) in [(1.0, 0.0), (2.0, 0.4), (2.6, 0.5), (3.0, 0.5), (3.59, 0.5)] {
+        st.ingest(at(t, front, 0.0));
+    }
+    assert!(told(&st).is_empty(), "{:?}", told(&st));
+    st.ingest(at(3.6, 0.5, 0.0));
+    assert_eq!(told(&st)[0]["pct"], 50.0);
+    let mut st = state();
+    // What is there when reading starts is no news.
+    st.ingest(at(1.0, 0.2, 0.0));
+    // A crash over two frames: told once, a second after it stopped growing.
+    st.ingest(at(2.0, 0.3, 0.1));
+    st.ingest(at(2.5, 0.4, 0.15));
+    st.ingest(at(3.4, 0.4, 0.15));
+    assert!(told(&st).is_empty(), "still settling");
+    st.ingest(at(3.5, 0.4, 0.15));
+    let e = told(&st);
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0]["part"], "front");
+    assert_eq!(e[0]["level"], "major");
+    assert_eq!(e[0]["pct"], 40.0);
+    assert_eq!(e[0]["also"], serde_json::json!(["RF suspension"]));
+    let text = &st.event_log().last(1)[0].text;
+    assert_eq!(text, "damage: front major 40% (also RF suspension)");
+    // The same levels again: nothing; just under the next: nothing.
+    st.ingest(at(5.0, 0.89, 0.39));
+    st.ingest(at(7.0, 0.89, 0.39));
+    assert_eq!(told(&st).len(), 1);
+    // Destroyed at 90 %.
+    st.ingest(at(8.0, 0.9, 0.39));
+    st.ingest(at(9.0, 0.9, 0.39));
+    let e = told(&st);
+    assert_eq!(e.len(), 2);
+    assert_eq!(
+        (&e[1]["part"], &e[1]["level"]),
+        (&"front".into(), &"destroyed".into())
+    );
+    assert!(e[1].get("also").is_none());
+    // Repaired, then hurt again: told again.
+    st.ingest(at(10.0, 0.0, 0.0));
+    st.ingest(at(11.0, 0.14, 0.0));
+    st.ingest(at(13.0, 0.14, 0.0));
+    assert_eq!(told(&st).len(), 2, "under 15 % is not minor");
+    st.ingest(at(14.0, 0.15, 0.0));
+    st.ingest(at(15.0, 0.15, 0.0));
+    let e = told(&st);
+    assert_eq!(e.len(), 3);
+    assert_eq!(
+        (&e[2]["part"], &e[2]["level"]),
+        (&"front".into(), &"minor".into())
+    );
+}
+
+#[test]
+fn a_stalled_engine_on_the_track_is_told_once_a_stall() {
+    let at = |t: f64, stalled: bool, pit: bool| {
+        let mut me = car(0, 1, 3, 0.5);
+        me.on_pit_road = pit;
+        let mut f = frame(SessionKind::Race, t, vec![me], 0);
+        if stalled {
+            f.player.as_mut().unwrap().car.warnings = vec![Warning::Stalled];
+        }
+        f
+    };
+    let told = |st: &RaceState| events_of(st, &["engine_stalled"]).len();
+    let mut st = state();
+    st.ingest(at(1.0, true, false));
+    st.ingest(at(1.9, true, false));
+    assert_eq!(told(&st), 0, "not for a second yet");
+    st.ingest(at(2.0, true, false));
+    assert_eq!(told(&st), 1);
+    assert_eq!(st.event_log().last(1)[0].text, "engine stalled");
+    st.ingest(at(5.0, true, false));
+    assert_eq!(told(&st), 1);
+    // Started again, stalled again: told again.
+    st.ingest(at(6.0, false, false));
+    st.ingest(at(7.0, true, false));
+    st.ingest(at(8.0, true, false));
+    assert_eq!(told(&st), 2);
+    // In the pit lane the engine is off on purpose.
+    let mut st = state();
+    for t in [1.0, 2.0, 3.0] {
+        st.ingest(at(t, true, true));
+    }
+    assert_eq!(told(&st), 0);
+}
+
+#[test]
+fn a_locked_wheel_is_told_once_a_lap_with_the_corner() {
+    // 40 m/s: locked under 30 m/s (25 % slower).
+    let at_wheel = |t: f64, lap: i32, locked: usize, v: f64, brake: f64| {
+        let mut f = frame(SessionKind::Race, t, vec![car(0, 1, lap, 0.5)], 0);
+        let track = f.session.track.as_mut().unwrap();
+        track.name = "Suzuka".into();
+        track.length_m = Some(5780.0);
+        let p = f.player.as_mut().unwrap();
+        p.speed_mps = Some(40.0);
+        p.brake = Some(brake);
+        let mut w = Wheels::default();
+        for (i, wheel) in [&mut w.lf, &mut w.rf, &mut w.lr, &mut w.rr]
+            .into_iter()
+            .enumerate()
+        {
+            wheel.speed_mps = Some(if i == locked { v } else { 40.0 });
+        }
+        p.car.wheels = Some(w);
+        f
+    };
+    let at = |t: f64, lap: i32, lf: f64, brake: f64| at_wheel(t, lap, 0, lf, brake);
+    let told = |st: &RaceState| events_of(st, &["lock_up"]);
+    let mut st = state();
+    st.ingest(at(1.0, 3, 29.9, 0.8));
+    st.ingest(at(1.29, 3, 29.9, 0.8));
+    assert!(told(&st).is_empty(), "not for 0.3 s yet");
+    st.ingest(at(1.3, 3, 29.9, 0.8));
+    let e = told(&st);
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0]["wheel"], "lf");
+    assert_eq!(e[0]["axle"], "front");
+    assert_eq!(e[0]["corner"], "ヘアピン");
+    assert_eq!(st.event_log().last(1)[0].text, "lock-up LF at ヘアピン");
+    // Again on the same lap: not told; on the next: told.
+    st.ingest(at(2.0, 3, 40.0, 0.8));
+    st.ingest(at(3.0, 3, 20.0, 0.8));
+    st.ingest(at(4.0, 3, 20.0, 0.8));
+    assert_eq!(told(&st).len(), 1);
+    st.ingest(at(5.0, 4, 20.0, 0.8));
+    st.ingest(at(6.0, 4, 20.0, 0.8));
+    assert_eq!(told(&st).len(), 2);
+    // At 30 m/s exactly, or off the brakes (0.2): not locked.
+    let mut st = state();
+    for t in [1.0, 2.0, 3.0] {
+        st.ingest(at(t, 3, 30.0, 0.8));
+        st.ingest(at(t + 0.5, 3, 20.0, 0.2));
+    }
+    assert!(told(&st).is_empty());
+    // Locked for long, but off the brakes (0.2 exactly), too slow (under
+    // 15 m/s), off the track or on pit road: not a lock-up.
+    let held = |edit: &dyn Fn(&mut Frame)| {
+        let mut st = state();
+        for t in [1.0, 1.5, 2.0] {
+            let mut f = at(t, 3, 5.0, 0.8);
+            edit(&mut f);
+            st.ingest(f);
+        }
+        told(&st).len()
+    };
+    assert_eq!(held(&|_| {}), 1);
+    assert_eq!(held(&|f| f.player.as_mut().unwrap().brake = Some(0.2)), 0);
+    assert_eq!(
+        held(&|f| {
+            let p = f.player.as_mut().unwrap();
+            p.speed_mps = Some(14.9);
+            p.car.wheels.as_mut().unwrap().lf.speed_mps = Some(1.0);
+        }),
+        0
+    );
+    assert_eq!(held(&|f| f.player.as_mut().unwrap().on_track = false), 0);
+    assert_eq!(held(&|f| f.cars[0].on_pit_road = true), 0);
+    assert_eq!(held(&|f| f.cars[0].surface = TrackSurface::OffTrack), 0);
+    // Held at 30 m/s on the brakes: still not locked.
+    let mut st = state();
+    for t in [1.0, 1.5, 2.0] {
+        st.ingest(at(t, 3, 30.0, 0.8));
+    }
+    assert!(told(&st).is_empty());
+    // The left rear: the rear axle.
+    let mut st = state();
+    st.ingest(at_wheel(1.0, 3, 2, 20.0, 0.8));
+    st.ingest(at_wheel(1.5, 3, 2, 20.0, 0.8));
+    let e = told(&st);
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0]["wheel"], "lr");
+    assert_eq!(e[0]["axle"], "rear");
+    assert_eq!(st.event_log().last(1)[0].text, "lock-up LR at ヘアピン");
+}
+
+#[test]
+fn a_tyre_losing_air_is_told_against_its_highest_on_the_set() {
+    let at_speed = |t: f64, rr: f64, pit: bool, speed: f64| {
+        let mut me = car(0, 1, 3, 0.5);
+        me.on_pit_road = pit;
+        let mut f = frame(SessionKind::Race, t, vec![me], 0);
+        let p = f.player.as_mut().unwrap();
+        p.speed_mps = Some(speed);
+        let mut w = Wheels::default();
+        for (i, wheel) in [&mut w.lf, &mut w.rf, &mut w.lr, &mut w.rr]
+            .into_iter()
+            .enumerate()
+        {
+            wheel.pressure_kpa = Some(if i == 3 { rr } else { 180.0 });
+        }
+        p.car.wheels = Some(w);
+        f
+    };
+    let at = |t: f64, rr: f64, pit: bool| at_speed(t, rr, pit, 40.0);
+    let told = |st: &RaceState| events_of(st, &["tyre_pressure_loss"]);
+    let mut st = state();
+    st.ingest(at(1.0, 170.0, false));
+    st.ingest(at(2.0, 185.0, false));
+    // 30 kPa under the highest is not yet losing; under it, for 3 s, is.
+    st.ingest(at(3.0, 155.0, false));
+    st.ingest(at(7.0, 155.0, false));
+    assert!(told(&st).is_empty());
+    st.ingest(at(8.0, 154.9, false));
+    st.ingest(at(10.9, 154.9, false));
+    assert!(told(&st).is_empty(), "not for 3 s yet");
+    st.ingest(at(11.0, 150.0, false));
+    let e = told(&st);
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0]["corner"], "rr");
+    assert_eq!(e[0]["kpa"], 150.0);
+    assert_eq!(e[0]["from_kpa"], 185.0);
+    assert_eq!(
+        st.event_log().last(1)[0].text,
+        "tyre losing air RR: 150 kPa, was 185"
+    );
+    st.ingest(at(20.0, 140.0, false));
+    assert_eq!(told(&st).len(), 1, "once");
+    // Back within 10 kPa of the highest, then losing again: told again.
+    st.ingest(at(21.0, 175.0, false));
+    st.ingest(at(22.0, 150.0, false));
+    st.ingest(at(25.0, 150.0, false));
+    assert_eq!(told(&st).len(), 2);
+    // A stop starts the set again: 150 is then its highest.
+    st.ingest(at(30.0, 150.0, true));
+    st.ingest(at(40.0, 150.0, false));
+    st.ingest(at(41.0, 125.0, false));
+    st.ingest(at(45.0, 125.0, false));
+    assert_eq!(told(&st).len(), 2, "25 under the new set's highest");
+    st.ingest(at(46.0, 119.0, false));
+    st.ingest(at(49.0, 119.0, false));
+    assert_eq!(told(&st).len(), 3);
+    // Not while slow (under 25 m/s), nor from a reading of zero.
+    let mut st = state();
+    st.ingest(at(1.0, 185.0, false));
+    for t in [2.0, 6.0, 10.0] {
+        st.ingest(at_speed(t, 150.0, false, 20.0));
+    }
+    for t in [11.0, 15.0, 19.0] {
+        st.ingest(at(t, 0.0, false));
+    }
+    assert!(told(&st).is_empty());
 }

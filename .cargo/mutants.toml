@@ -8,10 +8,14 @@
 # vr-radio/src/main.rs: window options and startup wiring (also outside coverage).
 # vr-f1/src/fake.rs: builds packets for tests and fake games, like
 # vr-replay's synth; the parsing it feeds is what the tests pin.
+# vr-forza/src/fake.rs: the same for Forza.
+# vr-lfs/src/fake.rs: the same for Live for Speed's packets.
 exclude_globs = [
     "crates/vr-radio/src/app/view.rs",
     "crates/vr-radio/src/main.rs",
     "crates/vr-f1/src/fake.rs",
+    "crates/vr-forza/src/fake.rs",
+    "crates/vr-lfs/src/fake.rs",
 ]
 
 exclude_re = [
@@ -25,6 +29,12 @@ exclude_re = [
     # Equivalent: the fuel baseline is only ever read for the player's car,
     # so also storing it for other cars is unobservable.
     'replace match guard is_player with true in RaceState::track_laps',
+    # Equivalent: `to_pit` would have to equal the reminder distance plus
+    # its float tolerance exactly, which no lap position reaches.
+    'replace > with >= in RaceState::limiter_reminder',
+    # Equivalent: damage totals differing by exactly the 1e-6 tolerance do
+    # not occur; the tolerance only absorbs float noise.
+    'replace < with <= in Alerts::part_damage',
     # Equivalent: CAUTION and CAUTION_WAVING are disjoint bits, so `|` and `^`
     # build the same mask.
     'replace \| with \^ in flags',
@@ -139,6 +149,31 @@ exclude_re = [
     # test, and the ICMP reset it skips happens only on Windows.
     'vr-f1/src/udp\.rs:.*replace match guard e.kind\(\) == std::io::ErrorKind::(WouldBlock|ConnectionReset) with (true|false) in <impl TelemetrySource for UdpSource>::poll',
     'vr-f1/src/udp\.rs:.*replace == with != in <impl TelemetrySource for UdpSource>::poll',
+    # vr-forza: the same socket errors as vr-f1 above.
+    'vr-forza/src/udp\.rs:.*replace match guard e.kind\(\) == std::io::ErrorKind::(WouldBlock|ConnectionReset) with (true|false) in <impl TelemetrySource for UdpSource>::poll',
+    'vr-forza/src/udp\.rs:.*replace == with != in <impl TelemetrySource for UdpSource>::poll',
+    # Equivalent: Forza sends nothing Capabilities names, so its capabilities
+    # are all false, which is Capabilities::default().
+    'vr-forza/src/udp\.rs:.*replace <impl TelemetrySource for UdpSource>::capabilities -> Capabilities with Default::default\(\)',
+    # vr-lfs: equivalent. An equal best sector or best result time stores the
+    # same value; growing the splits to the length they already have, or
+    # allowing 0 path nodes (no node is below 0), changes nothing.
+    'vr-lfs/src/race\.rs:.*replace < with <= in (Player::sector|Race::split|Race::ingest)$',
+    'vr-lfs/src/race\.rs:.*replace > with >= in Race::lap_pct$',
+    # Equivalent: CONF_DISQ's flags are disjoint bits, so `|` and `^` agree.
+    'vr-lfs/src/race\.rs:\d+:\d+: replace \| with \^$',
+    # vr-lfs: socket errors other than "nothing to read" cannot be made in a
+    # test, and the ICMP reset it skips happens only on Windows.
+    'vr-lfs/src/source\.rs:.*replace match guard e.kind\(\) == ErrorKind::(WouldBlock with true|(Interrupted|ConnectionReset) with (true|false)) in (Conn::fill|LfsSource::read_udp)$',
+    'vr-lfs/src/source\.rs:.*replace == with != in (Conn::fill|LfsSource::read_udp)$',
+    # vr-lfs: equality boundary on a wall-clock silence (`elapsed() > SILENT`).
+    'vr-lfs/src/source\.rs:.*replace > with >= in <impl TelemetrySource for LfsSource>::poll',
+    # vr-lfs: these turn a loop endless (a deque emptied past its end, a frame
+    # that never runs out, a read that never stops), so the tests hang rather
+    # than fail; cargo mutants reports a hang as a timeout.
+    'vr-lfs/src/race\.rs:.*replace > with < in Player::cross$',
+    'vr-lfs/src/source\.rs:.*replace Conn::next -> Result<Option<Vec<u8>>, \(\)> with Ok\(Some\(vec!\[.*\]\)\)$',
+    'vr-lfs/src/source\.rs:.*replace match guard !filled with true in LfsSource::read_insim$',
     # Equivalent: a cut cannot begin where the one before it ends, the revs and
     # the speed being flat over the points before it, so skipping that point too
     # changes nothing.

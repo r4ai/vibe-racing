@@ -168,6 +168,23 @@ fn fuel_line(f: &FuelInfo) -> String {
             let _ = write!(s, " | {l:.1} laps to go: enough, surplus {:.1}L", 0.0 - n);
         }
     }
+    if let (Some(t), Some(n), Some(pl)) = (f.save_target_l, f.stops_needed, f.per_lap_l) {
+        let fewer = match n {
+            1 => "no stop".to_string(),
+            2 => "1 stop".to_string(),
+            n => format!("{} stops", n - 1),
+        };
+        let _ = write!(
+            s,
+            " | {fewer} at {t:.2}L/lap ({:+.0}%{})",
+            (t / pl - 1.0) * 100.0,
+            if f.saving().is_some() {
+                ""
+            } else {
+                ", too much to save"
+            }
+        );
+    }
     s
 }
 
@@ -1121,6 +1138,8 @@ mod tests {
             to_finish_l: Some(0.0),
             add_with_margin_l: Some(1.0),
             last_lap_on_fuel: None,
+            stops_needed: None,
+            save_target_l: None,
         }
     }
 
@@ -1152,6 +1171,26 @@ mod tests {
         assert_eq!(fuel_line(&partial), "fuel: 10.0L | 2.00L/lap (avg 4 laps)");
         partial.fuel_l = None;
         assert!(fuel_line(&partial).starts_with("fuel: -- |"));
+        // Short: what a lap may use to need one stop fewer.
+        let mut save = fuel();
+        save.to_finish_l = Some(1.0);
+        save.stops_needed = Some(1);
+        save.save_target_l = Some(1.8);
+        assert!(
+            fuel_line(&save).ends_with(" | no stop at 1.80L/lap (-10%)"),
+            "{}",
+            fuel_line(&save)
+        );
+        save.save_target_l = Some(1.79);
+        assert!(
+            fuel_line(&save).ends_with(" | no stop at 1.79L/lap (-10%, too much to save)"),
+            "{}",
+            fuel_line(&save)
+        );
+        save.stops_needed = Some(2);
+        assert!(fuel_line(&save).contains(" | 1 stop at "));
+        save.stops_needed = Some(3);
+        assert!(fuel_line(&save).contains(" | 2 stops at "));
     }
 
     #[test]

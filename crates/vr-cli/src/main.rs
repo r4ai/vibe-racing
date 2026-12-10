@@ -175,6 +175,21 @@ enum Cmd {
     },
     /// Stream events as they happen (one per line) until interrupted.
     Watch,
+    /// Block until an event of these kinds happens or a live value passes a
+    /// threshold, then print what came (exit 3 when the time runs out).
+    Wait {
+        /// Event kinds, as `type` in `vr events -f json`, e.g.
+        /// `pit_stop_done,flag_raised,leader_changed`.
+        #[arg(long, value_delimiter = ',')]
+        event: Vec<String>,
+        /// A live value (see `vr live`) against a number, e.g. `fuel<3`,
+        /// `lap>=12`, `gap_ahead<1`. Repeat for more; any one is enough.
+        #[arg(long)]
+        when: Vec<Condition>,
+        /// Give up after this many seconds.
+        #[arg(long, default_value_t = 50.0)]
+        timeout: f64,
+    },
     /// What changes from moment to moment (speed, pedals, gaps...), as numbers.
     Live {
         /// Keep printing, so often per second (one JSON object per line).
@@ -317,6 +332,7 @@ render! {
     HandlingReport => |r| r.meta.session_time_s.is_some(),
     StrategyReport => |r| r.lap.is_some(),
     LiveReport => |r| !r.values.is_empty(),
+    WaitReport => |r| r.hit.is_some(),
     LiveHistoryReport => |r| !r.t.is_empty(),
     RivalReport => |r| r.spec.is_some(),
 }
@@ -426,6 +442,11 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Cmd::Record { out, hz } => record(&cli.src, out, hz),
         Cmd::Watch => watch(&cli.src, server, fmt),
+        Cmd::Wait {
+            event,
+            when,
+            timeout,
+        } => wait(&cli.src, server, fmt, Wait::new(event, when), timeout),
         Cmd::Live { hz: Some(hz), .. } => live(&cli.src, server, hz),
         Cmd::Doctor => doctor::run(server, fmt),
         Cmd::Control { cmd } => control::run(cmd, &cli.src, server, fmt),
@@ -723,6 +744,80 @@ fn live(src: &SourceArgs, server: Option<&str>, hz: f64) -> anyhow::Result<ExitC
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn wait(
+    src: &SourceArgs,
+    server: Option<&str>,
+    fmt: Format,
+    mut w: Wait,
+    timeout: f64,
+) -> anyhow::Result<ExitCode> {
+    if w.is_empty() {
+        anyhow::bail!("nothing to wait for: give --event and/or --when");
+    }
+    let start = std::time::Instant::now();
+    let limit = Duration::from_secs_f64(timeout.max(0.0));
+    let done = |meta: Meta, hit: Option<Hit>| {
+        emit(
+            fmt,
+            Ok(WaitReport {
+                meta,
+                timed_out: hit.is_none(),
+                hit,
+                waited_s: start.elapsed().as_secs_f64(),
+            }),
+        )
+    };
+    if !src.explicit()
+        && let Some(c) = client::find_server(server)
+    {
+        loop {
+            let events = c.events(&EventsParams {
+                since: w.since(),
+                limit: Some(1000),
+            })?;
+            let live = c.live()?;
+            if let Some(hit) = w.check(&events, &live) {
+                return done(live.meta, Some(hit));
+            }
+            let left = limit.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return done(live.meta, None);
+            }
+            std::thread::sleep(Duration::from_millis(200).min(left));
+        }
+    }
+    // No server: run the source in-process.
+    let mut factory = src.factory(1.0)?;
+    let mut st = RaceState::new(
+        src.game_id(),
+        src.source_kind(true),
+        vr_core::Capabilities::ALL,
+    );
+    let mut s = factory().map_err(|e| anyhow::Error::new(NoData(e.to_string())))?;
+    loop {
+        let left = limit.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            break;
+        }
+        match s.poll(left.min(Duration::from_millis(250)))? {
+            Poll::Frame(f) => {
+                st.ingest(*f);
+                let events = st.events(&EventsParams {
+                    since: w.since(),
+                    limit: Some(usize::MAX),
+                })?;
+                let live = st.live()?;
+                if let Some(hit) = w.check(&events, &live) {
+                    return done(live.meta, Some(hit));
+                }
+            }
+            Poll::Idle => {}
+            Poll::Disconnected => break,
+        }
+    }
+    done(st.live()?.meta, None)
 }
 
 fn watch(src: &SourceArgs, server: Option<&str>, fmt: Format) -> anyhow::Result<ExitCode> {

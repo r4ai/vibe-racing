@@ -152,6 +152,8 @@ fn fuel(left: f64, to_finish: f64) -> FuelInfo {
         to_finish_l: Some(to_finish),
         add_with_margin_l: Some((to_finish + 1.25).max(0.0)),
         last_lap_on_fuel: None,
+        stops_needed: None,
+        save_target_l: None,
     }
 }
 
@@ -678,6 +680,27 @@ fn fuel_is_a_verdict() {
         say(&m, SpeechTopic::FuelLaps),
         "燃料はあと8周分。ピットが要る。"
     );
+    // Within a tenth of the lap's use: a target to drive to instead.
+    let f = m.brief.fuel.as_mut().unwrap();
+    (f.stops_needed, f.save_target_l) = (Some(1), Some(2.25));
+    assert_eq!(
+        say(&m, SpeechTopic::Fuel),
+        "燃料が少し足りない。1周2.2リッターに抑えればピット無しで届く。"
+    );
+    m.brief.fuel.as_mut().unwrap().save_target_l = Some(2.249);
+    assert_eq!(
+        say(&m, SpeechTopic::Fuel),
+        "燃料が足りない。12周目までにピット、7リッター入れる。"
+    );
+    // Two stops at this use, one at a lap's target.
+    let f = m.brief.fuel.as_mut().unwrap();
+    (f.stops_needed, f.save_target_l) = (Some(2), Some(2.3));
+    assert_eq!(
+        say(&m, SpeechTopic::Fuel),
+        "燃料が足りない。12周目までにピット、7リッター入れる。1周2.3リッターに抑えればピットを1回減らせる。"
+    );
+    let f = m.brief.fuel.as_mut().unwrap();
+    (f.stops_needed, f.save_target_l) = (None, None);
     m.brief.fuel.as_mut().unwrap().laps_of_fuel = Some(0.4);
     assert!(say(&m, SpeechTopic::Fuel).contains("5周目までにピット"));
     m.brief.fuel.as_mut().unwrap().add_with_margin_l = None;
@@ -1073,6 +1096,55 @@ fn box_or_stay_out() {
         say(&m, SpeechTopic::Box),
         "ステイアウト。今は入らなくていい。"
     );
+    // A mandatory stop not made: by the last lap of its window.
+    let mut r = strategy(None, true, &[&[12]]);
+    r.mandatory = Some(Mandatory {
+        from_lap: 3,
+        to_lap: 12,
+        estimated: false,
+    });
+    m.strategy = Some(r.clone());
+    assert_eq!(
+        say(&m, SpeechTopic::Box),
+        "ステイアウト。義務ピットは12周目までに入る。"
+    );
+    r.mandatory.as_mut().unwrap().to_lap = 5;
+    m.strategy = Some(r.clone());
+    assert_eq!(
+        say(&m, SpeechTopic::Box),
+        "ボックス、ボックス。義務ピットがまだだ。"
+    );
+    // Both: the earlier deadline rules, the fuel on a tie.
+    let mut both = strategy(Some((6, 9)), false, &[&[8]]);
+    both.mandatory = r.mandatory.clone();
+    m.strategy = Some(both.clone());
+    assert_eq!(
+        say(&m, SpeechTopic::Box),
+        "ボックス、ボックス。義務ピットがまだだ。"
+    );
+    both.mandatory.as_mut().unwrap().to_lap = 9;
+    m.strategy = Some(both.clone());
+    assert_eq!(
+        say(&m, SpeechTopic::Box),
+        "ステイアウト。燃料で9周目までに入る。"
+    );
+    both.mandatory.as_mut().unwrap().to_lap = 10;
+    both.fuel_window = Some((6, 11));
+    m.strategy = Some(both);
+    assert_eq!(
+        say(&m, SpeechTopic::Box),
+        "ステイアウト。義務ピットは10周目までに入る。"
+    );
+    let text = r.to_text();
+    assert!(
+        text.contains("mandatory stop NOT done: the plans stop in its window, end of lap 3 to 5\n"),
+        "{text}"
+    );
+    r.mandatory.as_mut().unwrap().estimated = true;
+    assert!(
+        r.to_text()
+            .contains("end of lap 3 to 5 (from minutes, at the current pace)\n")
+    );
     // What comes before any plan.
     m.brief.session.as_mut().unwrap().flags.push(Flag::Repair);
     assert_eq!(say(&m, SpeechTopic::Box), "ボックス、ボックス。修理だ。");
@@ -1086,4 +1158,37 @@ fn box_or_stay_out() {
         say(&m, SpeechTopic::Box),
         "レースじゃない、いつ入ってもいい。"
     );
+}
+
+#[test]
+fn outside_races_a_lap_is_told_with_its_standing_and_where_to_work() {
+    let mut m = made();
+    m.brief.session.as_mut().unwrap().kind = SessionKind::Qualify;
+    m.sectors = Some(sectors([0.2, 0.0, 0.0]));
+    m.brief.leader = Some(gap("1", 1, 7.9, None));
+    assert_eq!(
+        say(&m, SpeechTopic::Lap),
+        "1:55.0、いいペース。P4、トップから8.6秒。負けてるのはセクター1、0.2秒。"
+    );
+    // No gap to the leader told as none.
+    m.brief.leader = Some(gap("1", 1, -0.7, None));
+    assert_eq!(
+        say(&m, SpeechTopic::Lap),
+        "1:55.0、いいペース。負けてるのはセクター1、0.2秒。"
+    );
+    m.brief.leader = Some(gap("1", 1, 7.9, None));
+    // Nothing to work on under 0.05 s; no gap known: the place alone.
+    m.sectors = Some(sectors([0.05, 0.0, 0.0]));
+    assert!(say(&m, SpeechTopic::Lap).ends_with("負けてるのはセクター1、0.05秒。"));
+    m.sectors = Some(sectors([0.049, 0.0, 0.0]));
+    m.brief.leader = None;
+    m.brief.ahead = None;
+    assert_eq!(say(&m, SpeechTopic::Lap), "1:55.0、いいペース。P4。");
+    m.brief.player.as_mut().unwrap().live_position = Some(1);
+    assert_eq!(
+        say(&m, SpeechTopic::Lap),
+        "1:55.0、いいペース。トップタイムだ。"
+    );
+    m.brief.player.as_mut().unwrap().last_lap_s = None;
+    assert_eq!(say(&m, SpeechTopic::Lap), "まだ1周の記録が無い。");
 }

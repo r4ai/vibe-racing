@@ -787,6 +787,9 @@ impl Voice<'_> {
     }
 
     fn lap(&self) -> String {
+        if !self.race() {
+            return self.lap_outside_race();
+        }
         let gap = self.leader().filter(|_| self.race()).and_then(|g| {
             let c = match g.live_change_s.or(g.trend_s_per_lap) {
                 Some(c) if c <= -STEADY_S => "、縮めた",
@@ -802,6 +805,30 @@ impl Voice<'_> {
             ahead.and_then(|g| self.attack(g))
         };
         or(join([self.last_lap(), gap, hint]), "まだ1周の記録が無い。")
+    }
+
+    /// Practice and qualifying: the lap, where it puts the player among the
+    /// best laps, and the sector to work on.
+    fn lap_outside_race(&self) -> String {
+        let Some(own) = self.last_lap() else {
+            return "まだ1周の記録が無い。".into();
+        };
+        let standing = match (self.place(), self.leader()) {
+            (Some(1), _) => Some("トップタイムだ。".to_string()),
+            (Some(p), Some(g)) => g
+                .gap_s
+                .filter(|s| *s > 0.0)
+                .map(|s| format!("P{p}、トップから{}。", sec(s))),
+            (Some(p), None) => Some(format!("P{p}。")),
+            _ => None,
+        };
+        let work = self
+            .api
+            .sectors(&SectorsParams::default())
+            .ok()
+            .filter(|r| r.basis != SectorBasis::None)
+            .and_then(|r| self.worst_sector(&r));
+        join([Some(own), standing, work])
     }
 
     fn sectors(&self) -> ApiResult<String> {
@@ -914,14 +941,30 @@ impl Voice<'_> {
             });
         }
         let r = self.api.strategy()?;
-        if let (Some(by), Some(lap)) = (r.fuel_window.map(|w| w.1), lap)
-            && r.fuel_to_end == Some(false)
-        {
-            return Ok(if by <= lap {
-                "ボックス、ボックス。燃料が持たない。".into()
-            } else {
-                format!("ステイアウト。燃料で{by}周目までに入る。")
-            });
+        // The earlier of the two deadlines rules: fuel, or the mandatory stop.
+        let fuel_by = r
+            .fuel_window
+            .map(|w| w.1)
+            .filter(|_| r.fuel_to_end == Some(false));
+        let mandatory_by = r.mandatory.as_ref().map(|m| m.to_lap);
+        if let Some(lap) = lap {
+            match (fuel_by, mandatory_by) {
+                (Some(by), m) if m.is_none_or(|m| by <= m) => {
+                    return Ok(if by <= lap {
+                        "ボックス、ボックス。燃料が持たない。".into()
+                    } else {
+                        format!("ステイアウト。燃料で{by}周目までに入る。")
+                    });
+                }
+                (_, Some(to_lap)) => {
+                    return Ok(if to_lap <= lap {
+                        "ボックス、ボックス。義務ピットがまだだ。".into()
+                    } else {
+                        format!("ステイアウト。義務ピットは{to_lap}周目までに入る。")
+                    });
+                }
+                _ => {}
+            }
         }
         Ok(match r.plans.first() {
             Some(p) if p.stops.is_empty() => "ステイアウト。ピット無しで完走する。".into(),
@@ -935,6 +978,17 @@ impl Voice<'_> {
         let Some((f, short)) = f.and_then(|f| Some((f, f.to_finish_l?))) else {
             return self.fuel_laps();
         };
+        // Short by little: a lap's target makes it with one stop fewer.
+        // Rounded down: a target over what reaches is no target.
+        let save = f
+            .saving()
+            .and(f.save_target_l)
+            .map(|t| (t * 10.0 + 1e-9).floor() / 10.0)
+            .zip(f.stops_needed);
+        if let Some((t, 1)) = save {
+            return format!("燃料が少し足りない。1周{t:.1}リッターに抑えればピット無しで届く。");
+        }
+        let fewer = save.map(|(t, _)| format!("1周{t:.1}リッターに抑えればピットを1回減らせる。"));
         if short > 0.0 {
             let by = self.box_by().map(|l| format!("{l}周目までにピット"));
             let add = f
@@ -942,7 +996,7 @@ impl Voice<'_> {
                 .map(|a| format!("{}リッター入れる", a.ceil()));
             let todo: Vec<String> = by.into_iter().chain(add).collect();
             let todo = (!todo.is_empty()).then(|| format!("{}。", todo.join("、")));
-            join([Some("燃料が足りない。".into()), todo])
+            join([Some("燃料が足りない。".into()), todo, fewer])
         } else if -short < TIGHT_L {
             "燃料はぎりぎりだ、少し抑えて完走しよう。".into()
         } else {
