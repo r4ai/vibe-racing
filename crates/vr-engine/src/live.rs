@@ -496,7 +496,7 @@ fn values(state: &RaceState, f: &Frame) -> BTreeMap<&'static str, f64> {
         let lap = car.lap;
         put("lap", lap.map(f64::from));
         put("lap_pct", car.lap_dist_pct.map(|p| p * 100.0));
-        let entry = state.pit_entry();
+        let entry = state.pit_entry(f);
         put("pit_entry", entry.map(|e| e * 100.0));
         put(
             "to_pit",

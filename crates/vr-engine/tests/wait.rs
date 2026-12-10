@@ -67,36 +67,41 @@ fn cond(s: &str) -> Condition {
 #[test]
 fn conditions_parse_every_operator() {
     for (s, key, op, value) in [
-        ("fuel_l<3", "fuel_l", Op::Lt, 3.0),
-        ("fuel_l <= 3.5", "fuel_l", Op::Le, 3.5),
+        ("fuel<3", "fuel", Op::Lt, 3.0),
+        ("fuel <= 3.5", "fuel", Op::Le, 3.5),
         ("lap>12", "lap", Op::Gt, 12.0),
         (" lap >= 12 ", "lap", Op::Ge, 12.0),
         ("position=1", "position", Op::Eq, 1.0),
         ("position==1", "position", Op::Eq, 1.0),
         ("position!=1", "position", Op::Ne, 1.0),
-        ("gap_ahead_s<-0.5", "gap_ahead_s", Op::Lt, -0.5),
+        ("gap_ahead<-0.5", "gap_ahead", Op::Lt, -0.5),
     ] {
         let c = cond(s);
         assert_eq!((c.key.as_str(), c.op, c.value), (key, op, value), "{s}");
     }
     assert_eq!(cond("lap >= 12").to_string(), "lap>=12");
-    assert_eq!(cond("x<0.5").to_string(), "x<0.5");
-    assert_eq!(cond("x!=2").to_string(), "x!=2");
-    assert_eq!(cond("x==2").to_string(), "x=2");
-    assert_eq!(cond("x<=2").to_string(), "x<=2");
-    assert_eq!(cond("x>2").to_string(), "x>2");
+    assert_eq!(cond("lap<0.5").to_string(), "lap<0.5");
+    assert_eq!(cond("lap!=2").to_string(), "lap!=2");
+    assert_eq!(cond("lap==2").to_string(), "lap=2");
+    assert_eq!(cond("lap<=2").to_string(), "lap<=2");
+    assert_eq!(cond("lap>2").to_string(), "lap>2");
 }
 
 #[test]
 fn conditions_refuse_what_is_not_one() {
     for (s, why) in [
-        ("fuel_l", "`fuel_l`: no comparison (<, <=, >, >=, =, !=)"),
+        ("fuel", "`fuel`: no comparison (<, <=, >, >=, =, !=)"),
         ("<3", "`<3`: no value name before `<`"),
         (" >= 3", "` >= 3`: no value name before `>=`"),
         ("lap>twelve", "`lap>twelve`: `twelve` is not a number"),
         ("lap>", "`lap>`: `` is not a number"),
         ("lap>inf", "`lap>inf`: `inf` is not a finite number"),
         ("lap>NaN", "`lap>NaN`: `NaN` is not a finite number"),
+        // A name `vr live` never gives: refused, not waited out.
+        (
+            "fuel_l<3",
+            "`fuel_l<3`: no live value fuel_l (`vr live` lists them)",
+        ),
     ] {
         assert_eq!(s.parse::<Condition>().unwrap_err(), why, "{s}");
     }
@@ -105,22 +110,22 @@ fn conditions_refuse_what_is_not_one() {
 #[test]
 fn conditions_hold_at_their_exact_bounds() {
     let at = |s: &str, v: f64| {
-        let values: BTreeMap<String, f64> = [("x".to_string(), v)].into();
+        let values: BTreeMap<String, f64> = [("lap".to_string(), v)].into();
         cond(s).holds(&values)
     };
-    assert_eq!(at("x<3", 3.0), Some(false));
-    assert_eq!(at("x<3", 2.999), Some(true));
-    assert_eq!(at("x<=3", 3.0), Some(true));
-    assert_eq!(at("x<=3", 3.001), Some(false));
-    assert_eq!(at("x>3", 3.0), Some(false));
-    assert_eq!(at("x>3", 3.001), Some(true));
-    assert_eq!(at("x>=3", 3.0), Some(true));
-    assert_eq!(at("x>=3", 2.999), Some(false));
-    assert_eq!(at("x=3", 3.0), Some(true));
-    assert_eq!(at("x=3", 3.001), Some(false));
-    assert_eq!(at("x!=3", 3.0), Some(false));
-    assert_eq!(at("x!=3", 3.001), Some(true));
-    assert_eq!(cond("y<3").holds(&BTreeMap::new()), None, "not known");
+    assert_eq!(at("lap<3", 3.0), Some(false));
+    assert_eq!(at("lap<3", 2.999), Some(true));
+    assert_eq!(at("lap<=3", 3.0), Some(true));
+    assert_eq!(at("lap<=3", 3.001), Some(false));
+    assert_eq!(at("lap>3", 3.0), Some(false));
+    assert_eq!(at("lap>3", 3.001), Some(true));
+    assert_eq!(at("lap>=3", 3.0), Some(true));
+    assert_eq!(at("lap>=3", 2.999), Some(false));
+    assert_eq!(at("lap=3", 3.0), Some(true));
+    assert_eq!(at("lap=3", 3.001), Some(false));
+    assert_eq!(at("lap!=3", 3.0), Some(false));
+    assert_eq!(at("lap!=3", 3.001), Some(true));
+    assert_eq!(cond("fuel<3").holds(&BTreeMap::new()), None, "not given now");
 }
 
 #[test]
@@ -153,10 +158,10 @@ fn the_first_matching_event_and_a_seq_going_back_is_ignored() {
 
 #[test]
 fn a_condition_ends_the_wait_even_at_once() {
-    let mut w = Wait::new(vec![], vec![cond("fuel_l<3"), cond("lap>=12")]);
-    assert_eq!(w.check(&events(0, vec![]), &live(&[("fuel_l", 5.0)])), None);
+    let mut w = Wait::new(vec![], vec![cond("fuel<3"), cond("lap>=12")]);
+    assert_eq!(w.check(&events(0, vec![]), &live(&[("fuel", 5.0)])), None);
     assert_eq!(w.check(&events(0, vec![]), &live(&[])), None, "unknown");
-    let hit = w.check(&events(0, vec![]), &live(&[("fuel_l", 4.0), ("lap", 12.0)]));
+    let hit = w.check(&events(0, vec![]), &live(&[("fuel", 4.0), ("lap", 12.0)]));
     assert_eq!(
         hit,
         Some(Hit::Value {
@@ -166,14 +171,14 @@ fn a_condition_ends_the_wait_even_at_once() {
         })
     );
     // Already true at the first look: no need to wait.
-    let mut w = Wait::new(vec!["flag".into()], vec![cond("fuel_l<3")]);
-    let hit = w.check(&events(9, vec![pit(9)]), &live(&[("fuel_l", 2.5)]));
+    let mut w = Wait::new(vec!["flag".into()], vec![cond("fuel<3")]);
+    let hit = w.check(&events(9, vec![pit(9)]), &live(&[("fuel", 2.5)]));
     assert!(
         matches!(hit, Some(Hit::Value { value: 2.5, .. })),
         "{hit:?}"
     );
     assert!(Wait::default().is_empty());
-    assert!(!Wait::new(vec![], vec![cond("x<1")]).is_empty());
+    assert!(!Wait::new(vec![], vec![cond("lap<1")]).is_empty());
 }
 
 #[test]
@@ -192,11 +197,11 @@ fn the_report_in_one_line() {
         waited_s: 12.4,
     };
     let value = Hit::Value {
-        condition: "fuel_l<3".into(),
-        key: "fuel_l".into(),
+        condition: "fuel<3".into(),
+        key: "fuel".into(),
         value: 2.5,
     };
-    assert_eq!(report(Some(value)).to_text(), "fuel_l<3: fuel_l=2.5\n");
+    assert_eq!(report(Some(value)).to_text(), "fuel<3: fuel=2.5\n");
     assert_eq!(report(None).to_text(), "timed out after 12 s\n");
     let e = pit(3);
     let line = report(Some(Hit::Event { event: e.clone() })).to_text();

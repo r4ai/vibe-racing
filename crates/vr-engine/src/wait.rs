@@ -45,7 +45,7 @@ impl Op {
     }
 }
 
-/// A live value against a number, e.g. `fuel_l<3` or `lap >= 12`.
+/// A live value against a number, e.g. `fuel<3` or `lap >= 12`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Condition {
     pub key: String,
@@ -89,6 +89,10 @@ impl FromStr for Condition {
         let number = s[at + sym.len()..].trim();
         if key.is_empty() {
             return Err(format!("`{s}`: no value name before `{sym}`"));
+        }
+        // A name `vr live` never gives would wait out the whole time.
+        if !crate::live::LIVE_KEYS.iter().any(|(name, _)| *name == key) {
+            return Err(format!("`{s}`: no live value {key} (`vr live` lists them)"));
         }
         let value: f64 = number
             .parse()

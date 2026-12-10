@@ -182,8 +182,8 @@ enum Cmd {
         /// `pit_stop_done,flag,leader_changed`.
         #[arg(long, value_delimiter = ',')]
         event: Vec<String>,
-        /// A live value (see `vr live`) against a number, e.g. `fuel_l<3`,
-        /// `lap>=12`, `gap_ahead_s<1`. Repeat for more; any one is enough.
+        /// A live value (see `vr live`) against a number, e.g. `fuel<3`,
+        /// `lap>=12`, `gap_ahead<1`. Repeat for more; any one is enough.
         #[arg(long)]
         when: Vec<Condition>,
         /// Give up after this many seconds.

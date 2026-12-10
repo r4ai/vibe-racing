@@ -2725,6 +2725,19 @@ fn the_pit_limiter_is_reminded_on_the_way_in() {
         let n = events_of(&st, &["pit_limiter_off"]).len();
         assert_eq!(n, told, "{kind:?}");
     }
+    // On another track the entry learnt here says nothing.
+    let mut st = st.clone();
+    let mut f = frame(
+        SessionKind::Race,
+        8.0,
+        vec![car(0, 1, 6, 0.87), other.clone()],
+        0,
+    );
+    f.session.track.as_mut().unwrap().name = "Elsewhere".into();
+    f.player.as_mut().unwrap().car.pit.planned = Some("player requested".into());
+    st.ingest(f);
+    assert_eq!(events_of(&st, &["pit_limiter_off"]).len(), 2);
+    assert_eq!(st.live().unwrap().values.get("pit_entry"), None);
 }
 
 #[test]

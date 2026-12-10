@@ -78,6 +78,14 @@ fn driven(was: f64, pct: f64) -> bool {
     lap_step(was, pct).abs() < PIT_ENTRY_STEP
 }
 
+/// The track and its layout, as one name.
+fn track_name(frame: &Frame) -> Option<String> {
+    frame.session.track.as_ref().map(|t| match &t.config {
+        Some(c) if !c.is_empty() => format!("{} - {}", t.name, c),
+        _ => t.name.clone(),
+    })
+}
+
 /// Entries into pit road kept for the track they were seen on, the latest.
 fn remember_entries(
     kept: &mut (Option<String>, VecDeque<f64>),
@@ -1171,9 +1179,14 @@ impl RaceState {
         remember_entries(&mut self.pit_entries, track, entered);
     }
 
-    /// Where pit road begins, as part of the lap, once a car was seen to enter it.
-    pub(crate) fn pit_entry(&self) -> Option<f64> {
-        circular_median(&self.pit_entries.1)
+    /// Where pit road begins, as part of the lap, once a car was seen to
+    /// enter it on the frame's track (another track's entry says nothing).
+    pub(crate) fn pit_entry(&self, frame: &Frame) -> Option<f64> {
+        let (on, seen) = &self.pit_entries;
+        if *on != track_name(frame) {
+            return None;
+        }
+        circular_median(seen)
     }
 
     /// The gaps worth telling at the line: closing in on the car ahead, the
@@ -1468,7 +1481,7 @@ impl RaceState {
             || p.car.pit.penalty.as_ref().is_some_and(|pen| {
                 matches!(pen.kind, PenaltyKind::DriveThrough | PenaltyKind::StopGo)
             });
-        let to_pit = (self.pit_entry()? - car.lap_dist_pct?).rem_euclid(1.0);
+        let to_pit = (self.pit_entry(frame)? - car.lap_dist_pct?).rem_euclid(1.0);
         if !going_in
             || car.on_pit_road
             || !p.on_track
@@ -1728,10 +1741,7 @@ impl RaceState {
         SessionSummary {
             kind: frame.session.kind,
             phase: frame.session.phase,
-            track: frame.session.track.as_ref().map(|t| match &t.config {
-                Some(c) if !c.is_empty() => format!("{} - {}", t.name, c),
-                _ => t.name.clone(),
-            }),
+            track: track_name(frame),
             lap: frame.player_car().and_then(|c| c.lap),
             laps_total: frame.session.laps_total,
             laps_remaining: frame.session.laps_remaining,
