@@ -240,6 +240,8 @@ pub enum Message {
     /// The last run of the same car on the same track, for the setup.
     Previous(String, Option<Box<SessionRecord>>),
     CoachInput(String),
+    /// Shows or hides what the coach is told with each question.
+    ShowBrief(bool),
     /// Asks the coach what is typed, or the usual question.
     Ask,
     StopCoach,
@@ -325,6 +327,8 @@ pub struct Coach {
     pub tool: Option<String>,
     pub log: Vec<(Who, String)>,
     pub input: String,
+    /// What the coach would be told now is shown above the conversation.
+    pub show_brief: bool,
 }
 
 pub struct App {
@@ -736,6 +740,7 @@ impl App {
                 self.rebuild();
             }
             Message::ByLoss(on) => self.by_loss = on,
+            Message::ShowBrief(on) => self.coach.show_brief = on,
             Message::Nav(nav) => return self.nav(nav),
             Message::Pin(on) => {
                 self.pinned = if on {
@@ -1822,6 +1827,13 @@ mod tests {
         assert!(bare.race_log().is_empty() && bare.setup_rows().is_empty());
         let _ = bare.update(Message::Opened(Ok(Box::new(record))));
         assert!(bare.previous.is_none());
+
+        // What is told can be looked at before asking.
+        assert!(!app.coach().show_brief);
+        let _ = app.update(Message::ShowBrief(true));
+        assert!(app.coach().show_brief);
+        let _ = app.update(Message::ShowBrief(false));
+        assert!(!app.coach().show_brief);
 
         // The brief: the laps by their spec, the corners, the sheet.
         let v = app.view.clone().unwrap();

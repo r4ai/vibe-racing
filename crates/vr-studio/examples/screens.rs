@@ -231,5 +231,6 @@ fn main() {
         title: Some("vr lab trace --channel brake_pct".into()),
         state: ToolState::Running,
     }));
+    let _ = app.update(Message::ShowBrief(true));
     render("coach", &app, &theme);
 }

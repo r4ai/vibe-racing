@@ -627,7 +627,47 @@ impl App {
                     .on_press(Message::StopCoach),
             );
         }
+        let mut top = row![
+            text("質問ごとに、いま画面にあるものの要約を添えて送ります。")
+                .size(style::text::XS)
+                .style(muted),
+            Space::new().width(Fill),
+            button(if c.show_brief {
+                "要約を隠す"
+            } else {
+                "送る要約を見る"
+            })
+            .variant(Variant::Ghost)
+            .size(button::Size::Sm)
+            .on_press(Message::ShowBrief(!c.show_brief)),
+        ]
+        .align_y(Center);
+        if self.record.is_none() {
+            top = row![];
+        }
+        let mut body = column![container(top).padding([4, 16])];
+        if c.show_brief && self.record.is_some() {
+            body = body.push(
+                container(scroll_area(
+                    text(self.brief(if c.input.is_empty() {
+                        vr_lab::coach::DEFAULT_QUESTION
+                    } else {
+                        &c.input
+                    }))
+                    .size(style::text::XS)
+                    .font(font::mono())
+                    .width(Fill),
+                ))
+                .padding([8, 16])
+                .max_height(260)
+                .style(|theme: &Theme| container::Style {
+                    background: Some(shadcn_iced::tokens(theme).palette.muted.into()),
+                    ..Default::default()
+                }),
+            );
+        }
         column![
+            body,
             scroll_area(log.padding(16)).height(Fill),
             container(text(status).size(style::text::XS).style(muted)).padding([0, 16]),
             container(bar).padding([8, 16]),
