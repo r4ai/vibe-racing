@@ -7,6 +7,7 @@ use vr_core::{
 };
 
 use crate::Pacer;
+use crate::circuit::{Circuit, Lap};
 
 /// How the player's car misbehaves, in seconds per lap.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -55,6 +56,22 @@ pub struct SynthConfig {
     pub balance: Option<Balance>,
     /// Session time the player's car is damaged, and how long the crew needs.
     pub damage: Option<(f64, f64)>,
+    /// The player drives [`Circuit::demo`] with a simple car: speed, pedals,
+    /// gears, steering and the wheels follow the track, and each lap differs
+    /// a little (`--game demo`). Without it the player cruises at one speed.
+    pub circuit: bool,
+}
+
+impl SynthConfig {
+    /// The demo race: the player on [`Circuit::demo`] at 60 frames a second.
+    pub fn demo() -> Self {
+        Self {
+            circuit: true,
+            dt: 1.0 / 60.0,
+            tyre_deg_s: 0.08,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for SynthConfig {
@@ -79,6 +96,7 @@ impl Default for SynthConfig {
             rain_loss_s: 8.0,
             balance: None,
             damage: None,
+            circuit: false,
         }
     }
 }
@@ -198,10 +216,98 @@ pub struct SynthSource {
     fuel_l: f64,
     pacer: Pacer,
     done: bool,
+    demo: Option<Demo>,
+}
+
+/// The player's car on the demo circuit.
+struct Demo {
+    circuit: Circuit,
+    /// How the current lap is driven, and its number.
+    lap: Lap,
+    lap_no: i32,
+    /// Seconds left standing in the pit box.
+    stop_left: f64,
+    stopped_on: Option<i32>,
+    /// Brake discs, °C: lf, rf, lr, rr.
+    brakes: [f64; 4],
+    /// Tyre surfaces, °C.
+    tyres: [f64; 4],
+}
+
+/// Pit lane speed limit, m/s (80 km/h).
+const PIT_LIMIT_MPS: f64 = 80.0 / 3.6;
+/// Seconds standing in the box for tyres and fuel.
+const PIT_STOP_S: f64 = 22.0;
+
+impl Demo {
+    fn new() -> Self {
+        let circuit = Circuit::demo();
+        let lap = circuit.drive(&[], 1.0);
+        Self {
+            circuit,
+            lap,
+            lap_no: i32::MIN,
+            stop_left: 0.0,
+            stopped_on: None,
+            brakes: [300.0; 4],
+            tyres: [80.0; 4],
+        }
+    }
+
+    /// The lap `lap` as the driver drives it: a little more or less grip
+    /// in each corner, braking a little earlier or later, worn tyres and a
+    /// wet track slower.
+    fn plan(&mut self, lap: i32, age_laps: f64, wet: f64) {
+        if lap == self.lap_no {
+            return;
+        }
+        self.lap_no = lap;
+        let wear = 1.0 - 0.004 * age_laps - 0.25 * wet;
+        let grip: Vec<f64> = (0..self.circuit.bends.len())
+            .map(|b| wear * (1.0 + 0.012 * noise(lap as u64 + 500, b as u64)))
+            .collect();
+        let brake = 0.96 + 0.03 * noise(lap as u64 + 900, 1);
+        self.lap = self.circuit.drive(&grip, brake);
+    }
+
+    /// The speed now: the lap's, held to the limit in the pit lane, nothing
+    /// while standing in the box.
+    fn speed(&self, pct: f64, pit_road: bool) -> f64 {
+        if self.stop_left > 0.0 {
+            return 0.0;
+        }
+        let v = self.circuit.sample(&self.lap, pct).speed_mps;
+        if pit_road { v.min(PIT_LIMIT_MPS) } else { v }
+    }
+
+    /// Heats the brakes and the tyres for `dt` seconds.
+    fn heat(&mut self, pct: f64, dt: f64) {
+        let s = self.circuit.sample(&self.lap, pct);
+        let v = s.speed_mps;
+        let bias = [0.58, 0.58, 0.42, 0.42];
+        for (i, b) in self.brakes.iter_mut().enumerate() {
+            let heat = s.brake * v * bias[i] * 9.0;
+            let cool = (*b - 25.0) * (0.004 + 0.0004 * v);
+            *b += (heat - cool) * dt;
+        }
+        let lat = s.lat_accel_mps2 / 9.806_65;
+        // The outside tyres work hardest: the right ones in a left turn.
+        let work = [
+            (-lat).max(0.0) + 0.3,
+            lat.max(0.0) + 0.3,
+            (-lat).max(0.0) * 0.9 + 0.25 + s.throttle * 0.2,
+            lat.max(0.0) * 0.9 + 0.25 + s.throttle * 0.2,
+        ];
+        for (t, w) in self.tyres.iter_mut().zip(work) {
+            let target = 70.0 + 22.0 * w;
+            *t += (target - *t) * dt / 20.0;
+        }
+    }
 }
 
 impl SynthSource {
     pub fn new(mut cfg: SynthConfig, speed: f64) -> Self {
+        let cfg_circuit = cfg.circuit;
         cfg.cars = cfg.cars.max(1);
         cfg.player_idx = cfg.player_idx.min(cfg.cars - 1);
         let cars = (0..cfg.cars)
@@ -250,6 +356,7 @@ impl SynthSource {
             cars,
             pacer: Pacer::new(speed),
             done: false,
+            demo: cfg_circuit.then(Demo::new),
         }
     }
 
@@ -273,7 +380,23 @@ impl SynthSource {
                 continue;
             }
             let target = c.lap_target(&self.cfg, self.t);
-            c.pct += dt / target * c.pace_factor();
+            match self.demo.as_mut().filter(|_| c.idx == player_idx) {
+                Some(d) => {
+                    let age = f64::from((c.laps_completed - c.stint_start).max(0));
+                    d.plan(c.current_lap(), age, wetness(&self.cfg, self.t));
+                    // Standing in the box after the line on a stop's lap.
+                    let in_box = c.pit_laps.contains(&c.laps_completed) && c.pct >= 0.01;
+                    if in_box && d.stopped_on != Some(c.laps_completed) {
+                        d.stopped_on = Some(c.laps_completed);
+                        d.stop_left = PIT_STOP_S;
+                    }
+                    let v = d.speed(c.pct, c.on_pit_road());
+                    d.stop_left = (d.stop_left - dt).max(0.0);
+                    d.heat(c.pct, dt);
+                    c.pct += v * dt / d.circuit.length_m;
+                }
+                None => c.pct += dt / target * c.pace_factor(),
+            }
             if c.idx == player_idx {
                 self.fuel_l = (self.fuel_l - self.cfg.fuel_per_lap_l * dt / target).max(0.0);
             }
@@ -388,7 +511,7 @@ impl SynthSource {
                 track: Some(TrackInfo {
                     name: "Demo Raceway".into(),
                     config: Some("GP".into()),
-                    length_m: Some(4500.0),
+                    length_m: Some(self.demo.as_ref().map_or(4500.0, |d| d.circuit.length_m)),
                     sectors: vec![0.0, 0.3, 0.7],
                 }),
                 uid: None,
@@ -417,7 +540,8 @@ impl SynthSource {
                 oil_temp_c: Some(102.0),
                 car: self.car_telemetry(),
             })
-            .map(|p| self.driven(p)),
+            .map(|p| self.driven(p))
+            .map(|p| self.on_circuit(p)),
             cars,
             weather: {
                 let w = wetness(&self.cfg, self.t);
@@ -493,6 +617,109 @@ impl SynthSource {
             p2p_active: Some(false),
             ..Default::default()
         }
+    }
+}
+
+impl SynthSource {
+    /// The player's car as it drives the demo circuit, when there is one.
+    fn on_circuit(&self, mut p: PlayerTelemetry) -> PlayerTelemetry {
+        let Some(d) = &self.demo else { return p };
+        let car = &self.cars[self.cfg.player_idx];
+        let pit_road = car.on_pit_road();
+        let v = d.speed(car.pct, pit_road);
+        let s = d.circuit.sample(&d.lap, car.pct);
+        let held = s.speed_mps > v + 0.1;
+        let i = (car.pct * d.circuit.length_m) as u64;
+        // Bumps of the road, the same on every lap, and a little sensor noise.
+        let road = |k: u64| 0.002 * noise(i / 3 + k * 7919, 17);
+        let jitter = |k: u64, a: f64| a * noise(self.tick, k);
+        let c = &d.circuit.car;
+        let (lat_g, long_g) = (s.lat_accel_mps2 / 9.806_65, s.long_accel_mps2 / 9.806_65);
+        let (lat_g, long_g) = if held { (0.0, 0.0) } else { (lat_g, long_g) };
+        let static_n = c.mass_kg * 9.806_65 / 4.0;
+        let aero_n = c.downforce * v * v / 4.0;
+        // Weight moves to the outside in a turn and forward under braking.
+        let lat_n = c.mass_kg * 9.806_65 * lat_g * 0.3 / 2.0;
+        let long_n = c.mass_kg * 9.806_65 * long_g * 0.25 / 2.0;
+        let load = [
+            static_n + aero_n * 0.9 - lat_n - long_n,
+            static_n + aero_n * 0.9 + lat_n - long_n,
+            static_n + aero_n * 1.1 - lat_n + long_n,
+            static_n + aero_n * 1.1 + lat_n + long_n,
+        ];
+        let stiffness = [120_000.0, 120_000.0, 140_000.0, 140_000.0];
+        let base_ride = [0.045, 0.045, 0.060, 0.060];
+        let brake_bar = if held { 0.0 } else { s.brake * 120.0 };
+        let wheel = |k: usize| {
+            let travel = load[k] / stiffness[k] + road(k as u64);
+            // Faster through the turn on the outside.
+            let side = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
+            let speed = v
+                * (1.0 - side * 0.8 * d.circuit.curvature[i as usize % d.circuit.curvature.len()]);
+            vr_core::Wheel {
+                speed_mps: Some(speed.max(0.0)),
+                pressure_kpa: Some(165.0 + (d.tyres[k] - 70.0) * 0.6),
+                surface_c: [
+                    Some(d.tyres[k] + 3.0),
+                    Some(d.tyres[k]),
+                    Some(d.tyres[k] + 6.0),
+                ],
+                ride_height_m: Some(base_ride[k] - travel + 0.03),
+                shock_mps: Some(jitter(k as u64 + 40, 0.03) + road(k as u64 + 9) * v * 0.5),
+                brake_bar: Some(brake_bar * if k < 2 { 1.0 } else { 0.72 }),
+                load_n: Some(load[k].max(0.0)),
+                camber_rad: Some((-3.0_f64 + side * lat_g * 0.4).to_radians()),
+                travel_m: Some(travel),
+                brake_temp_c: Some(d.brakes[k]),
+            }
+        };
+        p.speed_mps = Some(v + jitter(1, 0.02));
+        p.throttle = Some(if held { 0.0 } else { s.throttle });
+        p.brake = Some(if held { 0.0 } else { s.brake });
+        p.gear = Some(if v < 0.5 { 1 } else { s.gear });
+        p.rpm = Some(
+            if v < 0.5 {
+                2500.0
+            } else {
+                v / s.speed_mps.max(1.0) * s.rpm
+            }
+            .max(2500.0),
+        );
+        let car_t = &mut p.car;
+        car_t.steering_rad = Some(if v < 0.5 {
+            0.0
+        } else {
+            s.steering_rad + jitter(2, 0.002)
+        });
+        car_t.lat_accel_mps2 = Some(lat_g * 9.806_65 + jitter(3, 0.15));
+        car_t.long_accel_mps2 = Some(long_g * 9.806_65 + jitter(4, 0.15));
+        car_t.yaw_rate_rps = Some(v * d.circuit.curvature[i as usize % d.circuit.curvature.len()]);
+        car_t.velocity_x_mps = Some(v);
+        car_t.velocity_y_mps = Some(0.0);
+        car_t.abs_active = Some(s.brake > 0.97);
+        car_t.wheels = Some(vr_core::Wheels {
+            lf: wheel(0),
+            rf: wheel(1),
+            lr: wheel(2),
+            rr: wheel(3),
+        });
+        for (k, t) in [
+            &mut car_t.tyres.lf,
+            &mut car_t.tyres.rf,
+            &mut car_t.tyres.lr,
+            &mut car_t.tyres.rr,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            t.temp_c = [
+                Some(d.tyres[k] + 3.0),
+                Some(d.tyres[k]),
+                Some(d.tyres[k] + 6.0),
+            ];
+        }
+        car_t.tyres.live = true;
+        p
     }
 }
 
@@ -652,6 +879,61 @@ mod tests {
             }
         }
         laps
+    }
+
+    #[test]
+    fn the_demo_car_drives_the_circuit_and_stops_in_the_box() {
+        let cfg = SynthConfig {
+            laps: 4,
+            player_pit_lap: Some(2),
+            ..SynthConfig::demo()
+        };
+        let frames = synth_frames(cfg.clone(), None);
+        let laps = player_laps(cfg);
+        assert_eq!(laps.len(), 4);
+        // Laps of the circuit's length, a little apart; the stop's are slower.
+        assert!((88.0..92.0).contains(&laps[0]), "{laps:?}");
+        assert!(laps[0] != laps[3], "{laps:?}");
+        assert!(
+            laps[2] > laps[0] + PIT_STOP_S,
+            "the out-lap stands in the box: {laps:?}"
+        );
+        let length = frames[0].session.track.as_ref().unwrap().length_m.unwrap();
+        assert_eq!(length, Circuit::demo().length_m);
+        // Sixty frames a second.
+        let dt = frames[1].session.time_s - frames[0].session.time_s;
+        assert!((dt - 1.0 / 60.0).abs() < 1e-9, "{dt}");
+        let me = |f: &Frame| f.player.clone().unwrap();
+        let speeds: Vec<f64> = frames.iter().map(|f| me(f).speed_mps.unwrap()).collect();
+        let top = speeds.iter().cloned().fold(0.0, f64::max) * 3.6;
+        assert!((240.0..290.0).contains(&top), "{top}");
+        assert!(speeds.contains(&0.0), "standing in the box");
+        // Braking and turning happen, with the wheels and the tyres alive.
+        assert!(frames.iter().any(|f| me(f).brake.unwrap() > 0.8));
+        assert!(
+            frames
+                .iter()
+                .any(|f| me(f).car.lat_accel_mps2.unwrap() > 15.0)
+        );
+        let last = me(frames.last().unwrap());
+        let w = last.car.wheels.unwrap();
+        assert!(
+            w.lf.brake_temp_c.unwrap() > 100.0,
+            "{:?}",
+            w.lf.brake_temp_c
+        );
+        let fast = frames
+            .iter()
+            .map(me)
+            .find(|p| p.speed_mps.unwrap() > 70.0)
+            .unwrap();
+        let load = fast.car.wheels.unwrap().lf.load_n.unwrap();
+        assert!(load > 1300.0 * 9.806_65 / 4.0, "downforce at speed: {load}");
+        assert!(last.car.tyres.live);
+        assert!(last.car.tyres.lf.temp_c[1].unwrap() > 75.0);
+        // The race without the circuit is as before.
+        let plain = synth_frames(SynthConfig::default(), Some(5.0));
+        assert_eq!(me(plain.last().unwrap()).speed_mps, Some(50.0));
     }
 
     fn quiet(laps: i32) -> SynthConfig {

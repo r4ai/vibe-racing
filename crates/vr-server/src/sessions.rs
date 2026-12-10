@@ -33,9 +33,12 @@ pub struct TraceLine {
 }
 
 impl TraceLine {
-    /// From `007_92345ms_pit.json`.
+    /// From `007_92345ms_pit.json.zst` (or `.json`, written before).
     fn of(name: &str) -> Option<Self> {
-        let (lap, rest) = name.strip_suffix(".json")?.split_once('_')?;
+        let stem = name
+            .strip_suffix(".json.zst")
+            .or_else(|| name.strip_suffix(".json"))?;
+        let (lap, rest) = stem.split_once('_')?;
         let (ms, rest) = rest.split_once("ms")?;
         Some(Self {
             lap: lap.parse().ok()?,
@@ -67,26 +70,40 @@ impl SessionStore {
     }
 
     /// Ids come from file names, and go back into them.
-    fn path(&self, id: &str) -> PathBuf {
+    fn stem(&self, id: &str) -> PathBuf {
         let safe: String = id
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
             .collect();
-        self.dir.join(format!("{safe}.json"))
+        self.dir.join(safe)
+    }
+
+    /// The session's file: JSON compressed with zstd.
+    fn path(&self, id: &str) -> PathBuf {
+        self.stem(id).with_extension("json.zst")
+    }
+
+    /// Where a session was kept before files were compressed.
+    fn plain(&self, id: &str) -> PathBuf {
+        self.stem(id).with_extension("json")
     }
 
     /// Replaces the file atomically, so a crash cannot leave half of it.
     fn write(&self, r: &SessionRecord) -> anyhow::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         let path = self.path(&r.id);
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(r)?)?;
+        let tmp = self.stem(&r.id).with_extension("json.zst.tmp");
+        std::fs::write(&tmp, pack(&serde_json::to_vec(r)?, SESSION_LEVEL)?)?;
         std::fs::rename(&tmp, &path)?;
+        let plain = self.plain(&r.id);
+        if plain.exists() {
+            std::fs::remove_file(plain)?;
+        }
         Ok(())
     }
 
     fn read(path: &Path) -> Option<SessionRecord> {
-        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+        serde_json::from_slice(&unpack(path)?).ok()
     }
 
     /// Saves a session, joined with what was kept of it before. Returns its
@@ -119,7 +136,7 @@ impl SessionStore {
 
     /// The directory of the laps of a session.
     fn trace_dir(&self, id: &str) -> PathBuf {
-        self.path(id).with_extension("laps")
+        self.stem(id).with_extension("laps")
     }
 
     /// Keeps a lap; one recorded before under the same number goes.
@@ -133,12 +150,12 @@ impl SessionStore {
         }
         // The list is made from the names alone.
         let name = format!(
-            "{:03}_{}ms{}.json",
+            "{:03}_{}ms{}.json.zst",
             t.lap,
             (t.time_s * 1000.0).round() as u64,
             if t.pit { "_pit" } else { "" }
         );
-        std::fs::write(dir.join(name), serde_json::to_vec(t)?)?;
+        std::fs::write(dir.join(name), pack(&serde_json::to_vec(t)?, TRACE_LEVEL)?)?;
         Ok(())
     }
 
@@ -167,7 +184,7 @@ impl SessionStore {
             .trace_files(id)
             .into_iter()
             .find(|(t, _)| t.lap == lap)?;
-        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+        serde_json::from_slice(&unpack(&path)?).ok()
     }
 
     /// All sessions, newest first. Files that cannot be read are left out.
@@ -185,7 +202,7 @@ impl SessionStore {
         dir.flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with(prefix))
             .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+            .filter(|p| is_session_file(p))
             .filter_map(|p| Self::read(&p))
             .collect()
     }
@@ -228,15 +245,70 @@ impl SessionStore {
         Ok(r)
     }
 
+    /// The session and everything kept of it: its laps and its lake.
     pub fn delete(&self, key: &str) -> anyhow::Result<SessionRecord> {
         let r = self.find(key)?;
-        std::fs::remove_file(self.path(&r.id))?;
-        let laps = self.trace_dir(&r.id);
-        if laps.is_dir() {
-            std::fs::remove_dir_all(laps)?;
+        for file in [self.path(&r.id), self.plain(&r.id)] {
+            if file.exists() {
+                std::fs::remove_file(file)?;
+            }
+        }
+        for dir in [self.trace_dir(&r.id), crate::lake::folder(&self.dir, &r.id)] {
+            if dir.is_dir() {
+                std::fs::remove_dir_all(dir)?;
+            }
         }
         Ok(r)
     }
+
+    /// Sessions and laps kept as plain JSON before, compressed. The files
+    /// rewritten.
+    pub fn compress(&self) -> anyhow::Result<usize> {
+        let mut done = 0;
+        for r in self.read_all("") {
+            if self.plain(&r.id).exists() {
+                self.write(&r)?;
+                done += 1;
+            }
+            for (_, path) in self.trace_files(&r.id) {
+                if path.extension().is_some_and(|e| e == "json")
+                    && let Some(t) = std::fs::read(&path)
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<LapTrace>(&b).ok())
+                {
+                    self.save_trace(&r.id, &t)?;
+                    done += 1;
+                }
+            }
+        }
+        Ok(done)
+    }
+}
+
+/// zstd levels, from the sizes measured in `docs/storage.md`: a session file
+/// is rewritten every half minute, a lap once.
+const SESSION_LEVEL: i32 = 19;
+const TRACE_LEVEL: i32 = 9;
+
+fn pack(bytes: &[u8], level: i32) -> std::io::Result<Vec<u8>> {
+    zstd::encode_all(bytes, level)
+}
+
+/// A file's bytes, uncompressed when its name ends in `.zst`.
+fn unpack(path: &Path) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    if path.extension().is_some_and(|e| e == "zst") {
+        zstd::decode_all(bytes.as_slice()).ok()
+    } else {
+        Some(bytes)
+    }
+}
+
+/// `<id>.json.zst`, or `<id>.json` kept before.
+pub fn is_session_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".json") || n.ends_with(".json.zst"))
 }
 
 /// Runs a finite source to its end and returns the sessions in it.

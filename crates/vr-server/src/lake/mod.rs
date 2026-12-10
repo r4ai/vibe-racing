@@ -47,6 +47,31 @@ pub const FLUSH_EVERY: Duration = Duration::from_secs(5);
 pub const MERGE_PARTS: usize = 64;
 /// A session with a part newer than this may still be being written.
 pub const QUIET: Duration = Duration::from_secs(60);
+/// How the files are written: Parquet 2 packs integers as differences from
+/// the row before (`DELTA_BINARY_PACKED`) and splits the bytes of the real
+/// numbers that are left (`BYTE_STREAM_SPLIT`) before zstd. No dictionary:
+/// it would stand in for the differences on every column with few values. Why, with the
+/// sizes measured: `docs/storage.md`.
+const WRITE: &str =
+    "FORMAT parquet, COMPRESSION zstd, PARQUET_VERSION V2, KV_METADATA {vr_format: '2'}";
+/// A session that is over is written once more, as small as zstd makes it:
+/// slower, but once, and on the writer's own thread.
+const SEAL: &str = "FORMAT parquet, COMPRESSION zstd, COMPRESSION_LEVEL 22, PARQUET_VERSION V2, \
+                    DICTIONARY_SIZE_LIMIT 1, KV_METADATA {vr_format: '2'}";
+/// The format of the files written now (`vr_format` in the file's metadata).
+pub const FORMAT: &str = "2";
+
+/// The order of a table's rows in its files: each car's values side by
+/// side, so that one row differs little from the one before.
+fn order(table: &str) -> &'static str {
+    match table {
+        "cars" | "crossings" => "idx, t",
+        "channels" => "name, t",
+        "corners" => "lap, number",
+        _ => "t",
+    }
+}
+
 /// The tables written a part at each flush.
 const FLUSHED: [&str; 6] = [
     "telemetry",
@@ -424,38 +449,29 @@ impl Writer {
         let part = dir.join(format!("{name}.parquet.part"));
         let done = dir.join(format!("{name}.parquet"));
         self.db.execute_batch(&format!(
-            "COPY {table} TO '{}' (FORMAT parquet, COMPRESSION zstd); DELETE FROM {table};",
+            "COPY (SELECT * FROM {table} ORDER BY {}) TO '{}' ({WRITE}); DELETE FROM {table};",
+            order(table),
             query::sql_path(&part)
         ))?;
         std::fs::rename(&part, &done).with_context(|| format!("{}", done.display()))?;
         Ok(())
     }
 
-    /// Every table of a session written before runs: its parts into one
-    /// run each. Not while a server may still be writing it (a file newer
-    /// than [`QUIET`]). The parts merged.
+    /// A session no server is writing any more (no file newer than
+    /// [`QUIET`]) sealed ([`Writer::seal`]). The files rewritten.
     pub fn merge_session(&self, sessions: &Path, id: &str) -> Result<usize> {
         let lake = folder(sessions, id);
         let fresh = |dir: &Path| {
-            parts(dir).iter().any(|(_, p)| {
+            files(dir).iter().any(|(_, p)| {
                 std::fs::metadata(p)
                     .and_then(|m| m.modified())
                     .is_ok_and(|t| t.elapsed().is_ok_and(|e| e < QUIET))
             })
         };
-        if FLUSHED.iter().any(|t| fresh(&lake.join(t))) {
+        if SEALED.iter().any(|t| fresh(&lake.join(t))) {
             return Ok(0);
         }
-        let mut merged = 0;
-        for table in FLUSHED {
-            let dir = lake.join(table);
-            let n = parts(&dir).len();
-            if n >= 2 {
-                self.merge(&dir, 2)?;
-                merged += n;
-            }
-        }
-        Ok(merged)
+        self.seal(sessions, id)
     }
 
     /// [`Writer::merge_session`] for each of the sessions: the parts merged
@@ -473,34 +489,110 @@ impl Writer {
     }
 
     /// With at least `at` parts in the folder, their rows into one
-    /// `run-<first>.parquet`, in the order written, and the parts gone. The
-    /// run is written aside first; between its arrival and the parts going a
-    /// reader can see both for a moment.
+    /// `run-<first>.parquet`, and the parts gone. The run is written aside
+    /// first; between its arrival and the parts going a reader can see both
+    /// for a moment.
     fn merge(&self, dir: &Path, at: usize) -> Result<()> {
         let mut parts = parts(dir);
         if parts.len() < at {
             return Ok(());
         }
         parts.sort_by_key(|(n, _)| *n);
-        let list = parts
+        let name = format!("run-{}", parts[0].0);
+        let files: Vec<PathBuf> = parts.into_iter().map(|(_, p)| p).collect();
+        self.rewrite(dir, &files, &name, WRITE)
+    }
+
+    /// The rows of `files` into `<name>.parquet` in the folder of `table`,
+    /// each column the way it is written now and in the order of the table,
+    /// then the files gone (all but the one written, if it was one of them).
+    fn rewrite(&self, dir: &Path, files: &[PathBuf], name: &str, how: &str) -> Result<()> {
+        let table = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("a table's folder")?;
+        let list = files
             .iter()
-            .map(|(_, p)| format!("'{}'", query::sql_path(p)))
+            .map(|p| format!("'{}'", query::sql_path(p)))
             .collect::<Vec<_>>()
             .join(", ");
-        let name = format!("run-{}", parts[0].0);
         let aside = dir.join(format!("{name}.parquet.part"));
         let done = dir.join(format!("{name}.parquet"));
+        // Over the empty table too: a column no file has yet reads as null.
+        let rows = format!(
+            "(SELECT * FROM {table} LIMIT 0) UNION ALL BY NAME \
+             SELECT * FROM read_parquet([{list}], union_by_name = true)"
+        );
+        // A lap's corners written again after a seal replace the old ones.
+        let rows = if table == "corners" {
+            format!(
+                "SELECT * EXCLUDE (filename) FROM ((SELECT *, '' AS filename FROM corners LIMIT 0) \
+                 UNION ALL BY NAME SELECT * FROM read_parquet([{list}], union_by_name = true, filename = true)) \
+                 QUALIFY row_number() OVER (PARTITION BY session, lap, number \
+                 ORDER BY filename LIKE '%lap-%' DESC, filename DESC) = 1"
+            )
+        } else {
+            format!("SELECT * FROM ({rows})")
+        };
+        let select = match table {
+            "telemetry" => TELEMETRY.replace_written(),
+            "cars" => CARS.replace_written(),
+            "conditions" => CONDITIONS.replace_written(),
+            "channels" => CHANNELS.replace_written(),
+            _ => "*".to_string(),
+        };
         self.db.execute_batch(&format!(
-            "SET preserve_insertion_order = true; \
-             COPY (SELECT * FROM read_parquet([{list}], union_by_name = true)) \
-             TO '{}' (FORMAT parquet, COMPRESSION zstd);",
+            "COPY (SELECT {select} FROM ({rows}) ORDER BY {}) TO '{}' ({how});",
+            order(table),
             query::sql_path(&aside)
         ))?;
         std::fs::rename(&aside, &done).with_context(|| format!("{}", done.display()))?;
-        for (_, p) in parts {
-            std::fs::remove_file(&p).with_context(|| format!("{}", p.display()))?;
+        for p in files.iter().filter(|p| **p != done) {
+            std::fs::remove_file(p).with_context(|| format!("{}", p.display()))?;
         }
         Ok(())
+    }
+
+    /// A session that is over, each table into one file written as small as
+    /// it goes ([`SEAL`]): its parts, its runs, and files of an older format.
+    /// A table already in one such file is left alone. The files rewritten.
+    pub fn seal(&self, sessions: &Path, id: &str) -> Result<usize> {
+        let lake = folder(sessions, id);
+        let mut sealed = 0;
+        for table in SEALED {
+            let dir = lake.join(table);
+            let mut files = files(&dir);
+            if files.is_empty() || (files.len() == 1 && self.is_sealed(&files[0].1)?) {
+                continue;
+            }
+            files.sort_by_key(|(n, _)| *n);
+            let name = format!("run-{}", files[0].0);
+            let paths: Vec<PathBuf> = files.into_iter().map(|(_, p)| p).collect();
+            self.rewrite(&dir, &paths, &name, SEAL)?;
+            sealed += paths.len();
+        }
+        Ok(sealed)
+    }
+
+    /// Whether a file was written in the format of now, at the end of a
+    /// session (one file in its folder, under a `run-` name).
+    fn is_sealed(&self, file: &Path) -> Result<bool> {
+        let run = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("run-"));
+        let format: Option<String> = self
+            .db
+            .query_row(
+                &format!(
+                    "SELECT decode(value) FROM parquet_kv_metadata('{}') WHERE decode(key) = 'vr_format'",
+                    query::sql_path(file)
+                ),
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        Ok(run && format.as_deref() == Some(FORMAT))
     }
 }
 
@@ -523,6 +615,61 @@ fn parts(dir: &Path) -> Vec<(i64, PathBuf)> {
         })
         .collect()
 }
+
+/// Every file in a table's folder, by the number in its name (the time of
+/// its first row, or the lap of its corners).
+fn files(dir: &Path) -> Vec<(i64, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|e| {
+            let path = e.ok()?.path();
+            let stem = path.file_name()?.to_str()?.strip_suffix(".parquet")?;
+            let n = stem.split_once('-')?.1.parse().ok()?;
+            Some((n, path))
+        })
+        .collect()
+}
+
+/// The bytes of everything kept under `sessions`: the session files, their
+/// laps and their lakes.
+pub fn bytes(sessions: &Path) -> u64 {
+    fn walk(p: &Path) -> u64 {
+        let Ok(m) = std::fs::metadata(p) else {
+            return 0;
+        };
+        if m.is_file() {
+            return m.len();
+        }
+        std::fs::read_dir(p)
+            .map(|r| r.flatten().map(|e| walk(&e.path())).sum())
+            .unwrap_or(0)
+    }
+    walk(sessions)
+}
+
+/// A size the way a person reads it: `3.4 MB`.
+pub fn size_text(bytes: u64) -> String {
+    let b = bytes as f64;
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{:.1} KB", b / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", b / 1e6),
+        _ => format!("{:.2} GB", b / 1e9),
+    }
+}
+
+/// The tables sealed at the end of a session.
+const SEALED: [&str; 7] = [
+    "telemetry",
+    "cars",
+    "conditions",
+    "channels",
+    "controls",
+    "crossings",
+    "corners",
+];
 
 /// The row of the straight from the line to the first corner.
 pub const START_STRAIGHT: &str = "ホームストレート";
@@ -605,6 +752,14 @@ mod tests {
         });
         f.cars.truncate(1);
         f.cars[0].lap_dist_pct = Some(pct);
+        f
+    }
+
+    /// [`frame_at`] with the one car the player's.
+    fn player_at(t: f64, pct: f64, length: f64) -> Frame {
+        let mut f = frame_at(t, pct, length);
+        f.player_car_idx = Some(f.cars[0].idx);
+        f.cars[0].is_player = true;
         f
     }
 
@@ -695,8 +850,18 @@ mod tests {
         w.push(&f);
         w.flush(tmp.path(), "s").unwrap();
         assert_eq!(w.merge_session(tmp.path(), "s").unwrap(), 0, "fresh");
+        age(&lake);
+        let n = w.merge_session(tmp.path(), "s").unwrap();
+        assert!(n >= 3, "the cars' run and two parts at least: {n}");
+        assert_eq!(files(&tel), ["run-1000.parquet"], "sealed into one");
+        assert_eq!(w.merge_session(tmp.path(), "s").unwrap(), 0, "none left");
+        assert_eq!(w.merge_session(tmp.path(), "none").unwrap(), 0);
+    }
+
+    /// Every file of a lake older than [`QUIET`].
+    fn age(lake: &Path) {
         let old = std::time::SystemTime::now() - QUIET - Duration::from_secs(1);
-        for (_, p) in FLUSHED.iter().flat_map(|t| parts(&lake.join(t))) {
+        for (_, p) in SEALED.iter().flat_map(|t| super::files(&lake.join(t))) {
             std::fs::File::options()
                 .write(true)
                 .open(&p)
@@ -704,15 +869,186 @@ mod tests {
                 .set_modified(old)
                 .unwrap();
         }
-        let n = w.merge_session(tmp.path(), "s").unwrap();
-        assert!(n >= 2, "{n}");
-        assert_eq!(
-            files(&tel),
-            ["run-1000.parquet", "run-1006.parquet"],
-            "the two parts are a run"
+    }
+
+    fn one<T: duckdb::types::FromSql>(w: &Writer, sql: &str) -> T {
+        w.db.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn real_numbers_are_kept_to_their_places_and_read_back_as_doubles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = Writer::new().unwrap();
+        let mut f = player_at(1.0, 0.123_456_789, 4000.0);
+        let p = f.player.as_mut().unwrap();
+        p.speed_mps = Some(100.0 / 3.6 + 0.000_01);
+        p.rpm = Some(7123.6);
+        p.car.lat_accel_mps2 = Some(f64::NAN);
+        w.push(&f);
+        w.flush(tmp.path(), "s").unwrap();
+        let tel = folder(tmp.path(), "s").join("telemetry");
+        let part = super::files(&tel).remove(0).1;
+        let file = query::sql_path(&part);
+        let ty: String = one(
+            &w,
+            &format!("SELECT typeof(speed_kmh) FROM read_parquet('{file}')"),
         );
-        assert_eq!(w.merge_session(tmp.path(), "s").unwrap(), 0, "none left");
-        assert_eq!(w.merge_session(tmp.path(), "none").unwrap(), 0);
+        assert_eq!(ty, "DECIMAL(18,1)");
+        assert_eq!(
+            one::<String>(&w, &format!("SELECT typeof(t) FROM read_parquet('{file}')")),
+            "DOUBLE",
+            "time stays a double"
+        );
+        let (speed, pct, rpm): (f64, f64, f64) = w
+            .db
+            .query_row(
+                &format!(
+                    "SELECT speed_kmh::DOUBLE, lap_pct::DOUBLE, rpm::DOUBLE FROM read_parquet('{file}')"
+                ),
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((speed, pct, rpm), (100.0, 0.123_457, 7124.0));
+        assert_eq!(
+            one::<Option<f64>>(
+                &w,
+                &format!("SELECT lat_g::DOUBLE FROM read_parquet('{file}')")
+            ),
+            None,
+            "not a number: null"
+        );
+        let format: String = one(
+            &w,
+            &format!(
+                "SELECT decode(value) FROM parquet_kv_metadata('{file}') WHERE decode(key) = 'vr_format'"
+            ),
+        );
+        assert_eq!(format, FORMAT);
+        // A reader sees doubles.
+        let r = query::query(
+            tmp.path(),
+            "SELECT typeof(speed_kmh) ty, speed_kmh FROM telemetry",
+        )
+        .unwrap();
+        assert_eq!(
+            r.rows[0],
+            [serde_json::json!("DOUBLE"), serde_json::json!(100.0)]
+        );
+    }
+
+    #[test]
+    fn a_session_over_is_sealed_into_one_file_a_table_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = Writer::new().unwrap();
+        for i in 0..3 {
+            let mut f = player_at(f64::from(i), 0.1 * f64::from(i), 4000.0);
+            f.timestamp_ms = 2_000 + i64::from(i);
+            w.push(&f);
+            w.flush(tmp.path(), "s").unwrap();
+        }
+        let lake = folder(tmp.path(), "s");
+        // A file of the first format: doubles, zstd only, no metadata.
+        let tel = lake.join("telemetry");
+        let old = tel.join("part-1500.parquet");
+        w.db.execute_batch(&format!(
+            "COPY (SELECT 's' AS session, -1.0::DOUBLE AS t, 1.23456::DOUBLE AS speed_kmh, 99.0::DOUBLE AS gone) \
+             TO '{}' (FORMAT parquet, COMPRESSION zstd)",
+            query::sql_path(&old)
+        ))
+        .unwrap();
+        let n = w.seal(tmp.path(), "s").unwrap();
+        assert_eq!(files(&tel), ["run-1500.parquet"]);
+        assert!(
+            n >= 4 + 3,
+            "telemetry's four files and the cars' three: {n}"
+        );
+        let run = query::sql_path(&tel.join("run-1500.parquet"));
+        let rows: Vec<(f64, f64, Option<f64>)> =
+            w.db.prepare(&format!(
+                "SELECT t, speed_kmh::DOUBLE, gone FROM read_parquet('{run}') ORDER BY t"
+            ))
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(
+            rows[0],
+            (-1.0, 1.2, Some(99.0)),
+            "the old file rounded, its column no longer written kept"
+        );
+        assert_eq!(rows[1].2, None);
+        assert_eq!(w.seal(tmp.path(), "s").unwrap(), 0, "sealed once");
+        // The same session goes on after a reconnection: sealed again.
+        let mut f = player_at(9.0, 0.9, 4000.0);
+        f.timestamp_ms = 3_000;
+        w.push(&f);
+        w.flush(tmp.path(), "s").unwrap();
+        assert_eq!(files(&tel), ["part-3000.parquet", "run-1500.parquet"]);
+        let again = w.seal(tmp.path(), "s").unwrap();
+        assert!(again >= 2 + 2, "telemetry and cars at least: {again}");
+        assert_eq!(files(&tel), ["run-1500.parquet"]);
+        let cars = query::sql_path(&lake.join("cars").join("run-2000.parquet"));
+        let order: Vec<(i32, f64)> =
+            w.db.prepare(&format!("SELECT idx, t FROM read_parquet('{cars}')"))
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+        let mut sorted = order.clone();
+        sorted.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        assert_eq!(order, sorted, "each car's rows together");
+    }
+
+    #[test]
+    fn a_laps_corners_written_after_the_seal_replace_the_old_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = Writer::new().unwrap();
+        let dir = folder(tmp.path(), "s").join("corners");
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, lap: i32, time: f64| {
+            w.db.execute_batch(&format!(
+                "COPY (SELECT 's' AS session, {lap} AS lap, {time}::DOUBLE AS lap_time_s, 1 AS number) \
+                 TO '{}' ({WRITE})",
+                query::sql_path(&dir.join(name))
+            ))
+            .unwrap();
+        };
+        write("run-1.parquet", 1, 90.0);
+        write("lap-002.parquet", 2, 91.0);
+        w.seal(tmp.path(), "s").unwrap();
+        write("lap-002.parquet", 2, 89.5);
+        w.seal(tmp.path(), "s").unwrap();
+        assert_eq!(files(&dir), ["run-1.parquet"]);
+        let laps: Vec<(i32, f64)> =
+            w.db.prepare(&format!(
+                "SELECT lap, lap_time_s FROM read_parquet('{}') ORDER BY lap",
+                query::sql_path(&dir.join("run-1.parquet"))
+            ))
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(laps, [(1, 90.0), (2, 89.5)]);
+    }
+
+    #[test]
+    fn sizes_read_the_way_a_person_reads_them() {
+        assert_eq!(size_text(999), "999 B");
+        assert_eq!(size_text(1_000), "1.0 KB");
+        assert_eq!(size_text(999_949), "999.9 KB");
+        assert_eq!(size_text(1_000_000), "1.0 MB");
+        assert_eq!(size_text(2_500_000_000), "2.50 GB");
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("a.lake/t")).unwrap();
+        std::fs::write(tmp.path().join("a.lake/t/x"), [0; 10]).unwrap();
+        std::fs::write(tmp.path().join("a.json.zst"), [0; 5]).unwrap();
+        assert_eq!(bytes(tmp.path()), 15);
+        assert_eq!(bytes(&tmp.path().join("none")), 0);
     }
 
     #[test]
@@ -727,16 +1063,7 @@ mod tests {
                 w.push(&f);
                 w.flush(tmp.path(), id).unwrap();
             }
-            let lake = folder(tmp.path(), id);
-            let old = std::time::SystemTime::now() - QUIET - Duration::from_secs(1);
-            for (_, p) in FLUSHED.iter().flat_map(|t| parts(&lake.join(t))) {
-                std::fs::File::options()
-                    .write(true)
-                    .open(&p)
-                    .unwrap()
-                    .set_modified(old)
-                    .unwrap();
-            }
+            age(&folder(tmp.path(), id));
         }
         let one = w.merge_session(tmp.path(), "c").unwrap();
         assert!(one > 2, "{one}");

@@ -152,6 +152,7 @@ pub fn spawn_collector(
                                     // What was collected belongs to the session that ended.
                                     if let (Some(l), Some(id)) = (lake.as_mut(), id.as_deref()) {
                                         l.flush(store, id);
+                                        l.seal(store, id);
                                     }
                                     session_id = None;
                                 }
@@ -197,6 +198,8 @@ pub fn spawn_collector(
                     let id = keep_current(store, &state).or(session_id.take());
                     if let (Some(l), Some(id)) = (lake.as_mut(), id.as_deref()) {
                         l.flush(store, id);
+                        // Connected again, the same session goes on in new files.
+                        l.seal(store, id);
                     }
                 }
                 // All written before connecting again.
@@ -254,6 +257,7 @@ enum LakeJob {
     Frame(Box<vr_core::Frame>),
     Channels(f64, Vec<vr_core::Channel>),
     Flush(PathBuf, String),
+    Seal(PathBuf, String),
     Lap(PathBuf, String, Box<LapTrace>, Option<String>),
 }
 
@@ -270,6 +274,11 @@ impl LakeWorker {
                         LakeJob::Flush(dir, id) => {
                             if let Err(e) = w.flush(&dir, &id) {
                                 tracing::warn!("telemetry not kept: {e:#}");
+                            }
+                        }
+                        LakeJob::Seal(dir, id) => {
+                            if let Err(e) = w.seal(&dir, &id) {
+                                tracing::warn!("telemetry not sealed: {e:#}");
                             }
                         }
                         LakeJob::Lap(dir, id, lap, track) => {
@@ -317,6 +326,11 @@ impl LakeWorker {
         self.pending = false;
         self.last_flush = Instant::now();
         self.send(LakeJob::Flush(store.dir().to_path_buf(), id.to_string()));
+    }
+
+    /// The session's files written once more, as small as they go.
+    fn seal(&mut self, store: &SessionStore, id: &str) {
+        self.send(LakeJob::Seal(store.dir().to_path_buf(), id.to_string()));
     }
 
     fn lap(&mut self, store: &SessionStore, id: &str, lap: LapTrace, track: Option<String>) {

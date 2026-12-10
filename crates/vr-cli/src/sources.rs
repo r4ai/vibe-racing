@@ -54,12 +54,17 @@ pub enum Game {
     Replay,
     /// A generated demo race (no game needed).
     Synthetic,
+    /// The generated race with the player's car driven round a made-up
+    /// circuit at 60 frames a second: speed, pedals, gears, steering and
+    /// wheels as a real car's, each lap a little different. For trying the
+    /// analysis (`vr serve --game demo --keep-sessions`).
+    Demo,
 }
 
 impl Game {
     /// A game being driven, as opposed to a recording or a demo race.
     fn live(self) -> bool {
-        !matches!(self, Game::Replay | Game::Synthetic)
+        !matches!(self, Game::Replay | Game::Synthetic | Game::Demo)
     }
 }
 
@@ -162,7 +167,7 @@ impl SourceArgs {
     pub fn source_kind(&self, live: bool) -> SourceKind {
         match self.game() {
             Game::Replay => SourceKind::Replay,
-            Game::Synthetic => SourceKind::Synthetic,
+            Game::Synthetic | Game::Demo => SourceKind::Synthetic,
             _ if live => SourceKind::Live,
             _ => SourceKind::Oneshot,
         }
@@ -183,7 +188,7 @@ impl SourceArgs {
             Game::Lmu => vr_rf2::GAME_LMU,
             Game::Rf2 => vr_rf2::GAME_RF2,
             Game::Replay => "replay",
-            Game::Synthetic => "synthetic",
+            Game::Synthetic | Game::Demo => "synthetic",
         }
     }
 
@@ -191,7 +196,7 @@ impl SourceArgs {
     pub fn controller(&self) -> Option<Box<dyn vr_core::Controller>> {
         match self.game() {
             Game::Iracing => Some(Box::new(vr_iracing::IracingController::new())),
-            Game::Synthetic => Some(Box::new(vr_replay::SynthController::default())),
+            Game::Synthetic | Game::Demo => Some(Box::new(vr_replay::SynthController::default())),
             _ => None,
         }
     }
@@ -258,6 +263,9 @@ impl SourceArgs {
                     Ok(Box::new(SynthSource::new(SynthConfig::default(), speed)))
                 })
             }
+            Game::Demo => Box::new(move || -> Result<Box<dyn TelemetrySource>, SourceError> {
+                Ok(Box::new(SynthSource::new(SynthConfig::demo(), speed)))
+            }),
         })
     }
 }

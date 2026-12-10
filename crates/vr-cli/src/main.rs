@@ -87,6 +87,10 @@ enum Cmd {
         /// Do not keep sessions (`vr sessions`).
         #[arg(long)]
         no_sessions: bool,
+        /// Keep the sessions of a replay or the demo race too, e.g. to try
+        /// the analyzer (`vr-studio`) without a game.
+        #[arg(long, conflicts_with = "no_sessions")]
+        keep_sessions: bool,
         /// Do not read the telemetry files the game leaves behind.
         #[arg(long)]
         no_import: bool,
@@ -428,6 +432,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             record_hz,
             if_needed,
             no_sessions,
+            keep_sessions,
             no_import,
             control_bypass,
         } => {
@@ -436,7 +441,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             // Demo races are not the driver's.
-            let keep = cli.src.keeps_sessions(no_sessions);
+            let keep = keep_sessions || cli.src.keeps_sessions(no_sessions);
             let record = record.map(|p| (p, record_hz));
             serve(&cli.src, port, record, keep, !no_import, control_bypass)
         }

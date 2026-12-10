@@ -84,7 +84,7 @@ fn ids_cannot_leave_the_directory() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().join("sessions"));
     store.save(record("../../evil", 1)).unwrap();
-    assert!(store.dir().join("evil.json").exists());
+    assert!(store.dir().join("evil.json.zst").exists());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
@@ -283,6 +283,59 @@ fn laps_are_kept_next_to_their_session() {
     assert_eq!(store.list().len(), 1);
     store.delete(&id).unwrap();
     assert!(store.traces(&id).is_empty());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn files_kept_plain_before_are_read_and_compressed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path());
+    let r = record("20260101-000000-race-a", 1_000_000);
+    let id = r.id.clone();
+    // As the first versions kept them: plain JSON.
+    std::fs::write(
+        dir.path().join(format!("{id}.json")),
+        serde_json::to_vec(&r).unwrap(),
+    )
+    .unwrap();
+    let laps = dir.path().join(format!("{id}.laps"));
+    std::fs::create_dir_all(&laps).unwrap();
+    let mut t = LapTrace {
+        lap: 2,
+        time_s: 90.5,
+        pit: false,
+        length_m: 4000.0,
+        ..Default::default()
+    };
+    t.speed = vec![1000, 1200];
+    std::fs::write(
+        laps.join("002_90500ms.json"),
+        serde_json::to_vec(&t).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(store.find("last").unwrap().id, id);
+    assert_eq!(store.trace(&id, 2), Some(t.clone()));
+    // Compressed: the same, in smaller files.
+    assert_eq!(store.compress().unwrap(), 2);
+    assert!(!dir.path().join(format!("{id}.json")).exists());
+    let packed = dir.path().join(format!("{id}.json.zst"));
+    assert!(packed.exists());
+    assert!(
+        std::fs::read(&packed)
+            .unwrap()
+            .starts_with(&[0x28, 0xb5, 0x2f, 0xfd]),
+        "zstd"
+    );
+    assert!(!laps.join("002_90500ms.json").exists());
+    assert!(laps.join("002_90500ms.json.zst").exists());
+    assert_eq!(store.find("last").unwrap(), r);
+    assert_eq!(store.trace(&id, 2), Some(t));
+    assert_eq!(store.compress().unwrap(), 0, "nothing left");
+    // A deleted session takes its lake along.
+    let lake = vr_server::lake::folder(dir.path(), &id).join("telemetry");
+    std::fs::create_dir_all(&lake).unwrap();
+    std::fs::write(lake.join("run-1.parquet"), b"x").unwrap();
+    store.delete(&id).unwrap();
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 

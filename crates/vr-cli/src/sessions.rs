@@ -185,9 +185,17 @@ fn dispatch(store: &SessionStore, cmd: SessionsCmd, fmt: Format) -> anyhow::Resu
                 }
             }
             println!("corners of {laps} laps in {sessions} sessions");
+            let before = vr_server::lake::bytes(store.dir());
+            let packed = store.compress()?;
+            println!("{packed} session and lap files compressed");
             let list = store.list();
-            let parts = lake.merge_sessions(store.dir(), list.iter().map(|r| r.id.as_str()))?;
-            println!("{parts} small files merged");
+            let files = lake.merge_sessions(store.dir(), list.iter().map(|r| r.id.as_str()))?;
+            let after = vr_server::lake::bytes(store.dir());
+            println!(
+                "{files} lake files rewritten; all kept: {} -> {}",
+                vr_server::lake::size_text(before),
+                vr_server::lake::size_text(after)
+            );
         }
         SessionsCmd::Corners {
             session,
