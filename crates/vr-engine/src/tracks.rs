@@ -193,7 +193,8 @@ mod tests {
             bends("Demo Raceway GP", 4602.0).map(|b| b[0].name),
             Some("T1")
         );
-        assert!(bends("Demo Raceway GP", 4581.0).is_none());
+        assert!(bends("Demo Raceway GP", 4582.0).is_none(), "20 m off");
+        assert!(bends("Demo Raceway GP", 4582.5).is_some());
         assert!(
             bends("Demo Raceway GP", 4500.0).is_none(),
             "the plain synthetic race"

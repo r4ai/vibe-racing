@@ -804,6 +804,11 @@ fn sessions_can_be_managed() {
         &["sessions", "tag", "last", "--add", "Wet", "--add", "quali"],
     ));
     assert_eq!(tagged, "20260102-000000-race-spa: quali, wet\n");
+    let none = stdout(&run(&disc, &["sessions", "tag", "20260101"]));
+    assert!(
+        none.starts_with("20260101-") && none.ends_with(": no tags\n"),
+        "{none}"
+    );
     let library = stdout(&run(&disc, &["lab", "library", "--tag", "wet"]));
     let lines: Vec<&str> = library.lines().collect();
     assert_eq!(lines.len(), 2, "{library}");

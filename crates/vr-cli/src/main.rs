@@ -448,7 +448,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             // Demo races are not the driver's.
-            let keep = keep_sessions || cli.src.keeps_sessions(no_sessions);
+            let keep = cli.src.keeps(keep_sessions, no_sessions);
             let record = record.map(|p| (p, record_hz));
             serve(&cli.src, port, record, keep, !no_import, control_bypass)
         }

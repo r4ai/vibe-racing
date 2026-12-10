@@ -155,6 +155,12 @@ impl SourceArgs {
 
     /// Whether `vr serve` keeps the sessions: those of real games, not the
     /// demo or a replay, unless told not to.
+    /// Sessions are kept when asked (`--keep-sessions`, also for a demo)
+    /// or by default for a game being driven.
+    pub fn keeps(&self, asked: bool, no_sessions: bool) -> bool {
+        asked || self.keeps_sessions(no_sessions)
+    }
+
     pub fn keeps_sessions(&self, no_sessions: bool) -> bool {
         !no_sessions && self.live_game()
     }
@@ -267,13 +273,18 @@ impl SourceArgs {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as i64);
-                let cfg = SynthConfig {
-                    epoch_ms: now,
-                    ..SynthConfig::demo()
-                };
-                Ok(Box::new(SynthSource::new(cfg, speed)))
+                Ok(Box::new(SynthSource::new(demo_config(now), speed)))
             }),
         })
+    }
+}
+
+/// The demo race, begun at `now_ms` on the wall clock: its sessions are
+/// named for when it ran.
+fn demo_config(now_ms: i64) -> SynthConfig {
+    SynthConfig {
+        epoch_ms: now_ms,
+        ..SynthConfig::demo()
     }
 }
 
@@ -488,9 +499,17 @@ mod tests {
         assert_eq!(s.inbox(false, true, docs), None, "sessions not kept");
         assert_eq!(s.inbox(true, false, docs), None, "--no-import");
         assert!(s.keeps_sessions(false));
+        assert!(s.keeps(false, false) && s.keeps(true, true));
+        assert!(!s.keeps(false, true));
+        assert!(s.controller().is_some(), "iRacing takes commands");
+        assert!(parse(&["--game", "ac"]).controller().is_none());
+        assert!(parse(&["--game", "demo"]).controller().is_some());
+        let demo = demo_config(5);
+        assert_eq!(demo.epoch_ms, 5);
         for demo in [&["--game", "synthetic"][..], &["--file", "x.ndjson"]] {
             let s = parse(demo);
             assert!(!s.keeps_sessions(false), "{demo:?}");
+            assert!(s.keeps(true, false) && !s.keeps(false, false), "{demo:?}");
             assert_eq!(s.recordings(Some(Path::new("docs"))), None);
         }
         assert_eq!(

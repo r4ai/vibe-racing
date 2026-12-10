@@ -38,8 +38,9 @@ fn at(xs: &[f64], ys: &[f64], d: f64, step: bool, from: &mut usize) -> f64 {
     if n == 0 {
         return f64::NAN;
     }
-    while *from + 1 < n && xs[*from + 1] <= d {
-        *from += 1;
+    // Past every row at or before `d` (the rows rise).
+    if let Some(rest) = xs.get(*from + 1..) {
+        *from += rest.partition_point(|x| *x <= d);
     }
     let i = *from;
     if d <= xs[0] {
@@ -268,6 +269,31 @@ pub fn ideal(rows: &[SegmentRow]) -> Option<Ideal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_are_held_and_slopes_drawn_between_rows() {
+        assert!(stepped("gear") && stepped("abs_active") && stepped("pit_limiter"));
+        assert!(!stepped("speed_kmh") && !stepped("gear_ratio"));
+        let xs = [0.0, 10.0, 10.0, 20.0];
+        let ys = [0.0, 1.0, 5.0, 9.0];
+        let mut from = 0;
+        assert_eq!(at(&xs, &ys, -1.0, false, &mut from), 0.0);
+        assert_eq!(at(&xs, &ys, 5.0, false, &mut from), 0.5);
+        assert_eq!(from, 0);
+        // A step holds the row before.
+        let mut from = 0;
+        assert_eq!(at(&xs, &ys, 5.0, true, &mut from), 0.0);
+        // Two rows at one distance: the later one, held.
+        let mut from = 0;
+        assert_eq!(at(&xs, &ys, 10.0, false, &mut from), 5.0);
+        assert_eq!(from, 2);
+        assert_eq!(at(&xs, &ys, 15.0, false, &mut from), 7.0);
+        assert_eq!(at(&xs, &ys, 25.0, false, &mut from), 9.0);
+        assert_eq!(from, 3);
+        let mut from = 0;
+        assert_eq!(at(&xs[..3], &ys[..3], 10.0, false, &mut from), 5.0);
+        assert!(at(&[], &[], 1.0, false, &mut 0).is_nan());
+    }
     use crate::lap::Source;
 
     /// A lap at a constant speed, except slower between 40 and 60 m.

@@ -229,6 +229,33 @@ mod tests {
             ("左後 ダンパー速度", "m/s", Group::Suspension)
         );
         assert_eq!(info("damage_aero").label, "損傷（aero）");
+        // Kept by the game in "other", yet named.
+        for (key, label) in [
+            ("lap_time", "周の経過時間"),
+            ("delta_best_s", "ベストとの差（ゲーム）"),
+            ("delta_session_best_s", "セッションベストとの差（ゲーム）"),
+            ("delta_optimal_s", "理論ベストとの差（ゲーム）"),
+            ("lap_m", "周の距離"),
+            ("lap_pct", "周の割合"),
+        ] {
+            assert_eq!(
+                (info(key).label.as_str(), info(key).group),
+                (label, Group::Other)
+            );
+        }
+        assert_eq!(
+            Group::ALL.map(Group::label),
+            [
+                "操作",
+                "車の動き",
+                "ブレーキ",
+                "タイヤ",
+                "サスペンション",
+                "エンジン・燃料",
+                "損傷",
+                "その他"
+            ]
+        );
         assert_eq!(info("gear").unit, "");
         assert_eq!(info("rpm").unit, "rpm");
         assert_eq!(info("lap_time").unit, "s");

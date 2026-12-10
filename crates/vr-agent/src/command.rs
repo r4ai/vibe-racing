@@ -87,6 +87,15 @@ mod tests {
     }
 
     #[test]
+    fn a_command_with_a_path_or_elsewhere_than_windows_starts_as_written() {
+        // A path is never looked up, on any platform.
+        assert_eq!(resolve("/bin/sh -c x"), "/bin/sh -c x");
+        if !cfg!(windows) {
+            assert_eq!(resolve("npx -y pkg"), "npx -y pkg");
+        }
+    }
+
+    #[test]
     fn only_plain_commands_are_resolved_on_windows() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("npx.cmd"), "").unwrap();

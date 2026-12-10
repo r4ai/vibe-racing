@@ -403,14 +403,8 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             let values = l
                 .channel(&channel)
                 .with_context(|| format!("lap {} has no {channel}", l.lap))?;
-            let range = match (from, to) {
-                (Some(a), Some(b)) => Some((a, b)),
-                (None, None) => None,
-                _ => {
-                    let s = stats::stats(values).context("no values")?;
-                    Some((from.unwrap_or(s.min), to.unwrap_or(s.max)))
-                }
-            };
+            // The bands over what was asked, the rest from the values.
+            let range = stats::stats(values).map(|s| (from.unwrap_or(s.min), to.unwrap_or(s.max)));
             let h = stats::histogram(values, bins, range);
             match fmt {
                 Format::Json => crate::out::json(&h)?,
