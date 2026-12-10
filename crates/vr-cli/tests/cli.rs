@@ -826,6 +826,22 @@ fn sessions_can_be_managed() {
     );
     let o = run(&disc, &["lab", "laps", "nothing"]);
     assert_eq!(o.status.code(), Some(4), "not found");
+    let sheet = stdout(&run(&disc, &["lab", "sheet", "last"]));
+    assert_eq!(
+        sheet,
+        "20260102-000000-race-spa\n\
+         lap 1 1:59.500 +2.250 | S -- -- -- | top -- min -- | full -- brake -- | fuel 2.50 | tyres --\n\
+         lap 2 1:57.250 +0.000 | S -- -- -- | top -- min -- | full -- brake -- | fuel 2.50 | tyres --\n\
+         best 1:57.250 | best sectors -- -- -- | ideal --\n",
+        "laps without data show what their records tell"
+    );
+    let o = run(&disc, &["lab", "stats", "last:1", "--math", "bad"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("bad: expected NAME = EXPRESSION"),
+        "{}",
+        stderr(&o)
+    );
     let out = d.path().join("x.json");
     let o = run(
         &disc,

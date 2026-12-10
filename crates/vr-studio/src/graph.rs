@@ -128,7 +128,7 @@ pub fn nice_step(span: f64, n: f64) -> f64 {
 }
 
 /// Round values inside `(a, b)`: two to four of them.
-fn ticks((a, b): (f64, f64)) -> Vec<f64> {
+pub(crate) fn ticks((a, b): (f64, f64)) -> Vec<f64> {
     let step = nice_step(b - a, 3.0);
     let mut v = (a / step).ceil() * step;
     let mut out = Vec::new();
@@ -140,7 +140,7 @@ fn ticks((a, b): (f64, f64)) -> Vec<f64> {
 }
 
 /// A tick with the places its step needs.
-fn tick_text(v: f64, ticks: &[f64]) -> String {
+pub(crate) fn tick_text(v: f64, ticks: &[f64]) -> String {
     let step = match ticks {
         [a, b, ..] => (b - a).abs(),
         _ => 1.0,

@@ -79,6 +79,7 @@ description: シムレース走行中のドライバーの無線（「前との�
 | インシデント・黄旗・ピット履歴                         | `vr events --limit 30`                                |
 | 走行後の周どうし（別セッションも）の区間差・理論ベスト | `vr lab compare last:5 last:7`                        |
 | 1 周のチャンネル分布・ペダルの使い方・ヒストグラム     | `vr lab stats last:5` / `vr lab histogram`            |
+| 走行後の周回の流れ（セクター・タイヤ温度・燃料）       | `vr lab sheet last`                                   |
 | 自由集計（SQL / DuckDB）                               | `vr query "SQL"`（スキーマは `vr query --schema`）    |
 | 過去セッション一覧・詳細・比較                         | `vr sessions list` / `show last` / `compare 2 1`      |
 | ゲーム固有の生値／大会設定・規則                       | `vr channels <語>` / `vr info <パス>`                 |

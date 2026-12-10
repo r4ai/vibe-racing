@@ -9,10 +9,13 @@ pub mod channels;
 pub mod compare;
 pub mod lap;
 pub mod library;
+pub mod math;
+pub mod sheet;
 pub mod stats;
 
 pub use channels::{ChannelInfo, Group};
 pub use compare::{Aligned, Overlay, Segment, SegmentLap, SegmentRow};
 pub use lap::{LapData, Source, Want};
 pub use library::{Entry, Filter};
+pub use sheet::{Sheet, SheetRow};
 pub use stats::{Bin, Pedals, Stats};

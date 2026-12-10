@@ -442,4 +442,30 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].segment.name, "in");
     }
+
+    #[test]
+    fn the_brake_counts_from_five_percent_and_the_throttle_from_ninety_five() {
+        let mut l = lap(2, 36.0);
+        let d = l.distance.clone();
+        l.channels.insert(
+            "brake_pct".into(),
+            d.iter()
+                .map(|m| if (30.0..45.0).contains(m) { 5.0 } else { 4.9 })
+                .collect(),
+        );
+        l.channels.insert(
+            "throttle_pct".into(),
+            d.iter()
+                .map(|m| if *m >= 60.0 { 95.0 } else { 94.9 })
+                .collect(),
+        );
+        let o = overlay(&[l], 1.0);
+        let seg = [Segment {
+            name: "x".into(),
+            from_m: 20.0,
+            to_m: 80.0,
+        }];
+        let row = &by_segment(&o, &seg, 0)[0].laps[0];
+        assert_eq!((row.brake_m, row.throttle_m), (Some(30.0), Some(60.0)));
+    }
 }

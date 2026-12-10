@@ -44,9 +44,13 @@ pub enum LabCmd {
         /// `SESSION:LAP`, e.g. `last:5`.
         lap: String,
         /// Channels (default: speed, pedals, steering, lateral and
-        /// longitudinal G).
+        /// longitudinal G, and the --math channels).
         #[arg(long = "channel")]
         channels: Vec<String>,
+        /// A channel worked out from others: `NAME=EXPRESSION`, e.g.
+        /// `pedals=throttle_pct-brake_pct` (repeat for several).
+        #[arg(long)]
+        math: Vec<String>,
     },
     /// How often a channel sat in each band over one lap (damper speeds,
     /// tyre temperatures, steering).
@@ -63,6 +67,16 @@ pub enum LabCmd {
         /// The bands up to here (default: the largest value).
         #[arg(long, allow_negative_numbers = true)]
         to: Option<f64>,
+        /// A channel worked out from others: `NAME=EXPRESSION`.
+        #[arg(long)]
+        math: Vec<String>,
+    },
+    /// Every lap of a session on one line: lap and sector times (thirds of
+    /// the lap), the gap to the best, top and slowest speed, full throttle
+    /// and braking, fuel and tyre temperatures.
+    Sheet {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest).
+        session: String,
     },
     /// Laps side by side, corner by corner: the time each gained or lost
     /// against the first, its slowest speed, and the best of each corner
@@ -84,6 +98,9 @@ pub enum LabCmd {
         /// Metres between two points.
         #[arg(long, default_value_t = 10.0)]
         step: f64,
+        /// A channel worked out from others: `NAME=EXPRESSION`.
+        #[arg(long)]
+        math: Vec<String>,
     },
 }
 
@@ -112,6 +129,24 @@ fn spec(s: &str) -> anyhow::Result<(String, i32)> {
 fn load(store: &SessionStore, s: &str, want: &lap::Want) -> anyhow::Result<lap::LapData> {
     let (session, n) = spec(s)?;
     lap::load(store, &session, n, want)
+}
+
+/// A lap with `keys`, some of which `defs` may define.
+fn load_math(
+    store: &SessionStore,
+    s: &str,
+    keys: &[&str],
+    defs: &[vr_lab::math::Definition],
+) -> anyhow::Result<lap::LapData> {
+    let need = vr_lab::math::needs(keys, defs);
+    let need: Vec<&str> = need.iter().map(String::as_str).collect();
+    let mut l = load(store, s, &lap::Want::only(&need))?;
+    vr_lab::math::apply(&mut l, defs).map_err(anyhow::Error::msg)?;
+    Ok(l)
+}
+
+fn math(texts: &[String]) -> anyhow::Result<Vec<vr_lab::math::Definition>> {
+    vr_lab::math::definitions(texts).map_err(anyhow::Error::msg)
 }
 
 const STATS: [&str; 6] = [
@@ -260,15 +295,24 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 }
             }
         }
-        LabCmd::Stats { lap: s, channels } => {
+        LabCmd::Stats {
+            lap: s,
+            channels,
+            math: texts,
+        } => {
+            let defs = math(&texts)?;
             let keys: Vec<String> = if channels.is_empty() {
-                STATS.iter().map(|k| k.to_string()).collect()
+                STATS
+                    .iter()
+                    .map(|k| k.to_string())
+                    .chain(defs.iter().map(|d| d.name.clone()))
+                    .collect()
             } else {
                 channels
             };
             let mut want: Vec<&str> = keys.iter().map(String::as_str).collect();
             want.extend(["throttle_pct", "brake_pct", "gear"]);
-            let l = load(store, &s, &lap::Want::only(&want))?;
+            let l = load_math(store, &s, &want, &defs)?;
             #[derive(serde::Serialize)]
             struct Out {
                 session: String,
@@ -336,8 +380,9 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             bins,
             from,
             to,
+            math: texts,
         } => {
-            let l = load(store, &s, &lap::Want::only(&[channel.as_str()]))?;
+            let l = load_math(store, &s, &[channel.as_str()], &math(&texts)?)?;
             let values = l
                 .channel(&channel)
                 .with_context(|| format!("lap {} has no {channel}", l.lap))?;
@@ -365,6 +410,13 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                         );
                     }
                 }
+            }
+        }
+        LabCmd::Sheet { session } => {
+            let sheet = vr_lab::sheet::sheet(store, &session)?;
+            match fmt {
+                Format::Json => crate::out::json(&sheet)?,
+                Format::Text => print!("{}", sheet_text(&sheet)),
             }
         }
         LabCmd::Compare { laps } => {
@@ -462,16 +514,21 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             laps,
             channels,
             step,
+            math: texts,
         } => {
+            let defs = math(&texts)?;
             let keys: Vec<&str> = if channels.is_empty() {
-                vr_lab::channels::DEFAULT.to_vec()
+                vr_lab::channels::DEFAULT
+                    .iter()
+                    .copied()
+                    .chain(defs.iter().map(|d| d.name.as_str()))
+                    .collect()
             } else {
                 channels.iter().map(String::as_str).collect()
             };
-            let want = lap::Want::only(&keys);
             let data: Vec<lap::LapData> = laps
                 .iter()
-                .map(|s| load(store, s, &want))
+                .map(|s| load_math(store, s, &keys, &defs))
                 .collect::<anyhow::Result<_>>()?;
             let o = compare::overlay(&data, step.max(0.1));
             let deltas: Vec<Vec<f64>> = o
@@ -517,6 +574,57 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
     Ok(())
 }
 
+fn opt(v: Option<f64>, places: usize) -> String {
+    v.map_or("--".into(), |v| num(v, places))
+}
+
+/// The run sheet as text: a line per lap, then the best and the ideal.
+fn sheet_text(s: &vr_lab::Sheet) -> String {
+    let mut out = format!("{}\n", s.session);
+    for r in &s.rows {
+        let sectors: Vec<String> = r.sectors.iter().map(|v| opt(*v, 3)).collect();
+        let mut flags = Vec::new();
+        if r.pit {
+            flags.push("pit");
+        }
+        if r.invalid {
+            flags.push("invalid");
+        }
+        out.push_str(&format!(
+            "lap {} {} {} | S {} | top {} min {} | full {} brake {} | fuel {} | tyres {}{}\n",
+            r.lap,
+            r.time_s.map_or("--".into(), fmt_lap),
+            r.gap_s.map_or("--".into(), |g| format!("{g:+.3}")),
+            sectors.join(" "),
+            opt(r.top_kmh, 0),
+            opt(r.min_kmh, 0),
+            r.full_throttle
+                .map_or("--".into(), |v| format!("{:.0}%", v * 100.0)),
+            r.braking
+                .map_or("--".into(), |v| format!("{:.0}%", v * 100.0)),
+            opt(r.fuel_l, 2),
+            r.tyres_c.map_or("--".into(), |t| t
+                .iter()
+                .map(|v| num(*v, 0))
+                .collect::<Vec<_>>()
+                .join("/")),
+            if flags.is_empty() {
+                String::new()
+            } else {
+                format!(" | {}", flags.join(" "))
+            }
+        ));
+    }
+    let best: Vec<String> = s.best_sectors.iter().map(|v| opt(*v, 3)).collect();
+    out.push_str(&format!(
+        "best {} | best sectors {} | ideal {}\n",
+        s.best_s.map_or("--".into(), fmt_lap),
+        best.join(" "),
+        s.ideal_s.map_or("--".into(), fmt_lap)
+    ));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -530,5 +638,44 @@ mod tests {
         );
         assert!(spec("last").is_err());
         assert!(spec("last:x").is_err());
+    }
+
+    #[test]
+    fn the_sheet_is_a_line_per_lap() {
+        let row = |lap, time: Option<f64>, pit| vr_lab::SheetRow {
+            lap,
+            time_s: time,
+            gap_s: time.map(|t| t - 90.0),
+            sectors: vec![Some(30.0), Some(29.5), time.map(|t| t - 59.5)],
+            top_kmh: Some(251.4),
+            min_kmh: Some(78.6),
+            full_throttle: Some(0.555),
+            braking: Some(0.124),
+            fuel_l: Some(2.512),
+            tyres_c: Some([88.4, 90.0, 80.2, 81.0]),
+            pit,
+            invalid: lap == 3,
+            clean: !pit,
+        };
+        let mut bare = row(4, None, false);
+        bare.top_kmh = None;
+        bare.tyres_c = None;
+        bare.full_throttle = None;
+        bare.braking = None;
+        let s = vr_lab::Sheet {
+            session: "s".into(),
+            rows: vec![row(2, Some(90.0), false), row(3, Some(91.25), true), bare],
+            best_s: Some(90.0),
+            best_sectors: vec![Some(30.0), Some(29.5), Some(30.5)],
+            ideal_s: Some(90.0),
+        };
+        assert_eq!(
+            sheet_text(&s),
+            "s\n\
+             lap 2 1:30.000 +0.000 | S 30.000 29.500 30.500 | top 251 min 79 | full 56% brake 12% | fuel 2.51 | tyres 88/90/80/81\n\
+             lap 3 1:31.250 +1.250 | S 30.000 29.500 31.750 | top 251 min 79 | full 56% brake 12% | fuel 2.51 | tyres 88/90/80/81 | pit invalid\n\
+             lap 4 -- -- | S 30.000 29.500 -- | top -- min 79 | full -- brake -- | fuel 2.51 | tyres --\n\
+             best 1:30.000 | best sectors 30.000 29.500 30.500 | ideal 1:30.000\n"
+        );
     }
 }

@@ -126,3 +126,38 @@ fn the_engine_names_the_turns_where_the_demo_circuit_has_them() {
         );
     }
 }
+
+#[test]
+fn the_run_sheet_adds_the_sectors_up_to_each_lap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = keep(dir.path());
+    let s = vr_lab::sheet::sheet(&store, &id).unwrap();
+    let timed: Vec<&vr_lab::SheetRow> = s
+        .rows
+        .iter()
+        .filter(|r| r.clean && r.sectors.iter().all(Option::is_some))
+        .collect();
+    assert!(timed.len() >= 2, "{:?}", s.rows);
+    for r in &timed {
+        let sum: f64 = r.sectors.iter().flatten().sum();
+        assert!(
+            (sum - r.time_s.unwrap()).abs() < 0.005,
+            "lap {}: {sum} against {:?}",
+            r.lap,
+            r.time_s
+        );
+        assert!(r.top_kmh.unwrap() > 220.0, "{r:?}");
+        assert!(
+            r.tyres_c.is_some_and(|t| t.iter().all(|c| *c > 50.0)),
+            "{r:?}"
+        );
+        assert!(r.full_throttle.unwrap() > 0.3, "{r:?}");
+    }
+    let (best, ideal) = (s.best_s.unwrap(), s.ideal_s.unwrap());
+    assert!(ideal <= best + 1e-9 && ideal > best - 2.0, "{ideal} {best}");
+    let math = vr_lab::math::definitions(&["mps = speed_kmh / 3.6".into()]).unwrap();
+    let mut l = lap::load(&store, &id, timed[0].lap, &lap::Want::only(&["speed_kmh"])).unwrap();
+    vr_lab::math::apply(&mut l, &math).unwrap();
+    let top = stats::stats(l.channel("mps").unwrap()).unwrap().max;
+    assert!((top * 3.6 - timed[0].top_kmh.unwrap()).abs() < 1e-9);
+}

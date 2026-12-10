@@ -16,6 +16,9 @@ use vr_engine::render::fmt_lap;
 use vr_lab::compare::{self, Ideal, Overlay, SegmentRow};
 use vr_lab::lap::{LapData, Want};
 use vr_lab::library::{Entry, Filter};
+use vr_lab::math::Definition;
+use vr_lab::sheet::Sheet;
+use vr_lab::stats::Stats;
 use vr_server::SessionStore;
 
 use crate::graph::{Graph, Interaction, Strip};
@@ -87,6 +90,66 @@ impl Preset {
     }
 }
 
+/// What the middle of the studio shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Channels against the distance.
+    Graphs,
+    /// Every lap on one line.
+    Sheet,
+    /// One channel against another.
+    Scatter,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Graphs, Mode::Sheet, Mode::Scatter];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Graphs => "グラフ",
+            Mode::Sheet => "ランシート",
+            Mode::Scatter => "散布図",
+        }
+    }
+}
+
+/// Pairs of channels drawn one against the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pair {
+    /// Lateral against longitudinal G: how much of the grip is used.
+    Grip,
+    /// Steering against speed: understeer shows as more lock for the speed.
+    Steering,
+    /// Brake against speed: how the pressure comes off as the car slows.
+    Braking,
+}
+
+impl Pair {
+    pub const ALL: [Pair; 3] = [Pair::Grip, Pair::Steering, Pair::Braking];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Pair::Grip => "G-G",
+            Pair::Steering => "速度と舵角",
+            Pair::Braking => "速度とブレーキ",
+        }
+    }
+
+    /// The channels across and up.
+    pub fn keys(self) -> (&'static str, &'static str) {
+        match self {
+            Pair::Grip => ("lat_g", "long_g"),
+            Pair::Steering => ("speed_kmh", "steer_deg"),
+            Pair::Braking => ("speed_kmh", "brake_pct"),
+        }
+    }
+
+    /// Both axes on one scale: a circle of grip stays a circle.
+    pub fn same_scale(self) -> bool {
+        self == Pair::Grip
+    }
+}
+
 /// What is drawn: the laps on one distance and what follows from them.
 #[derive(Debug, Clone)]
 pub struct View {
@@ -122,6 +185,12 @@ pub enum Message {
     Pick(f64),
     Segment(usize),
     Preset(Preset),
+    Mode(Mode),
+    Pair(Pair),
+    Sheet(String, Result<Box<Sheet>, String>),
+    MathInput(String),
+    AddMath,
+    RemoveMath(String),
     AddChannel(String),
     RemoveChannel(String),
     TagInput(String),
@@ -149,8 +218,15 @@ pub struct App {
     cursor: Option<f64>,
     graph_cache: Cache,
     map_cache: Cache,
+    scatter_cache: Cache,
     error: Option<String>,
     tag_input: String,
+    mode: Mode,
+    pair: Pair,
+    /// The run sheet of the open session, once read.
+    sheet: Option<Sheet>,
+    math: Vec<Definition>,
+    math_input: String,
 }
 
 /// The colors of the laps, the reference first: white, then colors that
@@ -184,6 +260,10 @@ pub fn load_lap(store: &SessionStore, key: &Key) -> Result<Arc<LapData>, String>
         .map_err(err)
 }
 
+pub fn load_sheet(store: &SessionStore, id: &str) -> Result<Box<Sheet>, String> {
+    vr_lab::sheet::sheet(store, id).map(Box::new).map_err(err)
+}
+
 /// Runs blocking work off the interface's thread.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(f)
@@ -214,8 +294,14 @@ impl App {
             cursor: None,
             graph_cache: Cache::new(),
             map_cache: Cache::new(),
+            scatter_cache: Cache::new(),
             error: None,
             tag_input: String::new(),
+            mode: Mode::Graphs,
+            pair: Pair::Grip,
+            sheet: None,
+            math: Vec::new(),
+            math_input: String::new(),
         }
     }
 
@@ -302,15 +388,25 @@ impl App {
                         lap: l.lap,
                     })
                     .collect();
+                let id = r.id.clone();
                 self.record = Some(*r);
                 self.view = None;
                 self.cursor = None;
-                let tasks: Vec<Task<Message>> = self
+                self.sheet = None;
+                let mut tasks: Vec<Task<Message>> = self
                     .picked
                     .clone()
                     .into_iter()
                     .map(|k| self.load(k))
                     .collect();
+                let store = self.store.clone();
+                tasks.push(Task::perform(
+                    blocking(move || {
+                        let s = load_sheet(&store, &id);
+                        (id, s)
+                    }),
+                    |(id, s)| Message::Sheet(id, s),
+                ));
                 self.rebuild();
                 return Task::batch(tasks);
             }
@@ -411,6 +507,39 @@ impl App {
                 }
             }
             Message::Tagged(Err(e)) => self.error = Some(e),
+            Message::Mode(m) => self.mode = m,
+            Message::Pair(p) => {
+                self.pair = p;
+                self.rebuild();
+            }
+            Message::Sheet(id, result) => {
+                if self.record.as_ref().is_some_and(|r| r.id == id) {
+                    match result {
+                        Ok(s) => self.sheet = Some(*s),
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+            }
+            Message::MathInput(t) => self.math_input = t,
+            Message::AddMath => match vr_lab::math::definition(&self.math_input) {
+                Ok(d) => {
+                    self.math.retain(|m| m.name != d.name);
+                    if !self.channels.contains(&d.name) {
+                        self.channels.push(d.name.clone());
+                    }
+                    self.math.push(d);
+                    self.math_input.clear();
+                    self.preset = None;
+                    self.error = None;
+                    self.rebuild();
+                }
+                Err(e) => self.error = Some(format!("数式: {e}")),
+            },
+            Message::RemoveMath(name) => {
+                self.math.retain(|m| m.name != name);
+                self.channels.retain(|k| *k != name);
+                self.rebuild();
+            }
         }
         Task::none()
     }
@@ -440,6 +569,7 @@ impl App {
         let a = a.clamp(0.0, (len - span).max(0.0));
         self.window = (a, a + span);
         self.graph_cache.clear();
+        self.scatter_cache.clear();
     }
 
     fn zoom(&mut self, at: f64, factor: f64) {
@@ -456,12 +586,78 @@ impl App {
         let len = self.length();
         self.window = (0.0, len);
         self.graph_cache.clear();
+        self.scatter_cache.clear();
+    }
+
+    /// The grid rows in the window.
+    fn window_rows(&self, v: &View) -> std::ops::Range<usize> {
+        let g = &v.overlay.grid;
+        let lo = g.partition_point(|m| *m < self.window.0);
+        let hi = g.partition_point(|m| *m <= self.window.1);
+        lo..hi.max(lo)
+    }
+
+    /// Each channel's spread over the window, lap by lap: what the engineer
+    /// reads off a stretch zoomed in on.
+    pub fn window_stats(&self) -> Vec<(String, Vec<Option<Stats>>)> {
+        let Some(v) = &self.view else {
+            return Vec::new();
+        };
+        let rows = self.window_rows(v);
+        self.channels
+            .iter()
+            .map(|k| {
+                let per_lap = v
+                    .overlay
+                    .laps
+                    .iter()
+                    .map(|l| {
+                        l.channels
+                            .get(k)
+                            .and_then(|c| c.get(rows.clone()))
+                            .and_then(vr_lab::stats::stats)
+                    })
+                    .collect();
+                (k.clone(), per_lap)
+            })
+            .collect()
+    }
+
+    /// The points of the pair in the window, a series per lap, at most
+    /// `max` each.
+    pub fn scatter_points(&self, max: usize) -> Vec<Vec<(f64, f64)>> {
+        let Some(v) = &self.view else {
+            return Vec::new();
+        };
+        let rows = self.window_rows(v);
+        let (kx, ky) = self.pair.keys();
+        v.overlay
+            .laps
+            .iter()
+            .map(|l| {
+                let (Some(xs), Some(ys)) = (l.channels.get(kx), l.channels.get(ky)) else {
+                    return Vec::new();
+                };
+                let all: Vec<(f64, f64)> = rows
+                    .clone()
+                    .filter_map(|i| {
+                        let (x, y) = (*xs.get(i)?, *ys.get(i)?);
+                        (x.is_finite() && y.is_finite()).then_some((x, y))
+                    })
+                    .collect();
+                if all.len() <= max || max == 0 {
+                    return all;
+                }
+                (0..max).map(|i| all[i * all.len() / max]).collect()
+            })
+            .collect()
     }
 
     /// Puts the loaded laps on one distance again.
     fn rebuild(&mut self) {
         self.graph_cache.clear();
         self.map_cache.clear();
+        self.scatter_cache.clear();
         let keys: Vec<Key> = self
             .picked
             .iter()
@@ -473,7 +669,10 @@ impl App {
             return;
         }
         let mut need: Vec<&str> = self.channels.iter().map(String::as_str).collect();
-        need.extend(["speed_kmh", "brake_pct", "throttle_pct"]);
+        let (px, py) = self.pair.keys();
+        need.extend(["speed_kmh", "brake_pct", "throttle_pct", px, py]);
+        let raw = vr_lab::math::needs(&need, &self.math);
+        let mut failed = None;
         let laps: Vec<LapData> = keys
             .iter()
             .map(|k| {
@@ -484,14 +683,20 @@ impl App {
                     y: Vec::new(),
                     ..(**d).clone_without_channels()
                 };
-                for c in &need {
-                    if let Some(v) = d.channels.get(*c) {
-                        l.channels.insert(c.to_string(), v.clone());
+                for c in &raw {
+                    if let Some(v) = d.channels.get(c) {
+                        l.channels.insert(c.clone(), v.clone());
                     }
+                }
+                if let Err(e) = vr_lab::math::apply(&mut l, &self.math) {
+                    failed = Some(format!("数式: {e}"));
                 }
                 l
             })
             .collect();
+        if let Some(e) = failed {
+            self.error = Some(e);
+        }
         let overlay = compare::overlay(&laps, 1.0);
         let delta = overlay
             .laps
@@ -835,6 +1040,93 @@ mod tests {
             (t1.segment.from_m - pad, t1.segment.to_m + pad)
         ));
         let zoomed = app.window;
+
+        // What the window holds: each channel's spread and the pair's points.
+        let stats = app.window_stats();
+        assert_eq!(
+            stats.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            app.channels.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+        let (k, laps) = &stats[0];
+        assert_eq!(k, "speed_kmh");
+        let v = app.view.clone().unwrap();
+        let rows: Vec<f64> = v
+            .overlay
+            .grid
+            .iter()
+            .zip(&v.overlay.laps[0].channels["speed_kmh"])
+            .filter(|(m, _)| **m >= zoomed.0 && **m <= zoomed.1)
+            .map(|(_, s)| *s)
+            .collect();
+        assert_eq!(laps[0], vr_lab::stats::stats(&rows));
+        assert_eq!(laps.len(), 2);
+        let points = app.scatter_points(0);
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[0].len(), rows.len(), "every row in the window");
+        let few = app.scatter_points(10);
+        assert_eq!(few[0].len(), 10);
+        assert_eq!(few[0][0], points[0][0]);
+        assert_eq!(few[0][1], points[0][points[0].len() / 10]);
+        let _ = app.update(Message::Pair(Pair::Braking));
+        let braking = app.scatter_points(0);
+        assert_eq!(braking[0][0].0, rows[0], "speed across");
+        let gg = Pair::Grip.keys();
+        assert_eq!(gg, ("lat_g", "long_g"));
+        assert!(Pair::Grip.same_scale() && !Pair::Braking.same_scale());
+        assert_eq!(Pair::ALL.map(Pair::label)[1], "速度と舵角");
+        assert_eq!(Pair::Steering.keys(), ("speed_kmh", "steer_deg"));
+        assert_eq!(
+            Mode::ALL.map(Mode::label),
+            ["グラフ", "ランシート", "散布図"]
+        );
+        let _ = app.update(Message::Mode(Mode::Sheet));
+        assert_eq!(app.mode, Mode::Sheet);
+
+        // The run sheet, for the open session only.
+        assert!(app.sheet.is_none());
+        let _ = app.update(Message::Sheet("other".into(), load_sheet(&app.store, ID)));
+        assert!(app.sheet.is_none());
+        let _ = app.update(Message::Sheet(ID.into(), load_sheet(&app.store, ID)));
+        assert_eq!(app.sheet.as_ref().unwrap().rows.len(), record.laps.len());
+        let _ = app.update(Message::Sheet(ID.into(), Err("slow".into())));
+        assert_eq!(app.error.as_deref(), Some("slow"));
+
+        // A channel worked out from two others, then redefined and dropped.
+        let _ = app.update(Message::MathInput("p = throttle_pct - brake_pct".into()));
+        let _ = app.update(Message::AddMath);
+        assert_eq!(app.math_input, "");
+        assert_eq!(app.error, None);
+        assert_eq!(app.channels.last().map(String::as_str), Some("p"));
+        assert_eq!(app.preset, None);
+        let v = app.view.clone().unwrap();
+        let l = &v.overlay.laps[0].channels;
+        assert_eq!(l["p"][500], l["throttle_pct"][500] - l["brake_pct"][500]);
+        let _ = app.update(Message::MathInput("p = 2 * brake_pct".into()));
+        let _ = app.update(Message::AddMath);
+        assert_eq!(app.math.len(), 1);
+        assert_eq!(app.channels.iter().filter(|c| *c == "p").count(), 1);
+        let l = app.view.as_ref().unwrap().overlay.laps[0].channels.clone();
+        assert_eq!(l["p"][500], 2.0 * l["brake_pct"][500]);
+        let _ = app.update(Message::MathInput("q = nope".into()));
+        let _ = app.update(Message::AddMath);
+        assert_eq!(app.error.as_deref(), Some("数式: the lap has no nope"));
+        let _ = app.update(Message::RemoveMath("q".into()));
+        let _ = app.update(Message::MathInput("bad".into()));
+        let _ = app.update(Message::AddMath);
+        assert_eq!(
+            app.error.as_deref(),
+            Some("数式: expected NAME = EXPRESSION: bad")
+        );
+        assert_eq!(app.math_input, "bad", "kept to be fixed");
+        let _ = app.update(Message::RemoveMath("p".into()));
+        assert!(app.math.is_empty() && !app.channels.iter().any(|c| c == "p"));
+        assert!(
+            !app.view.as_ref().unwrap().overlay.laps[0]
+                .channels
+                .contains_key("p")
+        );
+        let _ = app.update(Message::Mode(Mode::Graphs));
+        app.error = None;
 
         // A third lap: the window stays.
         let third = clean[2].lap;

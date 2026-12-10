@@ -184,6 +184,8 @@ mod tests {
         assert_eq!((s.count, s.min, s.max, s.mean), (101, 0.0, 100.0, 50.0));
         assert_eq!((s.p05, s.p50, s.p95), (5.0, 50.0, 95.0));
         assert_eq!(stats(&[1.0, 2.0]).unwrap().p50, 1.5);
+        let p95 = stats(&[0.0, 10.0, 20.0]).unwrap().p95;
+        assert!((p95 - 19.0).abs() < 1e-9, "between the top two: {p95}");
         assert!(stats(&[f64::NAN]).is_none());
     }
 

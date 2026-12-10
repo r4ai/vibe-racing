@@ -1,0 +1,481 @@
+//! Channels worked out from other channels: `throttle_pct - brake_pct`,
+//! `abs(steer_deg) * speed_kmh`, `d(speed_kmh) / 3.6 / 9.81` (longitudinal
+//! G from the speed).
+//!
+//! A small language on purpose: numbers, channel names, `+ - * /`,
+//! brackets and a few functions. The studio and `vr lab --math` take the
+//! same text, so an engineer and an agent define a channel the same way.
+
+use crate::lap::LapData;
+
+/// An expression over a lap's channels.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    Num(f64),
+    Channel(String),
+    Neg(Box<Expr>),
+    Op(char, Box<Expr>, Box<Expr>),
+    Call(Func, Vec<Expr>),
+}
+
+/// The functions an expression can call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Func {
+    Abs,
+    Sqrt,
+    Min,
+    Max,
+    /// Change per second.
+    D,
+}
+
+impl Func {
+    fn of(name: &str) -> Option<(Func, usize)> {
+        Some(match name {
+            "abs" => (Func::Abs, 1),
+            "sqrt" => (Func::Sqrt, 1),
+            "min" => (Func::Min, 2),
+            "max" => (Func::Max, 2),
+            "d" => (Func::D, 1),
+            _ => return None,
+        })
+    }
+}
+
+/// A named channel and its expression: `name = expr`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Definition {
+    pub name: String,
+    pub expr: Expr,
+}
+
+/// Reads `name = expr`.
+pub fn definition(text: &str) -> Result<Definition, String> {
+    let (name, expr) = text
+        .split_once('=')
+        .ok_or_else(|| format!("expected NAME = EXPRESSION: {text}"))?;
+    let name = name.trim();
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(format!("a name is letters, digits and _: {name:?}"));
+    }
+    Ok(Definition {
+        name: name.to_string(),
+        expr: parse(expr)?,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Token {
+    Num(f64),
+    Name(String),
+    Sym(char),
+}
+
+fn tokens(text: &str) -> Result<Vec<Token>, String> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+        } else if c.is_ascii_digit() || c == '.' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
+                i += 1;
+            }
+            let s: String = chars[start..i].iter().collect();
+            out.push(Token::Num(
+                s.parse().map_err(|_| format!("not a number: {s}"))?,
+            ));
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            out.push(Token::Name(chars[start..i].iter().collect()));
+        } else if "+-*/(),".contains(c) {
+            out.push(Token::Sym(c));
+            i += 1;
+        } else {
+            return Err(format!("unexpected {c:?}"));
+        }
+    }
+    Ok(out)
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    at: usize,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.at)
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        if self.peek() == Some(&Token::Sym(c)) {
+            self.at += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `term (+|- term)*`
+    fn sum(&mut self) -> Result<Expr, String> {
+        let mut e = self.product()?;
+        loop {
+            let op = if self.eat('+') {
+                '+'
+            } else if self.eat('-') {
+                '-'
+            } else {
+                return Ok(e);
+            };
+            e = Expr::Op(op, Box::new(e), Box::new(self.product()?));
+        }
+    }
+
+    /// `unary (*|/ unary)*`
+    fn product(&mut self) -> Result<Expr, String> {
+        let mut e = self.unary()?;
+        loop {
+            let op = if self.eat('*') {
+                '*'
+            } else if self.eat('/') {
+                '/'
+            } else {
+                return Ok(e);
+            };
+            e = Expr::Op(op, Box::new(e), Box::new(self.unary()?));
+        }
+    }
+
+    fn unary(&mut self) -> Result<Expr, String> {
+        if self.eat('-') {
+            return Ok(Expr::Neg(Box::new(self.unary()?)));
+        }
+        self.atom()
+    }
+
+    fn atom(&mut self) -> Result<Expr, String> {
+        let t = self.peek().cloned().ok_or("the expression ends too soon")?;
+        self.at += 1;
+        match t {
+            Token::Num(v) => Ok(Expr::Num(v)),
+            Token::Sym('(') => {
+                let e = self.sum()?;
+                if !self.eat(')') {
+                    return Err("a ( is not closed".into());
+                }
+                Ok(e)
+            }
+            Token::Name(n) if self.eat('(') => {
+                let (f, arity) = Func::of(&n).ok_or_else(|| format!("no function {n}"))?;
+                let mut args = vec![self.sum()?];
+                while self.eat(',') {
+                    args.push(self.sum()?);
+                }
+                if !self.eat(')') {
+                    return Err(format!("{n}( is not closed"));
+                }
+                if args.len() != arity {
+                    return Err(format!("{n} takes {arity}, not {}", args.len()));
+                }
+                Ok(Expr::Call(f, args))
+            }
+            Token::Name(n) => Ok(Expr::Channel(n)),
+            Token::Sym(c) => Err(format!("unexpected {c:?}")),
+        }
+    }
+}
+
+/// Reads an expression.
+pub fn parse(text: &str) -> Result<Expr, String> {
+    let mut p = Parser {
+        tokens: tokens(text)?,
+        at: 0,
+    };
+    let e = p.sum()?;
+    match p.peek() {
+        None => Ok(e),
+        Some(t) => Err(format!("unexpected {t:?} after the expression")),
+    }
+}
+
+impl Expr {
+    /// The channels it reads, each once, in the order they appear.
+    pub fn channels(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.walk(&mut |e| {
+            if let Expr::Channel(c) = e
+                && !out.contains(c)
+            {
+                out.push(c.clone());
+            }
+        });
+        out
+    }
+
+    fn walk(&self, f: &mut impl FnMut(&Expr)) {
+        f(self);
+        match self {
+            Expr::Num(_) | Expr::Channel(_) => {}
+            Expr::Neg(e) => e.walk(f),
+            Expr::Op(_, a, b) => {
+                a.walk(f);
+                b.walk(f);
+            }
+            Expr::Call(_, args) => args.iter().for_each(|a| a.walk(f)),
+        }
+    }
+
+    /// Its value at each row of the lap; unknown where a channel is.
+    pub fn eval(&self, lap: &LapData) -> Result<Vec<f64>, String> {
+        let n = lap.len();
+        Ok(match self {
+            Expr::Num(v) => vec![*v; n],
+            Expr::Channel(c) => lap
+                .channel(c)
+                .ok_or_else(|| format!("the lap has no {c}"))?
+                .to_vec(),
+            Expr::Neg(e) => e.eval(lap)?.into_iter().map(|v| -v).collect(),
+            Expr::Op(op, a, b) => {
+                let (a, b) = (a.eval(lap)?, b.eval(lap)?);
+                a.iter()
+                    .zip(&b)
+                    .map(|(x, y)| match op {
+                        '+' => x + y,
+                        '-' => x - y,
+                        '*' => x * y,
+                        _ => {
+                            if *y == 0.0 {
+                                f64::NAN
+                            } else {
+                                x / y
+                            }
+                        }
+                    })
+                    .collect()
+            }
+            Expr::Call(f, args) => {
+                let a = args[0].eval(lap)?;
+                match f {
+                    Func::Abs => a.iter().map(|v| v.abs()).collect(),
+                    Func::Sqrt => a.iter().map(|v| v.sqrt()).collect(),
+                    Func::Min | Func::Max => {
+                        let b = args[1].eval(lap)?;
+                        a.iter()
+                            .zip(&b)
+                            .map(|(x, y)| {
+                                if *f == Func::Min {
+                                    x.min(*y)
+                                } else {
+                                    x.max(*y)
+                                }
+                            })
+                            .collect()
+                    }
+                    Func::D => per_second(&a, &lap.time),
+                }
+            }
+        })
+    }
+}
+
+/// The change of `v` per second: the slope between the rows either side.
+fn per_second(v: &[f64], time: &[f64]) -> Vec<f64> {
+    let n = v.len().min(time.len());
+    (0..n)
+        .map(|i| {
+            let (a, b) = (i.saturating_sub(1), (i + 1).min(n - 1));
+            let dt = time[b] - time[a];
+            if dt > 0.0 {
+                (v[b] - v[a]) / dt
+            } else {
+                f64::NAN
+            }
+        })
+        .collect()
+}
+
+/// Adds the channel `def` defines to the lap.
+pub fn add(lap: &mut LapData, def: &Definition) -> Result<(), String> {
+    let v = def.expr.eval(lap)?;
+    lap.channels.insert(def.name.clone(), v);
+    Ok(())
+}
+
+/// Reads definitions; the first mistake is told with its text.
+pub fn definitions(texts: &[String]) -> Result<Vec<Definition>, String> {
+    texts
+        .iter()
+        .map(|t| definition(t).map_err(|e| format!("{t}: {e}")))
+        .collect()
+}
+
+/// The channels to read from the lap for `keys` when some of them, or what
+/// they are made of, are defined by `defs`.
+pub fn needs(keys: &[&str], defs: &[Definition]) -> Vec<String> {
+    let defined = |k: &str| defs.iter().any(|d| d.name == k);
+    let mut out: Vec<String> = Vec::new();
+    let wanted = keys
+        .iter()
+        .map(|k| k.to_string())
+        .chain(defs.iter().flat_map(|d| d.expr.channels()));
+    for k in wanted {
+        if !defined(&k) && !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+/// Adds the channels `defs` define, in order: a definition may use the
+/// ones before it.
+pub fn apply(lap: &mut LapData, defs: &[Definition]) -> Result<(), String> {
+    defs.iter().try_for_each(|d| add(lap, d))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::lap::Source;
+
+    fn lap() -> LapData {
+        LapData {
+            session: "s".into(),
+            lap: 1,
+            time_s: Some(3.0),
+            length_m: 30.0,
+            source: Source::Lake,
+            distance: vec![0.0, 10.0, 20.0, 30.0],
+            time: vec![0.0, 1.0, 2.0, 3.0],
+            channels: BTreeMap::from([
+                ("speed_kmh".into(), vec![36.0, 72.0, 108.0, 108.0]),
+                ("throttle_pct".into(), vec![100.0, 50.0, 0.0, f64::NAN]),
+                ("brake_pct".into(), vec![0.0, 10.0, 80.0, 0.0]),
+            ]),
+            x: Vec::new(),
+            y: Vec::new(),
+        }
+    }
+
+    fn eval(text: &str) -> Vec<f64> {
+        parse(text).unwrap().eval(&lap()).unwrap()
+    }
+
+    #[test]
+    fn products_bind_before_sums_and_brackets_first() {
+        assert_eq!(eval("1 + 2 * 3"), [7.0; 4]);
+        assert_eq!(eval("(1 + 2) * 3"), [9.0; 4]);
+        assert_eq!(eval("8 / 2 / 2"), [2.0; 4]);
+        assert_eq!(eval("8 - 2 - 2"), [4.0; 4]);
+        assert_eq!(eval("-2 * -3"), [6.0; 4]);
+        assert_eq!(eval("1.5"), [1.5; 4]);
+    }
+
+    #[test]
+    fn channels_are_read_row_by_row() {
+        assert_eq!(eval("throttle_pct - brake_pct")[..3], [100.0, 40.0, -80.0]);
+        assert!(eval("throttle_pct - brake_pct")[3].is_nan());
+        assert_eq!(eval("speed_kmh / 3.6"), [10.0, 20.0, 30.0, 30.0]);
+        assert_eq!(eval("distance + time"), [0.0, 11.0, 22.0, 33.0]);
+        let div = eval("1 / brake_pct");
+        assert!(div[0].is_nan(), "nothing for a division by zero");
+        assert_eq!(div[1], 0.1);
+    }
+
+    #[test]
+    fn functions_take_their_number_of_arguments() {
+        assert_eq!(eval("abs(0 - brake_pct)"), [0.0, 10.0, 80.0, 0.0]);
+        assert_eq!(eval("sqrt(brake_pct * 10)")[3], 0.0);
+        assert_eq!(eval("sqrt(brake_pct * 10)")[2], (800.0f64).sqrt());
+        assert_eq!(eval("min(brake_pct, 20)"), [0.0, 10.0, 20.0, 0.0]);
+        assert_eq!(eval("max(brake_pct, 20)"), [20.0, 20.0, 80.0, 20.0]);
+        // 36 km/h more each second: 10 m/s².
+        assert_eq!(eval("d(speed_kmh) / 3.6"), [10.0, 10.0, 5.0, 0.0]);
+        assert_eq!(parse("min(1)").unwrap_err(), "min takes 2, not 1");
+        assert_eq!(parse("abs(1, 2)").unwrap_err(), "abs takes 1, not 2");
+        assert_eq!(parse("cos(1)").unwrap_err(), "no function cos");
+    }
+
+    #[test]
+    fn a_change_needs_time_to_pass() {
+        assert!(per_second(&[0.0, 5.0], &[1.0, 1.0])[0].is_nan());
+        assert_eq!(
+            per_second(&[0.0, 5.0, 7.0], &[0.0, 1.0, 3.0]),
+            [5.0, 7.0 / 3.0, 1.0]
+        );
+        assert!(per_second(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn mistakes_are_told() {
+        assert_eq!(parse("1 +").unwrap_err(), "the expression ends too soon");
+        assert_eq!(parse("(1 + 2").unwrap_err(), "a ( is not closed");
+        assert_eq!(parse("abs(1").unwrap_err(), "abs( is not closed");
+        assert_eq!(
+            parse("1 2").unwrap_err(),
+            "unexpected Num(2.0) after the expression"
+        );
+        assert_eq!(parse("1 $ 2").unwrap_err(), "unexpected '$'");
+        assert_eq!(parse(")").unwrap_err(), "unexpected ')'");
+        assert_eq!(parse("1..2").unwrap_err(), "not a number: 1..2");
+        assert_eq!(
+            parse("nope * 2").unwrap().eval(&lap()).unwrap_err(),
+            "the lap has no nope"
+        );
+    }
+
+    #[test]
+    fn a_definition_names_a_new_channel() {
+        let d = definition(" pedals = throttle_pct - brake_pct ").unwrap();
+        assert_eq!(d.name, "pedals");
+        assert_eq!(d.expr.channels(), ["throttle_pct", "brake_pct"]);
+        let mut l = lap();
+        add(&mut l, &d).unwrap();
+        assert_eq!(l.channels["pedals"][1], 40.0);
+        assert_eq!(
+            definition("x").unwrap_err(),
+            "expected NAME = EXPRESSION: x"
+        );
+        assert_eq!(
+            definition("a b = 1").unwrap_err(),
+            "a name is letters, digits and _: \"a b\""
+        );
+        assert!(definition(" = 1").is_err());
+        assert_eq!(
+            parse("abs(speed_kmh - speed_kmh) + min(brake_pct, -speed_kmh)")
+                .unwrap()
+                .channels(),
+            ["speed_kmh", "brake_pct"]
+        );
+    }
+
+    #[test]
+    fn definitions_read_what_they_are_made_of_and_build_on_each_other() {
+        let defs = definitions(&[
+            "mps = speed_kmh / 3.6".to_string(),
+            "half = mps / 2".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(
+            needs(&["half", "brake_pct", "speed_kmh"], &defs),
+            ["brake_pct", "speed_kmh"]
+        );
+        let mut l = lap();
+        apply(&mut l, &defs).unwrap();
+        assert_eq!(l.channels["half"], [5.0, 10.0, 15.0, 15.0]);
+        assert_eq!(
+            definitions(&["bad".to_string()]).unwrap_err(),
+            "bad: expected NAME = EXPRESSION: bad"
+        );
+        let wrong = definitions(&["x = nope".to_string()]).unwrap();
+        assert_eq!(apply(&mut l, &wrong).unwrap_err(), "the lap has no nope");
+    }
+}

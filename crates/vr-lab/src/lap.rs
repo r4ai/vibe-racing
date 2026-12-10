@@ -111,7 +111,8 @@ pub fn close(lap: &mut LapData) {
     }
     let speed = |i: usize, j: usize| -> Option<f64> {
         let v = (lap.distance[j] - lap.distance[i]) / (lap.time[j] - lap.time[i]);
-        (v.is_finite() && v > 0.5).then_some(v)
+        // An endless speed (two rows at one time) adds nothing below.
+        (v > 0.5).then_some(v)
     };
     let (d0, t0) = (lap.distance[0], lap.time[0]);
     let start = speed(0, 1).map_or(t0, |v| t0 - d0 / v);
@@ -146,7 +147,7 @@ pub fn close(lap: &mut LapData) {
     }
     let span = end - start;
     let scale = match lap.time_s {
-        Some(t) if span > 0.0 && t > 0.0 && (t / span - 1.0).abs() < 0.05 => t / span,
+        Some(t) if (t - span).abs() < 0.05 * span => t / span,
         _ => 1.0,
     };
     for t in &mut lap.time {
@@ -618,6 +619,110 @@ mod tests {
         assert!((lap.time[2] - 5.1).abs() < 1e-9, "stretched evenly");
         assert!(lap.time.windows(2).all(|w| w[1] > w[0]));
         assert_eq!(lap.channel("gear").unwrap().len(), 5);
+    }
+
+    /// A lap of `time` seconds at `distance` metres, 100 m long.
+    fn rows(distance: &[f64], time: &[f64], time_s: Option<f64>) -> LapData {
+        LapData {
+            session: "s".into(),
+            lap: 1,
+            time_s,
+            length_m: 100.0,
+            source: Source::Lake,
+            distance: distance.to_vec(),
+            time: time.to_vec(),
+            channels: BTreeMap::from([("gear".into(), vec![3.0; distance.len()])]),
+            x: vec![1.0; distance.len()],
+            y: vec![2.0; distance.len()],
+        }
+    }
+
+    #[test]
+    fn a_lap_on_the_lines_already_gets_no_extra_rows() {
+        let mut l = rows(&[0.0, 50.0, 100.0], &[3.0, 8.0, 13.0], None);
+        close(&mut l);
+        assert_eq!(l.distance, [0.0, 50.0, 100.0]);
+        assert_eq!(l.time, [0.0, 5.0, 10.0], "from the first row, as timed");
+        assert_eq!(l.x.len(), 3);
+        // Rows a moment past and before the lines: the line copies the ends.
+        let mut l = rows(&[10.0, 90.0], &[1.0, 9.0], None);
+        close(&mut l);
+        assert_eq!(l.distance, [0.0, 10.0, 90.0, 100.0]);
+        assert_eq!(l.time, [0.0, 1.0, 9.0, 10.0]);
+        assert_eq!((l.x.len(), l.y.len()), (4, 4));
+        assert_eq!(l.channels["gear"].len(), 4);
+    }
+
+    #[test]
+    fn a_lap_too_short_or_without_a_length_is_left() {
+        let mut one = rows(&[10.0], &[1.0], Some(9.0));
+        close(&mut one);
+        assert_eq!((one.distance.len(), one.time[0]), (1, 1.0));
+        let mut none = rows(&[10.0, 90.0], &[1.0, 9.0], Some(9.0));
+        none.length_m = 0.0;
+        close(&mut none);
+        assert_eq!(none.distance, [10.0, 90.0]);
+        assert_eq!(none.time, [1.0, 9.0]);
+    }
+
+    #[test]
+    fn creeping_is_not_a_speed_to_reach_the_line_with() {
+        // 0.5 m/s: the first row is taken as on the line.
+        let mut l = rows(&[1.0, 1.5, 100.0], &[10.0, 11.0, 20.0], None);
+        close(&mut l);
+        assert_eq!(l.time[..2], [0.0, 0.0]);
+        let mut l = rows(&[1.0, 1.6, 100.0], &[10.0, 11.0, 20.0], None);
+        close(&mut l);
+        assert!(l.time[1] > 1.0, "{:?}", l.time);
+    }
+
+    #[test]
+    fn only_a_time_within_five_percent_stretches_the_lap() {
+        let stretched = |t: Option<f64>| {
+            let mut l = rows(&[0.0, 100.0], &[0.0, 20.0], t);
+            close(&mut l);
+            l.time[1]
+        };
+        assert_eq!(stretched(Some(20.5)), 20.5);
+        assert_eq!(stretched(Some(19.5)), 19.5);
+        assert_eq!(stretched(Some(21.0)), 20.0, "5 % off: another lap's time");
+        assert_eq!(stretched(Some(19.0)), 20.0);
+        assert_eq!(stretched(None), 20.0);
+    }
+
+    #[test]
+    fn a_trace_without_both_coordinates_has_no_line() {
+        let t = LapTrace {
+            lap: 1,
+            time_s: 10.0,
+            pit: false,
+            length_m: 100.0,
+            t_ms: vec![0, 5000],
+            speed: vec![1000, 1000],
+            throttle: vec![100, 100],
+            brake: vec![0, 0],
+            gear: vec![3, 3],
+            steer: vec![0, 0],
+            rpm: vec![6000, 6000],
+            lat: vec![0, 0],
+            x: vec![10, 20],
+            y: vec![],
+        };
+        let l = from_trace("s", &t);
+        assert!(l.x.is_empty() && l.y.is_empty());
+        let both = from_trace(
+            "s",
+            &LapTrace {
+                y: vec![30, 40],
+                ..t
+            },
+        );
+        assert_eq!((both.x, both.y), (vec![1.0, 2.0], vec![3.0, 4.0]));
+        let empty = LapData {
+            distance: Vec::new(),
+            ..rows(&[], &[], None)
+        };
+        assert!(empty.is_empty());
     }
 
     #[test]

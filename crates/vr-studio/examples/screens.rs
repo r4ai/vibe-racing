@@ -15,7 +15,7 @@ use vr_engine::{RaceState, SessionRecord, SourceKind};
 use vr_replay::{SynthConfig, synth_frames};
 use vr_server::SessionStore;
 use vr_server::lake::Writer;
-use vr_studio::app::{App, Message, Preset};
+use vr_studio::app::{App, Message, Mode as Show, Pair, Preset};
 use vr_studio::graph::Interaction;
 
 fn settings() -> iced::Settings {
@@ -126,6 +126,11 @@ fn main() {
         "20261210-090000-race-demo-raceway",
     )));
     settle(&mut app, &store);
+    let id = "20261210-090000-race-demo-raceway";
+    let _ = app.update(Message::Sheet(
+        id.into(),
+        vr_studio::app::load_sheet(&store, id),
+    ));
     render("overview", &app, &theme);
 
     // A third lap, the cursor at the braking for T1, zoomed on it.
@@ -134,6 +139,23 @@ fn main() {
     let _ = app.update(Message::Segment(1));
     let _ = app.update(Message::Graph(Interaction::Hover(Some(905.0))));
     render("corner", &app, &theme);
+
+    // The grip used through T1, and the brake against the speed.
+    let _ = app.update(Message::Mode(Show::Scatter));
+    render("grip", &app, &theme);
+    let _ = app.update(Message::Pair(Pair::Braking));
+    render("braking", &app, &theme);
+
+    let _ = app.update(Message::Mode(Show::Sheet));
+    render("sheet", &app, &theme);
+    let _ = app.update(Message::Mode(Show::Graphs));
+
+    // A channel worked out from two others.
+    let _ = app.update(Message::MathInput(
+        "pedals = throttle_pct - brake_pct".into(),
+    ));
+    let _ = app.update(Message::AddMath);
+    render("math", &app, &theme);
 
     let _ = app.update(Message::Graph(Interaction::Reset));
     let _ = app.update(Message::Preset(Preset::Tyres));

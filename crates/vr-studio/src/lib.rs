@@ -5,3 +5,4 @@ pub mod app;
 pub mod fonts;
 pub mod graph;
 pub mod map;
+pub mod scatter;

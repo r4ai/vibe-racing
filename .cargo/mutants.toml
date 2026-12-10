@@ -232,7 +232,7 @@ exclude_re = [
     # the mouse pointer's shape. The values drawn (ticks, ranges, decimation,
     # the value under the cursor) are tested; the look is reviewed with the
     # screens example.
-    'vr-studio/src/(graph|map)\.rs:.*(in|replace) <impl canvas::Program<Message> for (Graph|Map)<._, Message>>::(draw|mouse_interaction)',
+    'vr-studio/src/(graph|map|scatter)\.rs:.*(in|replace) <impl canvas::Program<Message> for (Graph|Map|Scatter)<._(, Message)?>>::(draw|mouse_interaction)',
     # Equivalent: a step of 0 s adds nothing to any share of the lap.
     'vr-lab/src/stats\.rs:.*replace > with >= in pedals$',
 ]

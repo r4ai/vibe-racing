@@ -3,6 +3,8 @@
 //! `cargo run -p vr-studio --example screens`.
 
 use super::*;
+use crate::graph;
+use crate::scatter::Scatter;
 use iced::widget::column;
 
 impl App {
@@ -149,14 +151,19 @@ impl App {
         .align_y(Center)
         .padding([16, 20]);
 
-        let body = row![
+        let mut body = row![
             container(self.lap_list()).width(300).height(Fill),
             vertical_separator(),
-            container(self.graphs()).width(Fill).height(Fill),
-            vertical_separator(),
-            container(self.side()).width(330).height(Fill),
+            container(self.middle()).width(Fill).height(Fill),
         ]
         .height(Fill);
+        // The sheet needs the width; the map and the corners are about the
+        // graphs.
+        if self.mode != Mode::Sheet {
+            body = body
+                .push(vertical_separator())
+                .push(container(self.side()).width(330).height(Fill));
+        }
 
         let mut page = column![header, separator()];
         if let Some(e) = &self.error {
@@ -261,6 +268,231 @@ impl App {
         scroll_area(list.padding(10)).height(Fill).into()
     }
 
+    fn middle(&self) -> Element<'_, Message> {
+        let modes = toggle_group(&[self.mode], Message::Mode).size(shadcn_iced::toggle::Size::Sm);
+        let modes = Mode::ALL
+            .into_iter()
+            .fold(modes, |g, m| g.label(m, m.label()));
+        let content = match self.mode {
+            Mode::Graphs => self.graphs(),
+            Mode::Sheet => self.sheet_view(),
+            Mode::Scatter => self.scatter_view(),
+        };
+        column![
+            container(modes).padding(iced::Padding::new(0.0).top(10).left(12)),
+            content
+        ]
+        .into()
+    }
+
+    fn sheet_view(&self) -> Element<'_, Message> {
+        let Some(s) = &self.sheet else {
+            return container(text("ランシートを作成中…").style(muted))
+                .center(Fill)
+                .into();
+        };
+        let picked: Vec<i32> = self
+            .picked
+            .iter()
+            .filter(|k| self.record.as_ref().is_some_and(|r| r.id == k.session))
+            .map(|k| k.lap)
+            .collect();
+        let purple = Color::from_rgb8(0xc0, 0x84, 0xfc);
+        let head = |t: &'static str, w: f32| {
+            text(t)
+                .size(style::text::XS)
+                .style(muted)
+                .width(w)
+                .align_x(iced::alignment::Horizontal::Right)
+        };
+        let mut header = row![head("周", 44.0), head("タイム", 84.0), head("差", 64.0)].spacing(8);
+        for k in 0..vr_lab::sheet::SECTORS {
+            header = header.push(
+                text(format!("S{}", k + 1))
+                    .size(style::text::XS)
+                    .style(muted)
+                    .width(64)
+                    .align_x(iced::alignment::Horizontal::Right),
+            );
+        }
+        header = header
+            .push(head("最高", 52.0))
+            .push(head("最低", 52.0))
+            .push(head("全開", 48.0))
+            .push(head("ブレーキ", 56.0))
+            .push(head("燃料", 52.0))
+            .push(head("タイヤ °C", 150.0));
+        let mut rows = column![header].spacing(2);
+        let num = |v: Option<f64>, places: usize, w: f32, color: Option<Color>| {
+            let t = text(v.map_or("--".into(), |v| format!("{v:.places$}")))
+                .size(style::text::SM)
+                .font(font::mono())
+                .width(w)
+                .align_x(iced::alignment::Horizontal::Right);
+            match color {
+                Some(c) => t.color(c),
+                None => t,
+            }
+        };
+        let pct = |v: Option<f64>, w: f32| {
+            text(v.map_or("--".into(), |v| format!("{:.0}%", v * 100.0)))
+                .size(style::text::SM)
+                .font(font::mono())
+                .width(w)
+                .align_x(iced::alignment::Horizontal::Right)
+        };
+        for r in &s.rows {
+            let best = r.clean && r.time_s.is_some() && r.time_s == s.best_s;
+            let mut line = row![
+                text(format!("L{}", r.lap))
+                    .size(style::text::SM)
+                    .font(font::mono())
+                    .width(44)
+                    .align_x(iced::alignment::Horizontal::Right),
+                text(r.time_s.map_or("--".into(), fmt_lap))
+                    .size(style::text::SM)
+                    .font(if best { font::semibold() } else { font::mono() })
+                    .color_maybe(best.then_some(purple))
+                    .width(84)
+                    .align_x(iced::alignment::Horizontal::Right),
+                text(r.gap_s.map_or("--".into(), |g| if g.abs() < 0.0005 {
+                    "最速".into()
+                } else {
+                    format!("{g:+.3}")
+                }))
+                .size(style::text::SM)
+                .font(font::mono())
+                .style(muted)
+                .width(64)
+                .align_x(iced::alignment::Horizontal::Right),
+            ]
+            .spacing(8)
+            .align_y(Center);
+            for (k, v) in r.sectors.iter().enumerate() {
+                let fastest =
+                    r.clean && v.is_some() && *v == s.best_sectors.get(k).copied().flatten();
+                line = line.push(num(*v, 3, 64.0, fastest.then_some(purple)));
+            }
+            line = line
+                .push(num(r.top_kmh, 0, 52.0, None))
+                .push(num(r.min_kmh, 0, 52.0, None))
+                .push(pct(r.full_throttle, 48.0))
+                .push(pct(r.braking, 56.0))
+                .push(num(r.fuel_l, 2, 52.0, None))
+                .push(
+                    text(r.tyres_c.map_or("--".into(), |t| {
+                        t.iter()
+                            .map(|c| format!("{c:.0}"))
+                            .collect::<Vec<_>>()
+                            .join("  ")
+                    }))
+                    .size(style::text::SM)
+                    .font(font::mono())
+                    .width(150)
+                    .align_x(iced::alignment::Horizontal::Right),
+                );
+            if r.pit {
+                line = line.push(badge("PIT").variant(badge::Variant::Secondary));
+            }
+            if r.invalid {
+                line = line.push(badge("無効").variant(badge::Variant::Destructive));
+            }
+            let on = picked.contains(&r.lap);
+            rows = rows.push(
+                iced::widget::mouse_area(container(line).padding([3, 6]).width(Fill).style(
+                    move |theme: &Theme| container::Style {
+                        background: on.then(|| shadcn_iced::tokens(theme).palette.accent.into()),
+                        border: iced::border::rounded(4),
+                        ..Default::default()
+                    },
+                ))
+                .interaction(iced::mouse::Interaction::Pointer)
+                .on_press(Message::Toggle(r.lap)),
+            );
+        }
+        let sectors: Vec<String> = s
+            .best_sectors
+            .iter()
+            .map(|v| v.map_or("--".into(), |v| format!("{v:.3}")))
+            .collect();
+        let foot = text(format!(
+            "ベスト {} · ベストセクター {} · セクターの理論ベスト {}　（セクターは周の長さの 3 等分。紫は最速。行をクリックで比較に追加）",
+            s.best_s.map_or("--".into(), fmt_lap),
+            sectors.join(" / "),
+            s.ideal_s.map_or("--".into(), fmt_lap)
+        ))
+        .size(style::text::XS)
+        .style(muted);
+        column![
+            scroll_area(rows.padding(12)).height(Fill),
+            container(foot).padding([8, 12])
+        ]
+        .into()
+    }
+
+    fn scatter_view(&self) -> Element<'_, Message> {
+        let pairs = toggle_group(&[self.pair], Message::Pair).size(shadcn_iced::toggle::Size::Sm);
+        let pairs = Pair::ALL
+            .into_iter()
+            .fold(pairs, |g, p| g.label(p, p.label()));
+        let note = if self.window.1 - self.window.0 < self.length() * 0.98 {
+            format!(
+                "{:.0}–{:.0} m（グラフの表示範囲）",
+                self.window.0, self.window.1
+            )
+        } else {
+            "1 周全体".into()
+        };
+        let bar = row![
+            pairs,
+            Space::new().width(Fill),
+            text(note).size(style::text::XS).style(muted)
+        ]
+        .spacing(8)
+        .align_y(Center)
+        .padding([10, 12]);
+        let Some(v) = &self.view else {
+            return column![
+                bar,
+                container(text("左の一覧から周を選んでください").style(muted)).center(Fill)
+            ]
+            .into();
+        };
+        let (kx, ky) = self.pair.keys();
+        let (ix, iy) = (vr_lab::channels::info(kx), vr_lab::channels::info(ky));
+        let points = self.scatter_points(6000);
+        if points.iter().all(Vec::is_empty) {
+            return column![
+                bar,
+                container(text("このセッションにはこの組のチャンネルがありません").style(muted))
+                    .center(Fill)
+            ]
+            .into();
+        }
+        let scatter = Scatter {
+            series: points,
+            colors: &LAP_COLORS[..v.keys.len().min(LAP_COLORS.len())],
+            x: (ix.label, ix.unit),
+            y: (iy.label, iy.unit),
+            same_scale: self.pair.same_scale(),
+            cache: &self.scatter_cache,
+        };
+        let mut legend = row![].spacing(12);
+        for (i, name) in v.names.iter().enumerate() {
+            legend = legend.push(
+                text(name.clone())
+                    .size(style::text::XS)
+                    .color(LAP_COLORS[i % LAP_COLORS.len()]),
+            );
+        }
+        column![
+            bar,
+            container(legend).padding([0, 12]),
+            container(canvas::Canvas::new(scatter).width(Fill).height(Fill)).padding([4, 8]),
+        ]
+        .into()
+    }
+
     fn graphs(&self) -> Element<'_, Message> {
         let picker = {
             let mut s = select(None::<String>, Message::AddChannel).placeholder("チャンネルを追加");
@@ -273,13 +505,32 @@ impl App {
         };
         let mut chips = row![].spacing(6).align_y(Center);
         for key in &self.channels {
-            let info = vr_lab::channels::info(key);
+            let math = self.math.iter().any(|m| m.name == *key);
+            let label = if math {
+                format!("ƒ {key}")
+            } else {
+                vr_lab::channels::info(key).label
+            };
             chips = chips.push(
-                badge(info.label)
-                    .variant(badge::Variant::Outline)
-                    .on_press(Message::RemoveChannel(key.clone())),
+                badge(label)
+                    .variant(if math {
+                        badge::Variant::Secondary
+                    } else {
+                        badge::Variant::Outline
+                    })
+                    .on_press(if math {
+                        Message::RemoveMath(key.clone())
+                    } else {
+                        Message::RemoveChannel(key.clone())
+                    }),
             );
         }
+        let formula = container(
+            input("ƒ 数式 名前 = 式", &self.math_input)
+                .on_input(Message::MathInput)
+                .on_submit(Message::AddMath),
+        )
+        .width(180);
         let presets = toggle_group(
             &self.preset.into_iter().collect::<Vec<_>>(),
             Message::Preset,
@@ -289,7 +540,7 @@ impl App {
             .into_iter()
             .fold(presets, |g, p| g.label(p, p.label()));
         let bar = column![
-            row![presets, Space::new().width(Fill), picker]
+            row![presets, Space::new().width(Fill), formula, picker]
                 .spacing(8)
                 .align_y(Center),
             chips.wrap(),
@@ -472,6 +723,47 @@ impl App {
             col = col.push(container(r).padding([0, 12]));
         }
         let mut summary = column![table, separator(), total].spacing(6).padding(12);
+        if self.window.1 - self.window.0 < self.length() * 0.98 {
+            let mut range = column![
+                text(format!(
+                    "表示範囲 {:.0}–{:.0} m: 最小–最大（平均）",
+                    self.window.0, self.window.1
+                ))
+                .size(style::text::XS)
+                .style(muted)
+            ]
+            .spacing(3);
+            for (key, laps) in self.window_stats() {
+                let label = if self.math.iter().any(|m| m.name == key) {
+                    key.clone()
+                } else {
+                    vr_lab::channels::info(&key).label
+                };
+                let mut line = row![].spacing(4);
+                for (k, st) in laps.iter().enumerate().take(2) {
+                    line = line.push(
+                        text(st.as_ref().map_or("--".into(), |s| {
+                            format!(
+                                "{}–{} ({})",
+                                graph::short(s.min),
+                                graph::short(s.max),
+                                graph::short(s.mean)
+                            )
+                        }))
+                        .size(style::text::XS)
+                        .font(font::mono())
+                        .color(colors[k])
+                        .width(148)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                    );
+                }
+                range = range.push(column![
+                    text(label).size(style::text::XS).style(muted),
+                    line
+                ]);
+            }
+            summary = column![range, separator(), summary].spacing(8);
+        }
         if let Some(i) = &v.ideal {
             let mut count: Vec<(i32, usize)> = Vec::new();
             for (_, lap) in &i.from {
