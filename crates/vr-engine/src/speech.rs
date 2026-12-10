@@ -941,21 +941,30 @@ impl Voice<'_> {
             });
         }
         let r = self.api.strategy()?;
-        if let (Some(by), Some(lap)) = (r.fuel_window.map(|w| w.1), lap)
-            && r.fuel_to_end == Some(false)
-        {
-            return Ok(if by <= lap {
-                "ボックス、ボックス。燃料が持たない。".into()
-            } else {
-                format!("ステイアウト。燃料で{by}周目までに入る。")
-            });
-        }
-        if let (Some(m), Some(lap)) = (&r.mandatory, lap) {
-            return Ok(if m.to_lap <= lap {
-                "ボックス、ボックス。義務ピットがまだだ。".into()
-            } else {
-                format!("ステイアウト。義務ピットは{}周目までに入る。", m.to_lap)
-            });
+        // The earlier of the two deadlines rules: fuel, or the mandatory stop.
+        let fuel_by = r
+            .fuel_window
+            .map(|w| w.1)
+            .filter(|_| r.fuel_to_end == Some(false));
+        let mandatory_by = r.mandatory.as_ref().map(|m| m.to_lap);
+        if let Some(lap) = lap {
+            match (fuel_by, mandatory_by) {
+                (Some(by), m) if m.is_none_or(|m| by <= m) => {
+                    return Ok(if by <= lap {
+                        "ボックス、ボックス。燃料が持たない。".into()
+                    } else {
+                        format!("ステイアウト。燃料で{by}周目までに入る。")
+                    });
+                }
+                (_, Some(to_lap)) => {
+                    return Ok(if to_lap <= lap {
+                        "ボックス、ボックス。義務ピットがまだだ。".into()
+                    } else {
+                        format!("ステイアウト。義務ピットは{to_lap}周目までに入る。")
+                    });
+                }
+                _ => {}
+            }
         }
         Ok(match r.plans.first() {
             Some(p) if p.stops.is_empty() => "ステイアウト。ピット無しで完走する。".into(),

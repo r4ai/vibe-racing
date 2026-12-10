@@ -573,6 +573,20 @@ fn sessions_and_their_lengths() {
         (SessionKind::Race, None, Some(48.0 * 3600.0))
     );
     assert_eq!(kind(None, rst(239, 0)), (SessionKind::Race, None, None));
+    // Qualifying under way before a race: its minutes, not the race's length.
+    let quali = |laps| Some(fake::sta(2, laps, 15, "SO1", 2));
+    assert_eq!(
+        kind(quali(5), rst(5, 15)),
+        (SessionKind::Qualify, Some(5), Some(900.0))
+    );
+    assert_eq!(
+        kind(quali(191), rst(191, 15)),
+        (SessionKind::Qualify, None, Some(900.0))
+    );
+    assert_eq!(
+        kind(Some(fake::sta(2, 5, 0, "SO1", 2)), rst(5, 0)),
+        (SessionKind::Qualify, Some(5), None)
+    );
     assert_eq!(kind(None, rst(255, 0)), (SessionKind::Other, None, None));
     // From the state when no race start was seen; qualifying says so.
     assert_eq!(

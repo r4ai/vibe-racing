@@ -1114,6 +1114,27 @@ fn box_or_stay_out() {
         say(&m, SpeechTopic::Box),
         "ボックス、ボックス。義務ピットがまだだ。"
     );
+    // Both: the earlier deadline rules, the fuel on a tie.
+    let mut both = strategy(Some((6, 9)), false, &[&[8]]);
+    both.mandatory = r.mandatory.clone();
+    m.strategy = Some(both.clone());
+    assert_eq!(
+        say(&m, SpeechTopic::Box),
+        "ボックス、ボックス。義務ピットがまだだ。"
+    );
+    both.mandatory.as_mut().unwrap().to_lap = 9;
+    m.strategy = Some(both.clone());
+    assert_eq!(
+        say(&m, SpeechTopic::Box),
+        "ステイアウト。燃料で9周目までに入る。"
+    );
+    both.mandatory.as_mut().unwrap().to_lap = 10;
+    both.fuel_window = Some((6, 11));
+    m.strategy = Some(both);
+    assert_eq!(
+        say(&m, SpeechTopic::Box),
+        "ステイアウト。義務ピットは10周目までに入る。"
+    );
     let text = r.to_text();
     assert!(
         text.contains("mandatory stop NOT done: the plans stop in its window, end of lap 3 to 5\n"),

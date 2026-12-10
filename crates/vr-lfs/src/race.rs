@@ -590,11 +590,14 @@ impl Race {
         }
     }
 
-    /// Length of a race of so many hours, or of qualifying.
+    /// Length of qualifying while it runs, else of a race of so many hours.
     pub fn time_total_s(&self) -> Option<f64> {
-        match self.laps_mins()? {
-            (rl @ 191..=238, _) => Some(f64::from(rl - 190) * 3600.0),
-            (0, m) if m > 0 => Some(f64::from(m) * 60.0),
+        let (rl, qm) = self.laps_mins()?;
+        if self.kind() == vr_core::SessionKind::Qualify {
+            return (qm > 0).then(|| f64::from(qm) * 60.0);
+        }
+        match rl {
+            191..=238 => Some(f64::from(rl - 190) * 3600.0),
             _ => None,
         }
     }
