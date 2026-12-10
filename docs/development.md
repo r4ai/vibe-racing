@@ -13,7 +13,7 @@
 | cargo-mutants  | 任意                                             | ミューテーションテスト     |
 
 iRacing・Automobilista 2・Assetto Corsa・Assetto Corsa Competizione・RaceRoom・Le Mans Ultimate・rFactor 2 の共有メモリは Windows のみ（他 OS では `Unsupported`）。
-Assetto Corsa の UDP（`--game ac-udp`）、F1 25（`--game f1-25`）、Forza（`--game forza`）、Live for Speed（`--game lfs`）、BeamNG.drive（`--game beamng`）はどの OS でも読める。テストは偽のゲームを UDP の loopback に立てる（F1 25 は `vr_f1::fake`、Forza は `vr_forza::fake`、LFS は `vr_lfs::fake` でパケットを作り、InSim は偽の TCP サーバーを立てる）。
+Assetto Corsa の UDP（`--game ac-udp`）、F1 25（`--game f1-25`）、Forza（`--game forza`）、Live for Speed（`--game lfs`）、BeamNG.drive（`--game beamng`）、DiRT（`--game dirt`）はどの OS でも読める。テストは偽のゲームを UDP の loopback に立てる（F1 25 は `vr_f1::fake`、Forza は `vr_forza::fake`、LFS は `vr_lfs::fake` でパケットを作り、InSim は偽の TCP サーバーを立てる）。
 Win32 のコードは `rustup target add x86_64-pc-windows-gnu` の後、`cargo check -p vr-iracing -p vr-ams2 -p vr-ac -p vr-acc -p vr-r3e -p vr-rf2 --target x86_64-pc-windows-gnu` で型検査できる。
 Linux で `vr-radio` をビルドするには ALSA の開発パッケージ（`libasound2-dev`、`pkg-config`）が必要。
 
@@ -139,7 +139,7 @@ CI はこれらを除いた行カバレッジ 90% 未満で失敗する。
 ## ミューテーションテスト
 
 ```powershell
-cargo mutants -p vr-engine -p vr-iracing -p vr-ams2 -p vr-f1 -p vr-forza -p vr-lfs -p vr-r3e -p vr-rf2 -p vr-acc -p vr-replay -p vr-radio -j 6
+cargo mutants -p vr-engine -p vr-iracing -p vr-ams2 -p vr-f1 -p vr-dirt -p vr-forza -p vr-lfs -p vr-r3e -p vr-rf2 -p vr-acc -p vr-replay -p vr-radio -j 6
 ```
 
 差分のみ:

@@ -62,6 +62,7 @@ flowchart TB
         AC["vr-ac<br/>共有メモリ・UDP・結果ファイル"]
         F1["vr-f1<br/>UDP（F1 25）"]
         FORZA["vr-forza<br/>UDP（Forza）"]
+        DIRT["vr-dirt<br/>UDP（DiRT）"]
         LFS["vr-lfs<br/>UDP・InSim TCP（LFS）"]
         R3E["vr-r3e<br/>共有メモリ（RaceRoom）"]
         ACC["vr-acc<br/>共有メモリ・放送 UDP（ACC）"]
@@ -126,6 +127,7 @@ flowchart LR
 | ゲーム → `vr`  | Assetto Corsa 共有メモリ `Local\acpmf_*`（読取専用、4 ms ごとに確認）<br/>または UDP 9996、`race_out.json`（[一覧](../crates/vr-ac/docs/data.md)）                                                                                                               | Assetto Corsa・CrewChief のアプリ                                                                                                  |
 | ゲーム → `vr`  | F1 25 の UDP 20777（形式 2025）を待ち受け。`vr` からは送らない（[一覧](../crates/vr-f1/docs/data.md)）                                                                                                                                                           | F1 25                                                                                                                              |
 | ゲーム → `vr`  | Forza の Data Out（UDP、慣例で 5300）を待ち受け。パケットの長さで Sled・Dash・Horizon・Motorsport（2023）を見分ける（[一覧](../crates/vr-forza/docs/data.md)）                                                                                                   | Forza Motorsport・Forza Horizon                                                                                                    |
+| ゲーム → `vr`  | DiRT Rally 2.0・DiRT Rally・DiRT 4 の「extradata 3」（UDP 20777）を待ち受け。264 バイトのパケットだけを読む（[一覧](../crates/vr-dirt/docs/data.md)）                                                                                                            | DiRT Rally 2.0・DiRT Rally・DiRT 4                                                                                                 |
 | ゲーム → `vr`  | Live for Speed の OutGauge（UDP 30000）・OutSim（UDP 30001）を待ち受け、InSim（TCP 29999）につないで全車の状態を尋ねる。どれも省略できる（[一覧](../crates/vr-lfs/docs/data.md)）。BeamNG.drive の OutGauge・OutSim（UDP 4444）も同じ読み方で読む                | Live for Speed・BeamNG.drive                                                                                                       |
 | ゲーム → `vr`  | RaceRoom 共有メモリ `$R3E`（読取専用）。物理の刻みを複製の前後で比べ、書きかけを捨てる（[一覧](../crates/vr-r3e/docs/data.md)）                                                                                                                                  | RaceRoom                                                                                                                           |
 | ゲーム → `vr`  | Assetto Corsa Competizione 共有メモリ `Local\acpmf_*`（読取専用、Assetto Corsa と同名なので版で見分ける）と放送プロトコル UDP（既定 9000、`broadcasting.json` の設定で接続）（[一覧](../crates/vr-acc/docs/data.md)）                                            | Assetto Corsa Competizione                                                                                                         |
@@ -166,6 +168,7 @@ flowchart BT
     assetto[vr-ac] --> core
     f1[vr-f1] --> core
     forza[vr-forza] --> core
+    dirt[vr-dirt] --> core
     lfs[vr-lfs] --> core
     r3e[vr-r3e] --> core
     acc[vr-acc] --> core
@@ -182,6 +185,7 @@ flowchart BT
     cli --> assetto
     cli --> f1
     cli --> forza
+    cli --> dirt
     cli --> lfs
     cli --> r3e
     cli --> acc
@@ -204,6 +208,7 @@ flowchart BT
 | 入力   | [`crates/vr-ac`](../crates/vr-ac)                                         | 全ページ・UDP の配置、`Frame` 変換、セッションの時計、Win32 マッピング                                                                                                                     | 中       |
 | 入力   | [`crates/vr-f1`](../crates/vr-f1)                                         | パケットの配置、最新のパケットの保持、`Frame` 変換、UDP の待ち受け                                                                                                                         | 中       |
 | 入力   | [`crates/vr-forza`](../crates/vr-forza)                                   | パケットの配置・形式の判定、`Frame` 変換、UDP の待ち受け                                                                                                                                   | 中       |
+| 入力   | [`crates/vr-dirt`](../crates/vr-dirt)                                     | パケットの配置、`Frame` 変換、UDP の待ち受け                                                                                                                                               | 中       |
 | 入力   | [`crates/vr-lfs`](../crates/vr-lfs)                                       | パケットの配置、InSim の接続とレースの組み立て、`Frame` 変換、UDP の待ち受け                                                                                                               | 中       |
 | 入力   | [`crates/vr-ams2`](../crates/vr-ams2)                                     | 共有メモリの配置・版の判定、`Frame` 変換、ゲームが出さない値の補完<br/>（[項目一覧](../crates/vr-ams2/docs/telemetry.md)）                                                                 | 中       |
 | 入力   | [`crates/vr-r3e`](../crates/vr-r3e)                                       | 共有メモリの配置・版の判定、`Frame` 変換、`-1` の番兵値を `None` に<br/>（[項目一覧](../crates/vr-r3e/docs/data.md)）                                                                      | 中       |

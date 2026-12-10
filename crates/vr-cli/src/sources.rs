@@ -36,6 +36,10 @@ pub enum Game {
     /// `--host` (port 4444 unless given), from any OS. The player's car
     /// only; never guessed, since other tools use the same port.
     Beamng,
+    /// DiRT Rally 2.0, DiRT Rally or DiRT 4 ("extradata 3" UDP), listened
+    /// for on `--host` (port 20777 unless given), from any OS. The player's
+    /// car only; never guessed, since F1 uses the same port.
+    Dirt,
     /// Assetto Corsa Competizione via its shared memory, with the
     /// broadcasting protocol for the other cars (Windows).
     Acc,
@@ -70,7 +74,8 @@ pub struct SourceArgs {
     /// The game's PC for `--game ac-udp` (port 9996 unless given); for
     /// `--game f1-25` and `--game forza`, the address to listen on (port
     /// 20777 and 5300 unless given; `0.0.0.0` for a console or another PC),
-    /// and for `--game beamng` (port 4444 unless given);
+    /// and for `--game beamng` and `--game dirt` (port 4444 and 20777
+    /// unless given);
     /// for `--game lfs`, the PC running Live for Speed (InSim port 29999
     /// unless given).
     #[arg(long, global = true, default_value = "127.0.0.1")]
@@ -172,6 +177,7 @@ impl SourceArgs {
             Game::Forza => vr_forza::GAME,
             Game::Lfs => vr_lfs::GAME,
             Game::Beamng => vr_lfs::GAME_BEAMNG,
+            Game::Dirt => vr_dirt::GAME,
             Game::R3e => vr_r3e::GAME,
             Game::Acc => vr_acc::GAME,
             Game::Lmu => vr_rf2::GAME_LMU,
@@ -230,6 +236,12 @@ impl SourceArgs {
                 let addr = self.host.clone();
                 Box::new(move || {
                     vr_lfs::open_beamng(&addr).map(|s| Box::new(s) as Box<dyn TelemetrySource>)
+                })
+            }
+            Game::Dirt => {
+                let addr = self.host.clone();
+                Box::new(move || {
+                    vr_dirt::open_udp(&addr).map(|s| Box::new(s) as Box<dyn TelemetrySource>)
                 })
             }
             Game::Replay => {
@@ -579,6 +591,20 @@ mod tests {
             .factory(1.0)
             .unwrap();
         assert_eq!(open().unwrap().game(), "beamng");
+    }
+
+    #[test]
+    fn dirt_is_a_live_game() {
+        let s = parse(&["--game", "dirt"]);
+        assert_eq!(s.game(), Game::Dirt);
+        assert_eq!(s.game_id(), "dirt");
+        assert_eq!(s.source_kind(true), SourceKind::Live);
+        assert!(s.controller().is_none());
+        assert!(s.live_game());
+        let mut open = parse(&["--game", "dirt", "--host", "127.0.0.1:0"])
+            .factory(1.0)
+            .unwrap();
+        assert_eq!(open().unwrap().game(), "dirt");
     }
 
     #[test]

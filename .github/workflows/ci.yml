@@ -28,7 +28,7 @@ jobs:
         group:
           - name: core
             packages: >-
-              -p vr-core -p vr-iracing -p vr-ams2 -p vr-ac -p vr-acc -p vr-f1 -p vr-forza -p vr-lfs -p vr-r3e -p vr-rf2
+              -p vr-core -p vr-iracing -p vr-ams2 -p vr-ac -p vr-acc -p vr-f1 -p vr-dirt -p vr-forza -p vr-lfs -p vr-r3e -p vr-rf2
               -p vr-replay -p vr-engine -p vr-server -p vr-cli
             needs_alsa: false
           - name: radio
@@ -62,7 +62,7 @@ jobs:
           # DuckDB / telemetry / engine / server / CLI crates (includes crates/vr-cli/tests/architecture.rs).
           - name: core
             packages: >-
-              -p vr-core -p vr-iracing -p vr-ams2 -p vr-ac -p vr-acc -p vr-f1 -p vr-forza -p vr-lfs -p vr-r3e -p vr-rf2
+              -p vr-core -p vr-iracing -p vr-ams2 -p vr-ac -p vr-acc -p vr-f1 -p vr-dirt -p vr-forza -p vr-lfs -p vr-r3e -p vr-rf2
               -p vr-replay -p vr-engine -p vr-server -p vr-cli
             needs_alsa: false
           # GUI / audio / eval crates (no DuckDB dependency).
@@ -93,7 +93,7 @@ jobs:
         group:
           - name: core
             packages: >-
-              -p vr-core -p vr-iracing -p vr-ams2 -p vr-ac -p vr-acc -p vr-f1 -p vr-forza -p vr-lfs -p vr-r3e -p vr-rf2
+              -p vr-core -p vr-iracing -p vr-ams2 -p vr-ac -p vr-acc -p vr-f1 -p vr-dirt -p vr-forza -p vr-lfs -p vr-r3e -p vr-rf2
               -p vr-replay -p vr-engine -p vr-server -p vr-cli
             needs_alsa: false
           - name: radio

@@ -6876,6 +6876,7 @@ dependencies = [
  "vr-acc",
  "vr-ams2",
  "vr-core",
+ "vr-dirt",
  "vr-engine",
  "vr-f1",
  "vr-forza",
@@ -6896,6 +6897,15 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "vr-dirt"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+ "vr-core",
+ "vr-engine",
 ]
 
 [[package]]

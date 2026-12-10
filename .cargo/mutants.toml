@@ -9,12 +9,14 @@
 # vr-f1/src/fake.rs: builds packets for tests and fake games, like
 # vr-replay's synth; the parsing it feeds is what the tests pin.
 # vr-forza/src/fake.rs: the same for Forza.
+# vr-dirt/src/fake.rs: the same for DiRT.
 # vr-lfs/src/fake.rs: the same for Live for Speed's packets.
 exclude_globs = [
     "crates/vr-radio/src/app/view.rs",
     "crates/vr-radio/src/main.rs",
     "crates/vr-f1/src/fake.rs",
     "crates/vr-forza/src/fake.rs",
+    "crates/vr-dirt/src/fake.rs",
     "crates/vr-lfs/src/fake.rs",
 ]
 
@@ -158,6 +160,10 @@ exclude_re = [
     # Equivalent: Forza sends nothing Capabilities names, so its capabilities
     # are all false, which is Capabilities::default().
     'vr-forza/src/udp\.rs:.*replace <impl TelemetrySource for UdpSource>::capabilities -> Capabilities with Default::default\(\)',
+    # vr-dirt: the same socket errors and all-false capabilities as Forza.
+    'vr-dirt/src/udp\.rs:.*replace match guard e.kind\(\) == std::io::ErrorKind::(WouldBlock|ConnectionReset) with (true|false) in <impl TelemetrySource for UdpSource>::poll',
+    'vr-dirt/src/udp\.rs:.*replace == with != in <impl TelemetrySource for UdpSource>::poll',
+    'vr-dirt/src/udp\.rs:.*replace <impl TelemetrySource for UdpSource>::capabilities -> Capabilities with Default::default\(\)',
     # vr-lfs: equivalent. An equal best sector or best result time stores the
     # same value; growing the splits to the length they already have, or
     # allowing 0 path nodes (no node is below 0), changes nothing.

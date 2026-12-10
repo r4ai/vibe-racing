@@ -43,19 +43,20 @@ CrewChief のピットメニュー操作やマクロに当たるのが `vr contr
 
 ## 対応ゲーム
 
-| ゲーム                                       | vibe-racing                                              |
-| -------------------------------------------- | -------------------------------------------------------- |
-| iRacing                                      | `vr-iracing`（共有メモリ・セッション YAML・ピット指示）  |
-| Automobilista 2                              | `vr-ams2`（`$pcars2$`）                                  |
-| Assetto Corsa                                | `vr-ac`（共有メモリ・CrewChief のアプリのページ・UDP）   |
-| Assetto Corsa Competizione                   | `vr-acc`（共有メモリ・放送プロトコル）                   |
-| RaceRoom                                     | `vr-r3e`（`$R3E`）                                       |
-| Le Mans Ultimate・rFactor 2                  | `vr-rf2`（`LMU_Data` と REST、rF2SharedMemoryMapPlugin） |
-| F1 25                                        | `vr-f1`（UDP）                                           |
-| Forza Motorsport・Forza Horizon              | `vr-forza`（Data Out。自車のみ）                         |
-| Live for Speed                               | `vr-lfs`（OutGauge・OutSim・InSim）                      |
-| BeamNG.drive（CrewChief は未対応）           | `vr-lfs`（OutGauge・OutSim。自車のみ）                   |
-| CrewChief だけのもの（GTR2・GSC・Dirt など） | 未対応                                                   |
+| ゲーム                                 | vibe-racing                                              |
+| -------------------------------------- | -------------------------------------------------------- |
+| iRacing                                | `vr-iracing`（共有メモリ・セッション YAML・ピット指示）  |
+| Automobilista 2                        | `vr-ams2`（`$pcars2$`）                                  |
+| Assetto Corsa                          | `vr-ac`（共有メモリ・CrewChief のアプリのページ・UDP）   |
+| Assetto Corsa Competizione             | `vr-acc`（共有メモリ・放送プロトコル）                   |
+| RaceRoom                               | `vr-r3e`（`$R3E`）                                       |
+| Le Mans Ultimate・rFactor 2            | `vr-rf2`（`LMU_Data` と REST、rF2SharedMemoryMapPlugin） |
+| F1 25                                  | `vr-f1`（UDP）                                           |
+| Forza Motorsport・Forza Horizon        | `vr-forza`（Data Out。自車のみ）                         |
+| Live for Speed                         | `vr-lfs`（OutGauge・OutSim・InSim）                      |
+| BeamNG.drive（CrewChief は未対応）     | `vr-lfs`（OutGauge・OutSim。自車のみ）                   |
+| DiRT Rally 2.0・DiRT Rally・DiRT 4     | `vr-dirt`（UDP extradata 3。自車のみ）                   |
+| CrewChief だけのもの（GTR2・GSC など） | 未対応                                                   |
 
 ## 足りないもの
 
