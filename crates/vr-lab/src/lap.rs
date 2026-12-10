@@ -306,7 +306,7 @@ fn forward(distance: &[f64], length: f64) -> Vec<usize> {
     };
     let mut out = vec![start];
     let mut last = distance[start];
-    for (i, &d) in distance.iter().enumerate().skip(start + 1) {
+    for (i, &d) in distance.iter().enumerate().skip(start) {
         if d.is_nan() {
             continue;
         }
@@ -469,6 +469,10 @@ mod tests {
         // and nothing after it counts.
         let d = [50.0, 10.0, 20.0, 15.0, 30.0, f64::NAN, 90.0, 5.0, 95.0];
         assert_eq!(forward(&d, 100.0), [1, 2, 4, 6]);
+        // Exactly half a lap back is still this lap; a row at the same
+        // distance adds nothing.
+        assert_eq!(forward(&[10.0, 90.0, 40.0, 95.0], 100.0), [0, 1, 3]);
+        assert_eq!(forward(&[10.0, 10.0, 20.0], 100.0), [0, 2]);
     }
 
     /// A lake folder with one Parquet file of the rows `select` gives.
@@ -487,7 +491,7 @@ mod tests {
 
     /// Five rows of lap 1 a second apart, 10 m/s, turning 90 °/s: a square
     /// of 10 m sides that ends where it began.
-    const SQUARE: &str = "SELECT i::DOUBLE AS t, 1 AS lap, 5 + 10 * i::DOUBLE AS lap_m, \
+    const SQUARE: &str = "SELECT 100 + i::DOUBLE AS t, 1 AS lap, 5 + 10 * i::DOUBLE AS lap_m, \
          (5 + 10 * i::DOUBLE) / 100 AS lap_pct, 36.0 AS speed_kmh, 90.0 AS yaw_dps, \
          i * 2.0 AS rpm, CASE WHEN i = 2 THEN NULL ELSE 50.0 END AS throttle_pct \
          FROM range(5) r(i)";
@@ -516,6 +520,12 @@ mod tests {
         let all = from_lake(dir.path(), "s", 1, &Want::default())
             .unwrap()
             .unwrap();
+        assert!((all.y[1] - 10.0).abs() < 1e-9, "{:?}", all.y);
+        assert!((all.x[2] + 10.0).abs() < 1e-9, "{:?}", all.x);
+        let one = from_lake(dir.path(), "s", 1, &Want::only(&["rpm"]))
+            .unwrap()
+            .unwrap();
+        assert!((one.y[1] - 10.0).abs() < 1e-9, "{:?}", one.y);
         assert_eq!(
             all.channels.keys().collect::<Vec<_>>(),
             ["lap_pct", "rpm", "speed_kmh", "throttle_pct", "yaw_dps"]
@@ -635,6 +645,64 @@ mod tests {
             x: vec![1.0; distance.len()],
             y: vec![2.0; distance.len()],
         }
+    }
+
+    #[test]
+    fn the_line_is_driven_from_the_speeds_and_the_yaw_and_closed() {
+        let time = [10.0, 11.0, 12.5, 13.0];
+        let (x, y) = integrate(
+            &time,
+            Some(&[10.0, 12.0, 14.0, 16.0]),
+            Some(&[1.0, 2.0, 3.0, 4.0]),
+            Some(&[30.0, 20.0, -10.0, 0.0]),
+        );
+        let want_x = [0.0, 2.3774257663394174, 0.10510714772864738, 0.0];
+        let want_y = [0.0, -3.9836118083668435, -1.6696103584738715, 0.0];
+        for i in 0..4 {
+            assert!((x[i] - want_x[i]).abs() < 1e-9, "{x:?}");
+            assert!((y[i] - want_y[i]).abs() < 1e-9, "{y:?}");
+        }
+        // Without sideways speed, unknown values as nothing.
+        let (x, _) = integrate(
+            &time,
+            Some(&[10.0, f64::NAN, 10.0, 10.0]),
+            None,
+            Some(&[0.0; 4]),
+        );
+        assert_eq!(x.len(), 4);
+        // The unknown speed drives nothing, and the end error is spread by
+        // share of time.
+        for (got, want) in x.iter().zip([0.0, 5.0, -2.5, 0.0]) {
+            assert!((got - want).abs() < 1e-9, "{x:?}");
+        }
+        // No time passing: nothing to spread.
+        let (x, y) = integrate(&[5.0, 5.0], Some(&[10.0, 10.0]), None, Some(&[0.0, 0.0]));
+        assert_eq!((x, y), (vec![0.0, 0.0], vec![0.0, 0.0]));
+    }
+
+    #[test]
+    fn no_line_without_the_speed_the_yaw_or_two_rows() {
+        let t = [0.0, 1.0];
+        let none = (Vec::new(), Vec::new());
+        assert_eq!(integrate(&t, None, None, Some(&[1.0, 1.0])), none);
+        assert_eq!(integrate(&t, Some(&[1.0, 1.0]), None, None), none);
+        assert_eq!(integrate(&[0.0], Some(&[1.0]), None, Some(&[1.0])), none);
+        assert_eq!(integrate(&[], Some(&[]), None, Some(&[])), none);
+        let nan = [f64::NAN, f64::NAN];
+        assert_eq!(integrate(&t, Some(&nan), None, Some(&[1.0, 1.0])), none);
+        assert_eq!(integrate(&t, Some(&[1.0, 1.0]), None, Some(&nan)), none);
+        assert_eq!(
+            integrate(&t, Some(&[1.0, 1.0]), None, Some(&[1.0, f64::NAN]))
+                .0
+                .len(),
+            2
+        );
+        assert_eq!(
+            integrate(&t, Some(&[f64::NAN, 1.0]), None, Some(&[1.0, 1.0]))
+                .0
+                .len(),
+            2
+        );
     }
 
     #[test]
