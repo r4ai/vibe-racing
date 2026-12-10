@@ -161,4 +161,42 @@ fn main() {
     let _ = app.update(Message::Preset(Preset::Tyres));
     let _ = app.update(Message::Graph(Interaction::Hover(Some(2600.0))));
     render("tyres", &app, &theme);
+
+    // A question to the coach, answered while it looks at the data.
+    use vr_agent::agent::{AgentEvent, AgentLink, ToolState};
+    use vr_studio::coach::Event;
+    let mut app = app.with_coach(std::sync::Arc::new(|| AgentLink::failed(String::new())));
+    let _ = app.update(Message::Preset(Preset::Driver));
+    let _ = app.update(Message::Mode(Show::Coach));
+    let _ = app.update(Message::Ask);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let _ = app.update(Message::Coach(Event::Ready(tx)));
+    let agent = |e| Message::Coach(Event::Agent(e));
+    let _ = app.update(agent(AgentEvent::Ready {
+        name: "claude-agent-acp".into(),
+    }));
+    let _ = app.update(agent(AgentEvent::Chunk {
+        turn: 1,
+        text: "L2 は T1 と T6 で 0.1 秒ずつ失っています。\n\n\
+               1. T1: ブレーキを 3 m 奥へ。L1 と同じ減速 G で止まれています。\n\
+               2. T6: 最低速度が 2 km/h 低い。ブレーキを早めに抜いて転がす。\n\
+               3. T9 出口: 全開が 6 m 遅い。舵を早く戻してから踏む。"
+            .into(),
+    }));
+    let _ = app.update(agent(AgentEvent::TurnEnd {
+        turn: 1,
+        stop: "end_turn".into(),
+        usage: None,
+    }));
+    let _ = app.update(Message::CoachInput(
+        "T6 のブレーキの抜き方をもっと詳しく".into(),
+    ));
+    let _ = app.update(Message::Ask);
+    let _ = app.update(agent(AgentEvent::Tool {
+        turn: 2,
+        id: "1".into(),
+        title: Some("vr lab trace --channel brake_pct".into()),
+        state: ToolState::Running,
+    }));
+    render("coach", &app, &theme);
 }

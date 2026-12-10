@@ -121,7 +121,7 @@ flowchart LR
 | HTTP サーバー      | tokio + axum  | `RaceApi` の JSON 公開、SSE 配信                  | `vr serve` と同じ      |
 | `vr <query>`       | 短命プロセス  | サーバーへの問い合わせ<br/>またはワンショット読取 | 1 コマンド             |
 | `vr-radio`         | GUI プロセス  | 音声入力・エージェント呼出・読み上げ              | 利用者が閉じるまで     |
-| `vr-studio`        | GUI プロセス  | 保存済みセッションの一覧・周の比較                | 利用者が閉じるまで     |
+| `vr-studio`        | GUI プロセス  | 保存済みセッションの一覧・周の比較・AI コーチ     | 利用者が閉じるまで     |
 
 ### 境界と永続化
 
@@ -205,13 +205,15 @@ flowchart BT
     studio[vr-studio] --> lab
     studio --> server
     studio --> engine
-    radio[vr-radio]
+    studio --> agent[vr-agent]
+    radio[vr-radio] --> agent
 ```
 
 - `vr-server` → `vr-replay` は記録（`Recorder`）用
 - `vr-lab` は保存済みセッションの解析。ネイティブ解析アプリと `vr lab` が同じ数値を使う
 - `vr-studio` は `vr-lab` の上の画面だけ。計算を持たない。`vr-server` はセッションの保存先（`SessionStore`）に使う
-- `vr-radio` は workspace の crate に依存しない。テレメトリはエージェントが `vr` で取得
+- `vr-agent` はエージェント（Claude Code など）との ACP セッションと権限の自動応答。無線と解析アプリの AI コーチが同じものを使う。workspace の他の crate に依存しない
+- `vr-radio` は `vr-agent` だけに依存する。テレメトリはエージェントが `vr` で取得
 - 許可する依存は [`crates/vr-cli/tests/architecture.rs`](../crates/vr-cli/tests/architecture.rs) が `cargo metadata` で検査（dev-dependencies は対象外）
 
 ### 構成要素の対応
@@ -259,6 +261,7 @@ flowchart BT
 | CLI    | [`crates/vr-cli/src/mcp.rs`](../crates/vr-cli/src/mcp.rs)                 | MCP サーバー（`vr mcp`）: コマンドからツール、呼び出しを `vr` の実行に                                                                                                                     | 中       |
 | スキル | [`skills/race-engineer`](../skills/race-engineer)                         | エージェントの手順と返答規範（`vr` バイナリに埋め込み）                                                                                                                                    | 中       |
 | 評価   | [`crates/vr-eval`](../crates/vr-eval)                                     | 音声無線の端から端までの評価                                                                                                                                                               | 中       |
+| 音声   | [`crates/vr-agent`](../crates/vr-agent)                                   | ACP クライアント（1 本の長いセッション）・権限の自動応答・Windows でのコマンド解決（無線と AI コーチで共有）                                                                               | 低       |
 | 音声   | [`crates/vr-radio`](../crates/vr-radio)                                   | 録音・文字起こし・ACP クライアント・VOICEVOX 読み上げ・画面                                                                                                                                | 中       |
 
 ## 設計上の不変条件

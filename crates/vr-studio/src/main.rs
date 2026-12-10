@@ -12,15 +12,30 @@ struct Args {
     /// Where sessions are kept (default: where `vr serve` keeps them).
     #[arg(long)]
     sessions: Option<PathBuf>,
+    /// The AI coach: an ACP agent's command line, or its JSON config.
+    #[arg(long, env = "VR_STUDIO_AGENT", default_value = vr_agent::DEFAULT_AGENT)]
+    agent: String,
+    /// Where the agent works (default: here). Its `vr` and its skill are
+    /// the ones found from there.
+    #[arg(long)]
+    cwd: Option<PathBuf>,
 }
 
 fn main() -> iced::Result {
     let args = Args::parse();
     let dir = args.sessions.unwrap_or_else(vr_server::sessions_dir);
+    let cwd = args
+        .cwd
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let coach = vr_studio::coach::command(&args.agent, std::path::absolute(&cwd).unwrap_or(cwd));
     // Before `.shadcn_iced()`, which reads the family for the default font.
     shadcn_iced::font::set_sans(vr_studio::fonts::FAMILY);
     iced::application(
-        move || App::boot(SessionStore::new(dir.clone())),
+        move || {
+            let (app, task) = App::boot(SessionStore::new(dir.clone()));
+            (app.with_coach(coach.clone()), task)
+        },
         App::update,
         App::view,
     )

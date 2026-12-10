@@ -278,10 +278,80 @@ impl App {
             Mode::Graphs => self.graphs(),
             Mode::Sheet => self.sheet_view(),
             Mode::Scatter => self.scatter_view(),
+            Mode::Coach => self.coach_view(),
         };
         column![
             container(modes).padding(iced::Padding::new(0.0).top(10).left(12)),
             content
+        ]
+        .into()
+    }
+
+    fn coach_view(&self) -> Element<'_, Message> {
+        let c = self.coach();
+        let mut log = column![].spacing(10);
+        if c.log.is_empty() {
+            log = log.push(
+                text(
+                    "比べている周の区間ごとの差、ランシート、拡大中の範囲をまとめて AI コーチに送ります。\
+                     何も書かずに送ると、次の周で試すことを聞きます。\
+                     エージェントは読み取りと vr コマンドだけ許可されています。",
+                )
+                .size(style::text::SM)
+                .style(muted),
+            );
+        }
+        for (who, said) in &c.log {
+            let line = match who {
+                Who::User => container(text(said.clone()).size(style::text::SM))
+                    .padding([6, 10])
+                    .style(|theme: &Theme| container::Style {
+                        background: Some(shadcn_iced::tokens(theme).palette.accent.into()),
+                        border: iced::border::rounded(6),
+                        ..Default::default()
+                    }),
+                Who::Coach => container(
+                    text(if said.is_empty() {
+                        "…"
+                    } else {
+                        said.as_str()
+                    })
+                    .size(style::text::SM),
+                )
+                .padding([0, 10]),
+                Who::Note => container(text(said.clone()).size(style::text::XS).style(muted))
+                    .padding([0, 10]),
+            };
+            log = log.push(line.width(Fill));
+        }
+        let status = match (&c.tool, c.busy, &c.agent) {
+            (Some(t), _, _) => format!("実行中: {t}"),
+            (None, true, _) => "考えています…".into(),
+            (None, false, Some(a)) => format!("エージェント: {a}"),
+            (None, false, None) => String::new(),
+        };
+        let mut bar = row![
+            container(
+                input(vr_lab::coach::DEFAULT_QUESTION, &c.input)
+                    .on_input(Message::CoachInput)
+                    .on_submit(Message::Ask),
+            )
+            .width(Fill),
+            button("聞く").on_press_maybe((!c.busy).then_some(Message::Ask)),
+        ]
+        .spacing(8)
+        .align_y(Center);
+        if c.busy {
+            bar = bar.push(
+                button("止める")
+                    .variant(Variant::Outline)
+                    .on_press(Message::StopCoach),
+            );
+        }
+        column![
+            scroll_area(log.padding(16)).height(Fill),
+            container(text(status).size(style::text::XS).style(muted)).padding([0, 16]),
+            container(bar).padding([8, 16]),
         ]
         .into()
     }

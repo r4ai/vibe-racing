@@ -11,8 +11,11 @@ use shadcn_iced::button::{self, Variant};
 use shadcn_iced::prelude::*;
 use shadcn_iced::sidebar::{self, item, unlabeled_group};
 use shadcn_iced::{badge, font, style};
+use tokio::sync::mpsc::UnboundedSender;
+use vr_agent::agent::{AgentCmd, AgentEvent, ToolState, Turn};
 use vr_engine::SessionRecord;
 use vr_engine::render::fmt_lap;
+use vr_lab::coach::how;
 use vr_lab::compare::{self, Ideal, Overlay, SegmentRow};
 use vr_lab::lap::{LapData, Want};
 use vr_lab::library::{Entry, Filter};
@@ -21,6 +24,7 @@ use vr_lab::sheet::Sheet;
 use vr_lab::stats::Span;
 use vr_server::SessionStore;
 
+use crate::coach;
 use crate::graph::{Graph, Interaction, Strip};
 use crate::map::{self, Map};
 
@@ -99,16 +103,19 @@ pub enum Mode {
     Sheet,
     /// One channel against another.
     Scatter,
+    /// Questions to the AI coach about what is on screen.
+    Coach,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Graphs, Mode::Sheet, Mode::Scatter];
+    pub const ALL: [Mode; 4] = [Mode::Graphs, Mode::Sheet, Mode::Scatter, Mode::Coach];
 
     pub fn label(self) -> &'static str {
         match self {
             Mode::Graphs => "グラフ",
             Mode::Sheet => "ランシート",
             Mode::Scatter => "散布図",
+            Mode::Coach => "AI コーチ",
         }
     }
 }
@@ -203,6 +210,38 @@ pub enum Message {
     AddTag,
     RemoveTag(String),
     Tagged(Result<Box<SessionRecord>, String>),
+    CoachInput(String),
+    /// Asks the coach what is typed, or the usual question.
+    Ask,
+    StopCoach,
+    Coach(coach::Event),
+}
+
+/// Who said a line of the coach's conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Who {
+    User,
+    Coach,
+    /// What happened: a tool the agent ran, a refusal, an error.
+    Note,
+}
+
+/// The conversation with the coach.
+#[derive(Default)]
+pub struct Coach {
+    connect: Option<coach::Connect>,
+    tx: Option<UnboundedSender<AgentCmd>>,
+    /// The session is starting or running.
+    started: bool,
+    /// The prompt waiting for the session to start.
+    waiting: Option<String>,
+    pub agent: Option<String>,
+    turn: Turn,
+    pub busy: bool,
+    /// The tool the agent is running.
+    pub tool: Option<String>,
+    pub log: Vec<(Who, String)>,
+    pub input: String,
 }
 
 pub struct App {
@@ -233,6 +272,7 @@ pub struct App {
     sheet: Option<Sheet>,
     math: Vec<Definition>,
     math_input: String,
+    coach: Coach,
 }
 
 /// The colors of the laps, the reference first: white, then colors that
@@ -308,7 +348,14 @@ impl App {
             sheet: None,
             math: Vec::new(),
             math_input: String::new(),
+            coach: Coach::default(),
         }
+    }
+
+    /// The agent the coach asks.
+    pub fn with_coach(mut self, connect: coach::Connect) -> Self {
+        self.coach.connect = Some(connect);
+        self
     }
 
     pub fn boot(store: SessionStore) -> (Self, Task<Message>) {
@@ -546,6 +593,14 @@ impl App {
                 self.channels.retain(|k| *k != name);
                 self.rebuild();
             }
+            Message::CoachInput(t) => self.coach.input = t,
+            Message::Ask => return self.ask(),
+            Message::StopCoach => {
+                if let Some(tx) = &self.coach.tx {
+                    let _ = tx.send(AgentCmd::Cancel);
+                }
+            }
+            Message::Coach(e) => self.coached(e),
         }
         Task::none()
     }
@@ -563,6 +618,158 @@ impl App {
             }),
             Message::Tagged,
         )
+    }
+
+    /// What the coach is told about the screen.
+    pub fn brief(&self, question: &str) -> String {
+        let empty = String::new();
+        let id = self.record.as_ref().map_or(&empty, |r| &r.id);
+        let laps = self.view.as_ref().map_or_else(Vec::new, |v| {
+            v.keys
+                .iter()
+                .zip(&v.names)
+                .map(|(k, name)| {
+                    let time = self.data.get(k).and_then(|d| d.time_s);
+                    (format!("{}:{}", k.session, k.lap), name.clone(), time)
+                })
+                .collect()
+        });
+        let zoomed = self.window.1 - self.window.0 < self.length() * 0.98;
+        let context = vr_lab::coach::Context {
+            session: id,
+            track: self.record.as_ref().and_then(|r| r.track.as_deref()),
+            car: self.record.as_ref().and_then(|r| r.car.as_deref()),
+            laps,
+            rows: self.view.as_ref().map_or(&[], |v| &v.rows),
+            sheet: self.sheet.as_ref().filter(|s| s.session == *id),
+            window: (zoomed && self.view.is_some()).then_some(self.window),
+        };
+        vr_lab::coach::brief(&context, question)
+    }
+
+    /// Sends the question with the brief; starts the agent the first time.
+    fn ask(&mut self) -> Task<Message> {
+        if self.coach.busy || self.record.is_none() {
+            return Task::none();
+        }
+        if self.coach.tx.is_none() && self.coach.connect.is_none() {
+            self.coach.log.push((
+                Who::Note,
+                "AI コーチのエージェントが設定されていません".into(),
+            ));
+            return Task::none();
+        }
+        let typed = std::mem::take(&mut self.coach.input);
+        let question = match typed.trim() {
+            "" => vr_lab::coach::DEFAULT_QUESTION.to_string(),
+            t => t.to_string(),
+        };
+        let text = self.brief(&question);
+        self.coach.log.push((Who::User, question));
+        self.coach.log.push((Who::Coach, String::new()));
+        self.coach.turn += 1;
+        self.coach.busy = true;
+        if let Some(tx) = &self.coach.tx {
+            self.send(tx.clone(), text);
+            return Task::none();
+        }
+        self.coach.waiting = Some(text);
+        match &self.coach.connect {
+            Some(c) if !self.coach.started => {
+                self.coach.started = true;
+                Task::run(coach::stream(c.clone()), Message::Coach)
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn send(&mut self, tx: UnboundedSender<AgentCmd>, text: String) {
+        let turn = self.coach.turn;
+        if tx
+            .send(AgentCmd::Prompt {
+                turn,
+                text,
+                keep: true,
+            })
+            .is_err()
+        {
+            self.coach.tx = None;
+            self.coach.started = false;
+            self.coach.busy = false;
+            self.coach
+                .log
+                .push((Who::Note, "エージェントとの接続が切れました".into()));
+        }
+    }
+
+    /// What the coach's session said.
+    fn coached(&mut self, e: coach::Event) {
+        let mine = |turn: Turn, c: &Coach| turn == c.turn;
+        match e {
+            coach::Event::Ready(tx) => {
+                self.coach.tx = Some(tx.clone());
+                if let Some(text) = self.coach.waiting.take() {
+                    self.send(tx, text);
+                }
+            }
+            coach::Event::Agent(AgentEvent::Ready { name }) => self.coach.agent = Some(name),
+            coach::Event::Agent(AgentEvent::Chunk { turn, text }) if mine(turn, &self.coach) => {
+                match self.coach.log.last_mut() {
+                    Some((Who::Coach, said)) => said.push_str(&text),
+                    _ => self.coach.log.push((Who::Coach, text)),
+                }
+            }
+            coach::Event::Agent(AgentEvent::Tool {
+                turn, title, state, ..
+            }) if mine(turn, &self.coach) => {
+                self.coach.tool = match state {
+                    ToolState::Running => title.or(self.coach.tool.take()),
+                    ToolState::Done | ToolState::Failed => None,
+                };
+            }
+            coach::Event::Agent(AgentEvent::Permission {
+                title,
+                allowed: false,
+                ..
+            }) => self
+                .coach
+                .log
+                .push((Who::Note, format!("許可しませんでした: {title}"))),
+            coach::Event::Agent(AgentEvent::TurnEnd { turn, .. }) if mine(turn, &self.coach) => {
+                self.coach.busy = false;
+                self.coach.tool = None;
+                // An answer cut off before a word leaves nothing to show.
+                if matches!(self.coach.log.last(), Some((Who::Coach, said)) if said.is_empty()) {
+                    self.coach.log.pop();
+                }
+            }
+            coach::Event::Agent(AgentEvent::TurnFailed { turn, error })
+                if mine(turn, &self.coach) =>
+            {
+                self.coach.busy = false;
+                self.coach.tool = None;
+                self.coach.log.push((Who::Note, error));
+            }
+            coach::Event::Agent(AgentEvent::Closed { error }) => {
+                self.coach.tx = None;
+                self.coach.started = false;
+                self.coach.busy = false;
+                self.coach.tool = None;
+                self.coach.waiting = None;
+                self.coach.log.push((
+                    Who::Note,
+                    match error {
+                        Some(e) => format!("エージェントが終了しました: {e}"),
+                        None => "エージェントが終了しました".into(),
+                    },
+                ));
+            }
+            coach::Event::Agent(_) => {}
+        }
+    }
+
+    pub fn coach(&self) -> &Coach {
+        &self.coach
     }
 
     fn length(&self) -> f64 {
@@ -842,38 +1049,6 @@ fn gain_color(d: f64) -> Color {
     }
 }
 
-/// `ブレーキ 8 m 遅い · 最低 -3 km/h · 全開 5 m 早い`: how the lap drove a
-/// stretch against the reference; only what differs. Later is further down
-/// the road.
-pub fn how(lap: &compare::SegmentLap, reference: &compare::SegmentLap) -> String {
-    let mut out = Vec::new();
-    if let (Some(a), Some(b)) = (lap.brake_m, reference.brake_m)
-        && (a - b).abs() >= 2.0
-    {
-        out.push(format!("ブレーキ {}", later(a - b)));
-    }
-    if let (Some(a), Some(b)) = (lap.min_kmh, reference.min_kmh)
-        && (a - b).abs() >= 0.5
-    {
-        out.push(format!("最低 {:+.1} km/h", a - b));
-    }
-    if let (Some(a), Some(b)) = (lap.throttle_m, reference.throttle_m)
-        && (a - b).abs() >= 2.0
-    {
-        out.push(format!("全開 {}", later(a - b)));
-    }
-    out.join(" · ")
-}
-
-/// `8 m 遅い` for metres further on, `5 m 早い` for metres sooner.
-fn later(dm: f64) -> String {
-    format!(
-        "{:.0} m {}",
-        dm.abs(),
-        if dm > 0.0 { "遅い" } else { "早い" }
-    )
-}
-
 trait CloneWithout {
     fn clone_without_channels(&self) -> LapData;
 }
@@ -1126,7 +1301,7 @@ mod tests {
         assert_eq!(Pair::Steering.keys(), ("speed_kmh", "steer_deg"));
         assert_eq!(
             Mode::ALL.map(Mode::label),
-            ["グラフ", "ランシート", "散布図"]
+            ["グラフ", "ランシート", "散布図", "AI コーチ"]
         );
         let _ = app.update(Message::Mode(Mode::Sheet));
         assert_eq!(app.mode, Mode::Sheet);
@@ -1273,35 +1448,206 @@ mod tests {
     }
 
     #[test]
-    fn deltas_round_to_milliseconds_and_say_how() {
+    fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(SessionStore::new(dir.path()));
+        // Nothing open: nothing to ask about.
+        let _ = app.update(Message::Ask);
+        assert!(app.coach().log.is_empty());
+        keep(dir.path(), 4);
+        let _ = app.update(Message::Library(load_library(&app.store)));
+        let _ = app.update(Message::Opened(open_session(&app.store, ID)));
+        settle(&mut app);
+        let _ = app.update(Message::Sheet(ID.into(), load_sheet(&app.store, ID)));
+
+        // The brief: the laps by their spec, the corners, the sheet.
+        let v = app.view.clone().unwrap();
+        let b = app.brief("T1 は？");
+        let specs: Vec<String> = v.keys.iter().map(|k| format!("{ID}:{}", k.lap)).collect();
+        assert!(
+            b.contains(&format!("`vr lab compare {}`", specs.join(" "))),
+            "{b}"
+        );
+        assert!(b.contains("Demo Raceway"), "{b}");
+        assert!(b.contains("区間ごとの差"), "{b}");
+        assert!(b.contains("ランシート"), "{b}");
+        assert!(!b.contains("拡大"), "the whole lap: {b}");
+        assert!(b.ends_with("質問: T1 は？\n"), "{b}");
+        let _ = app.update(Message::Graph(Interaction::Zoom {
+            at: 1000.0,
+            factor: 0.25,
+        }));
+        assert!(app.brief("?").contains("を拡大して見ています"));
+
+        // No agent set up: says so.
+        let _ = app.update(Message::Ask);
+        assert!(!app.coach().busy);
+        assert_eq!(
+            app.coach().log.last().unwrap(),
+            &(
+                Who::Note,
+                "AI コーチのエージェントが設定されていません".to_string()
+            )
+        );
+
+        // The first question starts the agent and waits for it.
+        let mut app = app.with_coach(Arc::new(|| {
+            vr_agent::agent::AgentLink::failed(String::new())
+        }));
+        app.coach.log.clear();
+        let _ = app.update(Message::CoachInput("  ".into()));
+        let _ = app.update(Message::Ask);
+        assert!(app.coach().busy && app.coach.started);
+        assert_eq!(
+            app.coach().log,
+            [
+                (Who::User, vr_lab::coach::DEFAULT_QUESTION.to_string()),
+                (Who::Coach, String::new())
+            ]
+        );
+        assert_eq!(app.coach().input, "");
+        // Asking again while it thinks does nothing.
+        let _ = app.update(Message::Ask);
+        assert_eq!(app.coach().log.len(), 2);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let _ = app.update(Message::Coach(coach::Event::Ready(tx)));
+        let Ok(AgentCmd::Prompt {
+            turn: 1,
+            text,
+            keep: true,
+        }) = rx.try_recv()
+        else {
+            panic!("the waiting question goes out");
+        };
+        assert_eq!(text, app.brief(vr_lab::coach::DEFAULT_QUESTION));
+        let agent = |e| Message::Coach(coach::Event::Agent(e));
+        let _ = app.update(agent(AgentEvent::Ready {
+            name: "claude".into(),
+        }));
+        assert_eq!(app.coach().agent.as_deref(), Some("claude"));
+        let tool = |state, title: Option<&str>| {
+            agent(AgentEvent::Tool {
+                turn: 1,
+                id: "t".into(),
+                title: title.map(str::to_string),
+                state,
+            })
+        };
+        let _ = app.update(tool(ToolState::Running, Some("vr lab compare")));
+        let _ = app.update(tool(ToolState::Running, None));
+        assert_eq!(app.coach().tool.as_deref(), Some("vr lab compare"));
+        let _ = app.update(tool(ToolState::Done, None));
+        assert_eq!(app.coach().tool, None);
+        let _ = app.update(tool(ToolState::Running, Some("x")));
+        let _ = app.update(tool(ToolState::Failed, None));
+        assert_eq!(app.coach().tool, None);
+        let chunk = |turn, text: &str| {
+            agent(AgentEvent::Chunk {
+                turn,
+                text: text.into(),
+            })
+        };
+        let _ = app.update(chunk(1, "T1 の"));
+        let _ = app.update(chunk(0, "古い答え"));
+        let _ = app.update(chunk(1, "ブレーキを 5 m 奥へ。"));
+        let _ = app.update(agent(AgentEvent::Permission {
+            turn: 1,
+            title: "rm -rf".into(),
+            allowed: false,
+        }));
+        let _ = app.update(agent(AgentEvent::Permission {
+            turn: 1,
+            title: "vr lab".into(),
+            allowed: true,
+        }));
+        let _ = app.update(agent(AgentEvent::TurnEnd {
+            turn: 0,
+            stop: "end_turn".into(),
+            usage: None,
+        }));
+        assert!(app.coach().busy, "an old turn does not end this one");
+        let _ = app.update(agent(AgentEvent::TurnEnd {
+            turn: 1,
+            stop: "end_turn".into(),
+            usage: None,
+        }));
+        assert!(!app.coach().busy);
+        assert_eq!(
+            app.coach().log[1..],
+            [
+                (Who::Coach, "T1 のブレーキを 5 m 奥へ。".to_string()),
+                (Who::Note, "許可しませんでした: rm -rf".to_string())
+            ]
+        );
+
+        // The next question goes straight out; stopping cancels it.
+        let _ = app.update(Message::CoachInput("T2 は？".into()));
+        let _ = app.update(Message::Ask);
+        let Ok(AgentCmd::Prompt { turn: 2, text, .. }) = rx.try_recv() else {
+            panic!("asked at once");
+        };
+        assert!(text.ends_with("質問: T2 は？\n"));
+        let _ = app.update(chunk(2, "T2"));
+        let _ = app.update(Message::StopCoach);
+        assert_eq!(rx.try_recv(), Ok(AgentCmd::Cancel));
+        let _ = app.update(agent(AgentEvent::TurnFailed {
+            turn: 1,
+            error: "old".into(),
+        }));
+        assert!(app.coach().busy);
+        let _ = app.update(agent(AgentEvent::TurnFailed {
+            turn: 2,
+            error: "cancelled".into(),
+        }));
+        assert!(!app.coach().busy);
+        assert_eq!(
+            app.coach().log.last().unwrap(),
+            &(Who::Note, "cancelled".to_string())
+        );
+        // A turn cut off before a word leaves no empty answer.
+        let _ = app.update(Message::Ask);
+        let _ = app.update(agent(AgentEvent::TurnEnd {
+            turn: 3,
+            stop: "cancelled".into(),
+            usage: None,
+        }));
+        assert_eq!(app.coach().log.last().unwrap().0, Who::User);
+
+        // The agent goes away: the next question starts it again.
+        let _ = app.update(Message::Ask);
+        let _ = app.update(agent(AgentEvent::Closed {
+            error: Some("exit 1".into()),
+        }));
+        assert!(!app.coach().busy && !app.coach.started && app.coach.tx.is_none());
+        assert_eq!(
+            app.coach().log.last().unwrap(),
+            &(Who::Note, "エージェントが終了しました: exit 1".to_string())
+        );
+        let _ = app.update(agent(AgentEvent::Closed { error: None }));
+        assert_eq!(
+            app.coach().log.last().unwrap().1,
+            "エージェントが終了しました"
+        );
+        let _ = app.update(Message::Ask);
+        assert!(app.coach.started && app.coach.waiting.is_some());
+        // A sender whose session is gone.
+        drop(rx);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        drop(rx);
+        let _ = app.update(Message::Coach(coach::Event::Ready(tx)));
+        assert!(!app.coach().busy && app.coach.tx.is_none() && !app.coach.started);
+        assert_eq!(
+            app.coach().log.last().unwrap().1,
+            "エージェントとの接続が切れました"
+        );
+    }
+
+    #[test]
+    fn deltas_round_to_milliseconds() {
         assert_eq!(signed(0.0004), "0.000");
         assert_eq!(signed(-0.0004), "0.000");
         assert_eq!(signed(0.0005), "+0.001");
         assert_eq!(signed(-0.042), "-0.042");
-        let lap = |brake, min, throttle| compare::SegmentLap {
-            lap: 1,
-            time_s: 10.0,
-            delta_s: 0.0,
-            min_kmh: Some(min),
-            exit_kmh: None,
-            brake_m: Some(brake),
-            throttle_m: Some(throttle),
-        };
-        let r = lap(100.0, 80.0, 200.0);
-        assert_eq!(
-            how(&lap(108.0, 77.0, 205.0), &r),
-            "ブレーキ 8 m 遅い · 最低 -3.0 km/h · 全開 5 m 遅い"
-        );
-        assert_eq!(
-            how(&lap(102.0, 80.5, 198.0), &r),
-            "ブレーキ 2 m 遅い · 最低 +0.5 km/h · 全開 2 m 早い"
-        );
-        assert_eq!(how(&lap(101.9, 80.4, 201.9), &r), "");
-        let mut none = r.clone();
-        none.brake_m = None;
-        none.min_kmh = None;
-        none.throttle_m = None;
-        assert_eq!(how(&lap(150.0, 50.0, 250.0), &none), "");
     }
 
     #[test]

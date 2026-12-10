@@ -2,6 +2,7 @@
 //! reads data. Every number comes from `vr-lab`, the same as `vr lab`.
 
 pub mod app;
+pub mod coach;
 pub mod fonts;
 pub mod graph;
 pub mod map;

@@ -6850,6 +6850,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "vr-agent"
+version = "0.2.0"
+dependencies = [
+ "agent-client-protocol",
+ "clap",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "vr-ams2"
 version = "0.2.0"
 dependencies = [
@@ -7025,6 +7037,7 @@ dependencies = [
  "tracing-subscriber",
  "tray-icon",
  "ureq",
+ "vr-agent",
  "windows-sys 0.61.2",
 ]
 
@@ -7073,6 +7086,7 @@ dependencies = [
 name = "vr-studio"
 version = "0.2.0"
 dependencies = [
+ "agent-client-protocol",
  "anyhow",
  "clap",
  "iced",
@@ -7080,6 +7094,7 @@ dependencies = [
  "shadcn-iced",
  "tempfile",
  "tokio",
+ "vr-agent",
  "vr-core",
  "vr-engine",
  "vr-lab",
