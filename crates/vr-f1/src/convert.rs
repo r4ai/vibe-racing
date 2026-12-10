@@ -571,6 +571,8 @@ impl State {
                     .map(str::to_string),
                 pit: PitState {
                     in_stall: pit.map(|p| p == 2),
+                    // In the box: serviced until the car leaves it.
+                    service_active: pit.map(|p| p == 2),
                     speed_limit_mps: session
                         .and_then(|s| s.f64("pitSpeedLimit"))
                         .filter(|v| *v > 0.0)

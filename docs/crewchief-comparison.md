@@ -65,4 +65,4 @@ CrewChief のピットメニュー操作やマクロに当たるのが `vr contr
 - ロック（`lock_up`）とホイールスピン（`wheel_spin`）は、ゲームが走行中に車輪の速度を出すときだけ（iRacing は走行中に出さず、テレメトリーファイルの解析 `vr handling` で見る）
 - 部位ごとの損傷（`part_damage`）は、ゲームが部位の損傷を出すとき（AC・AMS2・F1）だけ。iRacing は修理の要否の警告だけ
 - コーナー名（`incident_ahead`・`lock_up`・`wheel_spin`）は、名前を持っているコース（鈴鹿・スパ）だけ。ほかでは付かない
-- ピット作業の終わり（`pit_stop_done`）は、ゲームが作業中かを出すとき（iRacing・AMS2）だけ
+- ピット作業の終わり（`pit_stop_done`）は、ゲームが作業中かボックスに止まっているかを出すとき（iRacing・AMS2・RaceRoom・LMU・rFactor 2・F1 25・LFS）だけ。AC・ACC・Forza・BeamNG では言わない
