@@ -139,7 +139,7 @@ pub fn pedals(lap: &LapData) -> Option<Pedals> {
             continue;
         }
         total += dt;
-        let (on, brake) = (t[i] > 2.0, b[i] >= 2.0);
+        let (on, brake) = (t[i] >= 2.0, b[i] >= 2.0);
         if t[i] >= 98.0 {
             full += dt;
         }
@@ -216,7 +216,7 @@ mod tests {
             channels: BTreeMap::from([
                 ("throttle_pct".into(), vec![100.0, 50.0, 0.0, 10.0, 100.0]),
                 ("brake_pct".into(), vec![0.0, 0.0, 0.0, 80.0, 0.0]),
-                ("gear".into(), vec![4.0, 4.0, 3.0, 3.0, 4.0]),
+                ("gear".into(), vec![4.0, 4.0, 3.0, 3.0, 3.0]),
                 ("lat_g".into(), vec![0.0, f64::NAN, 1.0, 2.0, 0.5]),
             ]),
             x: Vec::new(),
@@ -231,10 +231,51 @@ mod tests {
         assert_eq!(p.braking, 0.25);
         assert_eq!(p.coasting, 0.25);
         assert_eq!(p.overlap, 0.25);
-        assert_eq!(p.gear_changes, 2);
+        assert_eq!(p.gear_changes, 1);
         let mut none = lap();
         none.channels.remove("brake_pct");
         assert!(pedals(&none).is_none());
+    }
+
+    #[test]
+    fn pedals_skip_unknown_rows_and_time_going_back() {
+        let mut l = lap();
+        l.time = vec![0.0, 1.0, 2.0, 3.0, 2.5, 4.0];
+        l.distance = l.time.clone();
+        l.channels = BTreeMap::from([
+            // On the edge of both pedals; unknown throttle; unknown brake;
+            // time going back; rolling for 1.5 s.
+            (
+                "throttle_pct".into(),
+                vec![2.0, f64::NAN, 50.0, 100.0, 0.0, 0.0],
+            ),
+            ("brake_pct".into(), vec![50.0, 0.0, f64::NAN, 0.0, 0.0, 0.0]),
+        ]);
+        let p = pedals(&l).unwrap();
+        assert_eq!(
+            (
+                p.full_throttle,
+                p.braking,
+                p.overlap,
+                p.coasting,
+                p.gear_changes
+            ),
+            (0.0, 0.4, 0.4, 0.6, 0)
+        );
+        let mut two = lap();
+        two.time.truncate(2);
+        assert_eq!(pedals(&two).unwrap().full_throttle, 1.0);
+        let mut empty = lap();
+        empty.time.clear();
+        assert!(pedals(&empty).is_none());
+    }
+
+    #[test]
+    fn a_histogram_leaves_values_past_the_top_out_and_bands_start_at_the_bottom() {
+        let h = histogram(&[0.0, 2.0, 9.0, 9.5], 2, Some((0.0, 2.0)));
+        assert_eq!((h[0].count, h[1].count), (1, 1));
+        let h = histogram(&[11.0, 16.0, 19.0], 2, Some((10.0, 20.0)));
+        assert_eq!((h[0].count, h[1].count), (1, 2));
     }
 
     #[test]

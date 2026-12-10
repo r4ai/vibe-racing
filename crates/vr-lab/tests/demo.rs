@@ -41,11 +41,16 @@ fn demo_laps_are_read_from_the_lake_and_compared_corner_by_corner() {
     let laps = lap::laps(&store, &id).unwrap();
     assert!(laps.contains(&2) && laps.contains(&3), "{laps:?}");
 
-    let a = lap::load(&store, &id, 2, &lap::Want::all()).unwrap();
+    let a = lap::load(&store, &id, 2, &lap::Want::default()).unwrap();
     assert_eq!(a.source, lap::Source::Lake);
     assert!((a.length_m - 4602.0).abs() < 5.0, "{}", a.length_m);
     let t = a.time_s.unwrap();
     assert!((86.0..94.0).contains(&t), "lap time {t}");
+    let record = store.find(&id).unwrap();
+    let timed = |n: i32| record.laps.iter().find(|l| l.lap == n).unwrap().time_s;
+    assert_eq!(a.time_s, timed(2), "the time the game timed for that lap");
+    assert_ne!(timed(2), timed(3));
+    assert_eq!(*a.time.last().unwrap(), t);
     assert!(*a.distance.last().unwrap() > a.length_m - 20.0);
     assert!(a.distance.windows(2).all(|w| w[1] > w[0]));
     assert!(

@@ -119,45 +119,50 @@ pub struct Segment {
 /// The stretches of a lap: the named corners of the track and the straights
 /// between them, or twenty equal parts on a track without names.
 pub fn segments(track: Option<&str>, length_m: f64) -> Vec<Segment> {
-    let bends = track.and_then(|t| vr_engine::tracks::bends(t, length_m));
-    let mut out = Vec::new();
-    match bends {
-        Some(bends) => {
-            let mut at = 0.0;
-            for b in bends {
-                let (from, to) = (b.from * length_m, b.to * length_m);
-                if from > at + 1.0 {
-                    out.push(Segment {
-                        name: format!("{} 手前", b.name),
-                        from_m: at,
-                        to_m: from,
-                    });
-                }
-                out.push(Segment {
-                    name: b.name.to_string(),
-                    from_m: from.max(at),
-                    to_m: to,
-                });
-                at = to;
-            }
-            if at < length_m - 1.0 {
-                out.push(Segment {
-                    name: "ホームストレート".into(),
-                    from_m: at,
-                    to_m: length_m,
-                });
-            }
-        }
+    match track.and_then(|t| vr_engine::tracks::bends(t, length_m)) {
+        Some(bends) => around(bends, length_m),
         None => {
             const PARTS: usize = 20;
-            for i in 0..PARTS {
-                out.push(Segment {
+            (0..PARTS)
+                .map(|i| Segment {
                     name: format!("{}%", i * 100 / PARTS),
                     from_m: length_m * i as f64 / PARTS as f64,
                     to_m: length_m * (i + 1) as f64 / PARTS as f64,
-                });
-            }
+                })
+                .collect()
         }
+    }
+}
+
+/// A straight shorter than this between two corners is left out.
+const MIN_STRAIGHT_M: f64 = 1.0;
+
+/// The corners `bends` and the straights before them and after the last.
+fn around(bends: &[vr_engine::tracks::Bend], length_m: f64) -> Vec<Segment> {
+    let mut out = Vec::new();
+    let mut at = 0.0;
+    for b in bends {
+        let (from, to) = (b.from * length_m, b.to * length_m);
+        if from > at + MIN_STRAIGHT_M {
+            out.push(Segment {
+                name: format!("{} 手前", b.name),
+                from_m: at,
+                to_m: from,
+            });
+        }
+        out.push(Segment {
+            name: b.name.to_string(),
+            from_m: from.max(at),
+            to_m: to,
+        });
+        at = to;
+    }
+    if at < length_m - MIN_STRAIGHT_M {
+        out.push(Segment {
+            name: "ホームストレート".into(),
+            from_m: at,
+            to_m: length_m,
+        });
     }
     out
 }
@@ -352,5 +357,89 @@ mod tests {
         assert_eq!(s[1].name, "1コーナー");
         assert_eq!(s.last().unwrap().name, "ホームストレート");
         assert!(s.windows(2).all(|w| (w[0].to_m - w[1].from_m).abs() < 1e-6));
+    }
+
+    #[test]
+    fn a_straight_needs_more_than_a_metre() {
+        use vr_engine::tracks::Bend;
+        // 1024 m: shares of 1/1024 are whole metres, exactly.
+        let m = 1.0 / 1024.0;
+        let bends = [
+            Bend {
+                name: "A",
+                from: 100.0 * m,
+                to: 200.0 * m,
+            },
+            // Exactly a metre after A: no straight.
+            Bend {
+                name: "B",
+                from: 201.0 * m,
+                to: 300.0 * m,
+            },
+            // Two metres after B: a straight.
+            Bend {
+                name: "C",
+                from: 302.0 * m,
+                to: 1023.0 * m,
+            },
+        ];
+        let names: Vec<(String, f64, f64)> = around(&bends, 1024.0)
+            .into_iter()
+            .map(|s| (s.name, s.from_m, s.to_m))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("A 手前".to_string(), 0.0, 100.0),
+                ("A".to_string(), 100.0, 200.0),
+                ("B".to_string(), 201.0, 300.0),
+                ("C 手前".to_string(), 300.0, 302.0),
+                // C ends a metre before the line: no home straight.
+                ("C".to_string(), 302.0, 1023.0),
+            ]
+        );
+        let last = around(&bends[..2], 1024.0);
+        assert_eq!(
+            (last[3].name.as_str(), last[3].from_m, last[3].to_m),
+            ("ホームストレート", 300.0, 1024.0)
+        );
+    }
+
+    #[test]
+    fn values_between_rows_are_on_the_line_between_them() {
+        let mut l = lap(1, 72.0);
+        l.distance = vec![10.0, 20.0, 30.0];
+        l.time = vec![1.0, 2.0, 3.0];
+        l.channels = BTreeMap::from([("speed_kmh".to_string(), vec![5.0, 9.0, 1.0])]);
+        let r = resample(&l, &[5.0, 15.0, 25.0, 40.0]);
+        assert_eq!(r.channels["speed_kmh"], [5.0, 7.0, 5.0, 1.0]);
+        assert_eq!(r.time, [1.0, 1.5, 2.5, 3.0]);
+    }
+
+    #[test]
+    fn no_grid_without_a_step_or_laps() {
+        assert!(grid(&[lap(1, 72.0)], 0.0).is_empty());
+        assert!(grid(&[], 1.0).is_empty());
+        assert_eq!(grid(&[lap(1, 72.0)], 25.0), [0.0, 25.0, 50.0, 75.0, 100.0]);
+    }
+
+    #[test]
+    fn a_stretch_off_the_grid_is_left_out() {
+        let o = overlay(&[lap(1, 72.0)], 1.0);
+        let segs = [
+            Segment {
+                name: "in".into(),
+                from_m: 0.0,
+                to_m: 50.0,
+            },
+            Segment {
+                name: "off".into(),
+                from_m: 200.0,
+                to_m: 300.0,
+            },
+        ];
+        let rows = by_segment(&o, &segs, 0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].segment.name, "in");
     }
 }

@@ -667,8 +667,13 @@ mod tests {
     fn ticks_are_round() {
         assert_eq!(nice_step(4600.0, 10.0), 500.0);
         assert_eq!(nice_step(120.0, 6.0), 20.0);
-        assert_eq!(nice_step(7.0, 10.0), 1.0);
+        assert_eq!(nice_step(7.0, 10.0), 0.5);
         assert_eq!(nice_step(0.0, 10.0), 1.0);
+        assert_eq!(nice_step(f64::INFINITY, 10.0), 1.0);
+        // Each round number from where it is nearer.
+        let steps = [14.0, 15.0, 34.0, 35.0, 74.0, 75.0].map(|s| nice_step(s, 10.0));
+        assert_eq!(steps, [1.0, 2.0, 2.0, 5.0, 5.0, 10.0]);
+        assert_eq!(nice_step(3.0, 0.5), 2.0, "at least one tick");
     }
 
     #[test]

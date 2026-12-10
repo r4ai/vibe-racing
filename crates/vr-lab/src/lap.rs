@@ -60,17 +60,14 @@ impl LapData {
     }
 }
 
-/// What a lap is read for: these channels, or every numeric one.
+/// What a lap is read for: these channels, or every numeric one (the
+/// default).
 #[derive(Debug, Clone, Default)]
 pub struct Want {
     pub channels: Option<Vec<String>>,
 }
 
 impl Want {
-    pub fn all() -> Self {
-        Self { channels: None }
-    }
-
     pub fn only(keys: &[&str]) -> Self {
         Self {
             channels: Some(keys.iter().map(|k| k.to_string()).collect()),
@@ -232,9 +229,6 @@ pub fn from_lake(dir: &Path, session: &str, lap: i32, want: &Want) -> Result<Opt
             .collect::<Result<Vec<f64>, _>>()
     })?;
     let rows: Vec<Vec<f64>> = rows.collect::<Result<_, _>>()?;
-    if rows.len() < 2 {
-        return Ok(None);
-    }
     let length = length_of(&db, &files, &rows)?;
     let keep = forward(&rows.iter().map(|r| r[1]).collect::<Vec<_>>(), length);
     if keep.len() < 2 {
@@ -243,10 +237,8 @@ pub fn from_lake(dir: &Path, session: &str, lap: i32, want: &Want) -> Result<Opt
     let col = |i: usize| -> Vec<f64> { keep.iter().map(|&k| rows[k][i]).collect() };
     let t = col(0);
     let distance = col(1);
-    // From the line: the first row is a moment after it.
-    let v0 = (distance[1] - distance[0]) / (t[1] - t[0]).max(1e-6);
-    let lead = if v0 > 0.5 { distance[0] / v0 } else { 0.0 };
-    let time: Vec<f64> = t.iter().map(|x| x - t[0] + lead).collect();
+    // From the first row; `close` puts it on the line.
+    let time: Vec<f64> = t.iter().map(|x| x - t[0]).collect();
     let mut channels = BTreeMap::new();
     for (i, k) in keys.iter().enumerate() {
         channels.insert(k.clone(), col(2 + i));
@@ -472,6 +464,127 @@ mod tests {
         ];
         assert_eq!(forward(&d, length), [2, 3, 5, 7, 8]);
         assert!(forward(&[900.0, 950.0], length).is_empty());
+        // Half way is not the first half; 5 m after 90 m is the next lap,
+        // and nothing after it counts.
+        let d = [50.0, 10.0, 20.0, 15.0, 30.0, f64::NAN, 90.0, 5.0, 95.0];
+        assert_eq!(forward(&d, 100.0), [1, 2, 4, 6]);
+    }
+
+    /// A lake folder with one Parquet file of the rows `select` gives.
+    fn lake(select: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.parquet");
+        Connection::open_in_memory()
+            .unwrap()
+            .execute_batch(&format!(
+                "COPY ({select}) TO '{}' (FORMAT parquet)",
+                file.to_string_lossy()
+            ))
+            .unwrap();
+        dir
+    }
+
+    /// Five rows of lap 1 a second apart, 10 m/s, turning 90 °/s: a square
+    /// of 10 m sides that ends where it began.
+    const SQUARE: &str = "SELECT i::DOUBLE AS t, 1 AS lap, 5 + 10 * i::DOUBLE AS lap_m, \
+         (5 + 10 * i::DOUBLE) / 100 AS lap_pct, 36.0 AS speed_kmh, 90.0 AS yaw_dps, \
+         i * 2.0 AS rpm, CASE WHEN i = 2 THEN NULL ELSE 50.0 END AS throttle_pct \
+         FROM range(5) r(i)";
+
+    #[test]
+    fn a_lap_from_the_lake_has_the_channels_asked_for_and_its_line() {
+        let dir = lake(SQUARE);
+        let want = Want::only(&["throttle_pct", "rpm", "t", "nope"]);
+        let l = from_lake(dir.path(), "s", 1, &want).unwrap().unwrap();
+        assert_eq!(l.distance, [5.0, 15.0, 25.0, 35.0, 45.0]);
+        assert_eq!(l.time, [0.0, 1.0, 2.0, 3.0, 4.0]);
+        assert!((l.length_m - 100.0).abs() < 1e-9, "{}", l.length_m);
+        assert_eq!((l.time_s, l.len()), (Some(4.0), 5));
+        assert!(!l.is_empty());
+        assert_eq!(
+            l.channels.keys().collect::<Vec<_>>(),
+            ["rpm", "throttle_pct"]
+        );
+        assert_eq!(l.channels["rpm"], [0.0, 2.0, 4.0, 6.0, 8.0]);
+        assert!(l.channels["throttle_pct"][2].is_nan());
+        assert_eq!(l.channel("distance"), Some(&l.distance[..]));
+        assert_eq!(l.channel("time"), Some(&l.time[..]));
+        // The line from the speed (no vel_x) and the yaw.
+        assert!((l.y[1] - 10.0).abs() < 1e-9, "{:?}", l.y);
+        assert!((l.x[2] + 10.0).abs() < 1e-9, "{:?}", l.x);
+        let all = from_lake(dir.path(), "s", 1, &Want::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            all.channels.keys().collect::<Vec<_>>(),
+            ["lap_pct", "rpm", "speed_kmh", "throttle_pct", "yaw_dps"]
+        );
+        assert!(from_lake(dir.path(), "s", 2, &want).unwrap().is_none());
+    }
+
+    #[test]
+    fn two_rows_make_a_lap_and_one_does_not() {
+        let two = lake("SELECT i::DOUBLE AS t, 1 AS lap, 10.0 * i AS lap_m FROM range(2) r(i)");
+        let l = from_lake(two.path(), "s", 1, &Want::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!((l.distance.len(), l.length_m), (2, 10.0));
+        assert!(l.x.is_empty());
+        let one = lake("SELECT 0.0 AS t, 1 AS lap, 10.0 AS lap_m");
+        assert!(
+            from_lake(one.path(), "s", 1, &Want::default())
+                .unwrap()
+                .is_none()
+        );
+        // Every row in the second half: nothing goes forward from the start.
+        let late = lake(
+            "SELECT i::DOUBLE AS t, 1 AS lap, 90.0 + i AS lap_m, (90.0 + i) / 100 AS lap_pct \
+             FROM range(3) r(i)",
+        );
+        assert!(
+            from_lake(late.path(), "s", 1, &Want::default())
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_length_told_as_nothing_or_less_is_not_believed() {
+        // Lap 9 tells a length of 0, then of -100; lap 1 goes to 30 m.
+        for told in ["0.0", "-50.0"] {
+            let dir = lake(&format!(
+                "SELECT i::DOUBLE AS t, 1 AS lap, 10.0 * i AS lap_m, NULL::DOUBLE AS lap_pct \
+                 FROM range(4) r(i) \
+                 UNION ALL SELECT 9.0, 9, {told}, 0.5"
+            ));
+            let l = from_lake(dir.path(), "s", 1, &Want::default())
+                .unwrap()
+                .unwrap();
+            assert_eq!(l.length_m, 30.0, "told {told}");
+        }
+    }
+
+    #[test]
+    fn no_lap_without_parquet_files_or_the_columns_it_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "x").unwrap();
+        assert!(
+            from_lake(dir.path(), "s", 1, &Want::default())
+                .unwrap()
+                .is_none()
+        );
+        let missing = dir.path().join("missing");
+        assert!(
+            from_lake(&missing, "s", 1, &Want::default())
+                .unwrap()
+                .is_none()
+        );
+        let no_m = lake("SELECT 0.0 AS t, 1 AS lap");
+        assert!(
+            from_lake(no_m.path(), "s", 1, &Want::default())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
