@@ -27,6 +27,29 @@ const RIGHT: f32 = 16.0;
 const TOP: f32 = 12.0;
 const BOTTOM: f32 = 36.0;
 
+/// Directions the grip envelope is taken in: every 10 degrees.
+pub const ENVELOPE_BINS: usize = 36;
+
+/// The edge of the grip a lap used: in each direction around zero, the
+/// point furthest out, in order of angle. Directions never reached are
+/// left out, so a lap that only brakes and turns left is drawn open where
+/// it never went.
+pub fn envelope(points: &[(f64, f64)], bins: usize) -> Vec<(f64, f64)> {
+    let mut best: Vec<Option<(f64, (f64, f64))>> = vec![None; bins];
+    for &(x, y) in points {
+        if !(x.is_finite() && y.is_finite()) || bins == 0 {
+            continue;
+        }
+        let r = x.hypot(y);
+        let turn = y.atan2(x).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU;
+        let i = ((turn * bins as f64) as usize).min(bins - 1);
+        if best[i].is_none_or(|(b, _)| r > b) {
+            best[i] = Some((r, (x, y)));
+        }
+    }
+    best.into_iter().flatten().map(|(_, p)| p).collect()
+}
+
 /// The values shown across and up, a little wider than the points.
 pub fn bounds(series: &[Vec<(f64, f64)>], same_scale: bool) -> ((f64, f64), (f64, f64)) {
     let points = || series.iter().flatten();
@@ -195,6 +218,24 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                     }
                 });
                 f.fill(&dots, color);
+                if self.same_scale {
+                    let edge = envelope(s, ENVELOPE_BINS);
+                    if edge.len() > 2 {
+                        let line = Path::new(|p| {
+                            p.move_to(place(a, b, edge[0]));
+                            for v in &edge[1..] {
+                                p.line_to(place(a, b, *v));
+                            }
+                            p.close();
+                        });
+                        f.stroke(
+                            &line,
+                            Stroke::default()
+                                .with_color(Color { a: 0.9, ..color })
+                                .with_width(1.5),
+                        );
+                    }
+                }
             }
         });
         vec![geometry]
@@ -248,6 +289,42 @@ mod tests {
         );
         let none = area(Size::new(10.0, 10.0), false);
         assert_eq!((none.width, none.height), (1.0, 1.0));
+    }
+
+    #[test]
+    fn the_envelope_is_the_furthest_point_in_each_direction() {
+        let pts = [
+            (1.0, 0.0),
+            (2.0, 0.1),
+            (0.0, 1.5),
+            (0.1, 0.5),
+            (-1.0, 0.0),
+            (0.0, -2.0),
+            (f64::NAN, 3.0),
+            (0.0, f64::INFINITY),
+        ];
+        // East, north, west and south, in order of angle.
+        assert_eq!(
+            envelope(&pts, 4),
+            [(2.0, 0.1), (0.0, 1.5), (-1.0, 0.0), (0.0, -2.0)]
+        );
+        // Finer: the two points to the east fall apart.
+        let e = envelope(&pts, 360);
+        assert_eq!(e.first(), Some(&(1.0, 0.0)));
+        assert_eq!(e.len(), 6);
+        // Just below east comes last.
+        assert_eq!(
+            envelope(&[(1.0, 0.0), (1.0, -0.01)], 4),
+            [(1.0, 0.0), (1.0, -0.01)]
+        );
+        assert_eq!(envelope(&[(1.0, -0.01)], 4), [(1.0, -0.01)]);
+        assert!(envelope(&pts, 0).is_empty());
+        assert!(envelope(&[], 4).is_empty());
+        // A tie keeps the first.
+        assert_eq!(
+            envelope(&[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)], 1),
+            [(1.0, 0.0)]
+        );
     }
 
     #[test]
