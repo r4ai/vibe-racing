@@ -1254,6 +1254,9 @@ mod tests {
         assert!(!cheap(&r, true, 4));
         assert!(!cheap(&r, true, 9));
         assert!(cheap(&r, true, 10));
+        // A stop on the window's first lap is the mandatory one.
+        r.plans[0].stops = vec![10];
+        assert!(!cheap(&r, true, 4));
         // A stop for fuel before the window as well: cheap now.
         r.plans[0].stops = vec![9, 12];
         assert!(cheap(&r, true, 4));
