@@ -350,6 +350,8 @@ impl App {
                 head("周", 44.0),
                 head("タイム", 84.0),
                 head("順位", 48.0),
+                head("前の車", 64.0),
+                head("後ろの車", 64.0),
                 head("燃料", 56.0),
                 text("出来事").size(style::text::XS).style(muted)
             ]
@@ -376,6 +378,8 @@ impl App {
                     }
                 ),
                 cell(l.position.map_or("--".into(), |p| format!("P{p}")), 48.0),
+                cell(l.ahead_s.map_or("--".into(), |g| format!("{g:.3}")), 64.0),
+                cell(l.behind_s.map_or("--".into(), |g| format!("{g:.3}")), 64.0),
                 cell(
                     l.fuel_used_l.map_or("--".into(), |f| format!("{f:.2}")),
                     56.0

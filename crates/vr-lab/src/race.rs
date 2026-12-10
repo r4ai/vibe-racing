@@ -21,6 +21,11 @@ pub struct LapLog {
     pub invalid: bool,
     pub caution: bool,
     pub fuel_used_l: Option<f64>,
+    /// Seconds behind the car one place ahead as the lap ended, and the
+    /// car one place behind behind the player: whether a gap closed or
+    /// grew. From when each crossed the line on the same lap.
+    pub ahead_s: Option<f64>,
+    pub behind_s: Option<f64>,
     /// The player had an incident or went off on the lap.
     pub incident: bool,
     pub events: Vec<String>,
@@ -115,6 +120,18 @@ pub fn say(e: &Event) -> Option<String> {
     })
 }
 
+/// Seconds between the player and the car `by` places away (-1 ahead, 1
+/// behind) at the end of `lap`, positive either way.
+fn gap(r: &SessionRecord, lap: &vr_engine::LapRecord, by: i64) -> Option<f64> {
+    let place = i64::from(lap.position?) + by;
+    let other = r
+        .others
+        .iter()
+        .flat_map(|c| &c.laps)
+        .find(|o| o.lap == lap.lap && o.position.map(i64::from) == Some(place))?;
+    Some((lap.session_time_s - other.session_time_s) * -(by as f64))
+}
+
 /// The player's laps with the events of each: an event belongs to the lap
 /// that ends at or after it. Events after the last lap make a lap of their
 /// own, still running.
@@ -130,6 +147,8 @@ pub fn log(r: &SessionRecord) -> Vec<LapLog> {
             invalid: l.invalid,
             caution: l.caution,
             fuel_used_l: l.fuel_used_l,
+            ahead_s: gap(r, l, -1),
+            behind_s: gap(r, l, 1),
             incident: false,
             events: Vec::new(),
         })
@@ -193,6 +212,8 @@ pub fn log(r: &SessionRecord) -> Vec<LapLog> {
             invalid: false,
             caution: false,
             fuel_used_l: None,
+            ahead_s: None,
+            behind_s: None,
             incident: false,
             events: running,
         });
@@ -516,6 +537,40 @@ mod tests {
     }
 
     #[test]
+    fn each_lap_tells_the_gaps_to_the_cars_either_side() {
+        let mut r = record();
+        r.laps = vec![lap(1, 100.0), lap(2, 190.0)];
+        let other = |n: &str, laps: Vec<(i32, u32, f64)>| vr_engine::CarLaps {
+            car: vr_engine::CarRef {
+                idx: 1,
+                number: n.into(),
+                driver: n.into(),
+                class_name: None,
+                position: None,
+                class_position: None,
+            },
+            laps: laps
+                .into_iter()
+                .map(|(lap_n, p, end)| vr_engine::LapRecord {
+                    position: Some(p),
+                    ..lap(lap_n, end)
+                })
+                .collect(),
+        };
+        r.others = vec![
+            other("a", vec![(1, 2, 101.0), (2, 1, 188.5)]),
+            other("b", vec![(1, 3, 103.0), (2, 3, 192.25)]),
+        ];
+        let l = log(&r);
+        // Lap 1 in the lead (P1): nobody ahead; P2 a second behind.
+        assert_eq!((l[0].ahead_s, l[0].behind_s), (None, Some(1.0)));
+        // Lap 2 in P2: 1.5 s behind P1, 2.25 s ahead of P3.
+        assert_eq!((l[1].ahead_s, l[1].behind_s), (Some(1.5), Some(2.25)));
+        r.laps[1].position = None;
+        assert_eq!(log(&r)[1].ahead_s, None);
+    }
+
+    #[test]
     fn each_event_goes_to_the_lap_it_happened_on() {
         let mut r = record();
         r.laps = vec![lap(1, 100.0), lap(2, 190.0), lap(3, 280.0)];
@@ -567,6 +622,8 @@ mod tests {
                 invalid: false,
                 caution: false,
                 fuel_used_l: None,
+                ahead_s: None,
+                behind_s: None,
                 incident: false,
                 events: vec!["チェッカー".into(), "P3 → P2".into()],
             }
