@@ -16,7 +16,7 @@ CrewChief（レースエンジニア／スポッターの定番アプリ）が�
 | ライバルの追跡                       | `vr rival` で指名した車を毎周 `rival`（差・推移・前周の比較）。`vr live` の `rival_*` を無線の `when` に使える                                                                                                                                                                                                                    |
 | ライバルのピット                     | `pit_entry`・`pit_exit`（他車はレース中に「◯号車がピットイン」。クラスのトップは離れていても `is_leader`）、タイヤの種類の変更 `tyre_change`、クラスのトップの交代 `leader_changed`、`driver_changed`、`retired`                                                                                                                  |
 | 燃料・バッテリー                     | `fuel_low`、折り返しの `fuel_check`（足りる・ぎりぎり・節約の目標・給油が要る）、`vr fuel`（1 周の消費・完走までの量・給油を 1 回減らせる 1 周の目標 `save_target_l`）、作戦の `fuel_stop`、ハイブリッドのバッテリー `battery`（25・10 %、前の周の使用量と、その使い方であと何周もつか）                                          |
-| タイヤ                               | `tyre_temp`（熱すぎ・冷えすぎ）、`tyre_wear`（50・30・15 %）、空気の抜け `tyre_pressure_loss`、ロック `lock_up`（コーナー名付き）                                                                                                                                                                                                 |
+| タイヤ                               | `tyre_temp`（熱すぎ・冷えすぎ）、`tyre_wear`（50・30・15 %）、空気の抜け `tyre_pressure_loss`、ロック `lock_up`・ホイールスピン `wheel_spin`（コーナー名付き）                                                                                                                                                                    |
 | ブレーキ                             | `brake_temp`                                                                                                                                                                                                                                                                                                                      |
 | エンジン                             | エンストの `engine_stalled`、`damage`（ゲームの警告灯。灯のないゲームは水温・油温を車のいつもの値と比べる）                                                                                                                                                                                                                       |
 | 損傷・インシデント・ペナルティ       | `damage`、部位ごとの損傷の段階 `part_damage`（軽い・大きい・壊れた）、`incident`（上限があれば残り）、`penalty`、消化するペナルティ `penalty_to_serve`（ドライブスルー・ストップ＆ゴーなど。出た・最後の周・消化・取り消し）、`lap_invalidated`、`off_track`                                                                      |
@@ -62,7 +62,7 @@ CrewChief のピットメニュー操作やマクロに当たるのが `vr contr
 領域としては揃ったが、CrewChief より狭いところが残る。
 
 - タイヤの空気圧は抜け（`tyre_pressure_loss`）だけで、車ごとの適正値に対する高すぎ・低すぎは言わない。温度も車に関係なく決まった値（110 °C・55 °C）で比べる
-- ロック（`lock_up`）は、ゲームが走行中に車輪の速度を出すときだけ（iRacing は走行中に出さず、テレメトリーファイルの解析 `vr handling` で見る）。ホイールスピンは走行中には言わない
+- ロック（`lock_up`）とホイールスピン（`wheel_spin`）は、ゲームが走行中に車輪の速度を出すときだけ（iRacing は走行中に出さず、テレメトリーファイルの解析 `vr handling` で見る）
 - 部位ごとの損傷（`part_damage`）は、ゲームが部位の損傷を出すとき（AC・AMS2・F1）だけ。iRacing は修理の要否の警告だけ
-- コーナー名（`incident_ahead`・`lock_up`）は、名前を持っているコース（鈴鹿・スパ）だけ。ほかでは付かない
+- コーナー名（`incident_ahead`・`lock_up`・`wheel_spin`）は、名前を持っているコース（鈴鹿・スパ）だけ。ほかでは付かない
 - ピット作業の終わり（`pit_stop_done`）は、ゲームが作業中かを出すとき（iRacing・AMS2）だけ

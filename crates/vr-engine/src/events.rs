@@ -330,6 +330,14 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         corner: Option<String>,
     },
+    /// A wheel of the player's car spinning on the throttle (25 % faster
+    /// than the car for 0.3 s, from 5 m/s), likewise: once a lap at most.
+    WheelSpin {
+        wheel: String,
+        axle: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        corner: Option<String>,
+    },
     /// A tyre losing air: 30 kPa under the highest it reached on this set
     /// for 3 s while racing. In kPa.
     TyrePressureLoss {

@@ -84,6 +84,13 @@ pub const LOCK_SLIP: f64 = 0.25;
 pub const LOCK_S: f64 = 0.3;
 const LOCK_MIN_MPS: f64 = 15.0;
 const LOCK_BRAKE: f64 = 0.2;
+/// A wheel this much faster than the car on the throttle is spinning, for
+/// as long as a lock-up...
+pub const SPIN_SLIP: f64 = 0.25;
+/// ...from this speed (standing starts spin on purpose), on this much
+/// throttle.
+const SPIN_MIN_MPS: f64 = 5.0;
+const SPIN_THROTTLE: f64 = 0.5;
 /// A tyre this far under the highest it reached on the set is losing air
 /// (hot tyres rise as they warm; a puncture falls), told after `LASTS_S`;
 /// told again once back within the second value.
@@ -224,6 +231,9 @@ pub(crate) struct Alerts {
     /// told on.
     locked_since: [Option<f64>; 4],
     lock_told_lap: Option<i32>,
+    /// The same for wheels spinning on the throttle.
+    spun_since: [Option<f64>; 4],
+    spin_told_lap: Option<i32>,
     /// The highest pressure of each tyre on this set, and its loss.
     pressure_max: [Option<f64>; 4],
     pressure_loss: [Spell; 4],
@@ -261,6 +271,7 @@ impl Alerts {
         self.part_damage(f, &mut out);
         self.stalled(f, &mut out);
         self.lock_up(f, &mut out);
+        self.wheel_spin(f, &mut out);
         self.pressure(f, &mut out);
         if let Some(near) = traffic {
             self.traffic_looked = Some(f.session.time_s);
@@ -964,58 +975,48 @@ impl Alerts {
         let Some(p) = &f.player else {
             return;
         };
-        let t = f.session.time_s;
-        let car = f.player_car();
         let speed = p.speed_mps.unwrap_or(0.0);
-        let braking = p.on_track
-            && car.is_some_and(|c| !c.on_pit_road && c.surface == TrackSurface::OnTrack)
-            && speed >= LOCK_MIN_MPS
-            && p.brake.is_some_and(|b| b > LOCK_BRAKE);
-        let wheels = p.car.wheels.as_ref();
-        let speeds = wheels.map(|w| [&w.lf, &w.rf, &w.lr, &w.rr].map(|w| w.speed_mps));
-        let mut locked = None;
-        for i in 0..4 {
-            let lock = braking
-                && speeds
-                    .and_then(|s| s[i])
-                    .is_some_and(|v| v < speed * (1.0 - LOCK_SLIP));
-            if !lock {
-                self.locked_since[i] = None;
-                continue;
-            }
-            let since = *self.locked_since[i].get_or_insert(t);
-            if t - since >= LOCK_S && locked.is_none() {
-                locked = Some(i);
-            }
-        }
-        let lap = car.and_then(|c| c.lap);
-        let Some(i) = locked else {
+        let on = driving(f) && speed >= LOCK_MIN_MPS && p.brake.is_some_and(|b| b > LOCK_BRAKE);
+        let slow = |v: f64| v < speed * (1.0 - LOCK_SLIP);
+        let Some(i) = slipping(f, on, slow, &mut self.locked_since) else {
             return;
         };
-        if self.lock_told_lap.is_some() && self.lock_told_lap == lap {
+        let Some((corner, at)) = once_a_lap(f, &mut self.lock_told_lap) else {
             return;
-        }
-        self.lock_told_lap = lap;
-        let axle = if i < 2 { "front" } else { "rear" };
-        let corner = f
-            .session
-            .track
-            .as_ref()
-            .and_then(crate::tracks::of_track)
-            .zip(car.and_then(|c| c.lap_dist_pct))
-            .and_then(|(b, at)| crate::tracks::name_at(b, at))
-            .map(str::to_string);
-        let at = corner
-            .as_ref()
-            .map(|c| format!(" at {c}"))
-            .unwrap_or_default();
+        };
         out.push((
             EventKind::LockUp {
                 wheel: CORNERS[i].to_string(),
-                axle: axle.into(),
+                axle: axle(i).into(),
                 corner,
             },
             format!("lock-up {}{at}", CORNERS[i].to_uppercase()),
+        ));
+    }
+
+    /// A wheel spinning on the throttle for a moment, likewise: once a lap
+    /// at most, with the corner where the track is known.
+    fn wheel_spin(&mut self, f: &Frame, out: &mut Found) {
+        let Some(p) = &f.player else {
+            return;
+        };
+        let speed = p.speed_mps.unwrap_or(0.0);
+        let on =
+            driving(f) && speed >= SPIN_MIN_MPS && p.throttle.is_some_and(|t| t > SPIN_THROTTLE);
+        let fast = |v: f64| v > speed * (1.0 + SPIN_SLIP);
+        let Some(i) = slipping(f, on, fast, &mut self.spun_since) else {
+            return;
+        };
+        let Some((corner, at)) = once_a_lap(f, &mut self.spin_told_lap) else {
+            return;
+        };
+        out.push((
+            EventKind::WheelSpin {
+                wheel: CORNERS[i].to_string(),
+                axle: axle(i).into(),
+                corner,
+            },
+            format!("wheelspin {}{at}", CORNERS[i].to_uppercase()),
         ));
     }
 
@@ -1272,6 +1273,69 @@ fn tyre_temp(corner: &str, temp_c: f64, state: &str) -> (EventKind, String) {
         },
         format!("tyre {state} {}: {temp_c:.0}C", corner.to_uppercase()),
     )
+}
+
+/// The player on the track itself, not off it or in the pit lane.
+fn driving(f: &Frame) -> bool {
+    f.player.as_ref().is_some_and(|p| p.on_track)
+        && f.player_car()
+            .is_some_and(|c| !c.on_pit_road && c.surface == TrackSurface::OnTrack)
+}
+
+fn axle(wheel: usize) -> &'static str {
+    if wheel < 2 { "front" } else { "rear" }
+}
+
+/// The first wheel whose speed has been `off` for `LOCK_S` while `on`,
+/// keeping since when each has been.
+fn slipping(
+    f: &Frame,
+    on: bool,
+    off: impl Fn(f64) -> bool,
+    since: &mut [Option<f64>; 4],
+) -> Option<usize> {
+    let t = f.session.time_s;
+    let speeds = f
+        .player
+        .as_ref()
+        .and_then(|p| p.car.wheels.as_ref())
+        .map(|w| [&w.lf, &w.rf, &w.lr, &w.rr].map(|w| w.speed_mps));
+    let mut found = None;
+    for (i, at) in since.iter_mut().enumerate() {
+        if !(on && speeds.and_then(|s| s[i]).is_some_and(&off)) {
+            *at = None;
+            continue;
+        }
+        let from = *at.get_or_insert(t);
+        if t - from >= LOCK_S && found.is_none() {
+            found = Some(i);
+        }
+    }
+    found
+}
+
+/// Whether this lap has not been told yet (marking it told), with the
+/// corner and its " at …" for the text.
+fn once_a_lap(f: &Frame, told: &mut Option<i32>) -> Option<(Option<String>, String)> {
+    let car = f.player_car();
+    let lap = car.and_then(|c| c.lap);
+    if told.is_some() && *told == lap {
+        return None;
+    }
+    *told = lap;
+    let corner = f
+        .session
+        .track
+        .as_ref()
+        .and_then(crate::tracks::of_track)
+        .zip(car.and_then(|c| c.lap_dist_pct))
+        .and_then(|(b, at)| crate::tracks::name_at(b, at))
+        .map(str::to_string);
+    let at = corner
+        .as_ref()
+        .map(|c| format!(" at {c}"))
+        .unwrap_or_default();
+    Some((corner, at))
 }
 
 #[cfg(test)]

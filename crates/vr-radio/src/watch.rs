@@ -96,7 +96,7 @@ impl Group {
             "penalty" | "lap_invalidated" | "penalty_to_serve" => Self::Incident,
             // The car itself: told with its damage.
             "tyre_temp" | "tyre_wear" | "brake_temp" | "part_damage" | "engine_stalled"
-            | "lock_up" | "tyre_pressure_loss" => Self::Incident,
+            | "lock_up" | "wheel_spin" | "tyre_pressure_loss" => Self::Incident,
             "pit_window" | "pit_speeding" | "mandatory_stop" | "pit_stop_done"
             | "pit_limiter_off" => Self::Pit,
             "track_temp" => Self::Weather,
