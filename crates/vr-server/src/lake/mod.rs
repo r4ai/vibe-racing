@@ -40,6 +40,18 @@ const CARS_EVERY_S: f64 = 0.1;
 const CONDITIONS_EVERY_S: f64 = 1.0;
 /// Written this often: what a crash loses, and how old the newest data is.
 pub const FLUSH_EVERY: Duration = Duration::from_secs(5);
+/// A table's parts merged into one file once there are this many: a
+/// question then opens a few dozen files of a long session, not thousands.
+pub const MERGE_PARTS: usize = 64;
+/// The tables written a part at each flush.
+const FLUSHED: [&str; 6] = [
+    "telemetry",
+    "cars",
+    "conditions",
+    "channels",
+    "controls",
+    "crossings",
+];
 
 /// A car beginning a corner.
 struct Crossing {
@@ -317,15 +329,9 @@ impl Writer {
         }
         let dir = folder(dir, session);
         let name = format!("part-{first}");
-        for table in [
-            "telemetry",
-            "cars",
-            "conditions",
-            "channels",
-            "controls",
-            "crossings",
-        ] {
+        for table in FLUSHED {
             self.copy(table, &dir.join(table), &name)?;
+            self.merge(&dir.join(table), MERGE_PARTS)?;
         }
         Ok(())
     }
@@ -420,6 +426,57 @@ impl Writer {
         std::fs::rename(&part, &done).with_context(|| format!("{}", done.display()))?;
         Ok(())
     }
+
+    /// With at least `at` parts in the folder, their rows into one
+    /// `run-<first>.parquet`, in the order written, and the parts gone. The
+    /// run is written aside first; between its arrival and the parts going a
+    /// reader can see both for a moment.
+    fn merge(&self, dir: &Path, at: usize) -> Result<()> {
+        let mut parts = parts(dir);
+        if parts.len() < at {
+            return Ok(());
+        }
+        parts.sort_by_key(|(n, _)| *n);
+        let list = parts
+            .iter()
+            .map(|(_, p)| format!("'{}'", query::sql_path(p)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let name = format!("run-{}", parts[0].0);
+        let aside = dir.join(format!("{name}.parquet.part"));
+        let done = dir.join(format!("{name}.parquet"));
+        self.db.execute_batch(&format!(
+            "SET preserve_insertion_order = true; \
+             COPY (SELECT * FROM read_parquet([{list}], union_by_name = true)) \
+             TO '{}' (FORMAT parquet, COMPRESSION zstd);",
+            query::sql_path(&aside)
+        ))?;
+        std::fs::rename(&aside, &done).with_context(|| format!("{}", done.display()))?;
+        for (_, p) in parts {
+            std::fs::remove_file(&p).with_context(|| format!("{}", p.display()))?;
+        }
+        Ok(())
+    }
+}
+
+/// The parts written in a table's folder, by the time of their first row.
+fn parts(dir: &Path) -> Vec<(i64, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|e| {
+            let path = e.ok()?.path();
+            let n = path
+                .file_name()?
+                .to_str()?
+                .strip_prefix("part-")?
+                .strip_suffix(".parquet")?
+                .parse()
+                .ok()?;
+            Some((n, path))
+        })
+        .collect()
 }
 
 /// The row of the straight from the line to the first corner.
@@ -522,6 +579,66 @@ mod tests {
         w.push(&frame_at(20.0, 0.14, 0.0));
         w.push(&frame_at(21.0, 0.16, 0.0));
         assert_eq!(w.crossings.len(), 1);
+    }
+
+    /// The `.parquet` files in a folder, by name.
+    fn files(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn parts_are_merged_into_a_run_in_their_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = Writer::new().unwrap();
+        let dir = tmp.path().join("telemetry");
+        // Three flushes of two frames each; a part's name is its first frame.
+        for i in 0..3 {
+            for k in 0..2 {
+                let mut f = frame_at(f64::from(i * 2 + k), 0.5, 4000.0);
+                f.timestamp_ms = 1_000 + i64::from(i * 2 + k);
+                w.push(&f);
+            }
+            w.flush(tmp.path(), "s").unwrap();
+        }
+        let lake = folder(tmp.path(), "s");
+        let tel = lake.join("telemetry");
+        assert_eq!(
+            files(&tel),
+            ["part-1000.parquet", "part-1002.parquet", "part-1004.parquet"]
+        );
+        // Under the count: nothing merged.
+        w.merge(&tel, 4).unwrap();
+        assert_eq!(files(&tel).len(), 3);
+        w.merge(&tel, 3).unwrap();
+        assert_eq!(files(&tel), ["run-1000.parquet"]);
+        let times: Vec<f64> = w
+            .db
+            .prepare(&format!(
+                "SELECT t FROM read_parquet('{}')",
+                query::sql_path(&tel.join("run-1000.parquet"))
+            ))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(times, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        // New parts after a run: the run stays, the parts come.
+        let mut f = frame_at(6.0, 0.5, 4000.0);
+        f.timestamp_ms = 1_006;
+        w.push(&f);
+        w.flush(tmp.path(), "s").unwrap();
+        assert_eq!(files(&tel), ["part-1006.parquet", "run-1000.parquet"]);
+        // Only `part-<ms>.parquet` files count.
+        std::fs::write(tel.join("part-x.parquet"), b"").unwrap();
+        std::fs::write(tel.join("part-7.parquet.part"), b"").unwrap();
+        assert_eq!(parts(&tel), [(1006, tel.join("part-1006.parquet"))]);
+        assert!(parts(&dir).is_empty(), "no folder");
     }
 
     #[test]
