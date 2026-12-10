@@ -371,3 +371,61 @@ fn framing() {
     c.buf = vec![0, 1, 2, 3];
     assert_eq!(c.next(), Err(()));
 }
+
+#[test]
+fn beamng_over_outgauge() {
+    assert_eq!(
+        udp_addr("127.0.0.1", BEAMNG_PORT).unwrap(),
+        "127.0.0.1:4444".parse().unwrap()
+    );
+    assert_eq!(
+        udp_addr("0.0.0.0:4445", BEAMNG_PORT).unwrap(),
+        "0.0.0.0:4445".parse().unwrap()
+    );
+    assert_eq!(
+        udp_addr("::1", BEAMNG_PORT).unwrap(),
+        "[::1]:4444".parse().unwrap()
+    );
+    assert!(udp_addr("no such host.invalid", BEAMNG_PORT).is_err());
+
+    let mut src = crate::open_beamng("127.0.0.1:0").unwrap();
+    assert_eq!(src.game(), "beamng");
+    assert!(!src.insim_connected());
+    assert_eq!(src.outsim_addr(), None);
+    let og = src.outgauge_addr().unwrap();
+    let game = UdpSocket::bind(local()).unwrap();
+    // OutSim comes on the OutGauge port too.
+    game.send_to(
+        &Motion {
+            vel: [0.0, 12.0, 0.0],
+            ..Default::default()
+        }
+        .bytes(),
+        og,
+    )
+    .unwrap();
+    let g = Gauge {
+        car: "beam".into(),
+        ..Default::default()
+    };
+    game.send_to(&g.bytes(), og).unwrap();
+    let f = frame(&mut src);
+    assert_eq!(f.game, "beamng");
+    assert_eq!(f.cars.len(), 1);
+    assert_eq!(f.cars[0].car_name, None, "BeamNG's fixed name names no car");
+    assert_eq!(f.player.unwrap().car.velocity_x_mps, Some(12.0));
+
+    // The port is taken: told as BeamNG's.
+    let Err(SourceError::NotRunning(m)) = LfsSource::beamng(og) else {
+        panic!("the port is taken");
+    };
+    assert!(m.starts_with("BeamNG.drive: cannot listen on UDP"), "{m}");
+
+    // From LFS, the same name is a car's.
+    let mut lfs = udp_only();
+    game.send_to(&g.bytes(), lfs.outgauge_addr().unwrap())
+        .unwrap();
+    let f = frame(&mut lfs);
+    assert_eq!(f.game, "lfs");
+    assert_eq!(f.cars[0].car_name.as_deref(), Some("beam"));
+}

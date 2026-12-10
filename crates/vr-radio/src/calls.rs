@@ -229,6 +229,17 @@ pub fn tell(e: &RaceEvent, v: &Values) -> Told {
                 None => format!("{axle}がロックしてる。"),
             })
         }
+        "wheel_spin" if driving => {
+            let axle = if text(e, "axle") == "rear" {
+                "リア"
+            } else {
+                "フロント"
+            };
+            Told::Say(match e.rest.get("corner").and_then(Value::as_str) {
+                Some(c) => format!("{c}の立ち上がりで{axle}が空転してる、アクセルを丁寧に。"),
+                None => format!("{axle}が空転してる、アクセルを丁寧に。"),
+            })
+        }
         "tyre_pressure_loss" => {
             let at = match text(e, "corner").as_str() {
                 "lf" => "左前",
@@ -1091,6 +1102,21 @@ mod tests {
         assert_eq!(said(&lock("rear", ""), &racing()), "リアがロックしてる。");
         assert_eq!(
             tell(&event(&lock("rear", "")), &values(&[("speed", 0.0)])),
+            Told::Nothing
+        );
+        let spin = |axle: &str, corner: &str| {
+            format!(r#"{{"type":"wheel_spin","text":"t","wheel":"lr","axle":"{axle}"{corner}}}"#)
+        };
+        assert_eq!(
+            said(&spin("rear", r#","corner":"ヘアピン""#), &racing()),
+            "ヘアピンの立ち上がりでリアが空転してる、アクセルを丁寧に。"
+        );
+        assert_eq!(
+            said(&spin("front", ""), &racing()),
+            "フロントが空転してる、アクセルを丁寧に。"
+        );
+        assert_eq!(
+            tell(&event(&spin("rear", "")), &values(&[("speed", 0.0)])),
             Told::Nothing
         );
         for (c, want) in [

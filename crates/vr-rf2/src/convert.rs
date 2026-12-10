@@ -581,6 +581,10 @@ fn player(
                 speed_limit_mps: p
                     .extended
                     .and_then(|e| positive(e.f64("mCurrentPitSpeedLimit"))),
+                // Stopped in the box: the crew at work until it leaves.
+                service_active: me
+                    .and_then(|v| v.i64("mPitState"))
+                    .map(|s| s == PIT_STOPPED),
                 planned: me
                     .filter(|v| v.i64("mPitState") == Some(PIT_REQUEST))
                     .map(|_| "player requested".into()),
@@ -1335,6 +1339,7 @@ mod tests {
             let p = f.player.as_ref().unwrap();
             assert!(!p.on_track);
             assert_eq!(p.car.pit.in_stall, Some(true));
+            assert_eq!(p.car.pit.service_active, Some(true));
             let other = f.car(12).unwrap();
             assert_eq!(other.surface, TrackSurface::ApproachingPits);
             assert_eq!((other.position, other.class_position), (None, None));
@@ -1351,6 +1356,7 @@ mod tests {
             assert_eq!(f.player_car().unwrap().surface, TrackSurface::OffTrack);
             let pit = f.player.unwrap().car.pit;
             assert_eq!(pit.planned.as_deref(), Some("player requested"));
+            assert_eq!(pit.service_active, Some(false), "requested, not stopped");
             // Two wheels in the grass are still on track.
             img.car(ME)
                 .telem

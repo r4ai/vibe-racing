@@ -80,21 +80,21 @@ F1 24 以前（形式 2024 以前）は配置が違うので読まない。
 
 ## Lap Data（全車）
 
-| 項目                                                 | Frame                                                                                 |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `carPosition`                                        | `position`・`class_position`                                                          |
-| `currentLapNum`                                      | `lap`、`laps_completed` は 1 引く                                                     |
-| `lapDistance`                                        | `lap_dist_pct`（÷ 全長）。線を越える前の負の値は 1 周前に回す                         |
-| `lastLapTimeInMS`                                    | `last_lap_s`                                                                          |
-| `deltaToRaceLeader*`                                 | 決勝のみ `gap_to_leader_s`（分と ms を合わせる）。先頭は 0                            |
-| `pitStatus`                                          | 1 は `approaching_pits`、2 は `in_pit_stall`。0 以外で `on_pit_road`                  |
-| `driverStatus`                                       | 0（ガレージ）は `in_pit_stall`、自車は `on_track` が偽                                |
-| `currentLapInvalid`                                  | `CarExtra.lap_invalidated`                                                            |
-| `resultStatus`                                       | 4 以上（リタイア・失格など）で `CarExtra.retired`                                     |
-| `currentLapTimeInMS`（自車）                         | `current_lap_s`                                                                       |
-| `totalWarnings`（自車）                              | `incidents`                                                                           |
-| `penalties`（自車）                                  | `penalty_s`                                                                           |
-| `numUnservedDriveThroughPens` / `StopGoPens`（自車） | `PitState.planned`（`drive through` / `stop and go`）、`PitState.penalty`（種類と数） |
+| 項目                                                 | Frame                                                                                      |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `carPosition`                                        | `position`・`class_position`                                                               |
+| `currentLapNum`                                      | `lap`、`laps_completed` は 1 引く                                                          |
+| `lapDistance`                                        | `lap_dist_pct`（÷ 全長）。線を越える前の負の値は 1 周前に回す                              |
+| `lastLapTimeInMS`                                    | `last_lap_s`                                                                               |
+| `deltaToRaceLeader*`                                 | 決勝のみ `gap_to_leader_s`（分と ms を合わせる）。先頭は 0                                 |
+| `pitStatus`                                          | 1 は `approaching_pits`、2 は `in_pit_stall`・`pit.service_active`。0 以外で `on_pit_road` |
+| `driverStatus`                                       | 0（ガレージ）は `in_pit_stall`、自車は `on_track` が偽                                     |
+| `currentLapInvalid`                                  | `CarExtra.lap_invalidated`                                                                 |
+| `resultStatus`                                       | 4 以上（リタイア・失格など）で `CarExtra.retired`                                          |
+| `currentLapTimeInMS`（自車）                         | `current_lap_s`                                                                            |
+| `totalWarnings`（自車）                              | `incidents`                                                                                |
+| `penalties`（自車）                                  | `penalty_s`                                                                                |
+| `numUnservedDriveThroughPens` / `StopGoPens`（自車） | `PitState.planned`（`drive through` / `stop and go`）、`PitState.penalty`（種類と数）      |
 
 ## Session History（全車、1 台ずつ）
 

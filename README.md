@@ -16,7 +16,7 @@ CLI `vr` がゲームのテレメトリを解析し、Claude Code / Codex 用ス
 - **常駐コレクター**: `vr serve` が 60 Hz で読み続け、周回・燃費・ギャップ推移を蓄積
 - **1 コマンド回答**: エージェントは原則 `vr brief` だけを実行
 - **スキル**: 返答の長さ・丸め・推測禁止の規範
-- **ゲーム非依存**: ゲーム固有の処理は入力アダプタに限定。対応は iRacing（Windows）、Automobilista 2（Windows）、Assetto Corsa（Windows、UDP なら他の PC から）、Assetto Corsa Competizione（Windows）、RaceRoom（Windows）、Le Mans Ultimate・rFactor 2（Windows）、F1 25・Forza Motorsport・Forza Horizon（UDP、コンソールも可）、Live for Speed（UDP・InSim、どの OS でも）
+- **ゲーム非依存**: ゲーム固有の処理は入力アダプタに限定。対応は iRacing（Windows）、Automobilista 2（Windows）、Assetto Corsa（Windows、UDP なら他の PC から）、Assetto Corsa Competizione（Windows）、RaceRoom（Windows）、Le Mans Ultimate・rFactor 2（Windows）、F1 25・Forza Motorsport・Forza Horizon（UDP、コンソールも可）、Live for Speed（UDP・InSim、どの OS でも）、BeamNG.drive（UDP、どの OS でも）
 
 ```mermaid
 flowchart LR
@@ -140,6 +140,7 @@ flowchart LR
 | F1 25                      | UDP 形式 2025          | 実走時のみ                   |
 | Forza Motorsport・Horizon  | Data Out（Sled・Dash） | 実走時のみ                   |
 | Live for Speed             | 0.7 以降（InSim 10）   | 実走時のみ                   |
+| BeamNG.drive               | OutGauge               | 実走時のみ                   |
 | Claude Code または Codex   | 現行版                 |                              |
 | VOICEVOX                   | 0.25 以上              | 音声無線のみ                 |
 
@@ -246,6 +247,14 @@ LFS の `cfg.txt` で OutGauge（ポート 30000）と OutSim（ポート 30001�
 - InSim だけでも自車のピット・ペナルティ・速度は読める（回転数やギアなどダッシュボードの値は OutGauge か OutSim から）
 - 燃料は割合だけ（タンク容量が出ない）、タイヤの温度・空気圧・摩耗とコース長は読めない
 - 何がどう読めるかは [crates/vr-lfs/docs/data.md](crates/vr-lfs/docs/data.md)
+
+### BeamNG.drive で使う
+
+Options → Other → Protocols で OutGauge UDP protocol を有効にし、IP を `127.0.0.1`、ポートを 4444 にする（OutSim も同じポートに送れば速度の向きが加わる）。
+あとは `vr serve --game beamng` を起動する。ポート 4444 は他のツールも使うため、自動では選ばれない。
+
+- 別の PC の BeamNG は、送り先をこの PC にして `vr serve --game beamng --host 0.0.0.0`（ポートは `--host 0.0.0.0:ポート`）
+- 送られるのは自車のダッシュボードだけ。周回・順位・他車・車名・コースは読めない
 
 ### 声で聞く
 

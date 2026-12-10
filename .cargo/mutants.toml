@@ -35,6 +35,9 @@ exclude_re = [
     # Equivalent: damage totals differing by exactly the 1e-6 tolerance do
     # not occur; the tolerance only absorbs float noise.
     'replace < with <= in Alerts::part_damage',
+    # Equivalent: a file's age is never exactly the quiet time to the
+    # nanosecond.
+    'replace < with <= in Writer::merge_session',
     # Equivalent: CAUTION and CAUTION_WAVING are disjoint bits, so `|` and `^`
     # build the same mask.
     'replace \| with \^ in flags',

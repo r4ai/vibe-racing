@@ -3252,6 +3252,112 @@ fn a_locked_wheel_is_told_once_a_lap_with_the_corner() {
 }
 
 #[test]
+fn a_spinning_wheel_is_told_once_a_lap_with_the_corner() {
+    // 20 m/s: spinning over 25 m/s (25 % faster).
+    let at_wheel = |t: f64, lap: i32, spun: usize, v: f64, throttle: f64| {
+        let mut f = frame(SessionKind::Race, t, vec![car(0, 1, lap, 0.5)], 0);
+        let track = f.session.track.as_mut().unwrap();
+        track.name = "Suzuka".into();
+        track.length_m = Some(5780.0);
+        let p = f.player.as_mut().unwrap();
+        p.speed_mps = Some(20.0);
+        p.throttle = Some(throttle);
+        p.brake = Some(0.0);
+        let mut w = Wheels::default();
+        for (i, wheel) in [&mut w.lf, &mut w.rf, &mut w.lr, &mut w.rr]
+            .into_iter()
+            .enumerate()
+        {
+            wheel.speed_mps = Some(if i == spun { v } else { 20.0 });
+        }
+        p.car.wheels = Some(w);
+        f
+    };
+    let at = |t: f64, lap: i32, rr: f64, throttle: f64| at_wheel(t, lap, 3, rr, throttle);
+    let told = |st: &RaceState| events_of(st, &["wheel_spin"]);
+    let mut st = state();
+    st.ingest(at(1.0, 3, 25.1, 0.9));
+    st.ingest(at(1.29, 3, 25.1, 0.9));
+    assert!(told(&st).is_empty(), "not for 0.3 s yet");
+    st.ingest(at(1.3, 3, 25.1, 0.9));
+    let e = told(&st);
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0]["wheel"], "rr");
+    assert_eq!(e[0]["axle"], "rear");
+    assert_eq!(e[0]["corner"], "ヘアピン");
+    assert_eq!(st.event_log().last(1)[0].text, "wheelspin RR at ヘアピン");
+    // Again on the same lap: not told; on the next: told.
+    st.ingest(at(2.0, 3, 20.0, 0.9));
+    st.ingest(at(3.0, 3, 30.0, 0.9));
+    st.ingest(at(4.0, 3, 30.0, 0.9));
+    assert_eq!(told(&st).len(), 1);
+    st.ingest(at(5.0, 4, 30.0, 0.9));
+    st.ingest(at(6.0, 4, 30.0, 0.9));
+    assert_eq!(told(&st).len(), 2);
+    // Spinning for long, but at 25 m/s exactly, off the throttle (0.5
+    // exactly), too slow (under 5 m/s), off the track or on pit road: not
+    // wheelspin.
+    let held = |edit: &dyn Fn(&mut Frame)| {
+        let mut st = state();
+        for t in [1.0, 1.5, 2.0] {
+            let mut f = at(t, 3, 40.0, 0.9);
+            edit(&mut f);
+            st.ingest(f);
+        }
+        told(&st).len()
+    };
+    assert_eq!(held(&|_| {}), 1);
+    assert_eq!(
+        held(&|f| {
+            let p = f.player.as_mut().unwrap();
+            p.car.wheels.as_mut().unwrap().rr.speed_mps = Some(25.0);
+        }),
+        0
+    );
+    assert_eq!(
+        held(&|f| f.player.as_mut().unwrap().throttle = Some(0.5)),
+        0
+    );
+    assert_eq!(held(&|f| f.player.as_mut().unwrap().throttle = None), 0);
+    assert_eq!(
+        held(&|f| {
+            let p = f.player.as_mut().unwrap();
+            p.speed_mps = Some(4.9);
+            p.car.wheels.as_mut().unwrap().rr.speed_mps = Some(40.0);
+        }),
+        0
+    );
+    assert_eq!(
+        held(&|f| {
+            let p = f.player.as_mut().unwrap();
+            p.speed_mps = Some(5.0);
+            p.car.wheels.as_mut().unwrap().rr.speed_mps = Some(40.0);
+        }),
+        1,
+        "from 5 m/s"
+    );
+    assert_eq!(held(&|f| f.player.as_mut().unwrap().on_track = false), 0);
+    assert_eq!(held(&|f| f.cars[0].on_pit_road = true), 0);
+    assert_eq!(held(&|f| f.cars[0].surface = TrackSurface::OffTrack), 0);
+    // The left front: the front axle, without a corner off the known track.
+    let mut st = state();
+    let off_map = |t: f64| {
+        let mut f = at_wheel(t, 3, 0, 30.0, 0.9);
+        f.session.track.as_mut().unwrap().name = "Nowhere".into();
+        f
+    };
+    st.ingest(off_map(1.0));
+    st.ingest(off_map(1.5));
+    let e = told(&st);
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0]["axle"], "front");
+    assert_eq!(e[0].get("corner"), None);
+    assert_eq!(st.event_log().last(1)[0].text, "wheelspin LF");
+    // A lock-up and wheelspin are told apart.
+    assert!(events_of(&st, &["lock_up"]).is_empty());
+}
+
+#[test]
 fn a_tyre_losing_air_is_told_against_its_highest_on_the_set() {
     let at_speed = |t: f64, rr: f64, pit: bool, speed: f64| {
         let mut me = car(0, 1, 3, 0.5);

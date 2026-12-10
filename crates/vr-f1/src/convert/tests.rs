@@ -157,6 +157,7 @@ fn a_race_comes_out_whole() {
     assert_eq!(c.battery_pct, Some(0.75));
     assert_eq!(c.pit.speed_limit_mps, Some(80.0 / 3.6));
     assert_eq!(c.pit.in_stall, Some(false));
+    assert_eq!(c.pit.service_active, Some(false));
     assert_eq!(c.pit.window, None);
     assert_eq!(c.pit.planned, None);
     assert_eq!(c.penalty_s, None);
@@ -419,6 +420,17 @@ fn penalties_flags_and_the_pit_window() {
         })
     );
     assert_eq!(p.car.pit.in_stall, Some(false));
+    assert_eq!(
+        p.car.pit.service_active,
+        Some(false),
+        "pitting, not in the box"
+    );
+    // In the box: being serviced.
+    let f = st
+        .ingest(&with_player_lap(&s, |l| _ = l.set("pitStatus", 2.0)), 0)
+        .unwrap();
+    let pit = f.player.unwrap().car.pit;
+    assert_eq!((pit.in_stall, pit.service_active), (Some(true), Some(true)));
     // No unserved penalties: none, not a drive-through of zero.
     let f = st.ingest(&with_player_lap(&s, |_| {}), 0).unwrap();
     assert_eq!(f.player.unwrap().car.pit.penalty, None);

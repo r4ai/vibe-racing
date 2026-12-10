@@ -8,6 +8,9 @@ Live for Speed（LFS、0.7 以降）が出す 3 つの出力と、`vr-lfs` が�
 
 どれも省略できる。OutGauge だけでも動き、OutSim と InSim が来ると中身が増える。
 
+BeamNG.drive も同じ配置の OutGauge と OutSim を送る（[docs.beamng.com/modding/protocols](https://docs.beamng.com/modding/protocols)）。
+`--game beamng` は 1 つのポート（既定 4444）で両方を受け、InSim はない。BeamNG の OutGauge は `Time`・`PLID`・`OilPressure`・`Display1`・`Display2` が 0 か空で、`Car` は常に `beam` なので車名にしない。
+
 配置の出典:
 
 - InSim と OutGauge・OutSim（Opts なし）: LFS 同梱の `docs/InSim.txt`（InSim 10、LFS 0.8C）。

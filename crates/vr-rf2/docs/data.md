@@ -106,42 +106,42 @@ LMU だけの項目（rF2 では予約領域）。
 
 ## 車ごと `VehicleScoringInfoV01`
 
-| 項目                                                                       | 単位・意味                                | Frame                                                                               |
-| -------------------------------------------------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------- |
-| `mID`                                                                      | 枠の番号                                  | `idx`。番号の無い車の `number`                                                      |
-| `mDriverName`                                                              | 運転者                                    | `driver`                                                                            |
-| `mVehicleName`                                                             | 車名（`#7` を含むことが多い）             | `number`（`#` の後の数字）、`car_name`（LMU は車種名を優先）                        |
-| `mTotalLaps`                                                               | 終えた周                                  | `laps_completed`、`lap` は +1                                                       |
-| `mSector`                                                                  | 0 第 3・1 第 1・2 第 2                    | セクターの境目の学習、`sector_s` の選び分け                                         |
-| `mFinishStatus`                                                            | 0 無し・1 完走・2 DNF・3 失格             | `retired`・`out_reason`、2 以上で `not_in_world`、自車の 3 で `disqualify`          |
-| `mLapDist`                                                                 | m                                         | `lap_dist_pct`（0〜1 に折り返す）                                                   |
-| `mPathLateral` / `mTrackEdge`                                              | m                                         | チャンネルのみ                                                                      |
-| `mBestSector1` / `mBestSector2`                                            | s、第 2 は第 1 との和                     | `best_sector_s` の 1・2                                                             |
-| `mBestLapTime` / `mLastLapTime`                                            | s                                         | `best_lap_s` / `last_lap_s`                                                         |
-| `mLastSector1` / `mLastSector2`                                            | s、第 2 は和                              | `sector_s`、第 3 は周のタイムから引く                                               |
-| `mCurSector1` / `mCurSector2`                                              | s、この周                                 | `sector_s`（通ったセクターのみ）                                                    |
-| `mNumPitstops`                                                             | 回数                                      | チャンネルのみ（`Frame` に項目が無い）                                              |
-| `mNumPenalties`                                                            | 未消化のペナルティの数                    | 旗 `black`（秒ではないので `penalty_s` は無し）                                     |
-| `mIsPlayer`                                                                | 自車                                      | `is_player`・`player_car_idx`                                                       |
-| `mControl`                                                                 | -1 無人・0 自分・1 AI・2 他人・3 リプレイ | `info`                                                                              |
-| `mInPits`                                                                  | ピットレーンにいる                        | `on_pit_road`                                                                       |
-| `mPlace`                                                                   | 1 から                                    | `position`、クラス内は `class_position` を数える                                    |
-| `mVehicleClass`                                                            | クラス名                                  | `class_name`、`class_id`（名前のハッシュ）                                          |
-| `mTimeBehindNext` / `mLapsBehindNext`                                      | s・周                                     | チャンネルのみ                                                                      |
-| `mTimeBehindLeader` / `mLapsBehindLeader`                                  | s・周                                     | 決勝で同一周回の車の `gap_to_leader_s`、先頭は 0                                    |
-| `mLapStartET` / `mTimeIntoLap`                                             | s                                         | チャンネルのみ                                                                      |
-| `mPos` / `mOri` / `mLocalRot` / `mLocalRotAccel` / `mLocalAccel`           | 世界・車の座標                            | チャンネルのみ                                                                      |
-| `mLocalVel`                                                                | m/s                                       | `extra.speed_mps`（大きさ）                                                         |
-| `mHeadlights` / `mServerScored` / `mIndividualPhase`                       |                                           | チャンネルのみ                                                                      |
-| `mPitState`                                                                | 0 無し・1 要求・2 進入・3 停止・4 退出    | 3 で `in_pit_stall`、2 でレーン外なら `approaching_pits`、自車の 1 で `pit.planned` |
-| `mQualification`                                                           | 予選順位                                  | 決勝の `grid_position`                                                              |
-| `mEstimatedLapTime`                                                        | s                                         | `est_lap_s`                                                                         |
-| `mPitGroup`                                                                | チーム                                    | `team`                                                                              |
-| `mFlag`                                                                    | 0 緑・6 青                                | 旗 `blue`                                                                           |
-| `mUnderYellow`                                                             | FCY 中                                    | チャンネルのみ                                                                      |
-| `mCountLapFlag`                                                            | 0 数えない・1 周のみ・2 周とタイム        | rF2 の `lap_invalidated`（2 以外）                                                  |
-| `mInGarageStall`                                                           | ガレージにいる                            | `in_pit_stall`・`pit.in_stall`                                                      |
-| `mUpgradePack[16]` / `mPitLapDist` / `mBestLapSector1` / `mBestLapSector2` |                                           | チャンネルのみ                                                                      |
+| 項目                                                                       | 単位・意味                                | Frame                                                                                                     |
+| -------------------------------------------------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `mID`                                                                      | 枠の番号                                  | `idx`。番号の無い車の `number`                                                                            |
+| `mDriverName`                                                              | 運転者                                    | `driver`                                                                                                  |
+| `mVehicleName`                                                             | 車名（`#7` を含むことが多い）             | `number`（`#` の後の数字）、`car_name`（LMU は車種名を優先）                                              |
+| `mTotalLaps`                                                               | 終えた周                                  | `laps_completed`、`lap` は +1                                                                             |
+| `mSector`                                                                  | 0 第 3・1 第 1・2 第 2                    | セクターの境目の学習、`sector_s` の選び分け                                                               |
+| `mFinishStatus`                                                            | 0 無し・1 完走・2 DNF・3 失格             | `retired`・`out_reason`、2 以上で `not_in_world`、自車の 3 で `disqualify`                                |
+| `mLapDist`                                                                 | m                                         | `lap_dist_pct`（0〜1 に折り返す）                                                                         |
+| `mPathLateral` / `mTrackEdge`                                              | m                                         | チャンネルのみ                                                                                            |
+| `mBestSector1` / `mBestSector2`                                            | s、第 2 は第 1 との和                     | `best_sector_s` の 1・2                                                                                   |
+| `mBestLapTime` / `mLastLapTime`                                            | s                                         | `best_lap_s` / `last_lap_s`                                                                               |
+| `mLastSector1` / `mLastSector2`                                            | s、第 2 は和                              | `sector_s`、第 3 は周のタイムから引く                                                                     |
+| `mCurSector1` / `mCurSector2`                                              | s、この周                                 | `sector_s`（通ったセクターのみ）                                                                          |
+| `mNumPitstops`                                                             | 回数                                      | チャンネルのみ（`Frame` に項目が無い）                                                                    |
+| `mNumPenalties`                                                            | 未消化のペナルティの数                    | 旗 `black`（秒ではないので `penalty_s` は無し）                                                           |
+| `mIsPlayer`                                                                | 自車                                      | `is_player`・`player_car_idx`                                                                             |
+| `mControl`                                                                 | -1 無人・0 自分・1 AI・2 他人・3 リプレイ | `info`                                                                                                    |
+| `mInPits`                                                                  | ピットレーンにいる                        | `on_pit_road`                                                                                             |
+| `mPlace`                                                                   | 1 から                                    | `position`、クラス内は `class_position` を数える                                                          |
+| `mVehicleClass`                                                            | クラス名                                  | `class_name`、`class_id`（名前のハッシュ）                                                                |
+| `mTimeBehindNext` / `mLapsBehindNext`                                      | s・周                                     | チャンネルのみ                                                                                            |
+| `mTimeBehindLeader` / `mLapsBehindLeader`                                  | s・周                                     | 決勝で同一周回の車の `gap_to_leader_s`、先頭は 0                                                          |
+| `mLapStartET` / `mTimeIntoLap`                                             | s                                         | チャンネルのみ                                                                                            |
+| `mPos` / `mOri` / `mLocalRot` / `mLocalRotAccel` / `mLocalAccel`           | 世界・車の座標                            | チャンネルのみ                                                                                            |
+| `mLocalVel`                                                                | m/s                                       | `extra.speed_mps`（大きさ）                                                                               |
+| `mHeadlights` / `mServerScored` / `mIndividualPhase`                       |                                           | チャンネルのみ                                                                                            |
+| `mPitState`                                                                | 0 無し・1 要求・2 進入・3 停止・4 退出    | 3 で `in_pit_stall`・`pit.service_active`、2 でレーン外なら `approaching_pits`、自車の 1 で `pit.planned` |
+| `mQualification`                                                           | 予選順位                                  | 決勝の `grid_position`                                                                                    |
+| `mEstimatedLapTime`                                                        | s                                         | `est_lap_s`                                                                                               |
+| `mPitGroup`                                                                | チーム                                    | `team`                                                                                                    |
+| `mFlag`                                                                    | 0 緑・6 青                                | 旗 `blue`                                                                                                 |
+| `mUnderYellow`                                                             | FCY 中                                    | チャンネルのみ                                                                                            |
+| `mCountLapFlag`                                                            | 0 数えない・1 周のみ・2 周とタイム        | rF2 の `lap_invalidated`（2 以外）                                                                        |
+| `mInGarageStall`                                                           | ガレージにいる                            | `in_pit_stall`・`pit.in_stall`                                                                            |
+| `mUpgradePack[16]` / `mPitLapDist` / `mBestLapSector1` / `mBestLapSector2` |                                           | チャンネルのみ                                                                                            |
 
 LMU だけ: `mSteamID`・`mVehFilename`（`info`）、`mAttackMode`・`mFuelFraction`・`mDRSState`（チャンネルのみ）。
 
