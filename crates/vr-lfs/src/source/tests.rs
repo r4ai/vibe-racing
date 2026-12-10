@@ -295,6 +295,45 @@ fn insim_over_tcp_with_a_fake_lfs() {
 }
 
 #[test]
+fn a_busy_outgauge_does_not_starve_insim() {
+    let lfs = TcpListener::bind(local()).unwrap();
+    let addr = lfs.local_addr().unwrap();
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let (go, wait) = mpsc::channel::<()>();
+    let game = std::thread::spawn(move || {
+        let (mut s, _) = lfs.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        take(&mut s, hello().len());
+        s.write_all(&fake::tiny(3, 0, 0)).unwrap();
+        wait.recv().unwrap();
+        // The keep-alive and the clock request, both from the first poll.
+        tx.send(take(&mut s, 8)).unwrap();
+    });
+    let mut src = LfsSource::bind(Addrs {
+        outgauge: local(),
+        outsim: None,
+        insim: Some(addr),
+    })
+    .unwrap();
+    let og = src.outgauge_addr().unwrap();
+    let udp = UdpSocket::bind(local()).unwrap();
+    for _ in 0..20 {
+        udp.send_to(&Gauge::default().bytes(), og).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    src.insim.as_mut().unwrap().clock_at = Instant::now() - CLOCK;
+    assert!(matches!(
+        src.poll(Duration::from_millis(50)).unwrap(),
+        Poll::Frame(_)
+    ));
+    go.send(()).unwrap();
+    let mut want = tiny_packet(0, tiny::NONE);
+    want.extend(tiny_packet(REQI, tiny::GTM));
+    assert_eq!(rx.recv().unwrap(), want);
+    game.join().unwrap();
+}
+
+#[test]
 fn no_lfs_listening() {
     // A port nobody listens on: refused at once, tried again later.
     let addr = TcpListener::bind(local()).unwrap().local_addr().unwrap();

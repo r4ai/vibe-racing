@@ -347,15 +347,16 @@ impl TelemetrySource for LfsSource {
         let deadline = Instant::now() + timeout;
         let mut buf = [0u8; BUF];
         loop {
-            for outsim in [false, true] {
-                if let Some(f) = self.read_udp(outsim, &mut buf)? {
-                    return Ok(Poll::Frame(Box::new(f)));
-                }
-            }
-            if let Some(f) = self.read_insim() {
+            // Every input is serviced on each pass, so a busy OutGauge
+            // stream cannot starve InSim keep-alives or the clock request.
+            let gauge = self.read_udp(false, &mut buf)?;
+            let motion = self.read_udp(true, &mut buf)?;
+            let insim = self.read_insim();
+            self.upkeep();
+            // The state merges every source; the last frame is the newest.
+            if let Some(f) = insim.or(motion).or(gauge) {
                 return Ok(Poll::Frame(Box::new(f)));
             }
-            self.upkeep();
             if Instant::now() >= deadline {
                 return Ok(if self.heard.is_none_or(|t| t.elapsed() > SILENT) {
                     // Not in a session (yet, or any more).
