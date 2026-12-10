@@ -842,6 +842,36 @@ fn sessions_can_be_managed() {
         "{}",
         stderr(&o)
     );
+    // Kept expressions: added, replaced, forgotten, read by every command.
+    assert_eq!(stdout(&run(&disc, &["lab", "math"])), "");
+    let kept = stdout(&run(
+        &disc,
+        &["lab", "math", "--add", "a=1", "--add", "b = a * 2"],
+    ));
+    assert_eq!(kept, "a = 1\nb = a * 2\n");
+    let kept = stdout(&run(
+        &disc,
+        &["lab", "math", "--add", "a=3", "--remove", "b"],
+    ));
+    assert_eq!(kept, "a = 3\n");
+    let kept = json(&run(&disc, &["lab", "math", "-f", "json"]));
+    assert_eq!(kept, serde_json::json!(["a = 3"]));
+    let o = run(&disc, &["lab", "math", "--add", "nope"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        stdout(&run(&disc, &["lab", "math"])),
+        "a = 3\n",
+        "unchanged"
+    );
+    std::fs::write(d.path().join("sessions").join("math.txt"), "bad\n").unwrap();
+    let o = run(&disc, &["lab", "stats", "last:1"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("math.txt:1: expected"),
+        "{}",
+        stderr(&o)
+    );
+    std::fs::remove_file(d.path().join("sessions").join("math.txt")).unwrap();
     let out = d.path().join("x.json");
     let o = run(
         &disc,

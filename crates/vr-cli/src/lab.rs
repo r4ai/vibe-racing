@@ -102,6 +102,16 @@ pub enum LabCmd {
         #[arg(long)]
         math: Vec<String>,
     },
+    /// The kept channel expressions (`math.txt` in the sessions folder),
+    /// which every command and the studio can draw by name.
+    Math {
+        /// Keeps `NAME=EXPRESSION`, in place of one of the same name.
+        #[arg(long)]
+        add: Vec<String>,
+        /// Forgets the expression of this name.
+        #[arg(long)]
+        remove: Vec<String>,
+    },
 }
 
 pub fn run(cmd: LabCmd, fmt: Format) -> anyhow::Result<ExitCode> {
@@ -145,8 +155,15 @@ fn load_math(
     Ok(l)
 }
 
-fn math(texts: &[String]) -> anyhow::Result<Vec<vr_lab::math::Definition>> {
-    vr_lab::math::definitions(texts).map_err(anyhow::Error::msg)
+/// The kept expressions and the `--math` ones, which win, and the given
+/// ones alone (they are drawn by default; the kept ones when named).
+fn math(
+    store: &SessionStore,
+    texts: &[String],
+) -> anyhow::Result<(Vec<vr_lab::math::Definition>, Vec<vr_lab::math::Definition>)> {
+    let given = vr_lab::math::definitions(texts).map_err(anyhow::Error::msg)?;
+    let kept = vr_lab::math::load(store.dir()).map_err(anyhow::Error::msg)?;
+    Ok((vr_lab::math::merge(kept, &given), given))
 }
 
 const STATS: [&str; 6] = [
@@ -300,12 +317,12 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             channels,
             math: texts,
         } => {
-            let defs = math(&texts)?;
+            let (defs, given) = math(store, &texts)?;
             let keys: Vec<String> = if channels.is_empty() {
                 STATS
                     .iter()
                     .map(|k| k.to_string())
-                    .chain(defs.iter().map(|d| d.name.clone()))
+                    .chain(given.iter().map(|d| d.name.clone()))
                     .collect()
             } else {
                 channels
@@ -382,7 +399,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             to,
             math: texts,
         } => {
-            let l = load_math(store, &s, &[channel.as_str()], &math(&texts)?)?;
+            let l = load_math(store, &s, &[channel.as_str()], &math(store, &texts)?.0)?;
             let values = l
                 .channel(&channel)
                 .with_context(|| format!("lap {} has no {channel}", l.lap))?;
@@ -516,12 +533,12 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             step,
             math: texts,
         } => {
-            let defs = math(&texts)?;
+            let (defs, given) = math(store, &texts)?;
             let keys: Vec<&str> = if channels.is_empty() {
                 vr_lab::channels::DEFAULT
                     .iter()
                     .copied()
-                    .chain(defs.iter().map(|d| d.name.as_str()))
+                    .chain(given.iter().map(|d| d.name.as_str()))
                     .collect()
             } else {
                 channels.iter().map(String::as_str).collect()
@@ -566,6 +583,24 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                             row.push(num(deltas[j][i], 3));
                         }
                         println!("{}", row.join(" "));
+                    }
+                }
+            }
+        }
+        LabCmd::Math { add, remove } => {
+            let mut kept = vr_lab::math::load(store.dir()).map_err(anyhow::Error::msg)?;
+            if !add.is_empty() || !remove.is_empty() {
+                let given = vr_lab::math::definitions(&add).map_err(anyhow::Error::msg)?;
+                kept.retain(|d| !remove.contains(&d.name));
+                kept = vr_lab::math::merge(kept, &given);
+                vr_lab::math::save(store.dir(), &kept)?;
+            }
+            let texts: Vec<&str> = kept.iter().map(|d| d.text.as_str()).collect();
+            match fmt {
+                Format::Json => crate::out::json(&texts)?,
+                Format::Text => {
+                    for t in texts {
+                        println!("{t}");
                     }
                 }
             }

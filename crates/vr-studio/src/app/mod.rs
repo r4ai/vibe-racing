@@ -412,6 +412,17 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 
 impl App {
     pub fn new(store: SessionStore) -> Self {
+        // The expressions kept from before, drawn as they were left.
+        let (math, error) = match vr_lab::math::load(store.dir()) {
+            Ok(m) => (m, None),
+            Err(e) => (Vec::new(), Some(format!("数式: {e}"))),
+        };
+        let channels = vr_lab::channels::DEFAULT
+            .iter()
+            .map(|s| s.to_string())
+            .chain(math.iter().map(|d| d.name.clone()))
+            .collect();
+        let preset = math.is_empty().then_some(Preset::Driver);
         Self {
             store,
             library: None,
@@ -423,23 +434,20 @@ impl App {
             data: HashMap::new(),
             loading: HashSet::new(),
             tracks: HashMap::new(),
-            channels: vr_lab::channels::DEFAULT
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            preset: Some(Preset::Driver),
+            channels,
+            preset,
             view: None,
             window: (0.0, 1.0),
             cursor: None,
             graph_cache: Cache::new(),
             map_cache: Cache::new(),
             scatter_cache: Cache::new(),
-            error: None,
+            error,
             tag_input: String::new(),
             mode: Mode::Graphs,
             pair: Pair::Grip,
             sheet: None,
-            math: Vec::new(),
+            math,
             math_input: String::new(),
             coach: Coach::default(),
             previous: None,
@@ -716,6 +724,7 @@ impl App {
                     self.math_input.clear();
                     self.preset = None;
                     self.error = None;
+                    self.keep_math();
                     self.rebuild();
                 }
                 Err(e) => self.error = Some(format!("数式: {e}")),
@@ -723,6 +732,7 @@ impl App {
             Message::RemoveMath(name) => {
                 self.math.retain(|m| m.name != name);
                 self.channels.retain(|k| *k != name);
+                self.keep_math();
                 self.rebuild();
             }
             Message::ByLoss(on) => self.by_loss = on,
@@ -976,6 +986,13 @@ impl App {
         self.window = (a, a + span);
         self.graph_cache.clear();
         self.scatter_cache.clear();
+    }
+
+    /// Keeps the expressions for the next start and for `vr lab`.
+    fn keep_math(&mut self) {
+        if let Err(e) = vr_lab::math::save(self.store.dir(), &self.math) {
+            self.error = Some(format!("数式を保存できません: {e}"));
+        }
     }
 
     fn nav(&mut self, nav: Nav) -> Task<Message> {
@@ -1594,6 +1611,11 @@ mod tests {
         assert_eq!(app.channels.iter().filter(|c| *c == "p").count(), 1);
         let l = app.view.as_ref().unwrap().overlay.laps[0].channels.clone();
         assert_eq!(l["p"][500], 2.0 * l["brake_pct"][500]);
+        // Kept for the next start, drawn as left.
+        let next = App::new(app.store.clone());
+        assert_eq!(next.math, app.math);
+        assert_eq!(next.channels.last().map(String::as_str), Some("p"));
+        assert_eq!((next.preset, next.error), (None, None));
         let _ = app.update(Message::MathInput("q = nope".into()));
         let _ = app.update(Message::AddMath);
         assert_eq!(app.error.as_deref(), Some("数式: the lap has no nope"));
@@ -1607,6 +1629,17 @@ mod tests {
         assert_eq!(app.math_input, "bad", "kept to be fixed");
         let _ = app.update(Message::RemoveMath("p".into()));
         assert!(app.math.is_empty() && !app.channels.iter().any(|c| c == "p"));
+        let next = App::new(app.store.clone());
+        assert!(next.math.is_empty());
+        assert_eq!(next.preset, Some(Preset::Driver));
+        std::fs::write(app.store.dir().join(vr_lab::math::FILE), "bad\n").unwrap();
+        let next = App::new(app.store.clone());
+        assert!(next.math.is_empty());
+        assert_eq!(
+            next.error.as_deref(),
+            Some("数式: math.txt:1: expected NAME = EXPRESSION: bad")
+        );
+        std::fs::remove_file(app.store.dir().join(vr_lab::math::FILE)).unwrap();
         assert!(
             !app.view.as_ref().unwrap().overlay.laps[0]
                 .channels

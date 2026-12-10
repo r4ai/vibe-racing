@@ -51,6 +51,51 @@ impl Func {
 pub struct Definition {
     pub name: String,
     pub expr: Expr,
+    /// As written, `name = expr`, to show and to keep.
+    pub text: String,
+}
+
+/// The file in the sessions folder that keeps the definitions made in the
+/// studio or with `vr lab math --add`: one `name = expr` a line, `#` for
+/// a note. Plain text, so a person can edit it and an agent can read it.
+pub const FILE: &str = "math.txt";
+
+/// The definitions kept in `dir`; none when there is no file. A line that
+/// does not read is told with its number.
+pub fn load(dir: &std::path::Path) -> Result<Vec<Definition>, String> {
+    let text = match std::fs::read_to_string(dir.join(FILE)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{FILE}: {e}")),
+    };
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| {
+            let l = l.trim();
+            !l.is_empty() && !l.starts_with('#')
+        })
+        .map(|(i, l)| definition(l).map_err(|e| format!("{FILE}:{}: {e}", i + 1)))
+        .collect()
+}
+
+/// Keeps `defs` in `dir`, in order.
+pub fn save(dir: &std::path::Path, defs: &[Definition]) -> std::io::Result<()> {
+    let mut out = String::from("# vr のチャンネルの式。1 行に `名前 = 式`。\n");
+    for d in defs {
+        out.push_str(&d.text);
+        out.push('\n');
+    }
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(FILE), out)
+}
+
+/// The kept definitions with `given` after them; one given under a kept
+/// name takes its place.
+pub fn merge(kept: Vec<Definition>, given: &[Definition]) -> Vec<Definition> {
+    kept.into_iter()
+        .filter(|k| !given.iter().any(|g| g.name == k.name))
+        .chain(given.iter().cloned())
+        .collect()
 }
 
 /// Reads `name = expr`.
@@ -64,6 +109,7 @@ pub fn definition(text: &str) -> Result<Definition, String> {
     }
     Ok(Definition {
         name: name.to_string(),
+        text: format!("{name} = {}", expr.trim()),
         expr: parse(expr)?,
     })
 }
@@ -495,6 +541,7 @@ mod tests {
     fn a_definition_names_a_new_channel() {
         let d = definition(" pedals = throttle_pct - brake_pct ").unwrap();
         assert_eq!(d.name, "pedals");
+        assert_eq!(d.text, "pedals = throttle_pct - brake_pct");
         assert_eq!(d.expr.channels(), ["throttle_pct", "brake_pct"]);
         let mut l = lap();
         add(&mut l, &d).unwrap();
@@ -536,5 +583,36 @@ mod tests {
         );
         let wrong = definitions(&["x = nope".to_string()]).unwrap();
         assert_eq!(apply(&mut l, &wrong).unwrap_err(), "the lap has no nope");
+    }
+
+    #[test]
+    fn definitions_are_kept_in_the_sessions_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sessions");
+        assert_eq!(load(&sub).unwrap(), []);
+        let defs = definitions(&["a = 1".to_string(), "b = a*2".to_string()]).unwrap();
+        save(&sub, &defs).unwrap();
+        let text = std::fs::read_to_string(sub.join(FILE)).unwrap();
+        assert_eq!(
+            text,
+            "# vr のチャンネルの式。1 行に `名前 = 式`。\na = 1\nb = a*2\n"
+        );
+        assert_eq!(load(&sub).unwrap(), defs);
+        std::fs::write(sub.join(FILE), "# note\n\n  \na = 1\nbad\n").unwrap();
+        assert_eq!(
+            load(&sub).unwrap_err(),
+            "math.txt:5: expected NAME = EXPRESSION: bad"
+        );
+        std::fs::remove_file(sub.join(FILE)).unwrap();
+        std::fs::create_dir(sub.join(FILE)).unwrap();
+        assert!(load(&sub).unwrap_err().starts_with("math.txt: "));
+    }
+
+    #[test]
+    fn a_given_definition_takes_the_place_of_a_kept_one() {
+        let kept = definitions(&["a = 1".to_string(), "b = 2".to_string()]).unwrap();
+        let given = definitions(&["a = 3".to_string(), "c = 4".to_string()]).unwrap();
+        let names: Vec<String> = merge(kept, &given).into_iter().map(|d| d.text).collect();
+        assert_eq!(names, ["b = 2", "a = 3", "c = 4"]);
     }
 }
