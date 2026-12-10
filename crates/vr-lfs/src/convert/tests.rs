@@ -963,18 +963,21 @@ fn penalties() {
     };
     let c = car(&mut st);
     assert_eq!((c.pit.planned, c.penalty_s), (None, Some(0.0)));
-    for (pen, planned, secs) in [
-        (penalty::DT, Some("drive through"), 0.0),
-        (penalty::DT_VALID, Some("drive through"), 0.0),
-        (penalty::SG, Some("stop and go"), 0.0),
-        (penalty::SG_VALID, Some("stop and go"), 0.0),
-        (penalty::S30, None, 30.0),
-        (penalty::S45, None, 45.0),
-        (0, None, 0.0),
+    assert_eq!(c.pit.penalty, None);
+    let (dt, sg) = (Some(PenaltyKind::DriveThrough), Some(PenaltyKind::StopGo));
+    for (pen, planned, kind, secs) in [
+        (penalty::DT, Some("drive through"), dt, 0.0),
+        (penalty::DT_VALID, Some("drive through"), dt, 0.0),
+        (penalty::SG, Some("stop and go"), sg, 0.0),
+        (penalty::SG_VALID, Some("stop and go"), sg, 0.0),
+        (penalty::S30, None, None, 30.0),
+        (penalty::S45, None, None, 45.0),
+        (0, None, None, 0.0),
     ] {
         st.insim(&fake::pen(1, 0, pen, 4), T0);
         let c = car(&mut st);
         assert_eq!(c.pit.planned.as_deref(), planned, "{pen}");
+        assert_eq!(c.pit.penalty.as_ref().map(|p| p.kind), kind, "{pen}");
         assert_eq!(c.penalty_s, Some(secs), "{pen}");
     }
     // The penalty also comes with each lap and split.

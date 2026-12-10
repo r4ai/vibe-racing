@@ -9,9 +9,9 @@
 
 use serde_json::{Value, json};
 use vr_core::{
-    Capabilities, CarExtra, CarState, CarTelemetry, Channel, Extras, Flag, Frame, PitState,
-    PlayerTelemetry, SessionKind, SessionPhase, SessionState, TrackInfo, TrackSurface, Warning,
-    Weather, Wetness, Wheel, Wheels,
+    Capabilities, CarExtra, CarState, CarTelemetry, Channel, Extras, Flag, Frame, Penalty,
+    PenaltyKind, PitState, PlayerTelemetry, SessionKind, SessionPhase, SessionState, TrackInfo,
+    TrackSurface, Warning, Weather, Wetness, Wheel, Wheels,
 };
 
 use crate::layout::{
@@ -417,6 +417,17 @@ impl State {
                 _ => None,
             },
             mandatory_done: self.race.must_pit().then_some(p.num_stops > 0),
+            penalty: match p.penalty {
+                penalty::DT | penalty::DT_VALID => Some(PenaltyKind::DriveThrough),
+                penalty::SG | penalty::SG_VALID => Some(PenaltyKind::StopGo),
+                _ => None,
+            }
+            .map(|kind| Penalty {
+                kind,
+                count: 1,
+                seconds: None,
+                laps_left: None,
+            }),
             ..Default::default()
         });
         let penalty_s = pl.map(|p| match p.penalty {
