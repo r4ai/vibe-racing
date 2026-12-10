@@ -2423,7 +2423,7 @@ fn a_mandatory_stop_is_told_in_races_from_its_window() {
         mandatory_calls(
             SessionKind::Race,
             mins,
-            &[(60.0, 2, no), (120.0, 2, no), (124.9, 2, no)]
+            &[(60.0, 2, no), (120.0, 2, no), (125.0, 2, no)]
         ),
         ["closing"]
     );
