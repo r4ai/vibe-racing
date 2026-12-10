@@ -584,24 +584,30 @@ fn sheet_text(s: &vr_lab::Sheet) -> String {
     for r in &s.rows {
         let sectors: Vec<String> = r.sectors.iter().map(|v| opt(*v, 3)).collect();
         let mut flags = Vec::new();
+        if r.first {
+            flags.push("first");
+        }
         if r.pit {
             flags.push("pit");
         }
         if r.invalid {
             flags.push("invalid");
         }
+        if r.caution {
+            flags.push("caution");
+        }
+        let share = |v: Option<f64>| v.map_or("--".into(), |v| format!("{:.1}%", v * 100.0));
         out.push_str(&format!(
-            "lap {} {} {} | S {} | top {} min {} | full {} brake {} | fuel {} | tyres {}{}\n",
+            "lap {} {} {} | S {} | top {} min {} | full {} brake {} coast {} | fuel {} | tyres {}{}\n",
             r.lap,
             r.time_s.map_or("--".into(), fmt_lap),
             r.gap_s.map_or("--".into(), |g| format!("{g:+.3}")),
             sectors.join(" "),
             opt(r.top_kmh, 0),
             opt(r.min_kmh, 0),
-            r.full_throttle
-                .map_or("--".into(), |v| format!("{:.0}%", v * 100.0)),
-            r.braking
-                .map_or("--".into(), |v| format!("{:.0}%", v * 100.0)),
+            share(r.full_throttle),
+            share(r.braking),
+            share(r.coasting),
             opt(r.fuel_l, 2),
             r.tyres_c.map_or("--".into(), |t| t
                 .iter()
@@ -617,10 +623,11 @@ fn sheet_text(s: &vr_lab::Sheet) -> String {
     }
     let best: Vec<String> = s.best_sectors.iter().map(|v| opt(*v, 3)).collect();
     out.push_str(&format!(
-        "best {} | best sectors {} | ideal {}\n",
+        "best {} | best sectors {} | ideal {} | ideal by corner {}\n",
         s.best_s.map_or("--".into(), fmt_lap),
         best.join(" "),
-        s.ideal_s.map_or("--".into(), fmt_lap)
+        s.ideal_s.map_or("--".into(), fmt_lap),
+        s.ideal_by_corner_s.map_or("--".into(), fmt_lap)
     ));
     out
 }
@@ -651,10 +658,13 @@ mod tests {
             min_kmh: Some(78.6),
             full_throttle: Some(0.555),
             braking: Some(0.124),
+            coasting: Some(0.0456),
             fuel_l: Some(2.512),
             tyres_c: Some([88.4, 90.0, 80.2, 81.0]),
             pit,
             invalid: lap == 3,
+            caution: lap == 3,
+            first: lap == 2,
             clean: !pit,
         };
         let mut bare = row(4, None, false);
@@ -662,20 +672,22 @@ mod tests {
         bare.tyres_c = None;
         bare.full_throttle = None;
         bare.braking = None;
+        bare.coasting = None;
         let s = vr_lab::Sheet {
             session: "s".into(),
             rows: vec![row(2, Some(90.0), false), row(3, Some(91.25), true), bare],
             best_s: Some(90.0),
             best_sectors: vec![Some(30.0), Some(29.5), Some(30.5)],
             ideal_s: Some(90.0),
+            ideal_by_corner_s: Some(89.5),
         };
         assert_eq!(
             sheet_text(&s),
             "s\n\
-             lap 2 1:30.000 +0.000 | S 30.000 29.500 30.500 | top 251 min 79 | full 56% brake 12% | fuel 2.51 | tyres 88/90/80/81\n\
-             lap 3 1:31.250 +1.250 | S 30.000 29.500 31.750 | top 251 min 79 | full 56% brake 12% | fuel 2.51 | tyres 88/90/80/81 | pit invalid\n\
-             lap 4 -- -- | S 30.000 29.500 -- | top -- min 79 | full -- brake -- | fuel 2.51 | tyres --\n\
-             best 1:30.000 | best sectors 30.000 29.500 30.500 | ideal 1:30.000\n"
+             lap 2 1:30.000 +0.000 | S 30.000 29.500 30.500 | top 251 min 79 | full 55.5% brake 12.4% coast 4.6% | fuel 2.51 | tyres 88/90/80/81 | first\n\
+             lap 3 1:31.250 +1.250 | S 30.000 29.500 31.750 | top 251 min 79 | full 55.5% brake 12.4% coast 4.6% | fuel 2.51 | tyres 88/90/80/81 | pit invalid caution\n\
+             lap 4 -- -- | S 30.000 29.500 -- | top -- min 79 | full -- brake -- coast -- | fuel 2.51 | tyres --\n\
+             best 1:30.000 | best sectors 30.000 29.500 30.500 | ideal 1:30.000 | ideal by corner 1:29.500\n"
         );
     }
 }

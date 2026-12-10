@@ -113,10 +113,10 @@ impl App {
             ("ベスト", best.map_or("--".into(), fmt_lap)),
             (
                 "理論ベスト",
-                self.view
+                self.sheet
                     .as_ref()
-                    .and_then(|v| v.ideal.as_ref())
-                    .map_or("--".into(), |i| fmt_lap(i.time_s)),
+                    .and_then(|s| s.ideal_by_corner_s)
+                    .map_or("--".into(), fmt_lap),
             ),
             ("周", r.laps_completed.to_string()),
         ];
@@ -151,19 +151,20 @@ impl App {
         .align_y(Center)
         .padding([16, 20]);
 
-        let mut body = row![
-            container(self.lap_list()).width(300).height(Fill),
-            vertical_separator(),
-            container(self.middle()).width(Fill).height(Fill),
-        ]
-        .height(Fill);
-        // The sheet needs the width; the map and the corners are about the
-        // graphs.
-        if self.mode != Mode::Sheet {
-            body = body
-                .push(vertical_separator())
-                .push(container(self.side()).width(330).height(Fill));
+        // The sheet is the list of laps itself and needs the width; the map
+        // and the corners are about the graphs.
+        let body = if self.mode == Mode::Sheet {
+            row![container(self.middle()).width(Fill).height(Fill)]
+        } else {
+            row![
+                container(self.lap_list()).width(300).height(Fill),
+                vertical_separator(),
+                container(self.middle()).width(Fill).height(Fill),
+                vertical_separator(),
+                container(self.side()).width(330).height(Fill),
+            ]
         }
+        .height(Fill);
 
         let mut page = column![header, separator()];
         if let Some(e) = &self.error {
@@ -318,10 +319,11 @@ impl App {
         header = header
             .push(head("最高", 52.0))
             .push(head("最低", 52.0))
-            .push(head("全開", 48.0))
+            .push(head("全開", 56.0))
             .push(head("ブレーキ", 56.0))
-            .push(head("燃料", 52.0))
-            .push(head("タイヤ °C", 150.0));
+            .push(head("惰行", 56.0))
+            .push(head("燃料 L", 56.0))
+            .push(head("タイヤ °C 前 / 後", 120.0));
         let mut rows = column![header].spacing(2);
         let num = |v: Option<f64>, places: usize, w: f32, color: Option<Color>| {
             let t = text(v.map_or("--".into(), |v| format!("{v:.places$}")))
@@ -335,7 +337,7 @@ impl App {
             }
         };
         let pct = |v: Option<f64>, w: f32| {
-            text(v.map_or("--".into(), |v| format!("{:.0}%", v * 100.0)))
+            text(v.map_or("--".into(), |v| format!("{:.1}%", v * 100.0)))
                 .size(style::text::SM)
                 .font(font::mono())
                 .width(w)
@@ -376,21 +378,17 @@ impl App {
             line = line
                 .push(num(r.top_kmh, 0, 52.0, None))
                 .push(num(r.min_kmh, 0, 52.0, None))
-                .push(pct(r.full_throttle, 48.0))
+                .push(pct(r.full_throttle, 56.0))
                 .push(pct(r.braking, 56.0))
-                .push(num(r.fuel_l, 2, 52.0, None))
-                .push(
-                    text(r.tyres_c.map_or("--".into(), |t| {
-                        t.iter()
-                            .map(|c| format!("{c:.0}"))
-                            .collect::<Vec<_>>()
-                            .join("  ")
-                    }))
-                    .size(style::text::SM)
-                    .font(font::mono())
-                    .width(150)
-                    .align_x(iced::alignment::Horizontal::Right),
-                );
+                .push(pct(r.coasting, 56.0))
+                .push(num(r.fuel_l, 2, 56.0, None))
+                .push(tyres(r.tyres_c));
+            if r.first {
+                line = line.push(badge("1周目").variant(badge::Variant::Outline));
+            }
+            if r.caution {
+                line = line.push(badge("黄旗").variant(badge::Variant::Secondary));
+            }
             if r.pit {
                 line = line.push(badge("PIT").variant(badge::Variant::Secondary));
             }
@@ -416,10 +414,13 @@ impl App {
             .map(|v| v.map_or("--".into(), |v| format!("{v:.3}")))
             .collect();
         let foot = text(format!(
-            "ベスト {} · ベストセクター {} · セクターの理論ベスト {}　（セクターは周の長さの 3 等分。紫は最速。行をクリックで比較に追加）",
+            "ベスト {} · ベストセクター {} · 理論ベスト: セクター {} / コーナー {}　（クリーンな周から。セクターは周の長さの 3 等分。ペダルは {:.0}% から踏んだ、全開は {:.0}% から。紫は最速。行をクリックで比較に追加）",
             s.best_s.map_or("--".into(), fmt_lap),
             sectors.join(" / "),
-            s.ideal_s.map_or("--".into(), fmt_lap)
+            s.ideal_s.map_or("--".into(), fmt_lap),
+            s.ideal_by_corner_s.map_or("--".into(), fmt_lap),
+            vr_lab::stats::PEDAL_ON_PCT,
+            vr_lab::stats::FULL_THROTTLE_PCT,
         ))
         .size(style::text::XS)
         .style(muted);
@@ -724,45 +725,7 @@ impl App {
         }
         let mut summary = column![table, separator(), total].spacing(6).padding(12);
         if self.window.1 - self.window.0 < self.length() * 0.98 {
-            let mut range = column![
-                text(format!(
-                    "表示範囲 {:.0}–{:.0} m: 最小–最大（平均）",
-                    self.window.0, self.window.1
-                ))
-                .size(style::text::XS)
-                .style(muted)
-            ]
-            .spacing(3);
-            for (key, laps) in self.window_stats() {
-                let label = if self.math.iter().any(|m| m.name == key) {
-                    key.clone()
-                } else {
-                    vr_lab::channels::info(&key).label
-                };
-                let mut line = row![].spacing(4);
-                for (k, st) in laps.iter().enumerate().take(2) {
-                    line = line.push(
-                        text(st.as_ref().map_or("--".into(), |s| {
-                            format!(
-                                "{}–{} ({})",
-                                graph::short(s.min),
-                                graph::short(s.max),
-                                graph::short(s.mean)
-                            )
-                        }))
-                        .size(style::text::XS)
-                        .font(font::mono())
-                        .color(colors[k])
-                        .width(148)
-                        .wrapping(iced::widget::text::Wrapping::None),
-                    );
-                }
-                range = range.push(column![
-                    text(label).size(style::text::XS).style(muted),
-                    line
-                ]);
-            }
-            summary = column![range, separator(), summary].spacing(8);
+            summary = column![self.window_panel(v), separator(), summary].spacing(8);
         }
         if let Some(i) = &v.ideal {
             let mut count: Vec<(i32, usize)> = Vec::new();
@@ -775,7 +738,7 @@ impl App {
             let parts: Vec<String> = count.iter().map(|(l, n)| format!("L{l} {n}区間")).collect();
             summary = summary.push(
                 text(format!(
-                    "理論ベスト {}（{}）",
+                    "選択周の理論ベスト {}（{}）",
                     fmt_lap(i.time_s),
                     parts.join("、")
                 ))
@@ -787,6 +750,141 @@ impl App {
             .push(scroll_area(summary).height(Fill))
             .into()
     }
+}
+
+impl App {
+    /// The zoomed stretch, lap by lap: the time through it first, then
+    /// each channel's mean (by time), lowest and highest.
+    fn window_panel<'a>(&'a self, v: &'a View) -> Element<'a, Message> {
+        let colors = LAP_COLORS;
+        let cell = |t: String, w: f32| {
+            text(t)
+                .size(style::text::XS)
+                .font(font::mono())
+                .width(w)
+                .align_x(iced::alignment::Horizontal::Right)
+                .wrapping(iced::widget::text::Wrapping::None)
+        };
+        let name = |k: usize| {
+            text(v.names.get(k).cloned().unwrap_or_default())
+                .size(style::text::XS)
+                .color(colors[k % colors.len()])
+                .width(64)
+                .wrapping(iced::widget::text::Wrapping::None)
+        };
+        let mut panel = column![
+            text(format!(
+                "表示範囲 {:.0}–{:.0} m",
+                self.window.0, self.window.1
+            ))
+            .size(style::text::XS)
+            .style(muted)
+        ]
+        .spacing(3);
+        let times = self.window_times();
+        let base = times.first().copied().flatten();
+        let mut through = column![text("通過タイム").size(style::text::XS).style(muted)];
+        for (k, t) in times.iter().enumerate() {
+            let gap = match (k, t, base) {
+                (0, _, _) => String::new(),
+                (_, Some(t), Some(b)) => signed(t - b),
+                _ => "--".into(),
+            };
+            through = through.push(
+                row![
+                    name(k),
+                    cell(t.map_or("--".into(), |t| format!("{t:.3}")), 72.0),
+                    cell(gap, 72.0)
+                ]
+                .spacing(4),
+            );
+        }
+        panel = panel.push(through);
+        panel = panel.push(
+            row![
+                Space::new().width(64),
+                cell("平均".into(), 72.0).style(muted),
+                cell("最小".into(), 72.0).style(muted),
+                cell("最大".into(), 72.0).style(muted),
+            ]
+            .spacing(4),
+        );
+        for (key, laps) in self.window_stats() {
+            let label = if self.math.iter().any(|m| m.name == key) {
+                key.clone()
+            } else {
+                let i = vr_lab::channels::info(&key);
+                if i.unit.is_empty() {
+                    i.label
+                } else {
+                    format!("{} ({})", i.label, i.unit)
+                }
+            };
+            // A gear is a step, not a level: its mean says nothing.
+            let step = key == "gear";
+            let mut block = column![text(label).size(style::text::XS).style(muted)];
+            for (k, st) in laps.iter().enumerate() {
+                let (mean, min, max) = match st {
+                    Some(s) if step => (
+                        String::new(),
+                        format!("{:.0}", s.min),
+                        format!("{:.0}", s.max),
+                    ),
+                    Some(s) => (
+                        graph::short(s.mean),
+                        graph::short(s.min),
+                        graph::short(s.max),
+                    ),
+                    None => ("--".into(), "--".into(), "--".into()),
+                };
+                block = block.push(
+                    row![
+                        name(k),
+                        cell(mean, 72.0).color(colors[k % colors.len()]),
+                        cell(min, 72.0),
+                        cell(max, 72.0)
+                    ]
+                    .spacing(4),
+                );
+            }
+            panel = panel.push(block);
+        }
+        panel.padding([0, 12]).into()
+    }
+}
+
+/// The four tyres as they sit on the car: fronts over rears, coloured cold,
+/// working or hot.
+fn tyres<'a>(t: Option<[f64; 4]>) -> Element<'a, Message> {
+    let Some(t) = t else {
+        return text("--")
+            .size(style::text::SM)
+            .width(120)
+            .align_x(iced::alignment::Horizontal::Right)
+            .into();
+    };
+    let one = |c: f64| {
+        let color = if c < 70.0 {
+            Color::from_rgb8(0x60, 0xa5, 0xfa)
+        } else if c > 100.0 {
+            Color::from_rgb8(0xf8, 0x71, 0x71)
+        } else {
+            Color::from_rgb8(0xe4, 0xe4, 0xe7)
+        };
+        text(format!("{c:.0}"))
+            .size(style::text::XS)
+            .font(font::mono())
+            .color(color)
+            .width(28)
+            .align_x(iced::alignment::Horizontal::Right)
+    };
+    container(column![
+        row![one(t[0]), one(t[1])].spacing(4),
+        row![one(t[2]), one(t[3])].spacing(4),
+    ])
+    .width(120)
+    .align_x(iced::alignment::Horizontal::Right)
+    .into()
 }
 
 fn muted(theme: &Theme) -> text::Style {

@@ -155,6 +155,13 @@ fn the_run_sheet_adds_the_sectors_up_to_each_lap() {
     }
     let (best, ideal) = (s.best_s.unwrap(), s.ideal_s.unwrap());
     assert!(ideal <= best + 1e-9 && ideal > best - 2.0, "{ideal} {best}");
+    // Finer stretches find at least as much as the sectors.
+    let corners = s.ideal_by_corner_s.unwrap();
+    assert!(
+        corners <= ideal + 0.005 && corners > best - 2.0,
+        "{corners} {ideal}"
+    );
+    assert!(s.rows[0].first && !s.rows[1].first);
     let math = vr_lab::math::definitions(&["mps = speed_kmh / 3.6".into()]).unwrap();
     let mut l = lap::load(&store, &id, timed[0].lap, &lap::Want::only(&["speed_kmh"])).unwrap();
     vr_lab::math::apply(&mut l, &math).unwrap();

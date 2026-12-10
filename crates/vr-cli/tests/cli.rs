@@ -830,9 +830,9 @@ fn sessions_can_be_managed() {
     assert_eq!(
         sheet,
         "20260102-000000-race-spa\n\
-         lap 1 1:59.500 +2.250 | S -- -- -- | top -- min -- | full -- brake -- | fuel 2.50 | tyres --\n\
-         lap 2 1:57.250 +0.000 | S -- -- -- | top -- min -- | full -- brake -- | fuel 2.50 | tyres --\n\
-         best 1:57.250 | best sectors -- -- -- | ideal --\n",
+         lap 1 1:59.500 +2.250 | S -- -- -- | top -- min -- | full -- brake -- coast -- | fuel 2.50 | tyres -- | first\n\
+         lap 2 1:57.250 +0.000 | S -- -- -- | top -- min -- | full -- brake -- coast -- | fuel 2.50 | tyres --\n\
+         best 1:57.250 | best sectors -- -- -- | ideal -- | ideal by corner --\n",
         "laps without data show what their records tell"
     );
     let o = run(&disc, &["lab", "stats", "last:1", "--math", "bad"]);

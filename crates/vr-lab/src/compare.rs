@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::lap::LapData;
+use crate::stats;
 
 /// Laps on one grid of distances.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -176,10 +177,11 @@ pub struct SegmentLap {
     pub delta_s: f64,
     pub min_kmh: Option<f64>,
     pub exit_kmh: Option<f64>,
-    /// Where the brake first went on in the stretch (5 % or more), metres
-    /// from the line.
+    /// Where the brake first went on in the stretch
+    /// ([`stats::PEDAL_ON_PCT`] or more), metres from the line.
     pub brake_m: Option<f64>,
-    /// Where the throttle was back at 95 % after the slowest point.
+    /// Where the throttle was back at [`stats::FULL_THROTTLE_PCT`] after the
+    /// slowest point.
     pub throttle_m: Option<f64>,
 }
 
@@ -228,9 +230,10 @@ pub fn by_segment(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Segmen
                             min_kmh: speed
                                 .map(|v| v[a..=b].iter().cloned().fold(f64::INFINITY, f64::min)),
                             exit_kmh: speed.map(|v| v[b]),
-                            brake_m: first("brake_pct", a, |x| x >= 5.0),
-                            throttle_m: slowest
-                                .and_then(|m| first("throttle_pct", m, |x| x >= 95.0)),
+                            brake_m: first("brake_pct", a, |x| x >= stats::PEDAL_ON_PCT),
+                            throttle_m: slowest.and_then(|m| {
+                                first("throttle_pct", m, |x| x >= stats::FULL_THROTTLE_PCT)
+                            }),
                         }
                     })
                     .collect(),

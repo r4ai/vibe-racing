@@ -7,6 +7,13 @@ use serde::Serialize;
 
 use crate::lap::LapData;
 
+/// A pedal counts as pressed from here, in percent. Below it is the
+/// deadband of the pedal and a foot resting on it. Every screen and report
+/// counts with these, so the same lap reads the same everywhere.
+pub const PEDAL_ON_PCT: f64 = 5.0;
+/// The throttle counts as flat out from here, in percent.
+pub const FULL_THROTTLE_PCT: f64 = 95.0;
+
 /// The spread of a channel over a lap, NaN left out.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Stats {
@@ -41,6 +48,42 @@ pub fn stats(values: &[f64]) -> Option<Stats> {
         p50: at(0.5),
         p95: at(0.95),
     })
+}
+
+/// A channel over a stretch of the lap.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Span {
+    pub min: f64,
+    pub max: f64,
+    /// Weighted by the time spent at each row: the slow part of a corner
+    /// counts for the time the car is there, not for its metres.
+    pub mean: f64,
+}
+
+/// The spread of `values` over rows at `time`; each row stands until the
+/// next one. None when no value is known. Without time passing, the plain
+/// mean.
+pub fn span(time: &[f64], values: &[f64]) -> Option<Span> {
+    let known: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    let min = known.iter().copied().reduce(f64::min)?;
+    let max = known.iter().copied().fold(min, f64::max);
+    let (mut sum, mut total) = (0.0, 0.0);
+    for (i, v) in values.iter().enumerate() {
+        let dt = match (time.get(i), time.get(i + 1)) {
+            (Some(a), Some(b)) => b - a,
+            _ => continue,
+        };
+        if v.is_finite() && dt.is_finite() && dt > 0.0 {
+            sum += v * dt;
+            total += dt;
+        }
+    }
+    let mean = if total > 0.0 {
+        sum / total
+    } else {
+        known.iter().sum::<f64>() / known.len() as f64
+    };
+    Some(Span { min, max, mean })
 }
 
 /// One band of a histogram: `[from, to)`, the last one closed.
@@ -114,9 +157,9 @@ pub fn scatter(lap: &LapData, x: &str, y: &str, max: usize) -> Vec<(f64, f64)> {
 /// How the pedals were used over a lap, by time.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Pedals {
-    /// Throttle at 98 % or more.
+    /// Throttle at [`FULL_THROTTLE_PCT`] or more.
     pub full_throttle: f64,
-    /// Brake at 2 % or more.
+    /// Brake at [`PEDAL_ON_PCT`] or more.
     pub braking: f64,
     /// Neither pedal: rolling.
     pub coasting: f64,
@@ -139,8 +182,8 @@ pub fn pedals(lap: &LapData) -> Option<Pedals> {
             continue;
         }
         total += dt;
-        let (on, brake) = (t[i] >= 2.0, b[i] >= 2.0);
-        if t[i] >= 98.0 {
+        let (on, brake) = (t[i] >= PEDAL_ON_PCT, b[i] >= PEDAL_ON_PCT);
+        if t[i] >= FULL_THROTTLE_PCT {
             full += dt;
         }
         if brake {
@@ -249,9 +292,9 @@ mod tests {
             // time going back; rolling for 1.5 s.
             (
                 "throttle_pct".into(),
-                vec![2.0, f64::NAN, 50.0, 100.0, 0.0, 0.0],
+                vec![5.0, f64::NAN, 50.0, 95.0, 0.0, 0.0],
             ),
-            ("brake_pct".into(), vec![50.0, 0.0, f64::NAN, 0.0, 0.0, 0.0]),
+            ("brake_pct".into(), vec![50.0, 0.0, f64::NAN, 0.0, 4.9, 0.0]),
         ]);
         let p = pedals(&l).unwrap();
         assert_eq!(
@@ -264,12 +307,39 @@ mod tests {
             ),
             (0.0, 0.4, 0.4, 0.6, 0)
         );
+        // Just under each line counts as off.
+        l.channels
+            .insert("throttle_pct".into(), vec![4.9, 0.0, 94.9, 0.0, 0.0, 0.0]);
+        l.channels
+            .insert("brake_pct".into(), vec![4.9, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let p = pedals(&l).unwrap();
+        assert_eq!(
+            (p.full_throttle, p.braking, p.coasting),
+            (0.0, 0.0, 3.5 / 4.5)
+        );
         let mut two = lap();
         two.time.truncate(2);
         assert_eq!(pedals(&two).unwrap().full_throttle, 1.0);
         let mut empty = lap();
         empty.time.clear();
         assert!(pedals(&empty).is_none());
+    }
+
+    #[test]
+    fn a_span_weights_each_row_by_the_time_until_the_next() {
+        // 1 s at 10, 3 s at 20; the last row stands for no time.
+        let s = span(&[0.0, 1.0, 4.0], &[10.0, 20.0, 90.0]).unwrap();
+        assert_eq!((s.min, s.max, s.mean), (10.0, 90.0, 17.5));
+        // Unknown values and time going back or standing are left out.
+        let s = span(&[0.0, 1.0, 1.0, 0.5, 2.0], &[f64::NAN, 4.0, 8.0, 6.0, 1.0]).unwrap();
+        assert_eq!((s.min, s.max, s.mean), (1.0, 8.0, 6.0));
+        // No time passing: the plain mean.
+        let s = span(&[3.0, 3.0], &[2.0, 4.0]).unwrap();
+        assert_eq!(s.mean, 3.0);
+        let s = span(&[], &[2.0, 4.0]).unwrap();
+        assert_eq!(s.mean, 3.0);
+        assert!(span(&[0.0, 1.0], &[f64::NAN, f64::NAN]).is_none());
+        assert!(span(&[0.0, 1.0], &[]).is_none());
     }
 
     #[test]

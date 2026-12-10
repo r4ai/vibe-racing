@@ -18,7 +18,7 @@ use vr_lab::lap::{LapData, Want};
 use vr_lab::library::{Entry, Filter};
 use vr_lab::math::Definition;
 use vr_lab::sheet::Sheet;
-use vr_lab::stats::Stats;
+use vr_lab::stats::Span;
 use vr_server::SessionStore;
 
 use crate::graph::{Graph, Interaction, Strip};
@@ -120,7 +120,8 @@ pub enum Pair {
     Grip,
     /// Steering against speed: understeer shows as more lock for the speed.
     Steering,
-    /// Brake against speed: how the pressure comes off as the car slows.
+    /// Deceleration against brake pressure, braking only: how much of the
+    /// pedal turns into slowing down, and where the tyres stop giving more.
     Braking,
 }
 
@@ -131,7 +132,7 @@ impl Pair {
         match self {
             Pair::Grip => "G-G",
             Pair::Steering => "速度と舵角",
-            Pair::Braking => "速度とブレーキ",
+            Pair::Braking => "ブレーキと減速G",
         }
     }
 
@@ -140,13 +141,18 @@ impl Pair {
         match self {
             Pair::Grip => ("lat_g", "long_g"),
             Pair::Steering => ("speed_kmh", "steer_deg"),
-            Pair::Braking => ("speed_kmh", "brake_pct"),
+            Pair::Braking => ("brake_pct", "long_g"),
         }
     }
 
     /// Both axes on one scale: a circle of grip stays a circle.
     pub fn same_scale(self) -> bool {
         self == Pair::Grip
+    }
+
+    /// Whether a point belongs: braking points only for the brake.
+    pub fn keeps(self, x: f64) -> bool {
+        self != Pair::Braking || x >= vr_lab::stats::PEDAL_ON_PCT
     }
 }
 
@@ -597,9 +603,9 @@ impl App {
         lo..hi.max(lo)
     }
 
-    /// Each channel's spread over the window, lap by lap: what the engineer
-    /// reads off a stretch zoomed in on.
-    pub fn window_stats(&self) -> Vec<(String, Vec<Option<Stats>>)> {
+    /// Each channel's spread over the window, lap by lap, the mean weighted
+    /// by time: what the engineer reads off a stretch zoomed in on.
+    pub fn window_stats(&self) -> Vec<(String, Vec<Option<Span>>)> {
         let Some(v) = &self.view else {
             return Vec::new();
         };
@@ -612,13 +618,27 @@ impl App {
                     .laps
                     .iter()
                     .map(|l| {
-                        l.channels
-                            .get(k)
-                            .and_then(|c| c.get(rows.clone()))
-                            .and_then(vr_lab::stats::stats)
+                        let c = l.channels.get(k)?.get(rows.clone())?;
+                        vr_lab::stats::span(l.time.get(rows.clone())?, c)
                     })
                     .collect();
                 (k.clone(), per_lap)
+            })
+            .collect()
+    }
+
+    /// Each lap's time through the window.
+    pub fn window_times(&self) -> Vec<Option<f64>> {
+        let Some(v) = &self.view else {
+            return Vec::new();
+        };
+        let rows = self.window_rows(v);
+        v.overlay
+            .laps
+            .iter()
+            .map(|l| {
+                let (a, b) = (rows.start, rows.end.checked_sub(1)?);
+                (b > a).then(|| l.time[b] - l.time[a])
             })
             .collect()
     }
@@ -642,7 +662,7 @@ impl App {
                     .clone()
                     .filter_map(|i| {
                         let (x, y) = (*xs.get(i)?, *ys.get(i)?);
-                        (x.is_finite() && y.is_finite()).then_some((x, y))
+                        (x.is_finite() && y.is_finite() && self.pair.keeps(x)).then_some((x, y))
                     })
                     .collect();
                 if all.len() <= max || max == 0 {
@@ -822,14 +842,15 @@ fn gain_color(d: f64) -> Color {
     }
 }
 
-/// `ブレーキ +8 m · 最低 -3 km/h · 全開 +5 m`: how the lap drove a stretch
-/// against the reference; only what differs.
+/// `ブレーキ 8 m 遅い · 最低 -3 km/h · 全開 5 m 早い`: how the lap drove a
+/// stretch against the reference; only what differs. Later is further down
+/// the road.
 pub fn how(lap: &compare::SegmentLap, reference: &compare::SegmentLap) -> String {
     let mut out = Vec::new();
     if let (Some(a), Some(b)) = (lap.brake_m, reference.brake_m)
         && (a - b).abs() >= 2.0
     {
-        out.push(format!("ブレーキ {:+.0} m", a - b));
+        out.push(format!("ブレーキ {}", later(a - b)));
     }
     if let (Some(a), Some(b)) = (lap.min_kmh, reference.min_kmh)
         && (a - b).abs() >= 0.5
@@ -839,9 +860,18 @@ pub fn how(lap: &compare::SegmentLap, reference: &compare::SegmentLap) -> String
     if let (Some(a), Some(b)) = (lap.throttle_m, reference.throttle_m)
         && (a - b).abs() >= 2.0
     {
-        out.push(format!("全開 {:+.0} m", a - b));
+        out.push(format!("全開 {}", later(a - b)));
     }
     out.join(" · ")
+}
+
+/// `8 m 遅い` for metres further on, `5 m 早い` for metres sooner.
+fn later(dm: f64) -> String {
+    format!(
+        "{:.0} m {}",
+        dm.abs(),
+        if dm > 0.0 { "遅い" } else { "早い" }
+    )
 }
 
 trait CloneWithout {
@@ -1058,8 +1088,19 @@ mod tests {
             .filter(|(m, _)| **m >= zoomed.0 && **m <= zoomed.1)
             .map(|(_, s)| *s)
             .collect();
-        assert_eq!(laps[0], vr_lab::stats::stats(&rows));
+        let times: Vec<f64> = v
+            .overlay
+            .grid
+            .iter()
+            .zip(&v.overlay.laps[0].time)
+            .filter(|(m, _)| **m >= zoomed.0 && **m <= zoomed.1)
+            .map(|(_, t)| *t)
+            .collect();
+        assert_eq!(laps[0], vr_lab::stats::span(&times, &rows));
         assert_eq!(laps.len(), 2);
+        let through = app.window_times();
+        assert_eq!(through.len(), 2);
+        assert_eq!(through[0], Some(times[times.len() - 1] - times[0]));
         let points = app.scatter_points(0);
         assert_eq!(points.len(), 2);
         assert_eq!(points[0].len(), rows.len(), "every row in the window");
@@ -1069,7 +1110,15 @@ mod tests {
         assert_eq!(few[0][1], points[0][points[0].len() / 10]);
         let _ = app.update(Message::Pair(Pair::Braking));
         let braking = app.scatter_points(0);
-        assert_eq!(braking[0][0].0, rows[0], "speed across");
+        assert!(!braking[0].is_empty(), "T1 is a braking zone");
+        assert!(
+            braking[0].iter().all(|(b, _)| *b >= 5.0),
+            "only braking: {:?}",
+            braking[0]
+        );
+        assert!(Pair::Braking.keeps(5.0) && !Pair::Braking.keeps(4.9));
+        assert!(Pair::Grip.keeps(0.0));
+        assert_eq!(Pair::Braking.keys(), ("brake_pct", "long_g"));
         let gg = Pair::Grip.keys();
         assert_eq!(gg, ("lat_g", "long_g"));
         assert!(Pair::Grip.same_scale() && !Pair::Braking.same_scale());
@@ -1241,11 +1290,11 @@ mod tests {
         let r = lap(100.0, 80.0, 200.0);
         assert_eq!(
             how(&lap(108.0, 77.0, 205.0), &r),
-            "ブレーキ +8 m · 最低 -3.0 km/h · 全開 +5 m"
+            "ブレーキ 8 m 遅い · 最低 -3.0 km/h · 全開 5 m 遅い"
         );
         assert_eq!(
             how(&lap(102.0, 80.5, 198.0), &r),
-            "ブレーキ +2 m · 最低 +0.5 km/h · 全開 -2 m"
+            "ブレーキ 2 m 遅い · 最低 +0.5 km/h · 全開 2 m 早い"
         );
         assert_eq!(how(&lap(101.9, 80.4, 201.9), &r), "");
         let mut none = r.clone();

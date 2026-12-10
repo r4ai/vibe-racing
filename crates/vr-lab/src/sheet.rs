@@ -8,6 +8,7 @@ use serde::Serialize;
 use vr_engine::LapRecord;
 use vr_server::SessionStore;
 
+use crate::compare;
 use crate::lap::{self, LapData, Want};
 use crate::stats;
 
@@ -41,12 +42,19 @@ pub struct SheetRow {
     /// Shares of the lap's time.
     pub full_throttle: Option<f64>,
     pub braking: Option<f64>,
+    /// Neither pedal: rolling.
+    pub coasting: Option<f64>,
+    /// Fuel the lap took.
     pub fuel_l: Option<f64>,
     /// Mean surface temperature of each tyre (middle of the tread): lf, rf,
     /// lr, rr.
     pub tyres_c: Option<[f64; 4]>,
     pub pit: bool,
     pub invalid: bool,
+    pub caution: bool,
+    /// The first lap of the session: from the grid or out of the pits, and
+    /// not like the laps after it (more fuel, cold tyres).
+    pub first: bool,
     pub clean: bool,
 }
 
@@ -60,6 +68,10 @@ pub struct Sheet {
     pub best_sectors: Vec<Option<f64>>,
     /// The best sectors added up.
     pub ideal_s: Option<f64>,
+    /// The best of each corner and straight among the clean laps, added
+    /// up: finer than the sectors, so never slower. The session's
+    /// theoretical best.
+    pub ideal_by_corner_s: Option<f64>,
 }
 
 /// The time at `m` metres along the lap, between the rows either side.
@@ -112,10 +124,13 @@ pub fn row(record: &LapRecord, data: Option<&LapData>) -> SheetRow {
         min_kmh: speed.as_ref().map(|s| s.min),
         full_throttle: pedals.as_ref().map(|p| p.full_throttle),
         braking: pedals.as_ref().map(|p| p.braking),
+        coasting: pedals.as_ref().map(|p| p.coasting),
         fuel_l: record.fuel_used_l,
         tyres_c,
         pit: record.pit,
         invalid: record.invalid,
+        caution: record.caution,
+        first: false,
         clean: record.is_clean(),
     }
 }
@@ -128,6 +143,9 @@ pub fn of(session: &str, mut rows: Vec<SheetRow>) -> Sheet {
         .filter(|r| r.clean)
         .filter_map(|r| r.time_s)
         .min_by(f64::total_cmp);
+    if let Some(r) = rows.first_mut() {
+        r.first = true;
+    }
     for r in &mut rows {
         r.gap_s = best_s.zip(r.time_s).map(|(b, t)| t - b);
     }
@@ -146,7 +164,17 @@ pub fn of(session: &str, mut rows: Vec<SheetRow>) -> Sheet {
         best_s,
         best_sectors,
         ideal_s,
+        ideal_by_corner_s: None,
     }
+}
+
+/// The best of each stretch of the track ([`compare::segments`]) over
+/// `laps`, added up; the first lap's length cuts the stretches.
+pub fn ideal_by_corner(track: Option<&str>, laps: &[LapData]) -> Option<f64> {
+    let first = laps.first()?;
+    let o = compare::overlay(laps, 1.0);
+    let segments = compare::segments(track, first.length_m);
+    compare::ideal(&compare::by_segment(&o, &segments, 0)).map(|i| i.time_s)
 }
 
 /// The run sheet of a kept session. Laps whose data was not kept show what
@@ -154,15 +182,18 @@ pub fn of(session: &str, mut rows: Vec<SheetRow>) -> Sheet {
 pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
     let record = store.find(id)?;
     let want = Want::only(&CHANNELS);
-    let rows = record
-        .laps
-        .iter()
-        .map(|l| {
-            let data = lap::load(store, &record.id, l.lap, &want).ok();
-            row(l, data.as_ref())
-        })
-        .collect();
-    Ok(of(&record.id, rows))
+    let mut clean = Vec::new();
+    let mut rows = Vec::new();
+    for l in &record.laps {
+        let data = lap::load(store, &record.id, l.lap, &want).ok();
+        rows.push(row(l, data.as_ref()));
+        if let Some(d) = data.filter(|_| l.is_clean()) {
+            clean.push(d);
+        }
+    }
+    let mut sheet = of(&record.id, rows);
+    sheet.ideal_by_corner_s = ideal_by_corner(record.track.as_deref(), &clean);
+    Ok(sheet)
 }
 
 #[cfg(test)]
@@ -248,7 +279,12 @@ mod tests {
         // 15 s of 35 at full throttle after the brakes, 10 s braking.
         assert_eq!(r.full_throttle, Some(25.0 / 35.0));
         assert_eq!(r.braking, Some(10.0 / 35.0));
-        assert!(r.clean && !r.pit && !r.invalid);
+        assert_eq!(r.coasting, Some(0.0));
+        assert!(r.clean && !r.pit && !r.invalid && !r.caution && !r.first);
+        let mut yellow = record(3, Some(35.0));
+        yellow.caution = true;
+        let r = row(&yellow, None);
+        assert!(r.caution && !r.clean);
         let mut no_tyres = lap();
         no_tyres.channels.remove("rr_temp_m_c");
         assert_eq!(row(&record(3, None), Some(&no_tyres)).tyres_c, None);
@@ -273,13 +309,31 @@ mod tests {
         let s = of("s", vec![a, b, c]);
         assert_eq!(s.best_s, Some(34.0));
         assert_eq!(
+            s.rows.iter().map(|r| r.first).collect::<Vec<_>>(),
+            [true, false, false]
+        );
+        assert_eq!(
             s.rows.iter().map(|r| r.gap_s).collect::<Vec<_>>(),
             [Some(1.0), Some(0.0), Some(-4.0)]
         );
         assert_eq!(s.best_sectors, [Some(9.0), Some(10.0), Some(14.0)]);
         assert_eq!(s.ideal_s, Some(33.0));
+        assert_eq!(s.ideal_by_corner_s, None);
         let none = of("s", vec![row(&record(1, None), None)]);
         assert_eq!((none.best_s, none.ideal_s), (None, None));
         assert_eq!(none.rows[0].gap_s, None);
+    }
+
+    #[test]
+    fn the_ideal_by_corner_takes_each_stretch_from_its_fastest_lap() {
+        // Faster to 100 m, then the same to 200 m, then slower.
+        let mut a = lap();
+        a.time = vec![0.0, 9.0, 20.0, 35.0];
+        let mut b = lap();
+        b.time = vec![0.0, 10.0, 20.0, 31.0];
+        // Twenty stretches of 15 m without a named track.
+        let i = ideal_by_corner(None, &[a, b]).unwrap();
+        assert!((i - 30.05).abs() < 1e-9, "{i}");
+        assert_eq!(ideal_by_corner(None, &[]), None);
     }
 }
