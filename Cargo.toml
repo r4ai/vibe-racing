@@ -18,6 +18,7 @@ vr-ams2 = { path = "crates/vr-ams2" }
 vr-ac = { path = "crates/vr-ac" }
 vr-acc = { path = "crates/vr-acc" }
 vr-f1 = { path = "crates/vr-f1" }
+vr-dirt = { path = "crates/vr-dirt" }
 vr-forza = { path = "crates/vr-forza" }
 vr-r3e = { path = "crates/vr-r3e" }
 vr-rf2 = { path = "crates/vr-rf2" }

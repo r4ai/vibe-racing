@@ -16,7 +16,7 @@ CLI `vr` がゲームのテレメトリを解析し、Claude Code / Codex 用ス
 - **常駐コレクター**: `vr serve` が 60 Hz で読み続け、周回・燃費・ギャップ推移を蓄積
 - **1 コマンド回答**: エージェントは原則 `vr brief` だけを実行
 - **スキル**: 返答の長さ・丸め・推測禁止の規範
-- **ゲーム非依存**: ゲーム固有の処理は入力アダプタに限定。対応は iRacing（Windows）、Automobilista 2（Windows）、Assetto Corsa（Windows、UDP なら他の PC から）、Assetto Corsa Competizione（Windows）、RaceRoom（Windows）、Le Mans Ultimate・rFactor 2（Windows）、F1 25・Forza Motorsport・Forza Horizon（UDP、コンソールも可）、Live for Speed（UDP・InSim、どの OS でも）、BeamNG.drive（UDP、どの OS でも）
+- **ゲーム非依存**: ゲーム固有の処理は入力アダプタに限定。対応は iRacing（Windows）、Automobilista 2（Windows）、Assetto Corsa（Windows、UDP なら他の PC から）、Assetto Corsa Competizione（Windows）、RaceRoom（Windows）、Le Mans Ultimate・rFactor 2（Windows）、F1 25・Forza Motorsport・Forza Horizon（UDP、コンソールも可）、Live for Speed（UDP・InSim、どの OS でも）、BeamNG.drive・DiRT Rally 2.0・DiRT Rally・DiRT 4（UDP、どの OS でも）
 
 ```mermaid
 flowchart LR
@@ -141,6 +141,7 @@ flowchart LR
 | Forza Motorsport・Horizon  | Data Out（Sled・Dash） | 実走時のみ                   |
 | Live for Speed             | 0.7 以降（InSim 10）   | 実走時のみ                   |
 | BeamNG.drive               | OutGauge               | 実走時のみ                   |
+| DiRT Rally 2.0・DiRT 4     | UDP extradata 3        | 実走時のみ                   |
 | Claude Code または Codex   | 現行版                 |                              |
 | VOICEVOX                   | 0.25 以上              | 音声無線のみ                 |
 
@@ -255,6 +256,13 @@ Options → Other → Protocols で OutGauge UDP protocol を有効にし、IP �
 
 - 別の PC の BeamNG は、送り先をこの PC にして `vr serve --game beamng --host 0.0.0.0`（ポートは `--host 0.0.0.0:ポート`）
 - 送られるのは自車のダッシュボードだけ。周回・順位・他車・車名・コースは読めない
+
+### DiRT Rally 2.0 で使う
+
+ゲームを一度起動したあと、`Documents/My Games/DiRT Rally 2.0/hardwaresettings/hardware_settings_config.xml` の `<udp>` を `<udp enabled="true" extradata="3" ip="127.0.0.1" port="20777" delay="1" />` にして、`vr serve --game dirt` を起動する（DiRT Rally・DiRT 4 も同じ）。ポート 20777 は F1 と同じため、自動では選ばれない。
+
+- 送られるのは自車だけ。ステージの進み・計時・車輪の速さ・ブレーキ温度は読め、他車・ステージ名・燃料（DiRT Rally 2.0）は読めない
+- 何がどう読めるかは [crates/vr-dirt/docs/data.md](crates/vr-dirt/docs/data.md)
 
 ### 声で聞く
 
