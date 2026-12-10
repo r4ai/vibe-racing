@@ -198,6 +198,21 @@ impl App {
             row![
                 text("周").size(style::text::SM).font(font::medium()),
                 Space::new().width(Fill),
+                {
+                    let pinned = self.pinned().is_some() && self.pinned() == self.picked.first();
+                    button(if pinned {
+                        "基準を固定中"
+                    } else {
+                        "基準を固定"
+                    })
+                    .variant(if pinned {
+                        Variant::Secondary
+                    } else {
+                        Variant::Ghost
+                    })
+                    .size(button::Size::Sm)
+                    .on_press_maybe((!self.picked.is_empty()).then_some(Message::Pin(!pinned)))
+                },
                 text(format!("{} / {} を比較", self.picked.len(), MAX_LAPS))
                     .size(style::text::XS)
                     .style(muted),
@@ -205,6 +220,29 @@ impl App {
             .padding([0, 4])
         ]
         .spacing(2);
+        if let Some(p) = self.pinned().filter(|p| p.session != session) {
+            let time = self.data.get(p).and_then(|d| d.time_s);
+            list = list.push(
+                container(
+                    row![
+                        text(format!(
+                            "固定した基準: {} L{} {}",
+                            &p.session[..8.min(p.session.len())],
+                            p.lap,
+                            time.map_or("--".into(), fmt_lap)
+                        ))
+                        .size(style::text::XS)
+                        .width(Fill),
+                        button("解除")
+                            .variant(Variant::Ghost)
+                            .size(button::Size::Sm)
+                            .on_press(Message::Pin(false)),
+                    ]
+                    .align_y(Center),
+                )
+                .padding([4, 6]),
+            );
+        }
         for l in &self.laps {
             let key = Key {
                 session: session.clone(),

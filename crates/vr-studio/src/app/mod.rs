@@ -229,6 +229,9 @@ pub enum Message {
     AddTag,
     RemoveTag(String),
     Tagged(Result<Box<SessionRecord>, String>),
+    /// Keeps the reference lap when another session of the track opens,
+    /// or lets it go.
+    Pin(bool),
     /// The last run of the same car on the same track, for the setup.
     Previous(String, Option<Box<SessionRecord>>),
     CoachInput(String),
@@ -296,6 +299,8 @@ pub struct App {
     coach: Coach,
     /// The last run of the open session's car on its track.
     previous: Option<SessionRecord>,
+    /// A reference lap kept across sessions of its track.
+    pinned: Option<Key>,
 }
 
 /// The colors of the laps, the reference first: white, then colors that
@@ -377,6 +382,7 @@ impl App {
             math_input: String::new(),
             coach: Coach::default(),
             previous: None,
+            pinned: None,
         }
     }
 
@@ -469,6 +475,15 @@ impl App {
                         lap: l.lap,
                     })
                     .collect();
+                // The pinned lap of another run of the track against this
+                // run's best.
+                if let Some(p) = &self.pinned
+                    && p.session != r.id
+                    && self.tracks.get(&p.session) == Some(&r.track)
+                {
+                    self.picked.truncate(1);
+                    self.picked.insert(0, p.clone());
+                }
                 let id = r.id.clone();
                 self.record = Some(*r);
                 self.view = None;
@@ -628,6 +643,20 @@ impl App {
                 self.math.retain(|m| m.name != name);
                 self.channels.retain(|k| *k != name);
                 self.rebuild();
+            }
+            Message::Pin(on) => {
+                self.pinned = if on {
+                    self.picked.first().cloned()
+                } else {
+                    None
+                };
+                // Let go of a lap of another session: it was only there
+                // as the pin.
+                let mine = |k: &Key| self.record.as_ref().is_some_and(|r| r.id == k.session);
+                if !on && self.picked.first().is_some_and(|k| !mine(k)) {
+                    self.picked.remove(0);
+                    self.rebuild();
+                }
             }
             Message::Previous(id, p) => {
                 if self.record.as_ref().is_some_and(|r| r.id == id) {
@@ -822,6 +851,11 @@ impl App {
             return Vec::new();
         };
         vr_lab::race::setup_rows(now, self.previous.as_ref().and_then(|p| p.setup.as_ref()))
+    }
+
+    /// The reference lap kept across sessions.
+    pub fn pinned(&self) -> Option<&Key> {
+        self.pinned.as_ref()
     }
 
     pub fn coach(&self) -> &Coach {
@@ -1139,10 +1173,14 @@ mod tests {
 
     /// A demo race of `laps` laps kept in `dir` as `vr serve` keeps it.
     fn keep(dir: &std::path::Path, laps: i32) {
+        keep_as(dir, ID, laps, 1_797_000_000_000);
+    }
+
+    fn keep_as(dir: &std::path::Path, id: &str, laps: i32, epoch_ms: i64) {
         let cfg = SynthConfig {
             laps,
             cars: 2,
-            epoch_ms: 1_797_000_000_000,
+            epoch_ms,
             ..SynthConfig::demo()
         };
         let mut state = RaceState::new("synthetic", SourceKind::Synthetic, Capabilities::ALL);
@@ -1151,9 +1189,9 @@ mod tests {
             lake.push(&f);
             state.ingest(f);
         }
-        lake.flush(dir, ID).unwrap();
+        lake.flush(dir, id).unwrap();
         let mut r = SessionRecord::of(&state).unwrap();
-        r.id = ID.into();
+        r.id = id.into();
         SessionStore::new(dir).save(r).unwrap();
     }
 
@@ -1744,6 +1782,57 @@ mod tests {
         assert_eq!(
             app.coach().log.last().unwrap().1,
             "エージェントとの接続が切れました"
+        );
+    }
+
+    #[test]
+    fn a_pinned_reference_stays_for_the_next_run_of_the_track() {
+        const NEXT: &str = "20261211-090000-race-demo-raceway";
+        let dir = tempfile::tempdir().unwrap();
+        keep(dir.path(), 3);
+        keep_as(dir.path(), NEXT, 3, 1_797_086_400_000);
+        let mut app = App::new(SessionStore::new(dir.path()));
+        let _ = app.update(Message::Library(load_library(&app.store)));
+        let _ = app.update(Message::Opened(open_session(&app.store, ID)));
+        settle(&mut app);
+        let reference = app.picked[0].clone();
+        assert_eq!(app.pinned(), None);
+        let _ = app.update(Message::Pin(true));
+        assert_eq!(app.pinned(), Some(&reference));
+
+        // The next run: its best against the pinned lap.
+        let _ = app.update(Message::Opened(open_session(&app.store, NEXT)));
+        assert_eq!(app.picked.len(), 2);
+        assert_eq!(app.picked[0], reference);
+        assert_eq!(app.picked[1].session, NEXT);
+        settle(&mut app);
+        let v = app.view.clone().unwrap();
+        assert_eq!(v.names[0], format!("{} L{}", &ID[..8], reference.lap));
+        assert!(app.brief("?").contains(&format!("{ID}:{}", reference.lap)));
+
+        // Letting go drops it from this run's comparison.
+        let _ = app.update(Message::Pin(false));
+        assert_eq!(app.pinned(), None);
+        assert_eq!(app.picked.len(), 1);
+        assert_eq!(app.picked[0].session, NEXT);
+        assert_eq!(app.view.as_ref().unwrap().keys, app.picked);
+        // Within its own session a pin let go stays compared.
+        let _ = app.update(Message::Pin(true));
+        let _ = app.update(Message::Pin(false));
+        assert_eq!(app.picked.len(), 1);
+
+        // Another track: the pin is kept but not used.
+        let _ = app.update(Message::Pin(true));
+        assert_eq!(app.pinned().unwrap().session, NEXT);
+        app.tracks.insert(NEXT.into(), Some("Elsewhere".into()));
+        let _ = app.update(Message::Opened(open_session(&app.store, ID)));
+        assert!(app.picked.iter().all(|k| k.session == ID));
+        assert!(app.pinned().is_some());
+        let _ = app.update(Message::Opened(open_session(&app.store, NEXT)));
+        assert!(
+            app.picked.iter().all(|k| k.session == NEXT),
+            "its own session: {:?}",
+            app.picked
         );
     }
 

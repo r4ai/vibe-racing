@@ -313,7 +313,7 @@ fn per_second(v: &[f64], time: &[f64]) -> Vec<f64> {
 /// time; none known gives NaN. No window leaves `v` as it is.
 fn smooth(v: &[f64], time: &[f64], seconds: f64) -> Vec<f64> {
     let n = v.len().min(time.len());
-    if !(seconds > 0.0) {
+    if seconds.is_nan() || seconds <= 0.0 {
         return v[..n].to_vec();
     }
     let half = seconds / 2.0;
@@ -456,6 +456,7 @@ mod tests {
         assert!(smooth(&[f64::NAN], &[0.0], 1.0)[0].is_nan());
         assert_eq!(smooth(&v[..2], &t, 0.0), [0.0, 10.0]);
         assert_eq!(smooth(&v[..2], &t, -1.0), [0.0, 10.0]);
+        assert_eq!(smooth(&v[..2], &t, f64::NAN), [0.0, 10.0]);
         assert!(smooth(&[], &[], 1.0).is_empty());
         // In an expression, the window is a number of seconds.
         assert_eq!(eval("smooth(brake_pct, 0)"), eval("brake_pct"));
