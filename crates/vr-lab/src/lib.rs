@@ -1,0 +1,18 @@
+//! Analysis of kept sessions: the library, a lap's channels against the
+//! distance, laps side by side with the time gained and lost, and the
+//! numbers an engineer reads off a channel.
+//!
+//! The studio (`vr-studio`) and the command line (`vr lab`) both go through
+//! here, so a person and an agent see the same numbers.
+
+pub mod channels;
+pub mod compare;
+pub mod lap;
+pub mod library;
+pub mod stats;
+
+pub use channels::{ChannelInfo, Group};
+pub use compare::{Aligned, Overlay, Segment, SegmentLap, SegmentRow};
+pub use lap::{LapData, Source, Want};
+pub use library::{Entry, Filter};
+pub use stats::{Bin, Pedals, Stats};

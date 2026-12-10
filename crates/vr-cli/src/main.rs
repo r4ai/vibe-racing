@@ -5,6 +5,7 @@ mod control;
 mod doctor;
 mod inbox;
 mod keys;
+mod lab;
 mod logging;
 mod mcp;
 mod out;
@@ -235,6 +236,12 @@ enum Cmd {
     Sessions {
         #[command(subcommand)]
         cmd: sessions::SessionsCmd,
+    },
+    /// Analysis of kept sessions: the library, laps side by side corner by
+    /// corner, channel statistics and histograms (what the studio shows).
+    Lab {
+        #[command(subcommand)]
+        cmd: lab::LabCmd,
     },
     /// Ask the kept sessions anything in SQL (DuckDB): every frame driven,
     /// every car, every corner of every lap. `--schema` tells the tables.
@@ -481,6 +488,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Cmd::Skill { cmd } => skill::run(cmd),
         Cmd::Sessions { cmd } => sessions::run(cmd, fmt),
+        Cmd::Lab { cmd } => lab::run(cmd, fmt),
         Cmd::Query { sql, schema } => query(sql, schema, server, fmt),
         cmd => {
             let backend = client::resolve(&cli.src, server)?;

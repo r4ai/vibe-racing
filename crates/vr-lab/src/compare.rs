@@ -1,0 +1,338 @@
+//! Laps side by side on one distance: each channel at the same places, the
+//! time each lap gained or lost against a reference, and where.
+
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
+use crate::lap::LapData;
+
+/// Laps on one grid of distances.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Overlay {
+    /// Metres from the line.
+    pub grid: Vec<f64>,
+    pub laps: Vec<Aligned>,
+}
+
+/// One lap at the distances of the grid.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Aligned {
+    pub session: String,
+    pub lap: i32,
+    pub time_s: Option<f64>,
+    /// Seconds since the line at each distance.
+    pub time: Vec<f64>,
+    pub channels: BTreeMap<String, Vec<f64>>,
+}
+
+/// Channels that hold a step, not a slope, between two rows.
+fn stepped(key: &str) -> bool {
+    matches!(key, "gear") || key.ends_with("_active") || key.starts_with("pit_")
+}
+
+/// The value at `d` between the rows around it.
+fn at(xs: &[f64], ys: &[f64], d: f64, step: bool, from: &mut usize) -> f64 {
+    let n = xs.len();
+    if n == 0 {
+        return f64::NAN;
+    }
+    while *from + 1 < n && xs[*from + 1] <= d {
+        *from += 1;
+    }
+    let i = *from;
+    if d <= xs[0] {
+        return ys[0];
+    }
+    if i + 1 >= n {
+        return ys[n - 1];
+    }
+    let (x0, x1) = (xs[i], xs[i + 1]);
+    if step || x1 <= x0 {
+        return ys[i];
+    }
+    let f = (d - x0) / (x1 - x0);
+    ys[i] + (ys[i + 1] - ys[i]) * f
+}
+
+/// A lap's values at each distance of `grid`.
+pub fn resample(lap: &LapData, grid: &[f64]) -> Aligned {
+    let line = |ys: &[f64], step: bool| -> Vec<f64> {
+        let mut from = 0;
+        grid.iter()
+            .map(|&d| at(&lap.distance, ys, d, step, &mut from))
+            .collect()
+    };
+    Aligned {
+        session: lap.session.clone(),
+        lap: lap.lap,
+        time_s: lap.time_s,
+        time: line(&lap.time, false),
+        channels: lap
+            .channels
+            .iter()
+            .map(|(k, v)| (k.clone(), line(v, stepped(k))))
+            .collect(),
+    }
+}
+
+/// Distances every `step_m` from the line to the end of the shortest lap.
+pub fn grid(laps: &[LapData], step_m: f64) -> Vec<f64> {
+    let end = laps
+        .iter()
+        .map(|l| l.distance.last().copied().unwrap_or(0.0))
+        .fold(f64::INFINITY, f64::min);
+    if !end.is_finite() || step_m <= 0.0 {
+        return Vec::new();
+    }
+    let n = (end / step_m).floor() as usize;
+    (0..=n).map(|i| i as f64 * step_m).collect()
+}
+
+/// Laps on a grid of `step_m`.
+pub fn overlay(laps: &[LapData], step_m: f64) -> Overlay {
+    let grid = grid(laps, step_m);
+    Overlay {
+        laps: laps.iter().map(|l| resample(l, &grid)).collect(),
+        grid,
+    }
+}
+
+/// How much later `lap` is at each distance than `reference`: + is slower.
+pub fn delta(reference: &Aligned, lap: &Aligned) -> Vec<f64> {
+    lap.time
+        .iter()
+        .zip(&reference.time)
+        .map(|(t, r)| t - r)
+        .collect()
+}
+
+/// A stretch of the lap, by name.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Segment {
+    pub name: String,
+    /// Metres from the line.
+    pub from_m: f64,
+    pub to_m: f64,
+}
+
+/// The stretches of a lap: the named corners of the track and the straights
+/// between them, or twenty equal parts on a track without names.
+pub fn segments(track: Option<&str>, length_m: f64) -> Vec<Segment> {
+    let bends = track.and_then(|t| vr_engine::tracks::bends(t, length_m));
+    let mut out = Vec::new();
+    match bends {
+        Some(bends) => {
+            let mut at = 0.0;
+            for b in bends {
+                let (from, to) = (b.from * length_m, b.to * length_m);
+                if from > at + 1.0 {
+                    out.push(Segment {
+                        name: format!("{} 手前", b.name),
+                        from_m: at,
+                        to_m: from,
+                    });
+                }
+                out.push(Segment {
+                    name: b.name.to_string(),
+                    from_m: from.max(at),
+                    to_m: to,
+                });
+                at = to;
+            }
+            if at < length_m - 1.0 {
+                out.push(Segment {
+                    name: "ホームストレート".into(),
+                    from_m: at,
+                    to_m: length_m,
+                });
+            }
+        }
+        None => {
+            const PARTS: usize = 20;
+            for i in 0..PARTS {
+                out.push(Segment {
+                    name: format!("{}%", i * 100 / PARTS),
+                    from_m: length_m * i as f64 / PARTS as f64,
+                    to_m: length_m * (i + 1) as f64 / PARTS as f64,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// What one lap did in a stretch, against the reference.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SegmentLap {
+    pub lap: i32,
+    pub time_s: f64,
+    /// + is slower than the reference.
+    pub delta_s: f64,
+    pub min_kmh: Option<f64>,
+    pub exit_kmh: Option<f64>,
+}
+
+/// Each stretch: what each lap did in it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SegmentRow {
+    pub segment: Segment,
+    pub laps: Vec<SegmentLap>,
+}
+
+/// The time each lap of the overlay spent in each stretch, and its slowest
+/// speed there, against the lap `reference` (an index into the laps).
+pub fn by_segment(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<SegmentRow> {
+    let index = |m: f64| -> Option<usize> {
+        if o.grid.is_empty() {
+            return None;
+        }
+        let i = o.grid.partition_point(|g| *g < m);
+        Some(i.min(o.grid.len() - 1))
+    };
+    segs.iter()
+        .filter_map(|s| {
+            let (a, b) = (index(s.from_m)?, index(s.to_m)?);
+            (b > a).then_some((s, a, b))
+        })
+        .map(|(s, a, b)| {
+            let spent = |l: &Aligned| l.time[b] - l.time[a];
+            let reference = o.laps.get(reference).map(spent);
+            SegmentRow {
+                segment: s.clone(),
+                laps: o
+                    .laps
+                    .iter()
+                    .map(|l| {
+                        let speed = l.channels.get("speed_kmh");
+                        SegmentLap {
+                            lap: l.lap,
+                            time_s: spent(l),
+                            delta_s: reference.map_or(0.0, |r| spent(l) - r),
+                            min_kmh: speed
+                                .map(|v| v[a..=b].iter().cloned().fold(f64::INFINITY, f64::min)),
+                            exit_kmh: speed.map(|v| v[b]),
+                        }
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// The best of each stretch over the laps: the lap a driver could drive.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Ideal {
+    pub time_s: f64,
+    /// Each stretch: the lap that was fastest there.
+    pub from: Vec<(String, i32)>,
+}
+
+pub fn ideal(rows: &[SegmentRow]) -> Option<Ideal> {
+    let mut time = 0.0;
+    let mut from = Vec::new();
+    for r in rows {
+        let best = r
+            .laps
+            .iter()
+            .filter(|l| l.time_s.is_finite())
+            .min_by(|a, b| a.time_s.total_cmp(&b.time_s))?;
+        time += best.time_s;
+        from.push((r.segment.name.clone(), best.lap));
+    }
+    Some(Ideal { time_s: time, from })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lap::Source;
+
+    /// A lap at a constant speed, except slower between 40 and 60 m.
+    fn lap(n: i32, slow_kmh: f64) -> LapData {
+        let mut distance = Vec::new();
+        let mut time = Vec::new();
+        let mut speed = Vec::new();
+        let mut gear = Vec::new();
+        let (mut d, mut t) = (0.0, 0.0);
+        while d <= 100.0 {
+            let kmh = if (40.0..60.0).contains(&d) {
+                slow_kmh
+            } else {
+                72.0
+            };
+            distance.push(d);
+            time.push(t);
+            speed.push(kmh);
+            gear.push(if d < 50.0 { 3.0 } else { 4.0 });
+            d += 0.5;
+            t += 0.5 / (kmh / 3.6);
+        }
+        LapData {
+            session: "s".into(),
+            lap: n,
+            time_s: time.last().copied(),
+            length_m: 100.0,
+            source: Source::Lake,
+            distance,
+            time,
+            channels: BTreeMap::from([
+                ("speed_kmh".to_string(), speed),
+                ("gear".to_string(), gear),
+            ]),
+            x: Vec::new(),
+            y: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn laps_are_put_on_one_distance_and_their_difference_grows_where_one_is_slower() {
+        // 72 km/h is 20 m/s; 36 km/h is 10 m/s: 20 m take 2 s instead of 1.
+        // A stretch of 5 m takes 0.5 s instead of 0.25.
+        let o = overlay(&[lap(1, 72.0), lap(2, 36.0)], 10.0);
+        assert_eq!(o.grid.len(), 11);
+        assert_eq!(o.grid[4], 40.0);
+        let d = delta(&o.laps[0], &o.laps[1]);
+        assert!(d[4].abs() < 1e-9, "the same up to 40 m: {}", d[4]);
+        assert!((d[6] - 1.0).abs() < 0.03, "a second lost by 60 m: {}", d[6]);
+        assert!((d[10] - d[6]).abs() < 1e-9, "and no more after");
+        // Gears step, speeds slope.
+        assert_eq!(o.laps[0].channels["gear"][5], 4.0);
+        let r = resample(&lap(1, 72.0), &[45.25]);
+        assert_eq!(r.channels["gear"], [3.0]);
+    }
+
+    #[test]
+    fn each_stretch_tells_who_lost_there_and_the_best_of_each_makes_the_ideal() {
+        let o = overlay(&[lap(1, 72.0), lap(2, 36.0)], 1.0);
+        let segs = segments(None, 100.0);
+        assert_eq!(segs.len(), 20);
+        assert_eq!((segs[8].name.as_str(), segs[8].from_m), ("40%", 40.0));
+        let rows = by_segment(&o, &segs, 0);
+        let slow = &rows[8];
+        assert_eq!(slow.laps[0].delta_s, 0.0);
+        assert!(
+            (slow.laps[1].delta_s - 0.25).abs() < 0.02,
+            "{:?}",
+            slow.laps[1]
+        );
+        assert_eq!(slow.laps[1].min_kmh, Some(36.0));
+        assert!(rows[2].laps[1].delta_s.abs() < 1e-9);
+        let best = ideal(&rows).unwrap();
+        assert!((best.time_s - 5.0).abs() < 0.03, "{}", best.time_s);
+        assert!(best.from.iter().all(|(_, l)| *l == 1 || *l == 2));
+        assert_eq!(ideal(&[]).map(|i| i.time_s), Some(0.0));
+    }
+
+    #[test]
+    fn named_corners_and_the_straights_between_them() {
+        let s = segments(
+            Some("Suzuka International Racing Course - Grand Prix"),
+            5756.0,
+        );
+        assert_eq!(s[0].name, "1コーナー 手前");
+        assert_eq!(s[1].name, "1コーナー");
+        assert_eq!(s.last().unwrap().name, "ホームストレート");
+        assert!(s.windows(2).all(|w| (w[0].to_m - w[1].from_m).abs() < 1e-6));
+    }
+}

@@ -370,3 +370,24 @@ fn the_pit_loss_is_that_of_the_track() {
     assert_eq!(store.pit_loss("Spa", "MX-5"), Some(25.0));
     assert_eq!(store.pit_loss("Suzuka", "GT3"), None);
 }
+
+#[test]
+fn tags_are_kept_clean_and_survive_a_later_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("sessions"));
+    let id = "20260101-000000-race-a";
+    store.save(record(id, 1_000_000)).unwrap();
+    let r = store
+        .tag(id, &[" New-Setup ", "wet", "", "wet"], &[])
+        .unwrap();
+    assert_eq!(r.tags, ["new-setup", "wet"]);
+    let r = store.tag("last", &["quali"], &["WET"]).unwrap();
+    assert_eq!(r.tags, ["new-setup", "quali"]);
+    // The collector saves the same session again without tags.
+    store.save(record(id, 1_000_000)).unwrap();
+    assert_eq!(store.find(id).unwrap().tags, ["new-setup", "quali"]);
+    let json = serde_json::to_value(store.find(id).unwrap()).unwrap();
+    assert_eq!(json["tags"], serde_json::json!(["new-setup", "quali"]));
+    let none = store.tag(id, &[], &["new-setup", "quali"]).unwrap();
+    assert!(serde_json::to_value(none).unwrap().get("tags").is_none());
+}

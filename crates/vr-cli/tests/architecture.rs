@@ -25,6 +25,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
     // The analysis layer never depends on input adapters.
     ("vr-engine", &["vr-core"]),
     ("vr-server", &["vr-core", "vr-engine", "vr-replay"]),
+    // Analysis of kept sessions, for the studio and `vr lab`.
+    ("vr-lab", &["vr-core", "vr-engine", "vr-server"]),
     (
         "vr-cli",
         &[
@@ -38,6 +40,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "vr-lfs",
             "vr-engine",
             "vr-iracing",
+            "vr-lab",
             "vr-r3e",
             "vr-replay",
             "vr-rf2",

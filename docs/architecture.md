@@ -179,7 +179,11 @@ flowchart BT
     server[vr-server] --> engine
     server --> replay
     server --> core
+    lab[vr-lab] --> server
+    lab --> engine
+    lab --> core
     cli[vr-cli] --> server
+    cli --> lab
     cli --> engine
     cli --> iracing
     cli --> ams2
@@ -197,6 +201,7 @@ flowchart BT
 ```
 
 - `vr-server` → `vr-replay` は記録（`Recorder`）用
+- `vr-lab` は保存済みセッションの解析。ネイティブ解析アプリと `vr lab` が同じ数値を使う
 - `vr-radio` は workspace の crate に依存しない。テレメトリはエージェントが `vr` で取得
 - 許可する依存は [`crates/vr-cli/tests/architecture.rs`](../crates/vr-cli/tests/architecture.rs) が `cargo metadata` で検査（dev-dependencies は対象外）
 
@@ -238,6 +243,7 @@ flowchart BT
 | 配信   | [`crates/vr-server`](../crates/vr-server)                                 | コレクター、HTTP・SSE、discovery、セッションの保存                                                                                                                                         | 低       |
 | 配信   | [`crates/vr-server/src/lake`](../crates/vr-server/src/lake)               | 走行の全記録（Parquet）と SQL の問い合わせ（`vr query`、DuckDB）                                                                                                                           | 中       |
 | 配信   | [`crates/vr-server/src/control.rs`](../crates/vr-server/src/control.rs)   | ゲームへの指示の権限（`control.json`）、キー操作での設定変更、セットアップファイルを車のフォルダへ、`POST /v1/control`                                                                     | 中       |
+| 解析   | [`crates/vr-lab`](../crates/vr-lab)                                       | 保存済みセッションの解析: ライブラリ（タグ・容量）、周の全チャンネルを距離で揃える、区間ごとの差と理論ベスト、統計・ヒストグラム・散布図                                                   | 中       |
 | 入力   | [`crates/vr-iracing/src/control.rs`](../crates/vr-iracing/src/control.rs) | iRacing のブロードキャストメッセージ（ピット指示・マクロ・記録）、車のセットアップフォルダ                                                                                                 | 中       |
 | CLI    | [`crates/vr-cli`](../crates/vr-cli)                                       | コマンド定義、ソース登録、バックエンド選択、`doctor`、スキル同梱                                                                                                                           | 中       |
 | CLI    | [`crates/vr-cli/src/mcp.rs`](../crates/vr-cli/src/mcp.rs)                 | MCP サーバー（`vr mcp`）: コマンドからツール、呼び出しを `vr` の実行に                                                                                                                     | 中       |
@@ -437,6 +443,7 @@ iRacing はドライバー名等を引用符なしで出力するため、`: ` �
 | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
 | [development.md](development.md)                                                              | ビルド・テスト・カバレッジ・ミューテーションテスト・記録の扱い |
 | [storage.md](storage.md)                                                                      | 走行データの保存形式と容量の根拠                               |
+| [analysis.md](analysis.md)                                                                    | 保存済みセッションの解析（`vr-lab`）の考え方                   |
 | [skills/race-engineer/references/commands.md](../skills/race-engineer/references/commands.md) | コマンド・JSON フィールド・HTTP エンドポイントの仕様           |
 | [skills/race-engineer/SKILL.md](../skills/race-engineer/SKILL.md)                             | エージェントの手順と返答規範                                   |
 | [crates/vr-radio/docs/architecture.md](../crates/vr-radio/docs/architecture.md)               | 音声無線のパイプライン・遅延・割り込み                         |

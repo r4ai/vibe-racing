@@ -799,6 +799,33 @@ fn sessions_can_be_managed() {
             .success()
     );
     assert!(one(&["--limit", "1"]).trim_end().ends_with("| note: good"));
+    let tagged = stdout(&run(
+        &disc,
+        &["sessions", "tag", "last", "--add", "Wet", "--add", "quali"],
+    ));
+    assert_eq!(tagged, "20260102-000000-race-spa: quali, wet\n");
+    let library = stdout(&run(&disc, &["lab", "library", "--tag", "wet"]));
+    let lines: Vec<&str> = library.lines().collect();
+    assert_eq!(lines.len(), 2, "{library}");
+    assert!(
+        lines[0].starts_with("1. 20260102-000000-race-spa | Spa"),
+        "{library}"
+    );
+    assert!(
+        lines[0].contains("| laps 2 | best 1:57.250 |")
+            && lines[0].ends_with("(laps only) | tags: quali, wet | note: good"),
+        "{library}"
+    );
+    assert!(lines[1].starts_with("1 sessions, "), "{library}");
+    let o = run(&disc, &["lab", "stats", "last"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("expected SESSION:LAP"),
+        "{}",
+        stderr(&o)
+    );
+    let o = run(&disc, &["lab", "laps", "nothing"]);
+    assert_eq!(o.status.code(), Some(4), "not found");
     let out = d.path().join("x.json");
     let o = run(
         &disc,

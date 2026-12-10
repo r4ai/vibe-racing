@@ -6881,6 +6881,7 @@ dependencies = [
  "vr-f1",
  "vr-forza",
  "vr-iracing",
+ "vr-lab",
  "vr-lfs",
  "vr-r3e",
  "vr-replay",
@@ -6967,6 +6968,21 @@ dependencies = [
  "tempfile",
  "vr-core",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "vr-lab"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "duckdb",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "vr-core",
+ "vr-engine",
+ "vr-replay",
+ "vr-server",
 ]
 
 [[package]]

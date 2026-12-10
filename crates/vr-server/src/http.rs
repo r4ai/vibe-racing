@@ -397,6 +397,8 @@ pub struct SessionLine {
     pub laps_completed: usize,
     pub best_lap_s: Option<f64>,
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// Reads files: off the threads that answer the radio.
@@ -424,6 +426,7 @@ async fn sessions(State(a): State<AppState>) -> R<Vec<SessionLine>> {
             player: r.player,
             laps_completed: r.laps_completed,
             note: r.note,
+            tags: r.tags,
         };
         Ok(store.list().into_iter().map(line).collect())
     })

@@ -245,6 +245,21 @@ impl SessionStore {
         Ok(r)
     }
 
+    /// Adds and removes tags. A tag is kept lower case, without spaces at
+    /// its ends; the tags sorted, each once.
+    pub fn tag(&self, key: &str, add: &[&str], remove: &[&str]) -> anyhow::Result<SessionRecord> {
+        let mut r = self.find(key)?;
+        let clean = |t: &&str| t.trim().to_lowercase();
+        let gone: Vec<String> = remove.iter().map(clean).collect();
+        r.tags.retain(|t| !gone.contains(t));
+        r.tags
+            .extend(add.iter().map(clean).filter(|t| !t.is_empty()));
+        r.tags.sort();
+        r.tags.dedup();
+        self.write(&r)?;
+        Ok(r)
+    }
+
     /// The session and everything kept of it: its laps and its lake.
     pub fn delete(&self, key: &str) -> anyhow::Result<SessionRecord> {
         let r = self.find(key)?;

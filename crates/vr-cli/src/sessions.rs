@@ -58,6 +58,14 @@ pub enum SessionsCmd {
     Compare { a: String, b: String },
     /// Write a note on a session (empty removes it).
     Note { session: String, note: String },
+    /// Add or remove tags of a session: `--add wet --add new-setup`.
+    Tag {
+        session: String,
+        #[arg(long)]
+        add: Vec<String>,
+        #[arg(long)]
+        remove: Vec<String>,
+    },
     /// Delete a session for good.
     Delete {
         session: String,
@@ -216,6 +224,20 @@ fn dispatch(store: &SessionStore, cmd: SessionsCmd, fmt: Format) -> anyhow::Resu
             }
         }
         SessionsCmd::Note { session, note } => print(fmt, &store.note(&session, &note)?)?,
+        SessionsCmd::Tag {
+            session,
+            add,
+            remove,
+        } => {
+            let add: Vec<&str> = add.iter().map(String::as_str).collect();
+            let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
+            let r = store.tag(&session, &add, &remove)?;
+            match fmt {
+                Format::Json => crate::out::json(&r.tags)?,
+                Format::Text if r.tags.is_empty() => println!("{}: no tags", r.id),
+                Format::Text => println!("{}: {}", r.id, r.tags.join(", ")),
+            }
+        }
         SessionsCmd::Delete { session, yes } => {
             let r = store.find(&session)?;
             if !yes {

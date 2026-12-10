@@ -60,6 +60,9 @@ pub struct SynthConfig {
     /// gears, steering and the wheels follow the track, and each lap differs
     /// a little (`--game demo`). Without it the player cruises at one speed.
     pub circuit: bool,
+    /// Wall clock at session time 0 (unix epoch milliseconds): runs started
+    /// at different times are kept as different sessions.
+    pub epoch_ms: i64,
 }
 
 impl SynthConfig {
@@ -97,6 +100,7 @@ impl Default for SynthConfig {
             balance: None,
             damage: None,
             circuit: false,
+            epoch_ms: 0,
         }
     }
 }
@@ -498,7 +502,7 @@ impl SynthSource {
         Frame {
             game: "synthetic".into(),
             tick: self.tick,
-            timestamp_ms: (self.t * 1000.0) as i64,
+            timestamp_ms: self.cfg.epoch_ms + (self.t * 1000.0) as i64,
             session: SessionState {
                 session_num: 0,
                 kind: SessionKind::Race,

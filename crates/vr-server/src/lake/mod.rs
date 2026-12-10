@@ -27,6 +27,17 @@ use vr_engine::{Corner, LapTrace};
 use columns::{CARS, CHANNELS, CONDITIONS, CONTROLS, TELEMETRY};
 pub use query::{Live, QueryReport, ROWS, SCHEMA, TIMEOUT, mentions_now, query, query_live};
 
+/// The numeric columns of the player's car (`telemetry`), in the order
+/// written: what an analysis can draw.
+pub fn telemetry_numbers() -> Vec<String> {
+    TELEMETRY
+        .cols
+        .iter()
+        .filter(|c| matches!(c.ty.read(), "DOUBLE" | "INTEGER" | "BIGINT"))
+        .map(|c| c.name.clone())
+        .collect()
+}
+
 /// The folder of a session's files.
 pub fn folder(sessions: &Path, id: &str) -> PathBuf {
     let safe: String = id

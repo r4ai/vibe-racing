@@ -52,6 +52,9 @@ pub struct SessionRecord {
     /// Written by the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Labels written by the user: `qualifying-sim`, `new-setup`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -157,6 +160,7 @@ impl SessionRecord {
             handling: state.handling_tracker().laps().cloned().collect(),
             chassis: state.chassis(),
             note: None,
+            tags: Vec::new(),
         })
     }
 
@@ -176,6 +180,9 @@ impl SessionRecord {
         self.started_ms = old.started_ms;
         if self.note.is_none() {
             self.note.clone_from(&old.note);
+        }
+        if self.tags.is_empty() {
+            self.tags.clone_from(&old.tags);
         }
         merge_laps(&mut self.laps, &old.laps);
         self.laps_completed = self.laps.len();

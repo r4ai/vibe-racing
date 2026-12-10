@@ -1,0 +1,525 @@
+//! `vr lab`: analysis of kept sessions, the same numbers the studio shows.
+
+use std::process::ExitCode;
+
+use anyhow::{Context, bail};
+use clap::Subcommand;
+use vr_engine::render::fmt_lap;
+use vr_lab::{compare, lap, library, stats};
+use vr_server::{FindError, SessionStore, sessions_dir};
+
+use crate::{EXIT_NOT_FOUND, Format};
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum LabCmd {
+    /// The kept sessions with their tags, laps and size on disk.
+    Library {
+        /// Only sessions whose track contains this.
+        #[arg(long)]
+        track: Option<String>,
+        /// Only sessions whose car contains this.
+        #[arg(long)]
+        car: Option<String>,
+        /// Only sessions with this tag (repeat for several).
+        #[arg(long)]
+        tag: Vec<String>,
+        /// Only sessions whose id, track, car, note or a tag contains this.
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// The channels of the player's car that can be drawn and compared.
+    Channels {
+        /// Only channels whose key or name contains this.
+        filter: Option<String>,
+    },
+    /// The laps of a session there is data for, and where from.
+    Laps {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest).
+        session: String,
+    },
+    /// The spread of channels over one lap, and how the pedals were used.
+    Stats {
+        /// `SESSION:LAP`, e.g. `last:5`.
+        lap: String,
+        /// Channels (default: speed, pedals, steering, lateral and
+        /// longitudinal G).
+        #[arg(long = "channel")]
+        channels: Vec<String>,
+    },
+    /// How often a channel sat in each band over one lap (damper speeds,
+    /// tyre temperatures, steering).
+    Histogram {
+        /// `SESSION:LAP`.
+        lap: String,
+        #[arg(long)]
+        channel: String,
+        #[arg(long, default_value_t = 20)]
+        bins: usize,
+        /// The bands from here (default: the smallest value).
+        #[arg(long, allow_negative_numbers = true)]
+        from: Option<f64>,
+        /// The bands up to here (default: the largest value).
+        #[arg(long, allow_negative_numbers = true)]
+        to: Option<f64>,
+    },
+    /// Laps side by side, corner by corner: the time each gained or lost
+    /// against the first, its slowest speed, and the best of each corner
+    /// put together.
+    Compare {
+        /// `SESSION:LAP` each; the first is the reference. Laps of
+        /// different sessions can be compared.
+        #[arg(required = true, num_args = 2..)]
+        laps: Vec<String>,
+    },
+    /// Channels of laps at the same distances, for a graph: every `--step`
+    /// metres, with the time behind the first lap.
+    Trace {
+        /// `SESSION:LAP` each; the first is the reference.
+        #[arg(required = true)]
+        laps: Vec<String>,
+        #[arg(long = "channel")]
+        channels: Vec<String>,
+        /// Metres between two points.
+        #[arg(long, default_value_t = 10.0)]
+        step: f64,
+    },
+}
+
+pub fn run(cmd: LabCmd, fmt: Format) -> anyhow::Result<ExitCode> {
+    let store = SessionStore::new(sessions_dir());
+    match dispatch(&store, cmd, fmt) {
+        Err(e) if e.downcast_ref::<FindError>().is_some() => {
+            eprintln!("error: {e}");
+            Ok(ExitCode::from(EXIT_NOT_FOUND))
+        }
+        other => other.map(|()| ExitCode::SUCCESS),
+    }
+}
+
+/// `last:5` → (`last`, 5).
+fn spec(s: &str) -> anyhow::Result<(String, i32)> {
+    let (session, lap) = s
+        .rsplit_once(':')
+        .with_context(|| format!("{s}: expected SESSION:LAP, e.g. last:5"))?;
+    let lap = lap
+        .parse()
+        .with_context(|| format!("{s}: the lap is not a number"))?;
+    Ok((session.to_string(), lap))
+}
+
+fn load(store: &SessionStore, s: &str, want: &lap::Want) -> anyhow::Result<lap::LapData> {
+    let (session, n) = spec(s)?;
+    lap::load(store, &session, n, want)
+}
+
+const STATS: [&str; 6] = [
+    "speed_kmh",
+    "throttle_pct",
+    "brake_pct",
+    "steer_deg",
+    "lat_g",
+    "long_g",
+];
+
+fn num(v: f64, places: usize) -> String {
+    if v.is_finite() {
+        format!("{v:.places$}")
+    } else {
+        "--".into()
+    }
+}
+
+fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()> {
+    match cmd {
+        LabCmd::Library {
+            track,
+            car,
+            tag,
+            text,
+            limit,
+        } => {
+            let filter = library::Filter {
+                track,
+                car,
+                tags: tag,
+                text,
+            };
+            let all = library::list(store, &filter);
+            let rows: Vec<&library::Entry> = all.iter().take(limit).collect();
+            match fmt {
+                Format::Json => crate::out::json(&rows)?,
+                Format::Text if rows.is_empty() => println!("no sessions"),
+                Format::Text => {
+                    let total: u64 = all.iter().map(|e| e.bytes).sum();
+                    for (i, e) in rows.iter().enumerate() {
+                        let mut line = format!(
+                            "{}. {} | {} | {} | laps {} | best {} | {}{}",
+                            i + 1,
+                            e.id,
+                            e.track.as_deref().unwrap_or("--"),
+                            e.car.as_deref().unwrap_or("--"),
+                            e.laps,
+                            e.best_lap_s.map_or("--".into(), fmt_lap),
+                            vr_server::lake::size_text(e.bytes),
+                            if e.has_lake { "" } else { " (laps only)" },
+                        );
+                        if !e.tags.is_empty() {
+                            line.push_str(&format!(" | tags: {}", e.tags.join(", ")));
+                        }
+                        if let Some(n) = &e.note {
+                            line.push_str(&format!(" | note: {n}"));
+                        }
+                        println!("{line}");
+                    }
+                    println!(
+                        "{} sessions, {}",
+                        all.len(),
+                        vr_server::lake::size_text(total)
+                    );
+                }
+            }
+        }
+        LabCmd::Channels { filter } => {
+            let f = filter.map(|f| f.to_lowercase());
+            let rows: Vec<vr_lab::ChannelInfo> = vr_lab::channels::all()
+                .into_iter()
+                .filter(|c| {
+                    f.as_ref().is_none_or(|f| {
+                        c.key.to_lowercase().contains(f) || c.label.to_lowercase().contains(f)
+                    })
+                })
+                .collect();
+            match fmt {
+                Format::Json => crate::out::json(&rows)?,
+                Format::Text => {
+                    for g in vr_lab::Group::ALL {
+                        let of: Vec<String> = rows
+                            .iter()
+                            .filter(|c| c.group == g)
+                            .map(|c| match c.unit {
+                                "" => format!("{} ({})", c.key, c.label),
+                                u => format!("{} ({}, {u})", c.key, c.label),
+                            })
+                            .collect();
+                        if !of.is_empty() {
+                            println!("{}: {}", g.label(), of.join("; "));
+                        }
+                    }
+                }
+            }
+        }
+        LabCmd::Laps { session } => {
+            let r = store.find(&session)?;
+            let laps = lap::laps(store, &r.id)?;
+            let lake = vr_server::lake::folder(store.dir(), &r.id)
+                .join("telemetry")
+                .is_dir();
+            #[derive(serde::Serialize)]
+            struct Line {
+                lap: i32,
+                time_s: Option<f64>,
+                pit: bool,
+                source: lap::Source,
+            }
+            let traced: Vec<i32> = store.traces(&r.id).iter().map(|t| t.lap).collect();
+            let lines: Vec<Line> = laps
+                .iter()
+                .map(|&n| {
+                    let rec = r.laps.iter().find(|l| l.lap == n);
+                    Line {
+                        lap: n,
+                        time_s: rec.and_then(|l| l.time_s),
+                        pit: rec.is_some_and(|l| l.pit),
+                        source: if lake || !traced.contains(&n) {
+                            lap::Source::Lake
+                        } else {
+                            lap::Source::Trace
+                        },
+                    }
+                })
+                .collect();
+            match fmt {
+                Format::Json => crate::out::json(&lines)?,
+                Format::Text => {
+                    println!("{} | {}", r.id, r.track.as_deref().unwrap_or("--"));
+                    for l in &lines {
+                        println!(
+                            "lap {} {}{}{}",
+                            l.lap,
+                            l.time_s.map_or("--".into(), fmt_lap),
+                            if l.pit { " pit" } else { "" },
+                            if l.source == lap::Source::Trace {
+                                " (trace)"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
+                }
+            }
+        }
+        LabCmd::Stats { lap: s, channels } => {
+            let keys: Vec<String> = if channels.is_empty() {
+                STATS.iter().map(|k| k.to_string()).collect()
+            } else {
+                channels
+            };
+            let mut want: Vec<&str> = keys.iter().map(String::as_str).collect();
+            want.extend(["throttle_pct", "brake_pct", "gear"]);
+            let l = load(store, &s, &lap::Want::only(&want))?;
+            #[derive(serde::Serialize)]
+            struct Out {
+                session: String,
+                lap: i32,
+                time_s: Option<f64>,
+                channels: Vec<(String, Option<stats::Stats>)>,
+                pedals: Option<stats::Pedals>,
+            }
+            let out = Out {
+                session: l.session.clone(),
+                lap: l.lap,
+                time_s: l.time_s,
+                channels: keys
+                    .iter()
+                    .map(|k| (k.clone(), l.channel(k).and_then(stats::stats)))
+                    .collect(),
+                pedals: stats::pedals(&l),
+            };
+            match fmt {
+                Format::Json => crate::out::json(&out)?,
+                Format::Text => {
+                    println!(
+                        "{} lap {} {}",
+                        out.session,
+                        out.lap,
+                        out.time_s.map_or("--".into(), fmt_lap)
+                    );
+                    for (k, s) in &out.channels {
+                        let info = vr_lab::channels::info(k);
+                        match s {
+                            None => println!("{} ({k}): no data", info.label),
+                            Some(s) => println!(
+                                "{} ({k}{}): min {} p5 {} median {} mean {} p95 {} max {}",
+                                info.label,
+                                if info.unit.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(", {}", info.unit)
+                                },
+                                num(s.min, 2),
+                                num(s.p05, 2),
+                                num(s.p50, 2),
+                                num(s.mean, 2),
+                                num(s.p95, 2),
+                                num(s.max, 2)
+                            ),
+                        }
+                    }
+                    if let Some(p) = &out.pedals {
+                        println!(
+                            "pedals: full throttle {:.0}% | braking {:.0}% | coasting {:.0}% | both {:.0}% | gear changes {}",
+                            p.full_throttle * 100.0,
+                            p.braking * 100.0,
+                            p.coasting * 100.0,
+                            p.overlap * 100.0,
+                            p.gear_changes
+                        );
+                    }
+                }
+            }
+        }
+        LabCmd::Histogram {
+            lap: s,
+            channel,
+            bins,
+            from,
+            to,
+        } => {
+            let l = load(store, &s, &lap::Want::only(&[channel.as_str()]))?;
+            let values = l
+                .channel(&channel)
+                .with_context(|| format!("lap {} has no {channel}", l.lap))?;
+            let range = match (from, to) {
+                (Some(a), Some(b)) => Some((a, b)),
+                (None, None) => None,
+                _ => {
+                    let s = stats::stats(values).context("no values")?;
+                    Some((from.unwrap_or(s.min), to.unwrap_or(s.max)))
+                }
+            };
+            let h = stats::histogram(values, bins, range);
+            match fmt {
+                Format::Json => crate::out::json(&h)?,
+                Format::Text => {
+                    let info = vr_lab::channels::info(&channel);
+                    println!("{} ({channel}) lap {}", info.label, l.lap);
+                    for b in &h {
+                        let bar = "#".repeat((b.share * 100.0).round() as usize);
+                        println!(
+                            "{:>9} .. {:<9} {:>5.1}% {bar}",
+                            num(b.from, 3),
+                            num(b.to, 3),
+                            b.share * 100.0
+                        );
+                    }
+                }
+            }
+        }
+        LabCmd::Compare { laps } => {
+            let want = lap::Want::only(&["speed_kmh"]);
+            let data: Vec<lap::LapData> = laps
+                .iter()
+                .map(|s| load(store, s, &want))
+                .collect::<anyhow::Result<_>>()?;
+            let reference = &data[0];
+            let track = store.find(&reference.session)?.track;
+            let o = compare::overlay(&data, 1.0);
+            if o.grid.is_empty() {
+                bail!("the laps have no distance in common");
+            }
+            let segs = compare::segments(track.as_deref(), reference.length_m);
+            let rows = compare::by_segment(&o, &segs, 0);
+            let ideal = compare::ideal(&rows);
+            let total: Vec<f64> = o
+                .laps
+                .iter()
+                .map(|l| {
+                    compare::delta(&o.laps[0], l)
+                        .last()
+                        .copied()
+                        .unwrap_or(f64::NAN)
+                })
+                .collect();
+            #[derive(serde::Serialize)]
+            struct Out<'a> {
+                laps: Vec<(String, i32, Option<f64>)>,
+                /// Behind the first at the end of the common distance.
+                delta_s: Vec<f64>,
+                segments: &'a [compare::SegmentRow],
+                ideal: Option<compare::Ideal>,
+            }
+            let out = Out {
+                laps: data
+                    .iter()
+                    .map(|l| (l.session.clone(), l.lap, l.time_s))
+                    .collect(),
+                delta_s: total,
+                segments: &rows,
+                ideal,
+            };
+            match fmt {
+                Format::Json => crate::out::json(&out)?,
+                Format::Text => {
+                    let names: Vec<String> = data
+                        .iter()
+                        .map(|l| format!("lap {} {}", l.lap, l.time_s.map_or("--".into(), fmt_lap)))
+                        .collect();
+                    println!("reference {} | {}", names[0], names[1..].join(" | "));
+                    for r in &rows {
+                        let cells: Vec<String> = r.laps[1..]
+                            .iter()
+                            .map(|l| {
+                                format!(
+                                    "{:+.3}s min {}",
+                                    l.delta_s,
+                                    l.min_kmh.map_or("--".into(), |v| num(v, 0))
+                                )
+                            })
+                            .collect();
+                        println!(
+                            "{} {:.0}-{:.0} m: {:.3}s min {} | {}",
+                            r.segment.name,
+                            r.segment.from_m,
+                            r.segment.to_m,
+                            r.laps[0].time_s,
+                            r.laps[0].min_kmh.map_or("--".into(), |v| num(v, 0)),
+                            cells.join(" | ")
+                        );
+                    }
+                    let behind: Vec<String> = out.delta_s[1..]
+                        .iter()
+                        .map(|d| format!("{d:+.3}s"))
+                        .collect();
+                    println!("total: {}", behind.join(" | "));
+                    if let Some(i) = &out.ideal {
+                        println!("ideal (best of each part): {}", fmt_lap(i.time_s));
+                    }
+                }
+            }
+        }
+        LabCmd::Trace {
+            laps,
+            channels,
+            step,
+        } => {
+            let keys: Vec<&str> = if channels.is_empty() {
+                vr_lab::channels::DEFAULT.to_vec()
+            } else {
+                channels.iter().map(String::as_str).collect()
+            };
+            let want = lap::Want::only(&keys);
+            let data: Vec<lap::LapData> = laps
+                .iter()
+                .map(|s| load(store, s, &want))
+                .collect::<anyhow::Result<_>>()?;
+            let o = compare::overlay(&data, step.max(0.1));
+            let deltas: Vec<Vec<f64>> = o
+                .laps
+                .iter()
+                .map(|l| compare::delta(&o.laps[0], l))
+                .collect();
+            match fmt {
+                Format::Json => {
+                    #[derive(serde::Serialize)]
+                    struct Out<'a> {
+                        overlay: &'a compare::Overlay,
+                        delta_s: &'a [Vec<f64>],
+                    }
+                    crate::out::json(&Out {
+                        overlay: &o,
+                        delta_s: &deltas,
+                    })?
+                }
+                Format::Text => {
+                    let mut head = vec!["m".to_string()];
+                    for l in &o.laps {
+                        for k in &keys {
+                            head.push(format!("{}:{}", l.lap, k));
+                        }
+                        head.push(format!("{}:delta_s", l.lap));
+                    }
+                    println!("{}", head.join(" "));
+                    for (i, m) in o.grid.iter().enumerate() {
+                        let mut row = vec![num(*m, 0)];
+                        for (j, l) in o.laps.iter().enumerate() {
+                            for k in &keys {
+                                row.push(l.channels.get(*k).map_or("--".into(), |v| num(v[i], 2)));
+                            }
+                            row.push(num(deltas[j][i], 3));
+                        }
+                        println!("{}", row.join(" "));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lap_is_named_by_its_session_and_number() {
+        assert_eq!(spec("last:5").unwrap(), ("last".into(), 5));
+        assert_eq!(
+            spec("20260101-000000-race-x:12").unwrap(),
+            ("20260101-000000-race-x".into(), 12)
+        );
+        assert!(spec("last").is_err());
+        assert!(spec("last:x").is_err());
+    }
+}

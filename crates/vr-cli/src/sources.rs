@@ -264,7 +264,14 @@ impl SourceArgs {
                 })
             }
             Game::Demo => Box::new(move || -> Result<Box<dyn TelemetrySource>, SourceError> {
-                Ok(Box::new(SynthSource::new(SynthConfig::demo(), speed)))
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as i64);
+                let cfg = SynthConfig {
+                    epoch_ms: now,
+                    ..SynthConfig::demo()
+                };
+                Ok(Box::new(SynthSource::new(cfg, speed)))
             }),
         })
     }
