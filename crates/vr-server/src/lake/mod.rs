@@ -8,6 +8,8 @@
 //! `crossings/part-*.parquet`: the moment each car began each corner, at the
 //! rate the game tells it, so every car's corner times compare with yours.
 //! Laps, events and the sessions themselves are read from the session files.
+//! Each flush writes a `part-<ms>`; every [`MERGE_PARTS`] of them become one
+//! `run-<ms>`, so a long session stays a few dozen files a table.
 
 mod columns;
 mod query;
@@ -595,7 +597,7 @@ mod tests {
     fn parts_are_merged_into_a_run_in_their_order() {
         let tmp = tempfile::tempdir().unwrap();
         let mut w = Writer::new().unwrap();
-        let dir = tmp.path().join("telemetry");
+        let dir = tmp.path().join("none");
         // Three flushes of two frames each; a part's name is its first frame.
         for i in 0..3 {
             for k in 0..2 {
@@ -606,19 +608,22 @@ mod tests {
             w.flush(tmp.path(), "s").unwrap();
         }
         let lake = folder(tmp.path(), "s");
-        let tel = lake.join("telemetry");
+        let tel = lake.join("cars");
         assert_eq!(
             files(&tel),
-            ["part-1000.parquet", "part-1002.parquet", "part-1004.parquet"]
+            [
+                "part-1000.parquet",
+                "part-1002.parquet",
+                "part-1004.parquet"
+            ]
         );
         // Under the count: nothing merged.
         w.merge(&tel, 4).unwrap();
         assert_eq!(files(&tel).len(), 3);
         w.merge(&tel, 3).unwrap();
         assert_eq!(files(&tel), ["run-1000.parquet"]);
-        let times: Vec<f64> = w
-            .db
-            .prepare(&format!(
+        let times: Vec<f64> =
+            w.db.prepare(&format!(
                 "SELECT t FROM read_parquet('{}')",
                 query::sql_path(&tel.join("run-1000.parquet"))
             ))
