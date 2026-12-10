@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -66,7 +66,6 @@ type R<T> = Result<Json<T>, AppError>;
 
 pub fn router(app: AppState) -> Router {
     Router::new()
-        .route("/", get(|| async { Html(include_str!("sessions.html")) }))
         .route("/v1/sessions", get(sessions))
         .route("/v1/sessions/{id}", get(session))
         .route("/v1/sessions/{id}/analysis", get(analysis))
