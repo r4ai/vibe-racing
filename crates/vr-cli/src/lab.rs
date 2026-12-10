@@ -71,8 +71,8 @@ pub enum LabCmd {
         #[arg(long)]
         math: Vec<String>,
     },
-    /// Every lap of a session on one line: lap and sector times (thirds of
-    /// the lap), the gap to the best, top and slowest speed, full throttle
+    /// Every lap of a session on one line: lap and sector times (the game's
+    /// sectors, or thirds of the lap where it tells none), the gap to the best, top and slowest speed, full throttle
     /// and braking, fuel and tyre temperatures.
     Sheet {
         /// Id, the beginning of one, `last`, or a number (1 is the newest).
@@ -615,7 +615,15 @@ fn opt(v: Option<f64>, places: usize) -> String {
 
 /// The run sheet as text: a line per lap, then the best and the ideal.
 fn sheet_text(s: &vr_lab::Sheet) -> String {
-    let mut out = format!("{}\n", s.session);
+    let mut out = format!(
+        "{}{}\n",
+        s.session,
+        if s.game_sectors {
+            " | game sectors"
+        } else {
+            ""
+        }
+    );
     for r in &s.rows {
         let sectors: Vec<String> = r.sectors.iter().map(|v| opt(*v, 3)).collect();
         let mut flags = Vec::new();
@@ -708,10 +716,12 @@ mod tests {
         bare.full_throttle = None;
         bare.braking = None;
         bare.coasting = None;
-        let s = vr_lab::Sheet {
+        let mut s = vr_lab::Sheet {
             session: "s".into(),
             rows: vec![row(2, Some(90.0), false), row(3, Some(91.25), true), bare],
             best_s: Some(90.0),
+            sector_starts: vr_lab::sheet::THIRDS.to_vec(),
+            game_sectors: false,
             best_sectors: vec![Some(30.0), Some(29.5), Some(30.5)],
             ideal_s: Some(90.0),
             ideal_by_corner_s: Some(89.5),
@@ -724,5 +734,7 @@ mod tests {
              lap 4 -- -- | S 30.000 29.500 -- | top -- min 79 | full -- brake -- coast -- | fuel 2.51 | tyres --\n\
              best 1:30.000 | best sectors 30.000 29.500 30.500 | ideal 1:30.000 | ideal by corner 1:29.500\n"
         );
+        s.game_sectors = true;
+        assert!(sheet_text(&s).starts_with("s | game sectors\nlap 2 "));
     }
 }

@@ -56,7 +56,7 @@ impl Sim {
                     name: "Test Ring".into(),
                     config: None,
                     length_m: None,
-                    sectors: Vec::new(),
+                    sectors: vec![0.0, 0.4, 0.7],
                 }),
                 uid: Some(1),
                 time_total_s: None,
@@ -560,6 +560,7 @@ fn a_restart_with_the_same_number_starts_over_and_is_kept() {
     let r = &done[0];
     assert_eq!(r.id, "20261122-080740-race-test-ring");
     assert_eq!(r.uid, Some(1));
+    assert_eq!(r.sectors, [0.0, 0.4, 0.7], "the game's sector lines");
     assert_eq!(r.laps_completed, 4);
     assert_eq!(r.car.as_deref(), Some("SF23"));
     assert_eq!(r.standings.len(), 1);

@@ -704,7 +704,7 @@ impl App {
                 .align_x(iced::alignment::Horizontal::Right)
         };
         let mut header = row![head("周", 44.0), head("タイム", 84.0), head("差", 64.0)].spacing(8);
-        for k in 0..vr_lab::sheet::SECTORS {
+        for k in 0..s.best_sectors.len() {
             header = header.push(
                 text(format!("S{}", k + 1))
                     .size(style::text::XS)
@@ -811,11 +811,16 @@ impl App {
             .map(|v| v.map_or("--".into(), |v| format!("{v:.3}")))
             .collect();
         let foot = text(format!(
-            "ベスト {} · ベストセクター {} · 理論ベスト: セクター {} / コーナー {}　（クリーンな周から。セクターは周の長さの 3 等分。ペダルは {:.0}% から踏んだ、全開は {:.0}% から。紫は最速。行をクリックで比較に追加）",
+            "ベスト {} · ベストセクター {} · 理論ベスト: セクター {} / コーナー {}　（クリーンな周から。{}。ペダルは {:.0}% から踏んだ、全開は {:.0}% から。紫は最速。行をクリックで比較に追加）",
             s.best_s.map_or("--".into(), fmt_lap),
             sectors.join(" / "),
             s.ideal_s.map_or("--".into(), fmt_lap),
             s.ideal_by_corner_s.map_or("--".into(), fmt_lap),
+            if s.game_sectors {
+                "セクターはゲームの区切り"
+            } else {
+                "セクターは周の長さの 3 等分"
+            },
             vr_lab::stats::PEDAL_ON_PCT,
             vr_lab::stats::FULL_THROTTLE_PCT,
         ))

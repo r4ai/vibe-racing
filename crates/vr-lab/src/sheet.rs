@@ -12,10 +12,24 @@ use crate::compare;
 use crate::lap::{self, LapData, Want};
 use crate::stats;
 
-/// Sectors of the run sheet: the lap in equal thirds of its length. Games
-/// time their own sectors differently or not at all; equal parts compare
-/// across every game.
-pub const SECTORS: usize = 3;
+/// Sectors of the run sheet where the game tells none: the lap in equal
+/// thirds of its length, as lap fractions.
+pub const THIRDS: [f64; 3] = [0.0, 1.0 / 3.0, 2.0 / 3.0];
+
+/// Where the sheet's sectors begin: the game's lines when they make sense
+/// (from 0, rising, short of the line), so the sheet reads like the
+/// game's timing screen; else thirds, which compare across every game.
+pub fn starts(game: &[f64]) -> Vec<f64> {
+    let sound = game.len() >= 2
+        && game[0] == 0.0
+        && game.windows(2).all(|w| w[0] < w[1])
+        && game.last().is_some_and(|l| *l < 1.0);
+    if sound {
+        game.to_vec()
+    } else {
+        THIRDS.to_vec()
+    }
+}
 
 /// The channels the sheet reads.
 pub const CHANNELS: [&str; 7] = [
@@ -35,7 +49,7 @@ pub struct SheetRow {
     pub time_s: Option<f64>,
     /// Behind the best clean lap of the session.
     pub gap_s: Option<f64>,
-    /// Seconds in each third of the lap.
+    /// Seconds in each sector of the lap ([`Sheet::sector_starts`]).
     pub sectors: Vec<Option<f64>>,
     pub top_kmh: Option<f64>,
     pub min_kmh: Option<f64>,
@@ -64,6 +78,10 @@ pub struct Sheet {
     pub session: String,
     pub rows: Vec<SheetRow>,
     pub best_s: Option<f64>,
+    /// Where the sectors begin, as lap fractions.
+    pub sector_starts: Vec<f64>,
+    /// The sectors are the game's own, not thirds.
+    pub game_sectors: bool,
     /// The best of each sector among the clean laps.
     pub best_sectors: Vec<Option<f64>>,
     /// The best sectors added up.
@@ -90,11 +108,15 @@ pub fn time_at(lap: &LapData, m: f64) -> Option<f64> {
     Some(t[i - 1] + (t[i] - t[i - 1]) * (m - d0) / (d1 - d0))
 }
 
-/// The seconds a lap spent in each of `n` equal parts of its length.
-pub fn sectors(lap: &LapData, n: usize) -> Vec<Option<f64>> {
-    let cut = |k: usize| time_at(lap, lap.length_m * k as f64 / n as f64);
-    (0..n)
-        .map(|k| match (cut(k), cut(k + 1)) {
+/// The seconds a lap spent in each sector, the sectors beginning at
+/// `starts` (lap fractions, the first at 0).
+pub fn sectors(lap: &LapData, starts: &[f64]) -> Vec<Option<f64>> {
+    let cut = |f: f64| time_at(lap, lap.length_m * f);
+    let ends = starts.iter().skip(1).copied().chain([1.0]);
+    starts
+        .iter()
+        .zip(ends)
+        .map(|(a, b)| match (cut(*a), cut(b)) {
             (Some(a), Some(b)) => Some(b - a),
             _ => None,
         })
@@ -103,7 +125,7 @@ pub fn sectors(lap: &LapData, n: usize) -> Vec<Option<f64>> {
 
 /// The line of the sheet for a lap: what the record tells, and what the
 /// lap's data tells when it was kept.
-pub fn row(record: &LapRecord, data: Option<&LapData>) -> SheetRow {
+pub fn row(record: &LapRecord, data: Option<&LapData>, starts: &[f64]) -> SheetRow {
     let speed = data
         .and_then(|d| d.channel("speed_kmh"))
         .and_then(stats::stats);
@@ -119,7 +141,7 @@ pub fn row(record: &LapRecord, data: Option<&LapData>) -> SheetRow {
         lap: record.lap,
         time_s: record.time_s,
         gap_s: None,
-        sectors: data.map_or_else(|| vec![None; SECTORS], |d| sectors(d, SECTORS)),
+        sectors: data.map_or_else(|| vec![None; starts.len()], |d| sectors(d, starts)),
         top_kmh: speed.as_ref().map(|s| s.max),
         min_kmh: speed.as_ref().map(|s| s.min),
         full_throttle: pedals.as_ref().map(|p| p.full_throttle),
@@ -149,7 +171,8 @@ pub fn of(session: &str, mut rows: Vec<SheetRow>) -> Sheet {
     for r in &mut rows {
         r.gap_s = best_s.zip(r.time_s).map(|(b, t)| t - b);
     }
-    let best_sectors: Vec<Option<f64>> = (0..SECTORS)
+    let n = rows.iter().map(|r| r.sectors.len()).max().unwrap_or(0);
+    let best_sectors: Vec<Option<f64>> = (0..n)
         .map(|k| {
             rows.iter()
                 .filter(|r| r.clean)
@@ -157,11 +180,17 @@ pub fn of(session: &str, mut rows: Vec<SheetRow>) -> Sheet {
                 .min_by(f64::total_cmp)
         })
         .collect();
-    let ideal_s = best_sectors.iter().copied().sum::<Option<f64>>();
+    let ideal_s = if best_sectors.is_empty() {
+        None
+    } else {
+        best_sectors.iter().copied().sum::<Option<f64>>()
+    };
     Sheet {
         session: session.to_string(),
         rows,
         best_s,
+        sector_starts: THIRDS.to_vec(),
+        game_sectors: false,
         best_sectors,
         ideal_s,
         ideal_by_corner_s: None,
@@ -181,17 +210,20 @@ pub fn ideal_by_corner(track: Option<&str>, laps: &[LapData]) -> Option<f64> {
 /// their record tells.
 pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
     let record = store.find(id)?;
+    let starts = starts(&record.sectors);
     let want = Want::only(&CHANNELS);
     let mut clean = Vec::new();
     let mut rows = Vec::new();
     for l in &record.laps {
         let data = lap::load(store, &record.id, l.lap, &want).ok();
-        rows.push(row(l, data.as_ref()));
+        rows.push(row(l, data.as_ref(), &starts));
         if let Some(d) = data.filter(|_| l.is_clean()) {
             clean.push(d);
         }
     }
     let mut sheet = of(&record.id, rows);
+    sheet.game_sectors = starts != THIRDS;
+    sheet.sector_starts = starts;
     sheet.ideal_by_corner_s = ideal_by_corner(record.track.as_deref(), &clean);
     Ok(sheet)
 }
@@ -262,16 +294,34 @@ mod tests {
     }
 
     #[test]
-    fn a_lap_is_cut_in_equal_thirds() {
-        assert_eq!(sectors(&lap(), 3), [Some(10.0), Some(10.0), Some(15.0)]);
+    fn a_lap_is_cut_at_the_sector_lines() {
+        assert_eq!(
+            sectors(&lap(), &THIRDS),
+            [Some(10.0), Some(10.0), Some(15.0)]
+        );
+        assert_eq!(sectors(&lap(), &[0.0, 0.5]), [Some(15.0), Some(20.0)]);
         let mut short = lap();
         short.length_m = 400.0;
-        assert_eq!(sectors(&short, 2), [Some(20.0), None]);
+        assert_eq!(sectors(&short, &[0.0, 0.5]), [Some(20.0), None]);
+        assert!(sectors(&lap(), &[]).is_empty());
+    }
+
+    #[test]
+    fn the_game_sectors_are_used_when_they_make_sense() {
+        assert_eq!(starts(&[0.0, 0.3, 0.6, 0.8]), [0.0, 0.3, 0.6, 0.8]);
+        assert_eq!(starts(&[0.0, 0.5]), [0.0, 0.5]);
+        assert_eq!(starts(&[]), THIRDS);
+        assert_eq!(starts(&[0.0]), THIRDS, "one sector is the lap");
+        assert_eq!(starts(&[0.1, 0.5]), THIRDS, "not from the line");
+        assert_eq!(starts(&[0.0, 0.5, 0.5]), THIRDS, "not rising");
+        assert_eq!(starts(&[0.0, 0.6, 0.5]), THIRDS, "not rising");
+        assert_eq!(starts(&[0.0, 1.0]), THIRDS, "at the line");
+        assert_eq!(starts(&[0.0, f64::NAN]), THIRDS);
     }
 
     #[test]
     fn a_row_tells_the_lap_from_its_record_and_its_data() {
-        let r = row(&record(3, Some(35.0)), Some(&lap()));
+        let r = row(&record(3, Some(35.0)), Some(&lap()), &THIRDS);
         assert_eq!(r.sectors, [Some(10.0), Some(10.0), Some(15.0)]);
         assert_eq!((r.top_kmh, r.min_kmh), (Some(72.0), Some(24.0)));
         assert_eq!(r.tyres_c, Some([90.0, 70.0, 60.0, 50.0]));
@@ -283,12 +333,15 @@ mod tests {
         assert!(r.clean && !r.pit && !r.invalid && !r.caution && !r.first);
         let mut yellow = record(3, Some(35.0));
         yellow.caution = true;
-        let r = row(&yellow, None);
+        let r = row(&yellow, None, &THIRDS);
         assert!(r.caution && !r.clean);
         let mut no_tyres = lap();
         no_tyres.channels.remove("rr_temp_m_c");
-        assert_eq!(row(&record(3, None), Some(&no_tyres)).tyres_c, None);
-        let bare = row(&record(4, Some(40.0)), None);
+        assert_eq!(
+            row(&record(3, None), Some(&no_tyres), &THIRDS).tyres_c,
+            None
+        );
+        let bare = row(&record(4, Some(40.0)), None, &THIRDS);
         assert_eq!(bare.sectors, [None, None, None]);
         assert_eq!(
             (bare.top_kmh, bare.full_throttle, bare.tyres_c),
@@ -298,11 +351,11 @@ mod tests {
 
     #[test]
     fn gaps_and_best_sectors_come_from_the_clean_laps() {
-        let a = row(&record(1, Some(35.0)), Some(&lap()));
-        let mut b = row(&record(2, Some(34.0)), None);
+        let a = row(&record(1, Some(35.0)), Some(&lap()), &THIRDS);
+        let mut b = row(&record(2, Some(34.0)), None, &THIRDS);
         b.sectors = vec![Some(9.0), Some(11.0), Some(14.0)];
         // Fastest, but in the pits: not the best.
-        let mut c = row(&record(3, Some(30.0)), None);
+        let mut c = row(&record(3, Some(30.0)), None, &THIRDS);
         c.pit = true;
         c.clean = false;
         c.sectors = vec![Some(1.0), Some(1.0), Some(1.0)];
@@ -319,9 +372,12 @@ mod tests {
         assert_eq!(s.best_sectors, [Some(9.0), Some(10.0), Some(14.0)]);
         assert_eq!(s.ideal_s, Some(33.0));
         assert_eq!(s.ideal_by_corner_s, None);
-        let none = of("s", vec![row(&record(1, None), None)]);
+        let none = of("s", vec![row(&record(1, None), None, &THIRDS)]);
         assert_eq!((none.best_s, none.ideal_s), (None, None));
         assert_eq!(none.rows[0].gap_s, None);
+        let empty = of("s", vec![]);
+        assert_eq!((empty.best_sectors.len(), empty.ideal_s), (0, None));
+        assert!(!empty.game_sectors && empty.sector_starts == THIRDS);
     }
 
     #[test]

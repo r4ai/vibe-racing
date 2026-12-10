@@ -341,6 +341,7 @@ mod tests {
             duration_s: 0.0,
             kind: vr_core::SessionKind::Race,
             track: None,
+            sectors: vec![],
             uid: None,
             car: None,
             player: None,

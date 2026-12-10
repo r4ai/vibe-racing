@@ -167,4 +167,21 @@ fn the_run_sheet_adds_the_sectors_up_to_each_lap() {
     vr_lab::math::apply(&mut l, &math).unwrap();
     let top = stats::stats(l.channel("mps").unwrap()).unwrap().max;
     assert!((top * 3.6 - timed[0].top_kmh.unwrap()).abs() < 1e-9);
+    // The demo tells its sector lines, as the games that do.
+    let told = store.find(&id).unwrap().sectors;
+    assert!(told.len() >= 2, "{told:?}");
+    assert!(s.game_sectors);
+    assert_eq!(s.sector_starts, told);
+
+    // Where the game tells its sector lines, the sheet cuts there.
+    let mut r = store.find(&id).unwrap();
+    r.sectors = vec![0.0, 0.25];
+    store.save(r).unwrap();
+    let g = vr_lab::sheet::sheet(&store, &id).unwrap();
+    assert!(g.game_sectors);
+    assert_eq!(g.sector_starts, [0.0, 0.25]);
+    assert_eq!(g.best_sectors.len(), 2);
+    let row = g.rows.iter().find(|r| r.lap == timed[0].lap).unwrap();
+    let sum: f64 = row.sectors.iter().flatten().sum();
+    assert!((sum - row.time_s.unwrap()).abs() < 0.005, "{row:?}");
 }

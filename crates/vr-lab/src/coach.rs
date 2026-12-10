@@ -283,6 +283,8 @@ mod tests {
             session: "s".into(),
             rows: sheet_rows,
             best_s: Some(90.1),
+            sector_starts: vec![],
+            game_sectors: false,
             best_sectors: vec![],
             ideal_s: Some(89.9),
             ideal_by_corner_s: None,
