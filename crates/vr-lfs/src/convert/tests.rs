@@ -354,7 +354,9 @@ fn outsim_without_outgauge_fills_in_from_insim_frames() {
     let f = cars(&mut st, T0 + STALE_MS, &two((110, 1, 2), (120, 1, 1)));
     assert!(f.player.is_some());
     let f = cars(&mut st, T0 + STALE_MS + 1, &two((110, 1, 2), (120, 1, 1)));
-    assert!(f.player.is_none());
+    let p = f.player.unwrap();
+    assert_eq!((p.gear, p.rpm, p.car.clutch), (None, None, None));
+    assert_eq!(p.speed_mps, Some(50.0), "InSim's");
 }
 
 #[test]
@@ -371,7 +373,12 @@ fn stale_outgauge_is_dropped() {
     let f = cars(&mut st, T0 + STALE_MS, &two((1, 1, 1), (2, 1, 2)));
     assert!(f.player.is_some());
     let f = cars(&mut st, T0 + STALE_MS + 1, &two((1, 1, 1), (2, 1, 2)));
-    assert!(f.player.is_none(), "{:?}", f.player);
+    let p = f.player.as_ref().unwrap();
+    assert_eq!(
+        (p.rpm, p.gear, p.throttle),
+        (None, None, None),
+        "no dashboard"
+    );
     // Then the player is the one human on this computer.
     assert_eq!(f.player_car_idx, Some(1));
 }
@@ -423,8 +430,18 @@ fn every_car_from_insim() {
     assert_eq!(w.wetness, Some(Wetness::Dry));
     assert_eq!(w.precipitation, Some(0.0));
     assert_eq!(w.wind_mps, None);
-    // No OutGauge, no OutSim: nothing about the player's car itself.
-    assert!(f.player.is_none());
+    // No OutGauge, no OutSim: of the player's car only what InSim knows.
+    let p = f.player.as_ref().unwrap();
+    assert!(p.on_track);
+    assert_eq!(p.speed_mps, Some(50.0), "from the car's MCI");
+    assert_eq!((p.rpm, p.gear, p.throttle), (None, None, None));
+    assert_eq!(p.car.pit.in_stall, Some(false));
+    assert_eq!(p.car.penalty_s, Some(0.0));
+    assert!(p.car.wheels.is_none() && p.car.warnings.is_empty());
+    st.insim(&fake::pen(1, 0, penalty::DT, 4), T0);
+    let f = cars(&mut st, T0, &two((110, 2, 2), (5, 3, 1)));
+    let pen = f.player.unwrap().car.pit.penalty.unwrap();
+    assert_eq!(pen.kind, PenaltyKind::DriveThrough);
     // Two humans here: the viewed car is the player's.
     let mut also = Npl::new(3, "Local", "");
     also.ptype = 0;

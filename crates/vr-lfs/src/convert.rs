@@ -344,7 +344,9 @@ impl State {
         pl: Option<&Player>,
         race_time: Option<f64>,
     ) -> Option<PlayerTelemetry> {
-        if og.is_none() && os.is_none() {
+        // InSim alone still knows the player's pit lane, stops and
+        // penalties: only the dashboard and the motion are missing.
+        if og.is_none() && os.is_none() && pl.is_none() {
             return None;
         }
         let g = |n: &str| og.and_then(|g| g.f64(n));
@@ -443,10 +445,12 @@ impl State {
 
         Some(PlayerTelemetry {
             on_track: !pl.is_some_and(|p| p.in_garage),
-            speed_mps: g("Speed").or_else(|| {
-                let (x, y, z) = (m("Main.Vel[0]")?, m("Main.Vel[1]")?, m("Main.Vel[2]")?);
-                Some((x * x + y * y + z * z).sqrt())
-            }),
+            speed_mps: g("Speed")
+                .or_else(|| {
+                    let (x, y, z) = (m("Main.Vel[0]")?, m("Main.Vel[1]")?, m("Main.Vel[2]")?);
+                    Some((x * x + y * y + z * z).sqrt())
+                })
+                .or_else(|| pl?.speed_mps),
             rpm,
             gear,
             throttle: g("Throttle").or_else(|| m("Inputs.Throttle")),

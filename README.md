@@ -243,6 +243,7 @@ LFS の `cfg.txt` で OutGauge（ポート 30000）と OutSim（ポート 30001�
 
 - 別の PC の LFS は、OutGauge と OutSim の IP をこの PC にして `vr serve --game lfs --host LFSのPC`（InSim のポートは `--host PC:ポート`）
 - OutGauge だけでも自車は読める。InSim があると全車の周回・差・ピット・ペナルティ・旗・結果が加わる
+- InSim だけでも自車のピット・ペナルティ・速度は読める（回転数やギアなどダッシュボードの値は OutGauge か OutSim から）
 - 燃料は割合だけ（タンク容量が出ない）、タイヤの温度・空気圧・摩耗とコース長は読めない
 - 何がどう読めるかは [crates/vr-lfs/docs/data.md](crates/vr-lfs/docs/data.md)
 
