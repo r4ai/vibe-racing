@@ -1041,6 +1041,10 @@ mod tests {
             said(&part("engine", "destroyed", ""), &racing()),
             "エンジンが壊れた。"
         );
+        // Heavy damage does not wait for its turn; a scratch does.
+        assert!(event(&part("engine", "destroyed", "")).urgent());
+        assert!(event(&part("front", "major", "")).urgent());
+        assert!(!event(&part("front", "minor", "")).urgent());
         assert_eq!(
             said(&part("LR brake", "minor", ""), &racing()),
             "左後ろのブレーキに軽いダメージ。"
@@ -1718,6 +1722,10 @@ mod tests {
         assert_eq!(
             said(&pen("drive_through", "served", ""), &v),
             "ペナルティ消化、よし。"
+        );
+        assert_eq!(
+            said(&pen("slow_down", "last_lap", ""), &v),
+            "スローダウンの消化はこの周が最後。ボックス、ボックス。"
         );
         assert_eq!(
             said(&pen("stop_go", "cleared", ""), &v),
