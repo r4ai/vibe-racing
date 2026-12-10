@@ -21,6 +21,11 @@ use crate::race::{self, Change, Player, Race, penalty};
 use crate::text;
 
 pub const GAME: &str = "lfs";
+/// BeamNG.drive, which sends LFS's OutGauge and OutSim packets
+/// (<https://docs.beamng.com/modding/protocols>).
+pub const GAME_BEAMNG: &str = "beamng";
+/// BeamNG's fixed OutGauge car name: it names no car.
+const BEAMNG_CAR: &str = "beam";
 
 /// OutGauge or OutSim older than this is no longer the car's: the driver
 /// has left it or switched views.
@@ -60,6 +65,8 @@ pub struct State {
     pub race: Race,
     insim: bool,
     tick: u64,
+    /// The packets come from BeamNG.drive, not LFS.
+    pub beamng: bool,
 }
 
 /// Which UDP packet a datagram is.
@@ -182,7 +189,7 @@ impl State {
         if cars.is_empty()
             && let Some(g) = &og
         {
-            cars.push(og_car(g, plid));
+            cars.push(og_car(g, plid, self.beamng));
         }
         let player_idx = plid
             .map(usize::from)
@@ -242,7 +249,7 @@ impl State {
 
         let player = self.player_telemetry(og.as_ref(), os.as_ref(), player_pl, race_time);
         Frame {
-            game: GAME.into(),
+            game: if self.beamng { GAME_BEAMNG } else { GAME }.into(),
             tick: self.tick,
             timestamp_ms: now_ms,
             session: SessionState {
@@ -526,14 +533,14 @@ impl State {
 }
 
 /// The player's car when only OutGauge is there: no laps, no position.
-fn og_car(g: &View<'_>, plid: Option<u8>) -> CarState {
+fn og_car(g: &View<'_>, plid: Option<u8>, beamng: bool) -> CarState {
     let id = plid.unwrap_or(0);
     CarState {
         idx: usize::from(id),
         number: id.to_string(),
         driver: format!("Car {id}"),
         team: None,
-        car_name: g.text("Car"),
+        car_name: g.text("Car").filter(|c| !(beamng && c == BEAMNG_CAR)),
         class_name: None,
         class_id: None,
         rating: None,

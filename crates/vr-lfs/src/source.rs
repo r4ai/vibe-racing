@@ -11,13 +11,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use vr_core::{Capabilities, Extras, Poll, SourceError, TelemetrySource};
 
-use crate::convert::{GAME, State};
+use crate::convert::{GAME, GAME_BEAMNG, State};
 use crate::layout::{HEADER, INSIM_VERSION, ISF_MCI, ISI, Writer, isp, tiny};
 
 /// `OutGauge Port` to set in LFS's `cfg.txt`. LFS has no default (0 is
 /// off); 30000 is the port its documentation's examples and most dashboard
 /// programs use.
 pub const OUTGAUGE_PORT: u16 = 30000;
+/// BeamNG.drive's usual OutGauge port.
+pub const BEAMNG_PORT: u16 = 4444;
 /// `OutSim Port` to set in `cfg.txt`: the one after OutGauge's.
 pub const OUTSIM_PORT: u16 = 30001;
 /// The InSim port, as opened in LFS with `/insim 29999`, the usual one.
@@ -126,6 +128,22 @@ impl Addrs {
     }
 }
 
+/// `host` or `host:port` to listen on, with `port` when none is given.
+pub fn udp_addr(host: &str, port: u16) -> Result<SocketAddr, SourceError> {
+    let with_port = if host.parse::<IpAddr>().is_ok_and(|ip| ip.is_ipv6()) {
+        format!("[{host}]:{port}")
+    } else if host.contains(':') {
+        host.to_string()
+    } else {
+        format!("{host}:{port}")
+    };
+    with_port
+        .to_socket_addrs()
+        .map_err(|e| SourceError::NotRunning(format!("{host}: {e}")))?
+        .next()
+        .ok_or_else(|| SourceError::NotRunning(format!("{host}: no address")))
+}
+
 /// An open InSim connection.
 struct Conn {
     stream: TcpStream,
@@ -218,6 +236,23 @@ impl LfsSource {
             heard: None,
         };
         src.connect();
+        Ok(src)
+    }
+
+    /// Listens for BeamNG.drive's OutGauge and OutSim, both on `addr`.
+    pub fn beamng(addr: SocketAddr) -> Result<Self, SourceError> {
+        let mut src = Self::bind(Addrs {
+            outgauge: addr,
+            outsim: None,
+            insim: None,
+        })
+        .map_err(|e| match e {
+            SourceError::NotRunning(m) => {
+                SourceError::NotRunning(m.replace("Live for Speed", "BeamNG.drive"))
+            }
+            e => e,
+        })?;
+        src.state.beamng = true;
         Ok(src)
     }
 
@@ -332,7 +367,7 @@ impl LfsSource {
 
 impl TelemetrySource for LfsSource {
     fn game(&self) -> &str {
-        GAME
+        if self.state.beamng { GAME_BEAMNG } else { GAME }
     }
 
     fn capabilities(&self) -> Capabilities {

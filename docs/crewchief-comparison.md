@@ -54,6 +54,7 @@ CrewChief のピットメニュー操作やマクロに当たるのが `vr contr
 | F1 25                                        | `vr-f1`（UDP）                                           |
 | Forza Motorsport・Forza Horizon              | `vr-forza`（Data Out。自車のみ）                         |
 | Live for Speed                               | `vr-lfs`（OutGauge・OutSim・InSim）                      |
+| BeamNG.drive（CrewChief は未対応）           | `vr-lfs`（OutGauge・OutSim。自車のみ）                   |
 | CrewChief だけのもの（GTR2・GSC・Dirt など） | 未対応                                                   |
 
 ## 足りないもの
