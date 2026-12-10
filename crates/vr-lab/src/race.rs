@@ -245,6 +245,26 @@ pub struct SetupRow {
     pub delta: Option<String>,
 }
 
+/// A setup key as words: `ColdPressure` → `Cold Pressure`,
+/// `LeftFront` → `Left Front`, `ARBSetting` → `ARB Setting`. The keys
+/// stay as the game wrote them (agents look them up); this is only for
+/// reading.
+pub fn words(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    let mut out = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if i > 0 && c.is_uppercase() {
+            let prev = chars[i - 1];
+            let next_lower = chars.get(i + 1).is_some_and(|n| n.is_lowercase());
+            if prev.is_lowercase() || prev.is_ascii_digit() || (prev.is_uppercase() && next_lower) {
+                out.push(' ');
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// `now - before` where both start with a number and share a unit.
 pub fn delta(before: &str, now: &str) -> Option<String> {
     fn split(v: &str) -> Option<(f64, &str, usize)> {
@@ -602,6 +622,18 @@ mod tests {
         assert!(setup_rows(&now, None).iter().all(|r| r.before.is_none()));
         assert_eq!(rows[1].delta.as_deref(), Some("+1 deg"));
         assert_eq!(rows[2].delta, None);
+    }
+
+    #[test]
+    fn setup_keys_read_as_words() {
+        assert_eq!(words("ColdPressure"), "Cold Pressure");
+        assert_eq!(words("LeftFront"), "Left Front");
+        assert_eq!(words("ARBSetting"), "ARB Setting");
+        assert_eq!(words("ARB"), "ARB");
+        assert_eq!(words("Brake bias"), "Brake bias");
+        assert_eq!(words("Rear2Wing"), "Rear2 Wing");
+        assert_eq!(words("aB"), "a B");
+        assert_eq!(words(""), "");
     }
 
     #[test]

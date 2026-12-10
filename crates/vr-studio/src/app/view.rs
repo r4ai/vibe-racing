@@ -510,9 +510,15 @@ impl App {
             if group.as_ref() != Some(&row_.group) {
                 items = items.push(
                     container(
-                        text(row_.group.replace('/', " / "))
-                            .size(style::text::XS)
-                            .style(muted),
+                        text(
+                            row_.group
+                                .split('/')
+                                .map(vr_lab::race::words)
+                                .collect::<Vec<_>>()
+                                .join(" / "),
+                        )
+                        .size(style::text::XS)
+                        .style(muted),
                     )
                     .padding(iced::Padding::new(0.0).top(8)),
                 );
@@ -520,7 +526,9 @@ impl App {
             }
             let changed = row_.before.is_some();
             let mut line = row![
-                text(row_.name).size(style::text::SM).width(260),
+                text(vr_lab::race::words(&row_.name))
+                    .size(style::text::SM)
+                    .width(260),
                 text(row_.value)
                     .size(style::text::SM)
                     .font(if changed {
