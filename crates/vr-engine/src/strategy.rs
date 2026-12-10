@@ -994,7 +994,12 @@ pub(crate) fn strategy(state: &RaceState, prior_loss: Option<f64>) -> StrategyRe
         });
     }
     report.rivals = rivals(frame, player, &all, mine, &pace_of, &report);
-    report.calls = calls(&report, frame, lap);
+    let slow = frame
+        .session
+        .flags
+        .iter()
+        .any(|f| matches!(f, Flag::Caution | Flag::Red));
+    report.calls = calls(&report, slow, lap);
     report.tyre_call = tyre_call(
         &crate::tyres::field_tyres(state, frame),
         loss,
@@ -1102,7 +1107,8 @@ fn rivals(
         .collect()
 }
 
-fn calls(r: &StrategyReport, frame: &Frame, lap: i32) -> Vec<StrategyCall> {
+/// The calls of the report, on `lap`, `slow` under a caution or a red flag.
+fn calls(r: &StrategyReport, slow: bool, lap: i32) -> Vec<StrategyCall> {
     let mut out = Vec::new();
     let stop_planned = r.plans.first().is_some_and(|p| !p.stops.is_empty());
     if let Some((_, latest)) = r.fuel_window
@@ -1110,12 +1116,16 @@ fn calls(r: &StrategyReport, frame: &Frame, lap: i32) -> Vec<StrategyCall> {
     {
         out.push(StrategyCall::FuelStop { by_lap: latest });
     }
-    let slow = frame
-        .session
-        .flags
-        .iter()
-        .any(|f| matches!(f, Flag::Caution | Flag::Red));
-    if slow && stop_planned {
+    // Before a mandatory window a stop now only helps where the plan stops
+    // before it anyway (for fuel or tyres); otherwise it is one stop more.
+    let counts_now = match &r.mandatory {
+        Some(m) if lap < m.from_lap => r
+            .plans
+            .first()
+            .is_some_and(|p| p.stops.iter().any(|s| *s < m.from_lap)),
+        _ => true,
+    };
+    if slow && stop_planned && counts_now {
         out.push(StrategyCall::CheapStop);
     }
     if let Some(p) = r.plans.first()
@@ -1216,6 +1226,39 @@ mod tests {
         assert!(!still_boxing(&r, 8));
         r.calls = vec![StrategyCall::FuelStop { by_lap: 8 }];
         assert!(still_boxing(&r, 8));
+    }
+
+    #[test]
+    fn a_caution_makes_a_stop_cheap_only_where_it_counts() {
+        let st = RaceState::new(
+            "t",
+            crate::SourceKind::Synthetic,
+            vr_core::Capabilities::ALL,
+        );
+        let mut r = strategy(&st, None);
+        let cheap = |r: &StrategyReport, slow: bool, lap: i32| {
+            calls(r, slow, lap).contains(&StrategyCall::CheapStop)
+        };
+        r.plans = vec![Plan {
+            stops: vec![12],
+            behind_best_s: 0.0,
+        }];
+        assert!(cheap(&r, true, 4));
+        assert!(!cheap(&r, false, 4));
+        // Only the mandatory stop, in laps 10 to 15: not before the window.
+        r.mandatory = Some(Mandatory {
+            from_lap: 10,
+            to_lap: 15,
+            estimated: false,
+        });
+        assert!(!cheap(&r, true, 4));
+        assert!(!cheap(&r, true, 9));
+        assert!(cheap(&r, true, 10));
+        // A stop for fuel before the window as well: cheap now.
+        r.plans[0].stops = vec![9, 12];
+        assert!(cheap(&r, true, 4));
+        r.plans.clear();
+        assert!(!cheap(&r, true, 12));
     }
 
     fn lap(lap: i32, time: f64, pit: bool) -> LapRecord {
