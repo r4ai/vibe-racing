@@ -32,6 +32,9 @@ exclude_re = [
     # Equivalent: `to_pit` would have to equal the reminder distance plus
     # its float tolerance exactly, which no lap position reaches.
     'replace > with >= in RaceState::limiter_reminder',
+    # Equivalent: damage totals differing by exactly the 1e-6 tolerance do
+    # not occur; the tolerance only absorbs float noise.
+    'replace < with <= in Alerts::part_damage',
     # Equivalent: CAUTION and CAUTION_WAVING are disjoint bits, so `|` and `^`
     # build the same mask.
     'replace \| with \^ in flags',

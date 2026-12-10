@@ -452,6 +452,23 @@ fn serve_then_query_through_discovery() {
     let info: serde_json::Value = serde_json::from_slice(&std::fs::read(&disc).unwrap()).unwrap();
     assert_eq!(info["url"], format!("http://127.0.0.1:{port}"));
     assert_eq!(info["game"], "synthetic");
+    // A game named: `vr wait` runs it here, not the server's finished race.
+    let w = json(&run(
+        &disc,
+        &[
+            "wait",
+            "--when",
+            "lap>=3",
+            "-f",
+            "json",
+            "--game",
+            "synthetic",
+            "--speed",
+            "0",
+        ],
+    ));
+    assert_eq!(w["hit"]["value"], 3.0, "{w}");
+    assert_eq!(w["meta"]["connected"], true, "{w}");
 
     // Explicit --server, every endpoint through the HTTP client.
     let url = format!("http://127.0.0.1:{port}");

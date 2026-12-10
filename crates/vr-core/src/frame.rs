@@ -805,6 +805,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_penalty_names_its_count_only_above_one() {
+        let mut pen = Penalty {
+            kind: PenaltyKind::StopGo,
+            count: 1,
+            seconds: None,
+            laps_left: None,
+        };
+        let one = serde_json::to_value(pen).unwrap();
+        assert_eq!(one, serde_json::json!({"kind": "stop_go"}));
+        assert_eq!(serde_json::from_value::<Penalty>(one).unwrap(), pen);
+        pen.count = 2;
+        assert_eq!(serde_json::to_value(pen).unwrap()["count"], 2);
+    }
+
+    #[test]
     fn wetness_is_written_as_before() {
         for w in Wetness::ALL {
             let json = serde_json::to_string(&w).unwrap();

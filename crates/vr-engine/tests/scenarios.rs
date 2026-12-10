@@ -2375,6 +2375,81 @@ fn events_of(st: &RaceState, types: &[&str]) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// The mandatory stop calls of these frames: (time, laps done, made).
+fn mandatory_calls(
+    kind: SessionKind,
+    w: PitWindow,
+    frames: &[(f64, i32, Option<bool>)],
+) -> Vec<String> {
+    let mut st = state();
+    for &(t, lap, done) in frames {
+        let mut f = frame(kind, t, vec![car(0, 1, lap, 0.5)], 0);
+        let pit = &mut f.player.as_mut().unwrap().car.pit;
+        (pit.window, pit.mandatory_done) = (Some(w), done);
+        st.ingest(f);
+    }
+    events_of(&st, &["mandatory_stop"])
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_mandatory_stop_is_told_in_races_from_its_window() {
+    let laps = PitWindow {
+        from: 2.0,
+        to: 3.0,
+        unit: WindowUnit::Lap,
+    };
+    let no = Some(false);
+    let through = [(0.0, 2, no), (10.0, 3, no), (20.0, 4, no), (30.0, 4, no)];
+    assert_eq!(
+        mandatory_calls(SessionKind::Race, laps, &through),
+        ["closing", "missed"]
+    );
+    assert!(mandatory_calls(SessionKind::Practice, laps, &through).is_empty());
+    // Not told whether made at first: told closing once it is.
+    assert_eq!(
+        mandatory_calls(SessionKind::Race, laps, &[(0.0, 1, None), (10.0, 2, no)]),
+        ["closing"]
+    );
+    // In minutes: the window's last second is still in it.
+    let mins = PitWindow {
+        from: 1.0,
+        to: 2.0,
+        unit: WindowUnit::Minute,
+    };
+    assert_eq!(
+        mandatory_calls(
+            SessionKind::Race,
+            mins,
+            &[(60.0, 2, no), (120.0, 2, no), (124.9, 2, no)]
+        ),
+        ["closing"]
+    );
+    assert_eq!(
+        mandatory_calls(
+            SessionKind::Race,
+            mins,
+            &[
+                (60.0, 2, no),
+                (120.0, 2, no),
+                (120.1, 2, no),
+                (125.1, 2, no)
+            ]
+        ),
+        ["closing", "missed"]
+    );
+    // The clock went back a little (not a restart) while the window was
+    // closed: counted from then.
+    let missed = |end: f64| {
+        let back = [(0.0, 1, no), (100.0, 3, no), (97.0, 3, no), (end, 3, no)];
+        mandatory_calls(SessionKind::Race, laps, &back).contains(&"missed".to_string())
+    };
+    assert!(!missed(101.9));
+    assert!(missed(102.0));
+}
+
 #[test]
 fn a_mandatory_stop_not_made_is_told_closing_then_missed() {
     let mut st = state();
@@ -2568,6 +2643,19 @@ fn the_place_behind_the_pace_car_is_told_under_caution() {
         told[0]["text"],
         "pace order: line 1 of 2, row 2, follow #10 Driver 0"
     );
+    // The car to follow is the one a row ahead in the player's own line,
+    // not the first car a row ahead.
+    let mut st = state();
+    let mut cars = vec![car(0, 2, 5, 0.5), car(1, 1, 5, 0.49), car(2, 3, 5, 0.48)];
+    for (c, (line, row)) in cars.iter_mut().zip([(2, 1), (1, 1), (1, 2)]) {
+        (c.extra.pace_line, c.extra.pace_row) = (Some(line), Some(row));
+    }
+    for t in [10.0, 11.0, 12.0, 13.0] {
+        let mut f = frame(SessionKind::Race, t, cars.clone(), 2);
+        f.session.flags = vec![Flag::Caution];
+        st.ingest(f);
+    }
+    assert_eq!(events_of(&st, &["pace_order"])[0]["number"], "11");
 }
 
 #[test]
@@ -2985,6 +3073,14 @@ fn damage_to_a_part_is_told_once_a_level_after_it_settles() {
         f
     };
     let told = |st: &RaceState| events_of(st, &["part_damage"]);
+    // Worse and still growing: the second starts again with each change.
+    let mut st = state();
+    for (t, front) in [(1.0, 0.0), (2.0, 0.4), (2.6, 0.5), (3.0, 0.5), (3.59, 0.5)] {
+        st.ingest(at(t, front, 0.0));
+    }
+    assert!(told(&st).is_empty(), "{:?}", told(&st));
+    st.ingest(at(3.6, 0.5, 0.0));
+    assert_eq!(told(&st)[0]["pct"], 50.0);
     let mut st = state();
     // What is there when reading starts is no news.
     st.ingest(at(1.0, 0.2, 0.0));
@@ -3114,6 +3210,30 @@ fn a_locked_wheel_is_told_once_a_lap_with_the_corner() {
         st.ingest(at(t + 0.5, 3, 20.0, 0.2));
     }
     assert!(told(&st).is_empty());
+    // Locked for long, but off the brakes (0.2 exactly), too slow (under
+    // 15 m/s), off the track or on pit road: not a lock-up.
+    let held = |edit: &dyn Fn(&mut Frame)| {
+        let mut st = state();
+        for t in [1.0, 1.5, 2.0] {
+            let mut f = at(t, 3, 5.0, 0.8);
+            edit(&mut f);
+            st.ingest(f);
+        }
+        told(&st).len()
+    };
+    assert_eq!(held(&|_| {}), 1);
+    assert_eq!(held(&|f| f.player.as_mut().unwrap().brake = Some(0.2)), 0);
+    assert_eq!(
+        held(&|f| {
+            let p = f.player.as_mut().unwrap();
+            p.speed_mps = Some(14.9);
+            p.car.wheels.as_mut().unwrap().lf.speed_mps = Some(1.0);
+        }),
+        0
+    );
+    assert_eq!(held(&|f| f.player.as_mut().unwrap().on_track = false), 0);
+    assert_eq!(held(&|f| f.cars[0].on_pit_road = true), 0);
+    assert_eq!(held(&|f| f.cars[0].surface = TrackSurface::OffTrack), 0);
     // Held at 30 m/s on the brakes: still not locked.
     let mut st = state();
     for t in [1.0, 1.5, 2.0] {

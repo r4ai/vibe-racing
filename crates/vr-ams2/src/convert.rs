@@ -891,6 +891,13 @@ mod tests {
             car(&f).pit.penalty.map(|p| (p.kind, p.count)),
             Some((PenaltyKind::DriveThrough, 1))
         );
+        img.set_u32("mPitSchedule", 0, PIT_SCHEDULE_STOP_GO);
+        let f = frame(&img, &mut Tracker::default(), 0.0);
+        assert_eq!(car(&f).pit.planned.as_deref(), Some("stop and go"));
+        assert_eq!(
+            car(&f).pit.penalty.map(|p| p.kind),
+            Some(PenaltyKind::StopGo)
+        );
     }
 
     #[test]
