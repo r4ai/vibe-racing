@@ -175,7 +175,7 @@ fn a_condition_ends_the_wait_even_at_once() {
         })
     );
     // Already true at the first look: no need to wait.
-    let mut w = Wait::new(vec!["flag".into()], vec![cond("fuel<3")]);
+    let mut w = Wait::new(vec!["flag_raised".into()], vec![cond("fuel<3")]);
     let hit = w.check(&events(9, vec![pit(9)]), &live(&[("fuel", 2.5)]));
     assert!(
         matches!(hit, Some(Hit::Value { value: 2.5, .. })),

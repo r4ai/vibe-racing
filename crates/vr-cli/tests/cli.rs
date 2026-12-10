@@ -1155,7 +1155,7 @@ fn wait_for_a_value_an_event_or_the_time() {
     assert_eq!(w["hit"]["value"], 3.0);
     assert_eq!(w["timed_out"], false);
 
-    let mut args = vec!["wait", "--event", "flag,lap_completed", "-f", "json"];
+    let mut args = vec!["wait", "--event", "flag_raised,lap_completed", "-f", "json"];
     args.extend(fast);
     let w = json(&run(&disc, &args));
     assert_eq!(w["hit"]["by"], "event", "{w}");

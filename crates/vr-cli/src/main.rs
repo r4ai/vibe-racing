@@ -179,7 +179,7 @@ enum Cmd {
     /// threshold, then print what came (exit 3 when the time runs out).
     Wait {
         /// Event kinds, as `type` in `vr events -f json`, e.g.
-        /// `pit_stop_done,flag,leader_changed`.
+        /// `pit_stop_done,flag_raised,leader_changed`.
         #[arg(long, value_delimiter = ',')]
         event: Vec<String>,
         /// A live value (see `vr live`) against a number, e.g. `fuel<3`,
