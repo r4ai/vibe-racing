@@ -51,7 +51,8 @@ pub enum SessionsCmd {
         against: Option<i32>,
     },
     /// Fill the corner table of `vr query` from the laps kept before it was
-    /// written live.
+    /// written live, and merge the small files of sessions written before
+    /// they were merged live.
     Lake,
     /// Two sessions side by side, with what differs in the setup.
     Compare { a: String, b: String },
@@ -184,6 +185,11 @@ fn dispatch(store: &SessionStore, cmd: SessionsCmd, fmt: Format) -> anyhow::Resu
                 }
             }
             println!("corners of {laps} laps in {sessions} sessions");
+            let mut parts = 0;
+            for r in store.list() {
+                parts += lake.merge_session(store.dir(), &r.id)?;
+            }
+            println!("{parts} small files merged");
         }
         SessionsCmd::Corners {
             session,

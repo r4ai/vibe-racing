@@ -45,6 +45,8 @@ pub const FLUSH_EVERY: Duration = Duration::from_secs(5);
 /// A table's parts merged into one file once there are this many: a
 /// question then opens a few dozen files of a long session, not thousands.
 pub const MERGE_PARTS: usize = 64;
+/// A session with a part newer than this may still be being written.
+pub const QUIET: Duration = Duration::from_secs(60);
 /// The tables written a part at each flush.
 const FLUSHED: [&str; 6] = [
     "telemetry",
@@ -429,6 +431,33 @@ impl Writer {
         Ok(())
     }
 
+    /// Every table of a session written before runs: its parts into one
+    /// run each. Not while a server may still be writing it (a file newer
+    /// than [`QUIET`]). The parts merged.
+    pub fn merge_session(&self, sessions: &Path, id: &str) -> Result<usize> {
+        let lake = folder(sessions, id);
+        let fresh = |dir: &Path| {
+            parts(dir).iter().any(|(_, p)| {
+                std::fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t.elapsed().is_ok_and(|e| e < QUIET))
+            })
+        };
+        if FLUSHED.iter().any(|t| fresh(&lake.join(t))) {
+            return Ok(0);
+        }
+        let mut merged = 0;
+        for table in FLUSHED {
+            let dir = lake.join(table);
+            let n = parts(&dir).len();
+            if n >= 2 {
+                self.merge(&dir, 2)?;
+                merged += n;
+            }
+        }
+        Ok(merged)
+    }
+
     /// With at least `at` parts in the folder, their rows into one
     /// `run-<first>.parquet`, in the order written, and the parts gone. The
     /// run is written aside first; between its arrival and the parts going a
@@ -644,6 +673,32 @@ mod tests {
         std::fs::write(tel.join("part-7.parquet.part"), b"").unwrap();
         assert_eq!(parts(&tel), [(1006, tel.join("part-1006.parquet"))]);
         assert!(parts(&dir).is_empty(), "no folder");
+        std::fs::remove_file(tel.join("part-x.parquet")).unwrap();
+        std::fs::remove_file(tel.join("part-7.parquet.part")).unwrap();
+        // An earlier session: just written, left alone; quiet, merged.
+        let mut f = frame_at(7.0, 0.5, 4000.0);
+        f.timestamp_ms = 1_007;
+        w.push(&f);
+        w.flush(tmp.path(), "s").unwrap();
+        assert_eq!(w.merge_session(tmp.path(), "s").unwrap(), 0, "fresh");
+        let old = std::time::SystemTime::now() - QUIET - Duration::from_secs(1);
+        for (_, p) in FLUSHED.iter().flat_map(|t| parts(&lake.join(t))) {
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        let n = w.merge_session(tmp.path(), "s").unwrap();
+        assert!(n >= 2, "{n}");
+        assert_eq!(
+            files(&tel),
+            ["run-1000.parquet", "run-1006.parquet"],
+            "the two parts are a run"
+        );
+        assert_eq!(w.merge_session(tmp.path(), "s").unwrap(), 0, "none left");
+        assert_eq!(w.merge_session(tmp.path(), "none").unwrap(), 0);
     }
 
     #[test]
