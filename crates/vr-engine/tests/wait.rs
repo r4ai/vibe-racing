@@ -125,7 +125,11 @@ fn conditions_hold_at_their_exact_bounds() {
     assert_eq!(at("lap=3", 3.001), Some(false));
     assert_eq!(at("lap!=3", 3.0), Some(false));
     assert_eq!(at("lap!=3", 3.001), Some(true));
-    assert_eq!(cond("fuel<3").holds(&BTreeMap::new()), None, "not given now");
+    assert_eq!(
+        cond("fuel<3").holds(&BTreeMap::new()),
+        None,
+        "not given now"
+    );
 }
 
 #[test]
