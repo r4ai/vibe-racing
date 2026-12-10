@@ -1,0 +1,277 @@
+//! The track as driven by the reference lap, seen from above: where the
+//! cursor is, the stretch on screen, and the names of the corners.
+
+use iced::mouse;
+use iced::widget::canvas::{self, Cache, Frame, Geometry, Path, Stroke, Text};
+use iced::{Color, Pixels, Point, Rectangle, Renderer, Theme, alignment};
+
+/// The line of the lap: metres east and north, at distances from the line.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Line {
+    pub distance: Vec<f64>,
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+}
+
+impl Line {
+    pub fn is_empty(&self) -> bool {
+        self.x.len() < 2
+    }
+
+    /// The point at `m` metres from the line.
+    pub fn at(&self, m: f64) -> Option<(f64, f64)> {
+        if self.is_empty() {
+            return None;
+        }
+        let i = self
+            .distance
+            .partition_point(|d| *d < m)
+            .min(self.x.len() - 1);
+        Some((self.x[i], self.y[i]))
+    }
+
+    /// The distance of the point of the line nearest to `(x, y)`.
+    pub fn nearest(&self, x: f64, y: f64) -> Option<f64> {
+        (0..self.x.len())
+            .min_by(|&a, &b| {
+                let da = (self.x[a] - x).powi(2) + (self.y[a] - y).powi(2);
+                let db = (self.x[b] - x).powi(2) + (self.y[b] - y).powi(2);
+                da.total_cmp(&db)
+            })
+            .and_then(|i| self.distance.get(i).copied())
+    }
+}
+
+/// From metres to the pixels of the canvas, north up, keeping the shape.
+#[derive(Debug, Clone, Copy)]
+struct Fit {
+    scale: f64,
+    cx: f64,
+    cy: f64,
+    center: Point,
+}
+
+impl Fit {
+    fn new(line: &Line, bounds: Rectangle, pad: f32) -> Option<Self> {
+        if line.is_empty() {
+            return None;
+        }
+        let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for (x, y) in line.x.iter().zip(&line.y) {
+            x0 = x0.min(*x);
+            x1 = x1.max(*x);
+            y0 = y0.min(*y);
+            y1 = y1.max(*y);
+        }
+        let w = f64::from((bounds.width - 2.0 * pad).max(1.0));
+        let h = f64::from((bounds.height - 2.0 * pad).max(1.0));
+        let scale = (w / (x1 - x0).max(1.0)).min(h / (y1 - y0).max(1.0));
+        Some(Self {
+            scale,
+            cx: (x0 + x1) / 2.0,
+            cy: (y0 + y1) / 2.0,
+            center: Point::new(bounds.width / 2.0, bounds.height / 2.0),
+        })
+    }
+
+    fn point(&self, x: f64, y: f64) -> Point {
+        Point::new(
+            self.center.x + ((x - self.cx) * self.scale) as f32,
+            self.center.y - ((y - self.cy) * self.scale) as f32,
+        )
+    }
+
+    fn metres(&self, p: Point) -> (f64, f64) {
+        (
+            self.cx + f64::from(p.x - self.center.x) / self.scale,
+            self.cy - f64::from(p.y - self.center.y) / self.scale,
+        )
+    }
+}
+
+pub struct Map<'a, Message> {
+    pub line: &'a Line,
+    /// Metres shown in the graphs.
+    pub window: (f64, f64),
+    /// Each lap's position at the cursor, in its color.
+    pub cursor: Option<f64>,
+    pub color: Color,
+    /// Corner names and where they are (metres).
+    pub labels: &'a [(String, f64)],
+    /// Stretches drawn in their own color over the track: from, to.
+    pub stretches: &'a [(f64, f64, Color)],
+    pub cache: &'a Cache,
+    /// A click: the distance of the nearest point of the line.
+    pub on_pick: Box<dyn Fn(f64) -> Message + 'a>,
+}
+
+const PAD: f32 = 18.0;
+
+impl<Message> canvas::Program<Message> for Map<'_, Message> {
+    type State = ();
+
+    fn update(
+        &self,
+        _state: &mut (),
+        event: &canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        let canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event else {
+            return None;
+        };
+        let p = cursor.position_in(bounds)?;
+        let fit = Fit::new(self.line, bounds, PAD)?;
+        let (x, y) = fit.metres(p);
+        let m = self.line.nearest(x, y)?;
+        Some(canvas::Action::publish((self.on_pick)(m)).and_capture())
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &(),
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if cursor.is_over(bounds) && !self.line.is_empty() {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let t = shadcn_iced::tokens(theme).palette;
+        let Some(fit) = Fit::new(self.line, bounds, PAD) else {
+            let mut f = Frame::new(renderer, bounds.size());
+            f.fill_text(Text {
+                content: "走行ラインがありません".into(),
+                position: Point::new(bounds.width / 2.0, bounds.height / 2.0),
+                color: t.muted_foreground,
+                size: Pixels(12.0),
+                align_x: alignment::Horizontal::Center.into(),
+                align_y: alignment::Vertical::Center,
+                ..Text::default()
+            });
+            return vec![f.into_geometry()];
+        };
+        let l = self.line;
+        let track = self.cache.draw(renderer, bounds.size(), |f| {
+            let path = Path::new(|p| {
+                p.move_to(fit.point(l.x[0], l.y[0]));
+                for i in 1..l.x.len() {
+                    p.line_to(fit.point(l.x[i], l.y[i]));
+                }
+            });
+            f.stroke(
+                &path,
+                Stroke::default()
+                    .with_color(Color {
+                        a: 0.35,
+                        ..t.foreground
+                    })
+                    .with_width(5.0),
+            );
+            for (a, b, color) in self.stretches {
+                let idx: Vec<usize> = (0..l.x.len())
+                    .filter(|&i| l.distance.get(i).is_some_and(|d| d >= a && d <= b))
+                    .collect();
+                if idx.len() < 2 {
+                    continue;
+                }
+                let part = Path::new(|p| {
+                    p.move_to(fit.point(l.x[idx[0]], l.y[idx[0]]));
+                    for &i in &idx[1..] {
+                        p.line_to(fit.point(l.x[i], l.y[i]));
+                    }
+                });
+                f.stroke(&part, Stroke::default().with_color(*color).with_width(3.0));
+            }
+            // The start line.
+            let start = fit.point(l.x[0], l.y[0]);
+            f.fill(&Path::circle(start, 4.0), t.foreground);
+            for (name, m) in self.labels {
+                if let Some((x, y)) = l.at(*m) {
+                    let p = fit.point(x, y);
+                    f.fill_text(Text {
+                        content: name.clone(),
+                        position: Point::new(p.x + 6.0, p.y - 6.0),
+                        color: t.muted_foreground,
+                        size: Pixels(10.0),
+                        ..Text::default()
+                    });
+                }
+            }
+        });
+        let mut over = Frame::new(renderer, bounds.size());
+        // The stretch shown in the graphs.
+        let (a, b) = self.window;
+        let shown: Vec<usize> = (0..l.x.len())
+            .filter(|&i| l.distance.get(i).is_some_and(|d| *d >= a && *d <= b))
+            .collect();
+        if shown.len() > 1 && (b - a) < l.distance.last().copied().unwrap_or(0.0) * 0.98 {
+            let path = Path::new(|p| {
+                p.move_to(fit.point(l.x[shown[0]], l.y[shown[0]]));
+                for &i in &shown[1..] {
+                    p.line_to(fit.point(l.x[i], l.y[i]));
+                }
+            });
+            over.stroke(
+                &path,
+                Stroke::default()
+                    .with_color(Color {
+                        a: 0.5,
+                        ..t.foreground
+                    })
+                    .with_width(9.0),
+            );
+        }
+        if let Some((x, y)) = self.cursor.and_then(|m| l.at(m)) {
+            let p = fit.point(x, y);
+            over.fill(&Path::circle(p, 6.0), t.background);
+            over.fill(&Path::circle(p, 4.5), self.color);
+        }
+        vec![track, over.into_geometry()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn square() -> Line {
+        Line {
+            distance: vec![0.0, 100.0, 200.0, 300.0],
+            x: vec![0.0, 100.0, 100.0, 0.0],
+            y: vec![0.0, 0.0, 100.0, 100.0],
+        }
+    }
+
+    #[test]
+    fn a_point_of_the_line_is_found_by_distance_and_back() {
+        let l = square();
+        assert_eq!(l.at(150.0), Some((100.0, 100.0)));
+        assert_eq!(l.at(1e9), Some((0.0, 100.0)));
+        assert_eq!(l.nearest(90.0, 95.0), Some(200.0));
+        assert!(Line::default().at(0.0).is_none());
+    }
+
+    #[test]
+    fn the_track_fits_the_canvas_north_up() {
+        let l = square();
+        let b = Rectangle::new(Point::ORIGIN, iced::Size::new(240.0, 140.0));
+        let f = Fit::new(&l, b, 20.0).unwrap();
+        // 100 m in 100 px of height: the narrower side decides.
+        assert_eq!(f.point(0.0, 100.0), Point::new(70.0, 20.0));
+        assert_eq!(f.point(100.0, 0.0), Point::new(170.0, 120.0));
+        let (x, y) = f.metres(Point::new(170.0, 120.0));
+        assert!((x - 100.0).abs() < 1e-9 && y.abs() < 1e-9);
+    }
+}

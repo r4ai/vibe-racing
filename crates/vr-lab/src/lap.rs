@@ -90,6 +90,7 @@ pub fn load(store: &SessionStore, id: &str, lap: i32, want: &Want) -> Result<Lap
     let lake = vr_server::lake::folder(store.dir(), &record.id).join("telemetry");
     if let Some(mut data) = from_lake(&lake, &record.id, lap, want)? {
         data.time_s = time_s.or(data.time_s);
+        close(&mut data);
         return Ok(data);
     }
     let trace = store
@@ -97,7 +98,63 @@ pub fn load(store: &SessionStore, id: &str, lap: i32, want: &Want) -> Result<Lap
         .with_context(|| format!("lap {lap} of {} was not kept", record.id))?;
     let mut data = from_trace(&record.id, &trace);
     data.time_s = time_s.or(Some(trace.time_s));
+    close(&mut data);
     Ok(data)
+}
+
+/// Makes the lap run from the line (0 m, 0 s) to the line (its length, its
+/// time as the game timed it): the first and last rows are a moment past
+/// and before the line, and the time between rows is stretched evenly so
+/// that the time at the line is the lap's time. Then the time lost in each
+/// stretch adds up to the difference of the lap times.
+pub fn close(lap: &mut LapData) {
+    let n = lap.distance.len();
+    if n < 2 || lap.length_m <= 0.0 {
+        return;
+    }
+    let speed = |i: usize, j: usize| -> Option<f64> {
+        let v = (lap.distance[j] - lap.distance[i]) / (lap.time[j] - lap.time[i]);
+        (v.is_finite() && v > 0.5).then_some(v)
+    };
+    let (d0, t0) = (lap.distance[0], lap.time[0]);
+    let start = speed(0, 1).map_or(t0, |v| t0 - d0 / v);
+    let (dn, tn) = (lap.distance[n - 1], lap.time[n - 1]);
+    let tail = (lap.length_m - dn).max(0.0);
+    let end = speed(n - 2, n - 1).map_or(tn, |v| tn + tail / v);
+    if d0 > 0.0 {
+        lap.distance.insert(0, 0.0);
+        lap.time.insert(0, start);
+        for v in lap.channels.values_mut() {
+            let first = v[0];
+            v.insert(0, first);
+        }
+        if lap.x.len() == n {
+            let (x, y) = (lap.x[0], lap.y[0]);
+            lap.x.insert(0, x);
+            lap.y.insert(0, y);
+        }
+    }
+    if tail > 0.0 {
+        lap.distance.push(lap.length_m);
+        lap.time.push(end);
+        for v in lap.channels.values_mut() {
+            let last = v[v.len() - 1];
+            v.push(last);
+        }
+        if lap.x.len() + 1 == lap.distance.len() {
+            let (x, y) = (lap.x[0], lap.y[0]);
+            lap.x.push(x);
+            lap.y.push(y);
+        }
+    }
+    let span = end - start;
+    let scale = match lap.time_s {
+        Some(t) if span > 0.0 && t > 0.0 && (t / span - 1.0).abs() < 0.05 => t / span,
+        _ => 1.0,
+    };
+    for t in &mut lap.time {
+        *t = (*t - start) * scale;
+    }
 }
 
 /// The numeric columns the lake's files of a session have.
@@ -415,6 +472,39 @@ mod tests {
         ];
         assert_eq!(forward(&d, length), [2, 3, 5, 7, 8]);
         assert!(forward(&[900.0, 950.0], length).is_empty());
+    }
+
+    #[test]
+    fn a_lap_is_closed_at_both_lines_and_takes_the_time_the_game_timed() {
+        let mut lap = from_trace(
+            "s",
+            &LapTrace {
+                lap: 1,
+                time_s: 10.2,
+                pit: false,
+                length_m: 100.0,
+                t_ms: vec![1000, 5000, 9000],
+                speed: vec![1000, 1000, 1000],
+                throttle: vec![100, 100, 100],
+                brake: vec![0, 0, 0],
+                gear: vec![3, 3, 3],
+                steer: vec![0, 0, 0],
+                rpm: vec![6000, 6000, 6000],
+                lat: vec![0, 0, 0],
+                x: vec![],
+                y: vec![],
+            },
+        );
+        // 10 m/s from 10 m to 90 m: 10 s from line to line by the rows,
+        // 10.2 s as the game timed it.
+        lap.distance = vec![10.0, 50.0, 90.0];
+        close(&mut lap);
+        assert_eq!(lap.distance, [0.0, 10.0, 50.0, 90.0, 100.0]);
+        assert_eq!(lap.time[0], 0.0);
+        assert!((lap.time[4] - 10.2).abs() < 1e-9, "{:?}", lap.time);
+        assert!((lap.time[2] - 5.1).abs() < 1e-9, "stretched evenly");
+        assert!(lap.time.windows(2).all(|w| w[1] > w[0]));
+        assert_eq!(lap.channel("gear").unwrap().len(), 5);
     }
 
     #[test]

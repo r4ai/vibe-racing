@@ -368,7 +368,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             }
         }
         LabCmd::Compare { laps } => {
-            let want = lap::Want::only(&["speed_kmh"]);
+            let want = lap::Want::only(&["speed_kmh", "brake_pct", "throttle_pct"]);
             let data: Vec<lap::LapData> = laps
                 .iter()
                 .map(|s| load(store, s, &want))
@@ -418,13 +418,22 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                         .collect();
                     println!("reference {} | {}", names[0], names[1..].join(" | "));
                     for r in &rows {
+                        let base = &r.laps[0];
+                        let moved = |a: Option<f64>, b: Option<f64>, what: &str| match (a, b) {
+                            (Some(a), Some(b)) if (a - b).abs() >= 1.0 => {
+                                format!(" {what} {:+.0}m", a - b)
+                            }
+                            _ => String::new(),
+                        };
                         let cells: Vec<String> = r.laps[1..]
                             .iter()
                             .map(|l| {
                                 format!(
-                                    "{:+.3}s min {}",
+                                    "{:+.3}s min {}{}{}",
                                     l.delta_s,
-                                    l.min_kmh.map_or("--".into(), |v| num(v, 0))
+                                    l.min_kmh.map_or("--".into(), |v| num(v, 0)),
+                                    moved(l.brake_m, base.brake_m, "brake"),
+                                    moved(l.throttle_m, base.throttle_m, "throttle")
                                 )
                             })
                             .collect();

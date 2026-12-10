@@ -94,6 +94,8 @@ flowchart LR
         Col -->|broadcast| Http
     end
     Radio["vr-radio<br/>（音声無線）"]
+    Studio["vr-studio<br/>（解析アプリ）"]
+    Saved[("保存済みセッション<br/>JSON・Parquet")]
     Agent["Claude Code / Codex"]
     Vr["vr コマンド<br/>（短命プロセス）"]
     Disc[("server.json")]
@@ -103,6 +105,8 @@ flowchart LR
     Col -.->|--record| Rec
     Http -.->|起動時に書込| Disc
     Radio -->|ACP stdio| Agent
+    Http -.->|セッション終了時| Saved
+    Studio -->|読取| Saved
     Agent -->|実行| Vr
     Vr -.->|URL 取得| Disc
     Vr -->|GET /v1/*| Http
@@ -117,6 +121,7 @@ flowchart LR
 | HTTP サーバー      | tokio + axum  | `RaceApi` の JSON 公開、SSE 配信                  | `vr serve` と同じ      |
 | `vr <query>`       | 短命プロセス  | サーバーへの問い合わせ<br/>またはワンショット読取 | 1 コマンド             |
 | `vr-radio`         | GUI プロセス  | 音声入力・エージェント呼出・読み上げ              | 利用者が閉じるまで     |
+| `vr-studio`        | GUI プロセス  | 保存済みセッションの一覧・周の比較                | 利用者が閉じるまで     |
 
 ### 境界と永続化
 
@@ -197,11 +202,15 @@ flowchart BT
     cli --> rf2
     cli --> replay
     cli --> core
+    studio[vr-studio] --> lab
+    studio --> server
+    studio --> engine
     radio[vr-radio]
 ```
 
 - `vr-server` → `vr-replay` は記録（`Recorder`）用
 - `vr-lab` は保存済みセッションの解析。ネイティブ解析アプリと `vr lab` が同じ数値を使う
+- `vr-studio` は `vr-lab` の上の画面だけ。計算を持たない。`vr-server` はセッションの保存先（`SessionStore`）に使う
 - `vr-radio` は workspace の crate に依存しない。テレメトリはエージェントが `vr` で取得
 - 許可する依存は [`crates/vr-cli/tests/architecture.rs`](../crates/vr-cli/tests/architecture.rs) が `cargo metadata` で検査（dev-dependencies は対象外）
 
@@ -244,6 +253,7 @@ flowchart BT
 | 配信   | [`crates/vr-server/src/lake`](../crates/vr-server/src/lake)               | 走行の全記録（Parquet）と SQL の問い合わせ（`vr query`、DuckDB）                                                                                                                           | 中       |
 | 配信   | [`crates/vr-server/src/control.rs`](../crates/vr-server/src/control.rs)   | ゲームへの指示の権限（`control.json`）、キー操作での設定変更、セットアップファイルを車のフォルダへ、`POST /v1/control`                                                                     | 中       |
 | 解析   | [`crates/vr-lab`](../crates/vr-lab)                                       | 保存済みセッションの解析: ライブラリ（タグ・容量）、周の全チャンネルを距離で揃える、区間ごとの差と理論ベスト、統計・ヒストグラム・散布図                                                   | 中       |
+| 画面   | [`crates/vr-studio`](../crates/vr-studio)                                 | 解析アプリ（iced・shadcn-iced）: セッション一覧、周の重ね描き・デルタ・走行ライン・区間表                                                                                                  | 高       |
 | 入力   | [`crates/vr-iracing/src/control.rs`](../crates/vr-iracing/src/control.rs) | iRacing のブロードキャストメッセージ（ピット指示・マクロ・記録）、車のセットアップフォルダ                                                                                                 | 中       |
 | CLI    | [`crates/vr-cli`](../crates/vr-cli)                                       | コマンド定義、ソース登録、バックエンド選択、`doctor`、スキル同梱                                                                                                                           | 中       |
 | CLI    | [`crates/vr-cli/src/mcp.rs`](../crates/vr-cli/src/mcp.rs)                 | MCP サーバー（`vr mcp`）: コマンドからツール、呼び出しを `vr` の実行に                                                                                                                     | 中       |

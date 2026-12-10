@@ -171,6 +171,11 @@ pub struct SegmentLap {
     pub delta_s: f64,
     pub min_kmh: Option<f64>,
     pub exit_kmh: Option<f64>,
+    /// Where the brake first went on in the stretch (5 % or more), metres
+    /// from the line.
+    pub brake_m: Option<f64>,
+    /// Where the throttle was back at 95 % after the slowest point.
+    pub throttle_m: Option<f64>,
 }
 
 /// Each stretch: what each lap did in it.
@@ -205,6 +210,12 @@ pub fn by_segment(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Segmen
                     .iter()
                     .map(|l| {
                         let speed = l.channels.get("speed_kmh");
+                        let slowest =
+                            speed.and_then(|v| (a..=b).min_by(|&i, &j| v[i].total_cmp(&v[j])));
+                        let first = |key: &str, from: usize, on: fn(f64) -> bool| {
+                            let v = l.channels.get(key)?;
+                            (from..=b).find(|&i| on(v[i])).map(|i| o.grid[i])
+                        };
                         SegmentLap {
                             lap: l.lap,
                             time_s: spent(l),
@@ -212,6 +223,9 @@ pub fn by_segment(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Segmen
                             min_kmh: speed
                                 .map(|v| v[a..=b].iter().cloned().fold(f64::INFINITY, f64::min)),
                             exit_kmh: speed.map(|v| v[b]),
+                            brake_m: first("brake_pct", a, |x| x >= 5.0),
+                            throttle_m: slowest
+                                .and_then(|m| first("throttle_pct", m, |x| x >= 95.0)),
                         }
                     })
                     .collect(),
@@ -317,6 +331,10 @@ mod tests {
             slow.laps[1]
         );
         assert_eq!(slow.laps[1].min_kmh, Some(36.0));
+        assert_eq!(
+            (slow.laps[1].brake_m, slow.laps[1].throttle_m),
+            (None, None)
+        );
         assert!(rows[2].laps[1].delta_s.abs() < 1e-9);
         let best = ideal(&rows).unwrap();
         assert!((best.time_s - 5.0).abs() < 0.03, "{}", best.time_s);

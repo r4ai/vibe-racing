@@ -64,17 +64,32 @@ fn demo_laps_are_read_from_the_lake_and_compared_corner_by_corner() {
     let d = compare::delta(&o.laps[0], &o.laps[1]);
     let end = *d.last().unwrap();
     let told = b.time_s.unwrap() - a.time_s.unwrap();
-    assert!((end - told).abs() < 0.3, "delta at the end {end} vs {told}");
+    assert!(
+        (end - told).abs() < 0.005,
+        "delta at the end {end} vs {told}"
+    );
 
     let record = store.find(&id).unwrap();
     let segs = compare::segments(record.track.as_deref(), a.length_m);
     assert_eq!(segs[1].name, "T1", "{segs:?}");
     let rows = compare::by_segment(&o, &segs, 0);
     let sum: f64 = rows.iter().map(|r| r.laps[1].delta_s).sum();
-    assert!((sum - end).abs() < 0.05, "corners add up: {sum} vs {end}");
+    assert!((sum - end).abs() < 1e-6, "corners add up: {sum} vs {end}");
     let t1 = rows.iter().find(|r| r.segment.name == "T1").unwrap();
     let apex = t1.laps[0].min_kmh.unwrap();
     assert!((70.0..140.0).contains(&apex), "T1 apex {apex}");
+    // A corner begins where the braking for it does: the brake, then the
+    // slowest point, then the throttle back, all inside T1.
+    let brake = t1.laps[0].brake_m.expect("brakes for T1");
+    let throttle = t1.laps[0].throttle_m.expect("throttle out of T1");
+    assert!(
+        brake >= t1.segment.from_m && brake < t1.segment.from_m + 100.0,
+        "{brake}"
+    );
+    assert!(
+        throttle > brake + 50.0 && throttle <= t1.segment.to_m,
+        "{throttle}"
+    );
 
     let entries = library::list(&store, &library::Filter::default());
     assert_eq!(entries.len(), 1);

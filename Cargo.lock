@@ -7070,6 +7070,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "vr-studio"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "iced",
+ "iced_test",
+ "shadcn-iced",
+ "tempfile",
+ "tokio",
+ "vr-core",
+ "vr-engine",
+ "vr-lab",
+ "vr-replay",
+ "vr-server",
+]
+
+[[package]]
 name = "walkdir"
 version = "2.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

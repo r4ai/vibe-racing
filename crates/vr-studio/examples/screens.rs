@@ -1,0 +1,142 @@
+//! Renders the studio headlessly to PNG files over a demo race, for
+//! reviewing the screens without a game.
+//!
+//! ```sh
+//! ICED_TEST_BACKEND=tiny-skia cargo run -p vr-studio --example screens
+//! ```
+//!
+//! Writes `target/snapshots/vr-studio-<scene>-tiny-skia.png`.
+
+use iced::{Size, Theme};
+use iced_test::simulator::Simulator;
+use shadcn_iced::Mode;
+use vr_core::Capabilities;
+use vr_engine::{RaceState, SessionRecord, SourceKind};
+use vr_replay::{SynthConfig, synth_frames};
+use vr_server::SessionStore;
+use vr_server::lake::Writer;
+use vr_studio::app::{App, Message, Preset};
+use vr_studio::graph::Interaction;
+
+fn settings() -> iced::Settings {
+    let mut fonts = shadcn_iced::font::all();
+    fonts.extend(
+        vr_studio::fonts::FILES
+            .iter()
+            .map(|f| std::borrow::Cow::Borrowed(*f)),
+    );
+    shadcn_iced::font::set_sans(vr_studio::fonts::FAMILY);
+    iced::Settings {
+        fonts,
+        default_font: shadcn_iced::font::sans(),
+        ..Default::default()
+    }
+}
+
+/// A demo race of `laps` laps kept in `dir` as `vr serve` keeps it.
+fn keep(dir: &std::path::Path, id: &str, laps: i32, epoch_ms: i64) {
+    let cfg = SynthConfig {
+        laps,
+        cars: 4,
+        epoch_ms,
+        ..SynthConfig::demo()
+    };
+    let mut state = RaceState::new("synthetic", SourceKind::Synthetic, Capabilities::ALL);
+    let mut lake = Writer::new().unwrap();
+    for (i, f) in synth_frames(cfg, Some(f64::from(laps) * 91.0))
+        .into_iter()
+        .enumerate()
+    {
+        lake.push(&f);
+        state.ingest(f);
+        if i % 6000 == 5999 {
+            lake.flush(dir, id).unwrap();
+        }
+    }
+    lake.flush(dir, id).unwrap();
+    let mut r = SessionRecord::of(&state).unwrap();
+    r.id = id.into();
+    r.tags = vec!["demo".into(), "baseline".into()];
+    SessionStore::new(dir).save(r).unwrap();
+    lake.seal(dir, id).unwrap();
+}
+
+fn redraw(ui: &mut Simulator<'_, Message>) {
+    let _ = ui.simulate([iced::Event::Window(iced::window::Event::RedrawRequested(
+        iced::time::Instant::now(),
+    ))]);
+}
+
+fn render(name: &str, app: &App, theme: &Theme) {
+    let size = Size::new(1440.0, 900.0);
+    let mut ui = Simulator::with_size(settings(), size, app.view());
+    redraw(&mut ui);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    redraw(&mut ui);
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
+    std::fs::create_dir_all(&out).unwrap();
+    let path = out.join(format!("vr-studio-{name}.png"));
+    let _ = std::fs::remove_file(&path);
+    let written = out.join(format!("vr-studio-{name}-tiny-skia.png"));
+    let _ = std::fs::remove_file(&written);
+    ui.snapshot(theme).unwrap().matches_image(&path).unwrap();
+    println!("{}", written.display());
+}
+
+/// Does what the tasks of a message would do, here and now.
+fn settle(app: &mut App, store: &SessionStore) {
+    for _ in 0..4 {
+        let pending = app.pending();
+        if pending.is_empty() {
+            break;
+        }
+        for k in pending {
+            let r = vr_studio::app::load_lap(store, &k);
+            let _ = app.update(Message::Loaded(k, r));
+        }
+    }
+}
+
+fn main() {
+    let theme = shadcn_iced::theme::zinc(Mode::Dark).build();
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path());
+
+    let mut empty = App::new(store.clone());
+    let _ = empty.update(Message::Library(Ok(Vec::new())));
+    render("empty", &empty, &theme);
+
+    keep(
+        dir.path(),
+        "20261210-090000-race-demo-raceway",
+        6,
+        1_797_000_000_000,
+    );
+    keep(
+        dir.path(),
+        "20261210-100000-race-demo-raceway",
+        4,
+        1_797_003_600_000,
+    );
+
+    let mut app = App::new(store.clone());
+    let _ = app.update(Message::Library(vr_studio::app::load_library(&store)));
+    let _ = app.update(Message::Opened(vr_studio::app::open_session(
+        &store,
+        "20261210-090000-race-demo-raceway",
+    )));
+    settle(&mut app, &store);
+    render("overview", &app, &theme);
+
+    // A third lap, the cursor at the braking for T1, zoomed on it.
+    let _ = app.update(Message::Toggle(5));
+    settle(&mut app, &store);
+    let _ = app.update(Message::Segment(1));
+    let _ = app.update(Message::Graph(Interaction::Hover(Some(905.0))));
+    render("corner", &app, &theme);
+
+    let _ = app.update(Message::Graph(Interaction::Reset));
+    let _ = app.update(Message::Preset(Preset::Tyres));
+    let _ = app.update(Message::Graph(Interaction::Hover(Some(2600.0))));
+    render("tyres", &app, &theme);
+}

@@ -47,6 +47,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "vr-server",
         ],
     ),
+    // The studio reads kept sessions through the analysis library.
+    ("vr-studio", &["vr-engine", "vr-lab", "vr-server"]),
     // The voice radio talks to the agent only; the agent runs `vr`.
     ("vr-radio", &[]),
     // The evaluation puts the radio into a simulated race.
