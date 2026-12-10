@@ -57,6 +57,16 @@ fn keep(dir: &std::path::Path, id: &str, laps: i32, epoch_ms: i64) {
     let mut r = SessionRecord::of(&state).unwrap();
     r.id = id.into();
     r.tags = vec!["demo".into(), "baseline".into()];
+    // Brake bias moved back a step on the second lap, 30 s into it.
+    if let Some(start) = r.laps.first().map(|l| l.session_time_s) {
+        r.adjustments = vec![vr_engine::Adjustment {
+            session_time_s: start + 30.0,
+            lap: Some(2),
+            control: "ブレーキバランス".into(),
+            from: 56.5,
+            to: 56.0,
+        }];
+    }
     // The garage of a GT3 car, as a game tells it.
     let item = |path: &str, value: &str| vr_core::SetupItem {
         path: path.into(),

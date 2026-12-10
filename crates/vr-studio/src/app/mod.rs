@@ -198,6 +198,8 @@ pub struct View {
     pub marks: Vec<(String, f64)>,
     /// The middle of each named corner, for the map.
     pub labels: Vec<(String, f64)>,
+    /// What the driver changed in the car on the laps shown, and where.
+    pub adjustments: Vec<(f64, String)>,
     /// Each stretch in the color of what the first lap compared lost or
     /// gained there.
     pub stretches: Vec<(f64, f64, Color)>,
@@ -1226,6 +1228,18 @@ impl App {
                 }
             })
             .collect();
+        let adjustments = match &self.record {
+            Some(r) => keys
+                .iter()
+                .filter(|k| k.session == r.id)
+                .flat_map(|k| {
+                    vr_lab::race::adjustments_on(r, &self.data[k])
+                        .into_iter()
+                        .map(move |(m, what)| (m, format!("L{} {what}", k.lap)))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
         let length = overlay.grid.last().copied().unwrap_or(1.0).max(1.0);
         let same = self
             .view
@@ -1246,6 +1260,7 @@ impl App {
             names,
             marks,
             labels,
+            adjustments,
             stretches,
         });
         if !same {
@@ -1815,6 +1830,26 @@ mod tests {
             ]
         );
         assert_eq!(app.view.as_ref().unwrap().names.len(), 2);
+        // A change of brake bias on that lap, drawn where it was made.
+        let end = record
+            .laps
+            .iter()
+            .find(|l| l.lap == lap)
+            .unwrap()
+            .session_time_s;
+        app.record.as_mut().unwrap().adjustments = vec![vr_engine::Adjustment {
+            session_time_s: end - 0.001,
+            lap: Some(lap),
+            control: "BB".into(),
+            from: 56.5,
+            to: 56.0,
+        }];
+        app.rebuild();
+        let marks = &app.view.as_ref().unwrap().adjustments;
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].1, format!("L{lap} BB 56.5 → 56"));
+        assert!(marks[0].0 > app.length() - 50.0, "{marks:?}");
+        app.record.as_mut().unwrap().adjustments.clear();
         // The reference itself: only the reference.
         let _ = app.update(Message::Inspect(reference.lap));
         assert_eq!(app.picked, [reference]);

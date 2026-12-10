@@ -200,6 +200,36 @@ pub fn log(r: &SessionRecord) -> Vec<LapLog> {
     laps
 }
 
+/// Where on `lap` the driver changed something in the car (brake bias,
+/// traction control): the distance and what changed, for the graphs. Only
+/// changes made while the lap ran, placed by the time into the lap.
+pub fn adjustments_on(r: &SessionRecord, lap: &crate::lap::LapData) -> Vec<(f64, String)> {
+    let Some(end) = r.laps.iter().find(|l| l.lap == lap.lap) else {
+        return Vec::new();
+    };
+    let start = r
+        .laps
+        .iter()
+        .filter(|l| l.session_time_s < end.session_time_s)
+        .map(|l| l.session_time_s)
+        .fold(f64::NAN, f64::max);
+    let start = if start.is_nan() {
+        end.session_time_s - lap.time.last().copied().unwrap_or(0.0)
+    } else {
+        start
+    };
+    r.adjustments
+        .iter()
+        .filter(|a| a.session_time_s > start && a.session_time_s <= end.session_time_s)
+        .filter_map(|a| {
+            let into = a.session_time_s - start;
+            let i = lap.time.partition_point(|t| *t < into);
+            let m = *lap.distance.get(i).or(lap.distance.last())?;
+            Some((m, format!("{} {} → {}", a.control, a.from, a.to)))
+        })
+        .collect()
+}
+
 /// One item of the garage setup.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SetupRow {
@@ -597,6 +627,69 @@ mod tests {
         assert_eq!(gap_text(Some(6), Some(6), Some(0.0005)), "+0.001");
         assert_eq!(gap_text(None, Some(6), Some(2.0)), "+2.000");
         assert_eq!(gap_text(Some(5), None, None), "--");
+    }
+
+    #[test]
+    fn an_adjustment_is_placed_where_on_the_lap_it_was_made() {
+        use crate::lap::{LapData, Source};
+        let mut r = record();
+        r.laps = vec![lap(1, 100.0), lap(2, 190.0)];
+        let adj = |t: f64, to: f64| vr_engine::Adjustment {
+            session_time_s: t,
+            lap: None,
+            control: "BB".into(),
+            from: 56.5,
+            to,
+        };
+        r.adjustments = vec![
+            adj(95.0, 1.0),
+            adj(100.0, 2.0),
+            adj(130.0, 56.0),
+            adj(190.0, 3.0),
+            adj(191.0, 4.0),
+        ];
+        let data = |n: i32| LapData {
+            session: "s".into(),
+            lap: n,
+            time_s: Some(90.0),
+            length_m: 900.0,
+            source: Source::Lake,
+            distance: vec![0.0, 300.0, 600.0, 900.0],
+            time: vec![0.0, 30.0, 60.0, 90.0],
+            channels: Default::default(),
+            x: vec![],
+            y: vec![],
+        };
+        // Lap 2 runs from 100 s to 190 s: 30 s in is 300 m, the line is
+        // its end.
+        assert_eq!(
+            adjustments_on(&r, &data(2)),
+            [
+                (300.0, "BB 56.5 → 56".to_string()),
+                (900.0, "BB 56.5 → 3".to_string())
+            ]
+        );
+        // Lap 1 began 90 s before it ended: 95 s is 85 s in, the end.
+        assert_eq!(
+            adjustments_on(&r, &data(1)),
+            [
+                (900.0, "BB 56.5 → 1".to_string()),
+                (900.0, "BB 56.5 → 2".to_string())
+            ]
+        );
+        r.adjustments = vec![adj(20.0, 9.0)];
+        assert_eq!(
+            adjustments_on(&r, &data(1)),
+            [(300.0, "BB 56.5 → 9".to_string())]
+        );
+        assert!(adjustments_on(&r, &data(3)).is_empty());
+        let mut empty = data(1);
+        empty.distance.clear();
+        empty.time.clear();
+        assert!(
+            adjustments_on(&r, &empty).is_empty(),
+            "no time into the lap: lap from 100 s"
+        );
     }
 
     #[test]

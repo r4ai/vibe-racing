@@ -993,6 +993,7 @@ impl App {
             window: self.window,
             cursor: self.cursor,
             marks: &v.marks,
+            events: &v.adjustments,
             cache: &self.graph_cache,
             on: Box::new(Message::Graph),
         };

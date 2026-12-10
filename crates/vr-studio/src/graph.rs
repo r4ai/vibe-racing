@@ -56,6 +56,8 @@ pub struct Graph<'a, Message> {
     pub cursor: Option<f64>,
     /// Stretches of the lap: name and start, drawn as faint marks.
     pub marks: &'a [(String, f64)],
+    /// What the driver changed in the car and where, drawn in amber.
+    pub events: &'a [(f64, String)],
     pub cache: &'a Cache,
     pub on: Box<dyn Fn(Interaction) -> Message + 'a>,
 }
@@ -495,6 +497,28 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                     });
                 }
             }
+            let amber = Color::from_rgb8(0xfb, 0xbf, 0x24);
+            for (at, what) in self.events {
+                if *at < self.window.0 || *at > self.window.1 {
+                    continue;
+                }
+                let x = axis.x(*at);
+                if let (Some(first), Some(last)) = (rects.first(), rects.last()) {
+                    frame.stroke(
+                        &Path::line(Point::new(x, first.y), Point::new(x, last.y + last.height)),
+                        Stroke::default()
+                            .with_color(Color { a: 0.7, ..amber })
+                            .with_width(1.0),
+                    );
+                    frame.fill_text(Text {
+                        content: what.clone(),
+                        position: Point::new(x + 3.0, first.y + 14.0),
+                        color: amber,
+                        size: Pixels(10.0),
+                        ..Text::default()
+                    });
+                }
+            }
             for ((strip, r), range) in self.strips.iter().zip(&rects).zip(&ranges) {
                 frame.stroke(
                     &Path::rectangle(Point::new(r.x, r.y), r.size()),
@@ -906,6 +930,7 @@ mod tests {
             window: (0.0, 1000.0),
             cursor: None,
             marks: &[],
+            events: &[],
             cache: &cache,
             on: Box::new(Got::I),
         };
