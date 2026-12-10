@@ -27,6 +27,9 @@ pub enum Func {
     Max,
     /// Change per second.
     D,
+    /// The mean over a window of so many seconds around each row: takes
+    /// the noise out of a channel, and out of its change per second.
+    Smooth,
 }
 
 impl Func {
@@ -37,6 +40,7 @@ impl Func {
             "min" => (Func::Min, 2),
             "max" => (Func::Max, 2),
             "d" => (Func::D, 1),
+            "smooth" => (Func::Smooth, 2),
             _ => return None,
         })
     }
@@ -279,6 +283,10 @@ impl Expr {
                             .collect()
                     }
                     Func::D => per_second(&a, &lap.time),
+                    Func::Smooth => {
+                        let window = args[1].eval(lap)?.first().copied().unwrap_or(0.0);
+                        smooth(&a, &lap.time, window)
+                    }
                 }
             }
         })
@@ -296,6 +304,40 @@ fn per_second(v: &[f64], time: &[f64]) -> Vec<f64> {
                 (v[b] - v[a]) / dt
             } else {
                 f64::NAN
+            }
+        })
+        .collect()
+}
+
+/// The mean of the known values within `seconds / 2` of each row, by
+/// time; none known gives NaN. No window leaves `v` as it is.
+fn smooth(v: &[f64], time: &[f64], seconds: f64) -> Vec<f64> {
+    let n = v.len().min(time.len());
+    if !(seconds > 0.0) {
+        return v[..n].to_vec();
+    }
+    let half = seconds / 2.0;
+    let (mut lo, mut hi, mut sum, mut count) = (0, 0, 0.0, 0usize);
+    (0..n)
+        .map(|i| {
+            while hi < n && time[hi] <= time[i] + half {
+                if v[hi].is_finite() {
+                    sum += v[hi];
+                    count += 1;
+                }
+                hi += 1;
+            }
+            while lo < hi && time[lo] < time[i] - half {
+                if v[lo].is_finite() {
+                    sum -= v[lo];
+                    count -= 1;
+                }
+                lo += 1;
+            }
+            if count == 0 {
+                f64::NAN
+            } else {
+                sum / count as f64
             }
         })
         .collect()
@@ -402,6 +444,22 @@ mod tests {
         assert_eq!(parse("min(1)").unwrap_err(), "min takes 2, not 1");
         assert_eq!(parse("abs(1, 2)").unwrap_err(), "abs takes 1, not 2");
         assert_eq!(parse("cos(1)").unwrap_err(), "no function cos");
+    }
+
+    #[test]
+    fn smoothing_takes_the_mean_of_the_window_around_each_row() {
+        let t = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let v = [0.0, 10.0, 20.0, 30.0, f64::NAN];
+        assert_eq!(smooth(&v, &t, 2.0), [5.0, 10.0, 20.0, 25.0, 30.0]);
+        // Just under a row away: it stays out.
+        assert_eq!(smooth(&v[..4], &t[..4], 1.98), v[..4]);
+        assert!(smooth(&[f64::NAN], &[0.0], 1.0)[0].is_nan());
+        assert_eq!(smooth(&v[..2], &t, 0.0), [0.0, 10.0]);
+        assert_eq!(smooth(&v[..2], &t, -1.0), [0.0, 10.0]);
+        assert!(smooth(&[], &[], 1.0).is_empty());
+        // In an expression, the window is a number of seconds.
+        assert_eq!(eval("smooth(brake_pct, 0)"), eval("brake_pct"));
+        assert_eq!(parse("smooth(1)").unwrap_err(), "smooth takes 2, not 1");
     }
 
     #[test]
