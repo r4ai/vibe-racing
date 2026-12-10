@@ -813,6 +813,27 @@ impl App {
             rows: self.view.as_ref().map_or(&[], |v| &v.rows),
             sheet: self.sheet.as_ref().filter(|s| s.session == *id),
             window: (zoomed && self.view.is_some()).then_some(self.window),
+            setup_changes: self
+                .setup_rows()
+                .into_iter()
+                .filter_map(|r| {
+                    let before = r.before?;
+                    let moved = r.delta.map_or(String::new(), |d| format!("（{d}）"));
+                    Some(format!("{} {before} → {}{moved}", r.name, r.value))
+                })
+                .collect(),
+            adjustments: self.view.as_ref().map_or_else(Vec::new, |v| {
+                v.adjustments
+                    .iter()
+                    .map(|(m, what)| {
+                        // `L2 BB 56.5 → 56` with where: `L2 1234 m BB …`.
+                        match what.split_once(' ') {
+                            Some((lap, rest)) => format!("{lap} {m:.0} m {rest}"),
+                            None => format!("{m:.0} m {what}"),
+                        }
+                    })
+                    .collect()
+            }),
         };
         vr_lab::coach::brief(&context, question)
     }
@@ -1811,6 +1832,12 @@ mod tests {
         assert!(app.previous.is_none(), "for another session");
         let _ = app.update(Message::Previous(ID.into(), Some(Box::new(before))));
         assert_eq!(app.setup_rows()[0].before.as_deref(), Some("old"));
+        // The coach is told what changed in the garage.
+        let b = app.brief("x");
+        assert!(
+            b.contains("セットアップ変更:\n- ArbBlades old → 3\n"),
+            "{b}"
+        );
 
         // A lap of the log opens in the graphs against the reference.
         let reference = app.picked[0].clone();
@@ -1849,6 +1876,9 @@ mod tests {
         assert_eq!(marks.len(), 1);
         assert_eq!(marks[0].1, format!("L{lap} BB 56.5 → 56"));
         assert!(marks[0].0 > app.length() - 50.0, "{marks:?}");
+        let b = app.brief("x");
+        let told = format!("走行中の調整:\n- L{lap} {:.0} m BB 56.5 → 56\n", marks[0].0);
+        assert!(b.contains(&told), "{b}");
         app.record.as_mut().unwrap().adjustments.clear();
         // The reference itself: only the reference.
         let _ = app.update(Message::Inspect(reference.lap));

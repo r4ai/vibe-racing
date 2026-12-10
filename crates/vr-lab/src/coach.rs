@@ -40,6 +40,12 @@ pub struct Context<'a> {
     pub sheet: Option<&'a Sheet>,
     /// The stretch zoomed in on, metres, when not the whole lap.
     pub window: Option<(f64, f64)>,
+    /// What changed in the garage since the last run of the car on the
+    /// track: `WingAngle 6 deg → 7 deg（+1 deg）`.
+    pub setup_changes: Vec<String>,
+    /// What the driver changed in the car on the laps compared:
+    /// `L2 1234 m BB 56.5 → 56`.
+    pub adjustments: Vec<String>,
 }
 
 /// `8 m 遅い` for metres further on, `5 m 早い` for metres sooner.
@@ -112,6 +118,18 @@ pub fn brief(c: &Context, question: &str) -> String {
         out.push_str(&format!("いま {a:.0}–{b:.0} m を拡大して見ています。\n"));
     }
     stretches(&mut out, c);
+    if !c.setup_changes.is_empty() {
+        out.push_str("\n前回（同じ車・同じコース）からのセットアップ変更:\n");
+        for l in &c.setup_changes {
+            out.push_str(&format!("- {l}\n"));
+        }
+    }
+    if !c.adjustments.is_empty() {
+        out.push_str("\n走行中の調整:\n");
+        for l in &c.adjustments {
+            out.push_str(&format!("- {l}\n"));
+        }
+    }
     if let Some(s) = c.sheet {
         sheet(&mut out, s);
     }
@@ -300,6 +318,8 @@ mod tests {
             rows: &rows,
             sheet: Some(&sheet),
             window: Some((818.4, 1111.6)),
+            setup_changes: vec!["WingAngle 6 deg → 7 deg（+1 deg）".into()],
+            adjustments: vec!["L5 1234 m BB 56.5 → 56".into(), "L5 2000 m TC 3 → 4".into()],
         };
         let b = brief(&c, "  T1 は？ ");
         let want = "vr-studio からの相談です。\n\
@@ -315,6 +335,13 @@ mod tests {
             - T3 300–400 m: +0.030 s\n\
             - T2 200–300 m: +0.020 s\n\
             合計 +0.160 s\n\
+            \n\
+            前回（同じ車・同じコース）からのセットアップ変更:\n\
+            - WingAngle 6 deg → 7 deg（+1 deg）\n\
+            \n\
+            走行中の調整:\n\
+            - L5 1234 m BB 56.5 → 56\n\
+            - L5 2000 m TC 3 → 4\n\
             \n\
             ランシート（クリーンな周から）: ベスト 1:30.100 · 理論ベスト コーナー -- / セクター 1:29.900\n\
             - L3 1:30.300 S 30.000/30.000/-- 全開 65.4% タイヤ 80/81/80/79 °C 燃料 2.50 L\n\
