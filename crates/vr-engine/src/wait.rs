@@ -83,7 +83,7 @@ impl FromStr for Condition {
         let (at, sym, op) = OPS
             .iter()
             .filter_map(|(sym, op)| s.find(sym).map(|at| (at, *sym, *op)))
-            .min_by_key(|(at, sym, _)| (*at, usize::MAX - sym.len()))
+            .min_by_key(|(at, sym, _)| (*at, std::cmp::Reverse(sym.len())))
             .ok_or_else(|| format!("`{s}`: no comparison (<, <=, >, >=, =, !=)"))?;
         let key = s[..at].trim();
         let number = s[at + sym.len()..].trim();
