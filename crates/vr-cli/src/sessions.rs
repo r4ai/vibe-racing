@@ -185,10 +185,8 @@ fn dispatch(store: &SessionStore, cmd: SessionsCmd, fmt: Format) -> anyhow::Resu
                 }
             }
             println!("corners of {laps} laps in {sessions} sessions");
-            let mut parts = 0;
-            for r in store.list() {
-                parts += lake.merge_session(store.dir(), &r.id)?;
-            }
+            let list = store.list();
+            let parts = lake.merge_sessions(store.dir(), list.iter().map(|r| r.id.as_str()))?;
             println!("{parts} small files merged");
         }
         SessionsCmd::Corners {

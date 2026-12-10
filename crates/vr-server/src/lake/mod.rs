@@ -458,6 +458,20 @@ impl Writer {
         Ok(merged)
     }
 
+    /// [`Writer::merge_session`] for each of the sessions: the parts merged
+    /// in all.
+    pub fn merge_sessions<'a>(
+        &self,
+        sessions: &Path,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> Result<usize> {
+        let mut merged = 0;
+        for id in ids {
+            merged += self.merge_session(sessions, id)?;
+        }
+        Ok(merged)
+    }
+
     /// With at least `at` parts in the folder, their rows into one
     /// `run-<first>.parquet`, in the order written, and the parts gone. The
     /// run is written aside first; between its arrival and the parts going a
@@ -699,6 +713,38 @@ mod tests {
         );
         assert_eq!(w.merge_session(tmp.path(), "s").unwrap(), 0, "none left");
         assert_eq!(w.merge_session(tmp.path(), "none").unwrap(), 0);
+    }
+
+    #[test]
+    fn the_parts_of_every_session_are_counted_together() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = Writer::new().unwrap();
+        // Three sessions written alike, all quiet.
+        for id in ["a", "b", "c"] {
+            for i in 0..3 {
+                let mut f = frame_at(f64::from(i), 0.5, 4000.0);
+                f.timestamp_ms = 1_000 + i64::from(i);
+                w.push(&f);
+                w.flush(tmp.path(), id).unwrap();
+            }
+            let lake = folder(tmp.path(), id);
+            let old = std::time::SystemTime::now() - QUIET - Duration::from_secs(1);
+            for (_, p) in FLUSHED.iter().flat_map(|t| parts(&lake.join(t))) {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&p)
+                    .unwrap()
+                    .set_modified(old)
+                    .unwrap();
+            }
+        }
+        let one = w.merge_session(tmp.path(), "c").unwrap();
+        assert!(one > 2, "{one}");
+        assert_eq!(
+            w.merge_sessions(tmp.path(), ["a", "none", "b"]).unwrap(),
+            2 * one
+        );
+        assert_eq!(w.merge_sessions(tmp.path(), ["a", "b", "c"]).unwrap(), 0);
     }
 
     #[test]
