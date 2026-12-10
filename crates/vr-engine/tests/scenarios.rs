@@ -1864,6 +1864,11 @@ fn margin_is_half_a_lap_on_top_of_shortfall() {
     assert_eq!(fi.stops_needed, Some(1));
     assert_eq!(fi.save_target_l, Some(5.0 / 4.75));
     assert_eq!(fi.saving(), None, "a fifth less is too much");
+    let no_use = FuelInfo {
+        per_lap_l: Some(0.0),
+        ..fi.clone()
+    };
+    assert_eq!(no_use.saving(), None, "no fuel a lap: nothing to save");
     // A 2 L tank: 4.5 L short is three fills; two at 9 L over 4.75 laps.
     let mut f = frame(SessionKind::Race, 10.0, vec![car(0, 1, 2, 0.25)], 0);
     f.session.laps_remaining = Some(5);
@@ -2422,6 +2427,42 @@ fn fuel_at_half(fuel_at_10: f64) -> Vec<serde_json::Value> {
     events_of(&st, &["fuel_check"])
 }
 
+/// Whether the fuel is told when the line of lap 10 of a race (21 L in the
+/// tank, 2 L a lap) has these time and laps left of these totals.
+fn half_told(time: Option<(f64, f64)>, laps: Option<(i32, i32)>) -> bool {
+    let mut st = state();
+    for (i, done) in [8, 9, 10].into_iter().enumerate() {
+        let mut me = car(0, 1, done, 0.0);
+        me.last_lap_s = Some(100.0 + i as f64);
+        let mut f = frame(SessionKind::Race, 100.0 * (i + 1) as f64, vec![me], 0);
+        let s = &mut f.session;
+        if done == 10 {
+            (s.time_remaining_s, s.time_total_s) = (time.map(|t| t.0), time.map(|t| t.1));
+            (s.laps_remaining, s.laps_total) = (laps.map(|l| l.0), laps.map(|l| l.1));
+        } else {
+            (s.laps_remaining, s.laps_total) = (Some(20 - done), Some(20));
+        }
+        let p = f.player.as_mut().unwrap();
+        p.fuel_l = Some(21.0 + 2.0 * (10 - done) as f64);
+        p.fuel_capacity_l = Some(100.0);
+        st.ingest(f);
+    }
+    !events_of(&st, &["fuel_check"]).is_empty()
+}
+
+#[test]
+fn half_distance_is_half_the_time_or_half_the_laps() {
+    // Half the time left, whatever the laps.
+    assert!(half_told(Some((1800.0, 3600.0)), Some((15, 20))));
+    assert!(!half_told(Some((1801.0, 3600.0)), Some((15, 20))));
+    // No time left or no total known: the laps decide.
+    assert!(!half_told(Some((0.0, 3600.0)), Some((15, 20))));
+    assert!(half_told(Some((1800.0, 0.0)), Some((10, 20))));
+    assert!(half_told(None, Some((10, 20))));
+    assert!(!half_told(None, Some((0, 20))));
+    assert!(!half_told(None, None));
+}
+
 #[test]
 fn the_fuel_is_told_at_half_distance() {
     let one = |fuel: f64| {
@@ -2956,7 +2997,7 @@ fn a_stalled_engine_on_the_track_is_told_once_a_stall() {
 #[test]
 fn a_locked_wheel_is_told_once_a_lap_with_the_corner() {
     // 40 m/s: locked under 30 m/s (25 % slower).
-    let at = |t: f64, lap: i32, lf: f64, brake: f64| {
+    let at_wheel = |t: f64, lap: i32, locked: usize, v: f64, brake: f64| {
         let mut f = frame(SessionKind::Race, t, vec![car(0, 1, lap, 0.5)], 0);
         let track = f.session.track.as_mut().unwrap();
         track.name = "Suzuka".into();
@@ -2969,11 +3010,12 @@ fn a_locked_wheel_is_told_once_a_lap_with_the_corner() {
             .into_iter()
             .enumerate()
         {
-            wheel.speed_mps = Some(if i == 0 { lf } else { 40.0 });
+            wheel.speed_mps = Some(if i == locked { v } else { 40.0 });
         }
         p.car.wheels = Some(w);
         f
     };
+    let at = |t: f64, lap: i32, lf: f64, brake: f64| at_wheel(t, lap, 0, lf, brake);
     let told = |st: &RaceState| events_of(st, &["lock_up"]);
     let mut st = state();
     st.ingest(at(1.0, 3, 29.9, 0.8));
@@ -3001,16 +3043,31 @@ fn a_locked_wheel_is_told_once_a_lap_with_the_corner() {
         st.ingest(at(t + 0.5, 3, 20.0, 0.2));
     }
     assert!(told(&st).is_empty());
+    // Held at 30 m/s on the brakes: still not locked.
+    let mut st = state();
+    for t in [1.0, 1.5, 2.0] {
+        st.ingest(at(t, 3, 30.0, 0.8));
+    }
+    assert!(told(&st).is_empty());
+    // The left rear: the rear axle.
+    let mut st = state();
+    st.ingest(at_wheel(1.0, 3, 2, 20.0, 0.8));
+    st.ingest(at_wheel(1.5, 3, 2, 20.0, 0.8));
+    let e = told(&st);
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0]["wheel"], "lr");
+    assert_eq!(e[0]["axle"], "rear");
+    assert_eq!(st.event_log().last(1)[0].text, "lock-up LR at ヘアピン");
 }
 
 #[test]
 fn a_tyre_losing_air_is_told_against_its_highest_on_the_set() {
-    let at = |t: f64, rr: f64, pit: bool| {
+    let at_speed = |t: f64, rr: f64, pit: bool, speed: f64| {
         let mut me = car(0, 1, 3, 0.5);
         me.on_pit_road = pit;
         let mut f = frame(SessionKind::Race, t, vec![me], 0);
         let p = f.player.as_mut().unwrap();
-        p.speed_mps = Some(40.0);
+        p.speed_mps = Some(speed);
         let mut w = Wheels::default();
         for (i, wheel) in [&mut w.lf, &mut w.rf, &mut w.lr, &mut w.rr]
             .into_iter()
@@ -3021,6 +3078,7 @@ fn a_tyre_losing_air_is_told_against_its_highest_on_the_set() {
         p.car.wheels = Some(w);
         f
     };
+    let at = |t: f64, rr: f64, pit: bool| at_speed(t, rr, pit, 40.0);
     let told = |st: &RaceState| events_of(st, &["tyre_pressure_loss"]);
     let mut st = state();
     st.ingest(at(1.0, 170.0, false));
@@ -3044,13 +3102,28 @@ fn a_tyre_losing_air_is_told_against_its_highest_on_the_set() {
     );
     st.ingest(at(20.0, 140.0, false));
     assert_eq!(told(&st).len(), 1, "once");
+    // Back within 10 kPa of the highest, then losing again: told again.
+    st.ingest(at(21.0, 175.0, false));
+    st.ingest(at(22.0, 150.0, false));
+    st.ingest(at(25.0, 150.0, false));
+    assert_eq!(told(&st).len(), 2);
     // A stop starts the set again: 150 is then its highest.
     st.ingest(at(30.0, 150.0, true));
     st.ingest(at(40.0, 150.0, false));
     st.ingest(at(41.0, 125.0, false));
     st.ingest(at(45.0, 125.0, false));
-    assert_eq!(told(&st).len(), 1, "25 under the new set's highest");
+    assert_eq!(told(&st).len(), 2, "25 under the new set's highest");
     st.ingest(at(46.0, 119.0, false));
     st.ingest(at(49.0, 119.0, false));
-    assert_eq!(told(&st).len(), 2);
+    assert_eq!(told(&st).len(), 3);
+    // Not while slow (under 25 m/s), nor from a reading of zero.
+    let mut st = state();
+    st.ingest(at(1.0, 185.0, false));
+    for t in [2.0, 6.0, 10.0] {
+        st.ingest(at_speed(t, 150.0, false, 20.0));
+    }
+    for t in [11.0, 15.0, 19.0] {
+        st.ingest(at(t, 0.0, false));
+    }
+    assert!(told(&st).is_empty());
 }

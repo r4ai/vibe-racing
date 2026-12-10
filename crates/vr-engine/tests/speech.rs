@@ -1170,6 +1170,13 @@ fn outside_races_a_lap_is_told_with_its_standing_and_where_to_work() {
         say(&m, SpeechTopic::Lap),
         "1:55.0、いいペース。P4、トップから8.6秒。負けてるのはセクター1、0.2秒。"
     );
+    // No gap to the leader told as none.
+    m.brief.leader = Some(gap("1", 1, -0.7, None));
+    assert_eq!(
+        say(&m, SpeechTopic::Lap),
+        "1:55.0、いいペース。負けてるのはセクター1、0.2秒。"
+    );
+    m.brief.leader = Some(gap("1", 1, 7.9, None));
     // Nothing to work on under 0.05 s; no gap known: the place alone.
     m.sectors = Some(sectors([0.05, 0.0, 0.0]));
     assert!(say(&m, SpeechTopic::Lap).ends_with("負けてるのはセクター1、0.05秒。"));

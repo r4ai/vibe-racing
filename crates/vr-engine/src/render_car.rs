@@ -1083,6 +1083,24 @@ mod tests {
         };
         let line = pit_line(&fuel_only);
         assert!(!line.contains("kPa") && !line.contains("Wet"), "{line}");
+        // One penalty is told without a count; more with it.
+        let mut pen = vr_core::Penalty {
+            kind: vr_core::PenaltyKind::DriveThrough,
+            count: 1,
+            seconds: None,
+            laps_left: None,
+        };
+        let served = |pen| PitState {
+            penalty: Some(pen),
+            ..Default::default()
+        };
+        assert!(
+            pit_line(&served(pen)).ends_with(" | TO SERVE: drive through"),
+            "{}",
+            pit_line(&served(pen))
+        );
+        pen.count = 2;
+        assert!(pit_line(&served(pen)).ends_with(" | TO SERVE: drive through x2"));
         let c = CarTelemetry {
             ffb: Some(1.0),
             gear_grind: Some(true),

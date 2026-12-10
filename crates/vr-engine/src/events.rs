@@ -461,3 +461,27 @@ impl EventLog {
         self.next_seq - 1
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_single_penalty_leaves_its_count_out() {
+        let pen = |count| EventKind::PenaltyToServe {
+            kind: "drive_through".into(),
+            state: "given".into(),
+            count,
+            seconds: None,
+            laps_left: None,
+        };
+        let one = serde_json::to_value(pen(1)).unwrap();
+        assert_eq!(
+            one,
+            serde_json::json!({"type": "penalty_to_serve", "kind": "drive_through", "state": "given"})
+        );
+        assert_eq!(serde_json::to_value(pen(2)).unwrap()["count"], 2);
+        let back: EventKind = serde_json::from_value(one).unwrap();
+        assert_eq!(back, pen(1));
+    }
+}

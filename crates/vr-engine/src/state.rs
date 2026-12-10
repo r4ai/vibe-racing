@@ -836,7 +836,7 @@ impl RaceState {
             s.laps_total,
         ) {
             (Some(left), Some(total), _, _) if left > 0.0 && total > 0.0 => left <= total / 2.0,
-            (_, _, Some(left), Some(total)) if left > 0 && total > 0 => left * 2 <= total,
+            (_, _, Some(left), Some(total)) if left > 0 => left * 2 <= total,
             _ => false,
         };
         if self.fuel_half_told || !half || s.phase != SessionPhase::Racing {
