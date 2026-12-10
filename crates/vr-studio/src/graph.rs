@@ -742,4 +742,261 @@ mod tests {
         assert_eq!(c[2].unwrap().x, 1.0);
         assert_eq!(c[3].unwrap().x, 2.0);
     }
+
+    fn strip(series: Vec<&[f64]>) -> Strip<'_> {
+        Strip {
+            label: "x".into(),
+            unit: "",
+            series,
+            range: None,
+            stepped: false,
+            zero: false,
+            first_color: 0,
+            against_first: false,
+            share: None,
+        }
+    }
+
+    #[test]
+    fn a_strip_shows_the_visible_values_with_a_little_room() {
+        let a = [100.0, 1.0, 3.0, 100.0];
+        let b = [f64::NAN, 2.0];
+        let s = strip(vec![&a, &b]);
+        let (lo, hi) = bounds_of(&s, 1, 3);
+        assert!(
+            (lo - 0.84).abs() < 1e-9 && (hi - 3.16).abs() < 1e-9,
+            "{lo} {hi}"
+        );
+        let zero = Strip {
+            zero: true,
+            ..strip(vec![&a])
+        };
+        let (lo, hi) = bounds_of(&zero, 1, 3);
+        assert!(
+            (lo + 0.24).abs() < 1e-9 && (hi - 3.24).abs() < 1e-9,
+            "{lo} {hi}"
+        );
+        let below = [-3.0, -1.0];
+        let (lo, hi) = bounds_of(
+            &Strip {
+                zero: true,
+                ..strip(vec![&below])
+            },
+            0,
+            9,
+        );
+        assert!(
+            (lo + 3.24).abs() < 1e-9 && (hi - 0.24).abs() < 1e-9,
+            "{lo} {hi}"
+        );
+        let flat = [5.0, 5.0];
+        assert_eq!(bounds_of(&strip(vec![&flat]), 0, 2), (4.0, 6.0));
+        let none = [f64::NAN];
+        assert_eq!(bounds_of(&strip(vec![&none]), 0, 1), (0.0, 1.0));
+        let fixed = Strip {
+            range: Some((0.0, 100.0)),
+            ..strip(vec![&a])
+        };
+        assert_eq!(bounds_of(&fixed, 0, 4), (0.0, 100.0));
+    }
+
+    #[test]
+    fn the_rows_of_a_window_reach_one_past_each_edge() {
+        let g = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        assert_eq!(rows_in(&g, (2.0, 4.0)), (1, 6));
+        assert_eq!(rows_in(&g, (0.0, 6.0)), (0, 7));
+        assert_eq!(rows_in(&g, (2.5, 3.5)), (2, 5));
+    }
+
+    #[test]
+    fn strips_fill_the_height_less_the_gaps_and_the_distances() {
+        let r = strips_at(Size::new(1000.0, 220.0), 2);
+        assert_eq!(
+            r[0],
+            Rectangle::new(Point::new(LEFT, 0.0), Size::new(876.0, 97.0))
+        );
+        assert_eq!(
+            r[1],
+            Rectangle::new(Point::new(LEFT, 103.0), Size::new(876.0, 97.0))
+        );
+        assert!(strips_at(Size::new(1000.0, 220.0), 0).is_empty());
+        let tiny = strips_at(Size::new(10.0, 10.0), 2);
+        assert_eq!((tiny[0].width, tiny[0].height), (1.0, 0.5));
+    }
+
+    #[test]
+    fn a_window_of_no_width_does_not_divide_by_zero() {
+        let a = Axis {
+            from: 5.0,
+            to: 5.0,
+            left: 10.0,
+            width: 0.0,
+        };
+        assert_eq!(a.x(5.0), 10.0);
+        assert_eq!(a.m(10.0), 5.0);
+        let b = Axis {
+            from: 100.0,
+            to: 300.0,
+            left: 112.0,
+            width: 200.0,
+        };
+        assert_eq!((b.x(100.0), b.x(300.0)), (112.0, 312.0));
+        assert_eq!((b.m(112.0), b.m(312.0)), (100.0, 300.0));
+    }
+
+    #[test]
+    fn halfway_between_two_rows_is_the_later_one() {
+        let grid = [0.0, 2.0, 4.0];
+        let v = [10.0, 20.0, 30.0];
+        assert_eq!(value_at(&grid, &v, 1.0), Some(20.0));
+        assert_eq!(value_at(&grid, &v, 0.9), Some(10.0));
+        assert_eq!(value_at(&grid, &v, 3.1), Some(30.0));
+        assert_eq!(value_at(&grid, &v, -5.0), Some(10.0));
+        assert_eq!(value_at(&grid, &[10.0], 4.0), None);
+    }
+
+    #[test]
+    fn places_change_at_ten_and_a_hundred() {
+        assert_eq!(short(100.0), "100");
+        assert_eq!(short(99.96), "100.0");
+        assert_eq!(short(10.0), "10.0");
+        assert_eq!(short(9.999), "10.00");
+        assert_eq!(short(-100.0), "-100");
+        assert_eq!(tick_text(0.25, &[0.0, 0.05]), "0.25");
+        assert_eq!(tick_text(2.0, &[1.0]), "2");
+        assert_eq!(tick_text(2.0, &[0.0, 1.0]), "2");
+        assert_eq!(ticks((0.0, 1e9)).len(), 6);
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Got {
+        I(Interaction),
+    }
+
+    fn act(
+        g: &Graph<'_, Got>,
+        state: &mut State,
+        e: mouse::Event,
+        at: Point,
+    ) -> Option<(Option<Got>, iced::event::Status)> {
+        let b = Rectangle::new(Point::new(0.0, 0.0), Size::new(1124.0, 300.0));
+        canvas::Program::update(
+            g,
+            state,
+            &canvas::Event::Mouse(e),
+            b,
+            mouse::Cursor::Available(at),
+        )
+        .map(|a| {
+            let (m, _, s) = a.into_inner();
+            (m, s)
+        })
+    }
+
+    #[test]
+    fn the_pointer_hovers_zooms_pans_and_resets() {
+        use iced::event::Status::{Captured, Ignored};
+        let cache = Cache::new();
+        // 1000 px of plot for 0–1000 m: a metre a pixel.
+        let mut g = Graph {
+            grid: &[],
+            colors: &[],
+            names: &[],
+            strips: Vec::new(),
+            window: (0.0, 1000.0),
+            cursor: None,
+            marks: &[],
+            cache: &cache,
+            on: Box::new(Got::I),
+        };
+        let mut st = State::default();
+        let moved = mouse::Event::CursorMoved {
+            position: Point::ORIGIN,
+        };
+        assert_eq!(
+            act(&g, &mut st, moved, Point::new(LEFT + 250.0, 50.0)),
+            Some((Some(Got::I(Interaction::Hover(Some(250.0)))), Ignored))
+        );
+        assert_eq!(
+            act(&g, &mut st, moved, Point::new(LEFT - 1.0, 50.0)),
+            None,
+            "over the labels"
+        );
+        g.cursor = Some(250.0);
+        assert_eq!(
+            act(&g, &mut st, moved, Point::new(LEFT - 1.0, 50.0)),
+            Some((Some(Got::I(Interaction::Hover(None))), Ignored))
+        );
+        let wheel = |y| mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y },
+        };
+        let Some((Some(Got::I(Interaction::Zoom { at, factor })), Captured)) =
+            act(&g, &mut st, wheel(1.0), Point::new(LEFT + 400.0, 50.0))
+        else {
+            panic!("a zoom, captured");
+        };
+        assert!((at - 400.0).abs() < 1e-3 && factor == 0.8, "{at} {factor}");
+        let pixels = mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -80.0 },
+        };
+        let Some((Some(Got::I(Interaction::Zoom { at, factor })), _)) =
+            act(&g, &mut st, pixels, Point::new(5.0, 50.0))
+        else {
+            panic!("a zoom");
+        };
+        assert_eq!(at, 0.0, "from the labels, at the left edge");
+        assert!((factor - 1.5625).abs() < 1e-12, "{factor}");
+        assert_eq!(
+            act(&g, &mut st, wheel(1.0), Point::new(5.0, 900.0)),
+            None,
+            "outside"
+        );
+
+        // Press, drag 100 px to the left: the window moves 100 m on.
+        let press = mouse::Event::ButtonPressed(mouse::Button::Left);
+        let release = mouse::Event::ButtonReleased(mouse::Button::Left);
+        assert_eq!(
+            act(&g, &mut st, press, Point::new(LEFT + 500.0, 50.0)),
+            Some((None, Captured))
+        );
+        g.window = (50.0, 1050.0);
+        assert_eq!(
+            act(&g, &mut st, moved, Point::new(LEFT + 400.0, 50.0)),
+            Some((Some(Got::I(Interaction::Pan(50.0))), Ignored)),
+            "from where the drag began, not from the window now"
+        );
+        assert_eq!(
+            act(&g, &mut st, release, Point::new(LEFT + 400.0, 50.0)),
+            Some((None, Captured))
+        );
+        assert_eq!(
+            act(&g, &mut st, release, Point::new(LEFT + 400.0, 50.0)),
+            None
+        );
+        // A second click soon after: the whole lap.
+        assert_eq!(
+            act(&g, &mut st, press, Point::new(LEFT + 400.0, 50.0)),
+            Some((Some(Got::I(Interaction::Reset)), Ignored))
+        );
+        assert!(st.drag.is_none() && st.last_click.is_none());
+        // A click long after the last is a new drag.
+        st.last_click = Instant::now().checked_sub(Duration::from_millis(400));
+        assert_eq!(
+            act(&g, &mut st, press, Point::new(LEFT + 400.0, 50.0)),
+            Some((None, Captured))
+        );
+        assert!(st.drag.is_some());
+        assert_eq!(
+            act(&g, &mut st, mouse::Event::CursorLeft, Point::new(0.0, 0.0)),
+            Some((Some(Got::I(Interaction::Hover(None))), Ignored))
+        );
+        assert!(st.drag.is_none());
+        assert_eq!(
+            act(&g, &mut st, press, Point::new(5.0, 900.0)),
+            None,
+            "outside"
+        );
+        let right = mouse::Event::ButtonPressed(mouse::Button::Right);
+        assert_eq!(act(&g, &mut st, right, Point::new(LEFT + 1.0, 50.0)), None);
+    }
 }

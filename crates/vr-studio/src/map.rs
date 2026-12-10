@@ -274,4 +274,76 @@ mod tests {
         let (x, y) = f.metres(Point::new(170.0, 120.0));
         assert!((x - 100.0).abs() < 1e-9 && y.abs() < 1e-9);
     }
+
+    #[test]
+    fn a_line_needs_two_points_and_finds_the_first_at_or_after() {
+        let l = square();
+        assert_eq!(l.at(100.0), Some((100.0, 0.0)));
+        assert_eq!(l.at(99.0), Some((100.0, 0.0)));
+        let two = Line {
+            distance: vec![0.0, 1.0],
+            x: vec![0.0, 1.0],
+            y: vec![0.0, 0.0],
+        };
+        assert!(!two.is_empty());
+        let one = Line {
+            distance: vec![0.0],
+            x: vec![0.0],
+            y: vec![0.0],
+        };
+        assert!(one.is_empty());
+        assert_eq!(l.nearest(10.0, 90.0), Some(300.0));
+        assert_eq!(l.nearest(95.0, 10.0), Some(100.0));
+        assert_eq!(Line::default().nearest(0.0, 0.0), None);
+    }
+
+    #[test]
+    fn a_track_away_from_the_origin_fits_around_its_middle() {
+        // 200 m east-west, 50 m north-south, around (1100, 2025).
+        let l = Line {
+            distance: vec![0.0, 1.0, 2.0],
+            x: vec![1000.0, 1200.0, 1100.0],
+            y: vec![2000.0, 2050.0, 2025.0],
+        };
+        let b = Rectangle::new(Point::ORIGIN, iced::Size::new(240.0, 140.0));
+        let f = Fit::new(&l, b, 20.0).unwrap();
+        // 200 m in 200 px of width: the wider side decides here.
+        assert_eq!(f.point(1100.0, 2025.0), Point::new(120.0, 70.0));
+        assert_eq!(f.point(1000.0, 2000.0), Point::new(20.0, 95.0));
+        assert_eq!(f.point(1200.0, 2050.0), Point::new(220.0, 45.0));
+        let (x, y) = f.metres(Point::new(220.0, 45.0));
+        assert!((x - 1200.0).abs() < 1e-9 && (y - 2050.0).abs() < 1e-9);
+        assert!(Fit::new(&Line::default(), b, 20.0).is_none());
+    }
+
+    #[test]
+    fn a_click_picks_the_nearest_point_of_the_line() {
+        let l = square();
+        let cache = Cache::new();
+        let map = Map {
+            line: &l,
+            window: (0.0, 300.0),
+            cursor: None,
+            color: Color::WHITE,
+            labels: &[],
+            stretches: &[],
+            cache: &cache,
+            on_pick: Box::new(|m| m),
+        };
+        let b = Rectangle::new(Point::new(10.0, 10.0), iced::Size::new(240.0, 140.0));
+        let press = canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        // (70, 20) in the canvas is the north-west corner: 300 m.
+        let at = mouse::Cursor::Available(Point::new(80.0, 30.0));
+        let (m, _, status) = canvas::Program::update(&map, &mut (), &press, b, at)
+            .unwrap()
+            .into_inner();
+        assert_eq!(m, Some(300.0));
+        assert_eq!(status, iced::event::Status::Captured);
+        let away = mouse::Cursor::Available(Point::new(0.0, 0.0));
+        assert!(canvas::Program::update(&map, &mut (), &press, b, away).is_none());
+        let moved = canvas::Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(80.0, 30.0),
+        });
+        assert!(canvas::Program::update(&map, &mut (), &moved, b, at).is_none());
+    }
 }
