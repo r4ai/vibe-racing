@@ -1,0 +1,718 @@
+//! The AI dashboard: the agent answers a question by building panels, not
+//! by writing a chat reply. Its answer is a stream of A2UI v1.0 messages
+//! (<https://a2ui.org/specification/v1.0-a2ui/>): surfaces made of a flat
+//! list of components that point at each other by id, with values bound to
+//! a data model by JSON Pointer. The components come from our catalog
+//! ([`CATALOG`]): a few layout pieces of A2UI's basic catalog, and pieces
+//! that draw telemetry (lap graphs, scatters, the racing line), which the
+//! studio fills from the laps themselves so the agent never sends samples.
+//!
+//! The same messages are what `vr lab board check` reads, so an agent can
+//! test its answer before giving it.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The catalog our components are in.
+pub const CATALOG_ID: &str = "vr:telemetry/1";
+/// The A2UI version spoken.
+pub const VERSION: &str = "1.0";
+/// The fence an answer's messages are written in, one JSON per line.
+pub const FENCE: &str = "```a2ui";
+
+/// One A2UI message, as sent: `{"version": "1.0", "createSurface": {...}}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Envelope {
+    pub version: String,
+    #[serde(flatten)]
+    pub message: Msg,
+}
+
+/// What a message does to the board.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Msg {
+    CreateSurface(CreateSurface),
+    UpdateComponents(UpdateComponents),
+    UpdateDataModel(UpdateDataModel),
+    DeleteSurface(DeleteSurface),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSurface {
+    pub surface_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_id: Option<String>,
+    /// Our own metadata: the panel's title on the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateComponents {
+    pub surface_id: String,
+    pub components: Vec<Component>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDataModel {
+    pub surface_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteSurface {
+    pub surface_id: String,
+}
+
+/// A component of a surface: its id and what it is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Component {
+    pub id: String,
+    #[serde(flatten)]
+    pub node: Node,
+}
+
+/// A literal, or a value of the data model: `{"@path": "/best"}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Dyn {
+    Path {
+        #[serde(rename = "@path")]
+        path: String,
+    },
+    Literal(Value),
+}
+
+/// Sent back to the agent when the driver presses a button.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Action {
+    pub event: Event,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    pub name: String,
+    /// What the button says it asks, shown on the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_message: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub context: BTreeMap<String, Dyn>,
+}
+
+/// The components of our catalog.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "component")]
+pub enum Node {
+    Text {
+        text: Dyn,
+        /// `h2`, `body` (the default) or `caption`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        variant: Option<String>,
+    },
+    Row {
+        children: Vec<String>,
+    },
+    Column {
+        children: Vec<String>,
+    },
+    Card {
+        child: String,
+    },
+    Divider {},
+    Button {
+        child: String,
+        action: Action,
+    },
+    /// A number that matters, with what it is against.
+    Stat {
+        label: Dyn,
+        value: Dyn,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delta: Option<Dyn>,
+        /// `good`, `bad` or none: the color of the delta.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tone: Option<String>,
+    },
+    /// Rows of cells; `rows` is a list of lists, or a path to one.
+    Table {
+        columns: Vec<String>,
+        rows: Dyn,
+    },
+    /// Laps overlaid against distance, the time behind on top.
+    LapGraph {
+        laps: Vec<String>,
+        channels: Vec<String>,
+        /// Metres shown; the whole lap when left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<(f64, f64)>,
+    },
+    /// One channel against another, each lap in its color.
+    Scatter {
+        laps: Vec<String>,
+        x: String,
+        y: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<(f64, f64)>,
+    },
+    /// The racing line, the stretch of `window` marked.
+    TrackMap {
+        laps: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<(f64, f64)>,
+    },
+    /// The session's lap times over the run.
+    LapTimes {},
+}
+
+impl Node {
+    /// The components this one shows inside it.
+    pub fn children(&self) -> Vec<&str> {
+        match self {
+            Node::Row { children } | Node::Column { children } => {
+                children.iter().map(String::as_str).collect()
+            }
+            Node::Card { child } | Node::Button { child, .. } => vec![child.as_str()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The laps it draws, as written.
+    pub fn laps(&self) -> &[String] {
+        match self {
+            Node::LapGraph { laps, .. }
+            | Node::Scatter { laps, .. }
+            | Node::TrackMap { laps, .. } => laps,
+            _ => &[],
+        }
+    }
+}
+
+/// A lap as an answer names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LapRef {
+    /// `L5`: a lap of the session open.
+    Lap(i32),
+    /// `best`: the session's best clean lap.
+    Best,
+    /// `<session>:<lap>`: a lap of another session.
+    Of(String, i32),
+}
+
+/// `L5`, `5`, `best` or `<session>:<lap>`.
+pub fn lap_ref(s: &str) -> Result<LapRef, String> {
+    let s = s.trim();
+    if s.eq_ignore_ascii_case("best") {
+        return Ok(LapRef::Best);
+    }
+    let number = |n: &str| {
+        n.parse::<i32>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("{s}: not a lap (L5, best or SESSION:LAP)"))
+    };
+    if let Some((session, lap)) = s.rsplit_once(':') {
+        if session.is_empty() {
+            return Err(format!("{s}: no session before the colon"));
+        }
+        return Ok(LapRef::Of(session.to_string(), number(lap)?));
+    }
+    let n = s.strip_prefix(['L', 'l']).unwrap_or(s);
+    number(n).map(LapRef::Lap)
+}
+
+/// A surface on the board.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Surface {
+    pub id: String,
+    /// From the metadata's `title`.
+    pub title: Option<String>,
+    pub components: BTreeMap<String, Node>,
+    pub data: Value,
+}
+
+impl Surface {
+    /// What `d` says, as text: a literal, or the data model's value at its
+    /// path (empty where there is none).
+    pub fn text(&self, d: &Dyn) -> String {
+        match d {
+            Dyn::Path { path } => self.data.pointer(path).map(show).unwrap_or_default(),
+            Dyn::Literal(v) => show(v),
+        }
+    }
+
+    /// The value `d` stands for.
+    pub fn value<'a>(&'a self, d: &'a Dyn) -> Option<&'a Value> {
+        match d {
+            Dyn::Path { path } => self.data.pointer(path),
+            Dyn::Literal(v) => Some(v),
+        }
+    }
+
+    /// The table's cells as text.
+    pub fn cells(&self, rows: &Dyn) -> Vec<Vec<String>> {
+        let Some(Value::Array(rows)) = self.value(rows) else {
+            return Vec::new();
+        };
+        rows.iter()
+            .map(|r| match r {
+                Value::Array(cells) => cells.iter().map(show).collect(),
+                other => vec![show(other)],
+            })
+            .collect()
+    }
+
+    /// The button's context, its bindings read: what goes back to the agent.
+    pub fn context(&self, e: &Event) -> BTreeMap<String, Value> {
+        e.context
+            .iter()
+            .map(|(k, d)| (k.clone(), self.value(d).cloned().unwrap_or(Value::Null)))
+            .collect()
+    }
+
+    /// Whether the components make a tree from `root`: every child there,
+    /// none shown twice. The renderer waits for `root` (A2UI buffers until
+    /// it comes), so a missing root is not an error, only not drawable.
+    pub fn check(&self) -> Result<(), String> {
+        let Some(_) = self.components.get("root") else {
+            return Ok(());
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut todo = vec!["root"];
+        while let Some(id) = todo.pop() {
+            if !seen.insert(id) {
+                return Err(format!("{}: {id} is shown twice", self.id));
+            }
+            let node = self
+                .components
+                .get(id)
+                .ok_or_else(|| format!("{}: no component {id}", self.id))?;
+            todo.extend(node.children());
+        }
+        Ok(())
+    }
+}
+
+/// A value as the board writes it: strings as they are, whole numbers
+/// without decimals, others to three places at most.
+pub fn show(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{f:.0}"),
+            Some(f) => {
+                let t = format!("{f:.3}");
+                t.trim_end_matches('0').trim_end_matches('.').to_string()
+            }
+            None => n.to_string(),
+        },
+        other => other.to_string(),
+    }
+}
+
+/// The dashboard: surfaces in the order they came.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Board {
+    pub surfaces: Vec<Surface>,
+}
+
+impl Board {
+    pub fn surface(&self, id: &str) -> Option<&Surface> {
+        self.surfaces.iter().find(|s| s.id == id)
+    }
+
+    fn surface_mut(&mut self, id: &str) -> Result<&mut Surface, String> {
+        self.surfaces
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or_else(|| format!("no surface {id}"))
+    }
+
+    /// Applies one message. A surface made again starts afresh: an answer
+    /// asked again replaces its old panel in place.
+    pub fn apply(&mut self, e: Envelope) -> Result<(), String> {
+        if e.version != VERSION {
+            return Err(format!("version {} (expected {VERSION})", e.version));
+        }
+        match e.message {
+            Msg::CreateSurface(c) => {
+                if let Some(cat) = c.catalog_id.as_deref().filter(|c| *c != CATALOG_ID) {
+                    return Err(format!("catalog {cat} (expected {CATALOG_ID})"));
+                }
+                let title = c
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.get("title"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let fresh = Surface {
+                    id: c.surface_id.clone(),
+                    title,
+                    data: Value::Object(Default::default()),
+                    ..Default::default()
+                };
+                match self.surfaces.iter_mut().find(|s| s.id == c.surface_id) {
+                    Some(s) => *s = fresh,
+                    None => self.surfaces.push(fresh),
+                }
+            }
+            Msg::UpdateComponents(u) => {
+                // All or nothing: a wrong update leaves the panel as it was.
+                let s = self.surface_mut(&u.surface_id)?;
+                let mut next = s.clone();
+                for c in u.components {
+                    if c.id.is_empty() {
+                        return Err(format!("{}: a component without an id", s.id));
+                    }
+                    next.components.insert(c.id, c.node);
+                }
+                next.check()?;
+                *s = next;
+            }
+            Msg::UpdateDataModel(u) => {
+                let s = self.surface_mut(&u.surface_id)?;
+                set(&mut s.data, u.path.as_deref().unwrap_or("/"), u.value)?;
+            }
+            Msg::DeleteSurface(d) => {
+                let before = self.surfaces.len();
+                self.surfaces.retain(|s| s.id != d.surface_id);
+                if self.surfaces.len() == before {
+                    return Err(format!("no surface {}", d.surface_id));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Puts `value` at `path` (a JSON Pointer) in `data`, making the objects
+/// on the way; `null` takes the key away.
+pub fn set(data: &mut Value, path: &str, value: Value) -> Result<(), String> {
+    if path.is_empty() || path == "/" {
+        *data = value;
+        return Ok(());
+    }
+    let Some(rest) = path.strip_prefix('/') else {
+        return Err(format!("{path}: a path starts with /"));
+    };
+    let keys: Vec<String> = rest
+        .split('/')
+        .map(|k| k.replace("~1", "/").replace("~0", "~"))
+        .collect();
+    let (last, way) = keys.split_last().expect("split gives one key at least");
+    let mut at = data;
+    for k in way {
+        if !at.is_object() {
+            *at = Value::Object(Default::default());
+        }
+        at = at
+            .as_object_mut()
+            .expect("made an object above")
+            .entry(k.clone())
+            .or_insert(Value::Null);
+    }
+    if !at.is_object() {
+        *at = Value::Object(Default::default());
+    }
+    let map = at.as_object_mut().expect("made an object above");
+    if value.is_null() {
+        map.remove(last);
+    } else {
+        map.insert(last.clone(), value);
+    }
+    Ok(())
+}
+
+/// The messages of an answer: every complete line inside its ```a2ui
+/// fences, and the words around them. A line still being written (no
+/// newline yet) waits, so an answer can be drawn as it streams in.
+pub fn split(answer: &str) -> (Vec<Result<Envelope, String>>, String) {
+    let mut messages = Vec::new();
+    let mut words = String::new();
+    let mut inside = false;
+    let mut rest = answer;
+    while let Some(end) = rest.find('\n') {
+        let line = &rest[..end];
+        rest = &rest[end + 1..];
+        let trimmed = line.trim();
+        if !inside && trimmed == FENCE {
+            inside = true;
+        } else if inside && trimmed == "```" {
+            inside = false;
+        } else if inside {
+            if !trimmed.is_empty() {
+                messages.push(
+                    serde_json::from_str::<Envelope>(trimmed)
+                        .map_err(|e| format!("{e}: {trimmed}")),
+                );
+            }
+        } else {
+            words.push_str(line);
+            words.push('\n');
+        }
+    }
+    if !inside {
+        words.push_str(rest);
+    }
+    (messages, words.trim().to_string())
+}
+
+/// What the agent is told about the board: how to answer, and the
+/// catalog's pieces. Kept short; `vr lab board catalog` has the schema.
+pub const PRIMER: &str = "\
+【ダッシュボードで答える】
+答えはチャットの文章ではなく、ダッシュボードのパネルとして組み立てる。
+パネルは A2UI v1.0 のメッセージで書く。```a2ui の囲みに 1 行 1 メッセージの JSON。
+囲みの外の文章は 1〜2 文の要約だけ。
+1. {\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"英数字と_\",\"catalogId\":\"vr:telemetry/1\",\"metadata\":{\"title\":\"パネルの見出し\"}}}
+2. {\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"…\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[…]}, …]}}
+3. 必要なら {\"version\":\"1.0\",\"updateDataModel\":{\"surfaceId\":\"…\",\"path\":\"/x\",\"value\":…}} と {\"@path\":\"/x\"} で値を参照
+部品: Text{text,variant:h2|body|caption} Row{children} Column{children} Card{child} Divider{}
+Button{child,action:{event:{name,userMessage,context}}}（押すと name と context があなたに届く）
+Stat{label,value,delta,tone:good|bad} Table{columns:[…],rows:[[…]]}
+LapGraph{laps:[\"L3\",\"best\",\"SESSION:LAP\"],channels:[…],window:[m,m]}（タイム差と波形。データは画面が周から描く）
+Scatter{laps,x,y,window} TrackMap{laps,window} LapTimes{}（周回タイムの推移）
+チャンネル名は `vr lab channels`、数値は `vr lab` で確かめてから書く。`vr lab board check` に答えを渡すと検査できる。
+同じ surfaceId で作り直すと、そのパネルを置き換える。
+";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn msg(v: Value) -> Envelope {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_surface_is_built_from_its_messages() {
+        let mut b = Board::default();
+        b.apply(msg(json!({"version": "1.0", "createSurface": {
+            "surfaceId": "t1", "catalogId": CATALOG_ID, "metadata": {"title": "T1 の比較"}}})))
+            .unwrap();
+        b.apply(msg(json!({"version": "1.0", "updateComponents": {"surfaceId": "t1", "components": [
+            {"id": "root", "component": "Column", "children": ["head", "graph"]},
+            {"id": "head", "component": "Stat", "label": "T1 の損", "value": {"@path": "/loss"}, "tone": "bad"},
+            {"id": "graph", "component": "LapGraph", "laps": ["L2", "best"], "channels": ["speed_kmh"], "window": [800.0, 1100.0]}
+        ]}})))
+        .unwrap();
+        b.apply(msg(json!({"version": "1.0", "updateDataModel": {"surfaceId": "t1", "path": "/loss", "value": 0.127}})))
+            .unwrap();
+        let s = b.surface("t1").unwrap();
+        assert_eq!(s.title.as_deref(), Some("T1 の比較"));
+        let Node::Stat { label, value, .. } = &s.components["head"] else {
+            panic!("a stat");
+        };
+        assert_eq!(
+            (s.text(label), s.text(value)),
+            ("T1 の損".into(), "0.127".into())
+        );
+        assert_eq!(s.components["graph"].laps(), ["L2", "best"]);
+        assert_eq!(s.components["root"].children(), ["head", "graph"]);
+        // Made again: afresh, in the same place.
+        b.apply(msg(
+            json!({"version": "1.0", "createSurface": {"surfaceId": "x"}}),
+        ))
+        .unwrap();
+        b.apply(msg(
+            json!({"version": "1.0", "createSurface": {"surfaceId": "t1"}}),
+        ))
+        .unwrap();
+        let ids: Vec<&str> = b.surfaces.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["t1", "x"]);
+        assert!(b.surfaces[0].components.is_empty() && b.surfaces[0].title.is_none());
+        b.apply(msg(
+            json!({"version": "1.0", "deleteSurface": {"surfaceId": "t1"}}),
+        ))
+        .unwrap();
+        assert_eq!(b.surfaces.len(), 1);
+    }
+
+    #[test]
+    fn wrong_messages_say_why() {
+        let mut b = Board::default();
+        let err = |b: &mut Board, v| b.apply(msg(v)).unwrap_err();
+        assert_eq!(
+            err(
+                &mut b,
+                json!({"version": "0.9", "createSurface": {"surfaceId": "a"}})
+            ),
+            "version 0.9 (expected 1.0)"
+        );
+        assert_eq!(
+            err(
+                &mut b,
+                json!({"version": "1.0", "createSurface": {"surfaceId": "a", "catalogId": "basic"}})
+            ),
+            "catalog basic (expected vr:telemetry/1)"
+        );
+        assert_eq!(
+            err(
+                &mut b,
+                json!({"version": "1.0", "deleteSurface": {"surfaceId": "a"}})
+            ),
+            "no surface a"
+        );
+        assert_eq!(
+            err(
+                &mut b,
+                json!({"version": "1.0", "updateDataModel": {"surfaceId": "a", "value": 1}})
+            ),
+            "no surface a"
+        );
+        b.apply(msg(
+            json!({"version": "1.0", "createSurface": {"surfaceId": "a"}}),
+        ))
+        .unwrap();
+        let comps = |c: Value| json!({"version": "1.0", "updateComponents": {"surfaceId": "a", "components": c}});
+        assert_eq!(
+            err(
+                &mut b,
+                comps(json!([{"id": "root", "component": "Row", "children": ["gone"]}]))
+            ),
+            "a: no component gone"
+        );
+        assert_eq!(
+            err(
+                &mut b,
+                comps(json!([
+                    {"id": "root", "component": "Row", "children": ["t", "t"]},
+                    {"id": "t", "component": "Divider"}
+                ]))
+            ),
+            "a: t is shown twice"
+        );
+        assert_eq!(
+            err(&mut b, comps(json!([{"id": "", "component": "Divider"}]))),
+            "a: a component without an id"
+        );
+        assert!(
+            b.surfaces[0].components.is_empty(),
+            "nothing of a wrong update stays"
+        );
+        // Children before their root wait for it.
+        b.apply(msg(comps(json!([{"id": "t", "component": "Divider"}]))))
+            .unwrap();
+        assert!(
+            serde_json::from_value::<Envelope>(comps(json!([{"id": "x", "component": "Nope"}])))
+                .is_err()
+        );
+        assert!(err(&mut b, json!({"version": "1.0", "updateDataModel": {"surfaceId": "a", "path": "x", "value": 1}}))
+            .starts_with("x: a path starts with /"));
+    }
+
+    #[test]
+    fn the_data_model_takes_values_at_paths() {
+        let mut d = json!({});
+        set(&mut d, "/a/b", json!(1)).unwrap();
+        set(&mut d, "/a/c~1d", json!("x")).unwrap();
+        set(&mut d, "/e~0", json!(true)).unwrap();
+        assert_eq!(d, json!({"a": {"b": 1, "c/d": "x"}, "e~": true}));
+        set(&mut d, "/a/b", Value::Null).unwrap();
+        assert_eq!(d, json!({"a": {"c/d": "x"}, "e~": true}));
+        set(&mut d, "/e~/f", json!(2)).unwrap();
+        assert_eq!(
+            d["e~"],
+            json!({"f": 2}),
+            "a value on the way becomes an object"
+        );
+        set(&mut d, "/", json!([1])).unwrap();
+        assert_eq!(d, json!([1]));
+        set(&mut d, "/k", json!(3)).unwrap();
+        assert_eq!(d, json!({"k": 3}));
+        set(&mut d, "", json!(4)).unwrap();
+        assert_eq!(d, json!(4));
+    }
+
+    #[test]
+    fn values_read_as_the_board_writes_them() {
+        assert_eq!(show(&json!(null)), "");
+        assert_eq!(show(&json!("P2")), "P2");
+        assert_eq!(show(&json!(5)), "5");
+        assert_eq!(show(&json!(5.0)), "5");
+        assert_eq!(show(&json!(-0.25)), "-0.25");
+        assert_eq!(show(&json!(89.4004)), "89.4");
+        assert_eq!(show(&json!(1e16)), "10000000000000000");
+        assert_eq!(show(&json!(true)), "true");
+        let s = Surface {
+            data: json!({"rows": [["T1", 0.1], "x"], "n": 3}),
+            ..Default::default()
+        };
+        let path = |p: &str| Dyn::Path { path: p.into() };
+        assert_eq!(s.cells(&path("/rows")), [vec!["T1", "0.1"], vec!["x"]]);
+        assert!(s.cells(&path("/n")).is_empty());
+        assert!(s.cells(&path("/none")).is_empty());
+        assert_eq!(s.text(&path("/none")), "");
+        let e: Event = serde_json::from_value(json!({
+            "name": "zoom", "context": {"lap": {"@path": "/n"}, "at": 900, "gone": {"@path": "/x"}}
+        }))
+        .unwrap();
+        assert_eq!(
+            s.context(&e),
+            BTreeMap::from([
+                ("at".into(), json!(900)),
+                ("gone".into(), Value::Null),
+                ("lap".into(), json!(3)),
+            ])
+        );
+    }
+
+    #[test]
+    fn laps_are_named_three_ways() {
+        assert_eq!(lap_ref("L5"), Ok(LapRef::Lap(5)));
+        assert_eq!(lap_ref(" l12 "), Ok(LapRef::Lap(12)));
+        assert_eq!(lap_ref("3"), Ok(LapRef::Lap(3)));
+        assert_eq!(lap_ref("Best"), Ok(LapRef::Best));
+        assert_eq!(
+            lap_ref("20261211-090000-race:4"),
+            Ok(LapRef::Of("20261211-090000-race".into(), 4))
+        );
+        assert_eq!(
+            lap_ref("L0").unwrap_err(),
+            "L0: not a lap (L5, best or SESSION:LAP)"
+        );
+        assert!(lap_ref("Lx").is_err());
+        assert!(lap_ref("s:x").is_err());
+        assert_eq!(
+            lap_ref(":3").unwrap_err(),
+            ":3: no session before the colon"
+        );
+    }
+
+    #[test]
+    fn an_answer_is_split_into_messages_and_words() {
+        let answer = "T1 の進入が早いです。\n```a2ui\n\
+            {\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"a\"}}\n\
+            \n\
+            not json\n\
+            ```\n比べてください。\n```a2ui\n{\"version\":\"1.0\",\"delete";
+        let (messages, words) = split(answer);
+        assert_eq!(messages.len(), 2, "the line being written waits");
+        assert!(
+            matches!(&messages[0], Ok(Envelope { message: Msg::CreateSurface(c), .. }) if c.surface_id == "a")
+        );
+        assert!(messages[1].as_ref().unwrap_err().ends_with(": not json"));
+        assert_eq!(words, "T1 の進入が早いです。\n比べてください。");
+        let (none, words) = split("ただの答え");
+        assert!(none.is_empty());
+        assert_eq!(words, "ただの答え");
+    }
+
+    #[test]
+    fn messages_keep_their_shape_when_written() {
+        let line = r#"{"version":"1.0","updateComponents":{"surfaceId":"a","components":[{"id":"root","component":"Button","child":"l","action":{"event":{"name":"more","context":{"lap":{"@path":"/lap"}}}}},{"id":"l","component":"Text","text":"もっと"},{"id":"m","component":"LapTimes"}]}}"#;
+        let e: Envelope = serde_json::from_str(line).unwrap();
+        assert_eq!(serde_json::to_string(&e).unwrap(), line);
+    }
+}
