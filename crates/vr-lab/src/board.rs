@@ -366,7 +366,7 @@ pub fn show(v: &Value) -> String {
         Value::Null => String::new(),
         Value::String(s) => s.clone(),
         Value::Number(n) => match n.as_f64() {
-            Some(f) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{f:.0}"),
+            // Whole numbers lose their dot with the zeros.
             Some(f) => {
                 let t = format!("{f:.3}");
                 t.trim_end_matches('0').trim_end_matches('.').to_string()
@@ -417,7 +417,6 @@ impl Board {
                     id: c.surface_id.clone(),
                     title: meta("title"),
                     question: meta("question"),
-                    data: Value::Object(Default::default()),
                     ..Default::default()
                 };
                 match self.surfaces.iter_mut().find(|s| s.id == c.surface_id) {
@@ -566,10 +565,13 @@ pub fn split(answer: &str) -> (Vec<Result<Envelope, String>>, String) {
     let mut messages = Vec::new();
     let mut words = String::new();
     let mut inside = false;
-    let mut rest = answer;
-    while let Some(end) = rest.find('\n') {
-        let line = &rest[..end];
-        rest = &rest[end + 1..];
+    let mut rest = "";
+    for chunk in answer.split_inclusive('\n') {
+        // The last line, not yet ended, waits.
+        let Some(line) = chunk.strip_suffix('\n') else {
+            rest = chunk;
+            break;
+        };
         let trimmed = line.trim();
         if !inside && trimmed == FENCE {
             inside = true;
@@ -999,6 +1001,38 @@ mod tests {
 {"version":"1.0","updateComponents":{"surfaceId":"a","components":[{"id":"root","component":"LapGraph","laps":["best","L2"],"channels":["speed_kmh"]}]}}"#;
         let b = check(good, &known).unwrap();
         assert_eq!(b.surfaces[0].components.len(), 1);
+        // Five laps, a mean of a level, and what cards and buttons hold.
+        let more = r#"{"version":"1.0","createSurface":{"surfaceId":"a"}}
+{"version":"1.0","updateComponents":{"surfaceId":"a","components":[{"id":"root","component":"Column","children":["g","m","c","b"]},{"id":"g","component":"LapGraph","laps":["best","L2","L3","L4","L5"],"channels":["speed_kmh"]},{"id":"m","component":"Measure","label":"v","laps":["best"],"stat":"mean","channel":"speed_kmh","window":[10,20]},{"id":"c","component":"Card","child":"t"},{"id":"t","component":"Text","text":"x"},{"id":"b","component":"Button","child":"bt","action":{"event":{"name":"go"}}},{"id":"bt","component":"Text","text":"go"}]}}"#;
+        assert_eq!(check(more, &known).unwrap().surfaces[0].components.len(), 7);
+        let held = |kind: &str| {
+            let extra = if kind == "Button" {
+                r#","action":{"event":{"name":"go"}}"#
+            } else {
+                ""
+            };
+            check(
+                &format!(
+                    "{{\"version\":\"1.0\",\"createSurface\":{{\"surfaceId\":\"a\"}}}}\n{{\"version\":\"1.0\",\"updateComponents\":{{\"surfaceId\":\"a\",\"components\":[{{\"id\":\"root\",\"component\":\"{kind}\",\"child\":\"nope\"{extra}}}]}}}}"
+                ),
+                &known,
+            )
+            .unwrap_err()
+        };
+        assert_eq!(
+            held("Card"),
+            ["message 2: a: no component nope", "a: no root"]
+        );
+        assert_eq!(
+            held("Button"),
+            ["message 2: a: no component nope", "a: no root"]
+        );
+        let graph = r#"{"version":"1.0","createSurface":{"surfaceId":"a"}}
+{"version":"1.0","updateComponents":{"surfaceId":"a","components":[{"id":"root","component":"LapGraph","laps":["best"],"channels":["speed_kmh","q"]}]}}"#;
+        assert_eq!(
+            check(graph, &known).unwrap_err(),
+            ["a/root: no channel q (vr lab channels)"]
+        );
         let fenced = format!("答え\n```a2ui\n{good}\n```");
         assert!(check(&fenced, &known).is_ok(), "fenced too");
         let bad = r#"{"version":"1.0","createSurface":{"surfaceId":"a"}}
