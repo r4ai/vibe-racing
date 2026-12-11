@@ -381,6 +381,7 @@ pub struct App {
     map_cache: Cache,
     scatter_cache: Cache,
     trend_cache: Cache,
+    gaps_cache: Cache,
     error: Option<String>,
     tag_input: String,
     mode: Mode,
@@ -487,6 +488,7 @@ impl App {
             map_cache: Cache::new(),
             scatter_cache: Cache::new(),
             trend_cache: Cache::new(),
+            gaps_cache: Cache::new(),
             error,
             tag_input: String::new(),
             mode: Mode::Graphs,
@@ -643,6 +645,7 @@ impl App {
                 }
                 let id = r.id.clone();
                 self.record = Some(*r);
+                self.gaps_cache.clear();
                 self.view = None;
                 self.cursor = None;
                 self.sheet = None;
@@ -783,6 +786,7 @@ impl App {
                 }
                 if self.record.as_ref().is_some_and(|o| o.id == r.id) {
                     self.record = Some(*r);
+                    self.gaps_cache.clear();
                 }
             }
             Message::Tagged(Err(e)) => self.error = Some(e),

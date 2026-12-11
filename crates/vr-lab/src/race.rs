@@ -431,6 +431,18 @@ pub fn previous(store: &SessionStore, r: &SessionRecord) -> Option<SessionRecord
     })
 }
 
+/// The gaps to the car ahead and the car behind over the race, as
+/// (lap, seconds): whether the player closed on the one and pulled away
+/// from the other.
+pub fn gaps(log: &[LapLog]) -> [Vec<(f64, f64)>; 2] {
+    let along = |gap: fn(&LapLog) -> Option<f64>| {
+        log.iter()
+            .filter_map(|l| Some((f64::from(l.lap), gap(l)?)))
+            .collect()
+    };
+    [along(|l| l.ahead_s), along(|l| l.behind_s)]
+}
+
 #[cfg(test)]
 mod tests {
     use vr_core::SetupItem;
@@ -722,6 +734,32 @@ mod tests {
         assert_eq!((l.len(), l[0].lap), (1, 1));
         r.events.clear();
         assert!(log(&r).is_empty());
+    }
+
+    #[test]
+    fn gaps_follow_the_laps_that_have_them() {
+        let lap = |n, ahead, behind| LapLog {
+            lap: n,
+            time_s: Some(90.0),
+            position: Some(2),
+            pit: false,
+            invalid: false,
+            caution: false,
+            fuel_used_l: None,
+            ahead_s: ahead,
+            behind_s: behind,
+            incident: false,
+            events: Vec::new(),
+        };
+        let log = [
+            lap(1, Some(1.5), None),
+            lap(2, Some(1.25), Some(0.5)),
+            lap(3, None, Some(0.75)),
+        ];
+        assert_eq!(
+            gaps(&log),
+            [vec![(1.0, 1.5), (2.0, 1.25)], vec![(2.0, 0.5), (3.0, 0.75)]]
+        );
     }
 
     #[test]

@@ -572,20 +572,56 @@ impl App {
                 }
             }));
         }
-        row![
-            scroll_area(
-                column![
-                    text("周ごと").font(font::semibold()),
-                    text("周をクリックするとグラフで基準と比べます。灰色のタイムはピット・旗・インシデント・無効の周です。")
-                        .size(style::text::XS)
-                        .style(muted),
-                    laps
+        // The gaps over the race under the laps: closing on the car ahead
+        // (amber) and holding off the car behind (blue).
+        let log = self.race_log();
+        let [ahead, behind] = vr_lab::race::gaps(&log);
+        let gaps = (ahead.len() + behind.len() > 2).then(|| {
+            const COLORS: [Color; 2] = [
+                Color::from_rgb8(0xfb, 0xbf, 0x24),
+                Color::from_rgb8(0x38, 0xbd, 0xf8),
+            ];
+            column![
+                row![
+                    text("差の推移").font(font::semibold()),
+                    text("前の車").size(style::text::XS).color(COLORS[0]),
+                    text("後ろの車").size(style::text::XS).color(COLORS[1]),
                 ]
-                    .spacing(8)
-                    .padding(16)
-            )
-            .width(Fill)
-            .height(Fill),
+                .spacing(12)
+                .align_y(iced::Alignment::End),
+                canvas::Canvas::new(Scatter {
+                    series: vec![ahead, behind],
+                    colors: &COLORS,
+                    x: ("周".into(), ""),
+                    y: ("差".into(), "s"),
+                    same_scale: false,
+                    joined: 2,
+                    cache: &self.gaps_cache,
+                })
+                .width(Fill)
+                .height(240),
+            ]
+            .spacing(8)
+            .padding(16)
+        });
+        let mut left = column![scroll_area(
+            column![
+                text("周ごと").font(font::semibold()),
+                text("周をクリックするとグラフで基準と比べます。灰色のタイムはピット・旗・インシデント・無効の周です。")
+                    .size(style::text::XS)
+                    .style(muted),
+                laps
+            ]
+            .spacing(8)
+            .padding(16)
+        )
+        .height(Fill)]
+        .width(Fill);
+        if let Some(g) = gaps {
+            left = left.push(separator()).push(g);
+        }
+        row![
+            left,
             vertical_separator(),
             scroll_area(
                 column![text("最終順位").font(font::semibold()), table]
@@ -977,7 +1013,7 @@ impl App {
                 x: ("周".into(), ""),
                 y: ("タイム".into(), "s"),
                 same_scale: false,
-                lines: true,
+                joined: 1,
                 cache: &self.trend_cache,
             })
             .width(Fill)
@@ -1035,7 +1071,7 @@ impl App {
             x: (ix.label, ix.unit),
             y: (iy.label, iy.unit),
             same_scale: self.pair.same_scale(),
-            lines: false,
+            joined: 0,
             cache: &self.scatter_cache,
         };
         let mut legend = row![].spacing(12);

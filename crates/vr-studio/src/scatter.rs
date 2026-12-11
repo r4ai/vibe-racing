@@ -20,9 +20,9 @@ pub struct Scatter<'a> {
     pub y: (String, &'static str),
     /// Both axes on one scale, centred on zero (G-G).
     pub same_scale: bool,
-    /// Few points in order (laps of a run): larger, and the first series
-    /// joined by a line to read the trend.
-    pub lines: bool,
+    /// Few points in order (laps of a run): larger, and this many of the
+    /// first series joined by lines to read the trend.
+    pub joined: usize,
     pub cache: &'a Cache,
 }
 
@@ -207,14 +207,14 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
             for (i, s) in self.series.iter().enumerate() {
                 let color = paint::fade(
                     self.colors.get(i).copied().unwrap_or(t.foreground),
-                    match (self.lines, i) {
-                        (true, 0) => 1.0,
-                        (true, _) => 0.6,
-                        (false, 0) => 0.35,
-                        (false, _) => 0.55,
+                    match (self.joined > 0, i < self.joined, i) {
+                        (true, true, _) => 1.0,
+                        (true, false, _) => 0.6,
+                        (false, _, 0) => 0.35,
+                        (false, _, _) => 0.55,
                     },
                 );
-                if self.lines && i == 0 && s.len() > 1 {
+                if i < self.joined && s.len() > 1 {
                     let line = Path::new(|p| {
                         p.move_to(place(a, b, s[0]));
                         for v in &s[1..] {
@@ -225,7 +225,7 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                 }
                 let dots = Path::new(|p| {
                     for v in s {
-                        p.circle(place(a, b, *v), if self.lines { 3.0 } else { 1.6 });
+                        p.circle(place(a, b, *v), if self.joined > 0 { 3.0 } else { 1.6 });
                     }
                 });
                 f.fill(&dots, color);
