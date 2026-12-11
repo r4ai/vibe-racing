@@ -274,10 +274,17 @@ jobs:
       # Two build copies of a tree that links DuckDB fill the runner's disk;
       # incremental caches would only add to it.
       CARGO_INCREMENTAL: 0
+      # Test binaries run with at most 8 GiB of memory: a mutant that grows
+      # without end (a grid of a billion points) then fails its test instead
+      # of starving the runner until it drops off.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/../capped.sh
     steps:
       # A runner out of disk drops off ("lost communication") instead of
       # failing: make room the toolchains below never use.
       - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - run: |
+          printf '#!/bin/sh\nulimit -v 8388608\nexec "$@"\n' > "$GITHUB_WORKSPACE/../capped.sh"
+          chmod +x "$GITHUB_WORKSPACE/../capped.sh"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
