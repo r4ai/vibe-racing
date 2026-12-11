@@ -228,6 +228,19 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
     Ok(sheet)
 }
 
+/// Lap times over the run, as (lap, seconds): the clean laps, which show
+/// the pace and how it fades with tyres and fuel, then the others (the
+/// first lap, pits, flags), which are drawn but are no pace.
+pub fn trend(rows: &[SheetRow]) -> [Vec<(f64, f64)>; 2] {
+    let mut out = [Vec::new(), Vec::new()];
+    for r in rows {
+        if let Some(t) = r.time_s {
+            out[usize::from(!r.clean || r.first)].push((f64::from(r.lap), t));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -291,6 +304,27 @@ mod tests {
         let mut empty = lap();
         empty.distance.clear();
         assert_eq!(time_at(&empty, 0.0), None);
+    }
+
+    #[test]
+    fn the_trend_parts_clean_laps_from_the_rest() {
+        let mut pit = record(3, Some(95.0));
+        pit.pit = true;
+        let rows = vec![
+            row(&record(1, Some(92.0)), None, &THIRDS),
+            row(&record(2, Some(90.5)), None, &THIRDS),
+            row(&pit, None, &THIRDS),
+            row(&record(4, None), None, &THIRDS),
+            row(&record(5, Some(90.25)), None, &THIRDS),
+        ];
+        let sheet = of("s", rows);
+        assert_eq!(
+            trend(&sheet.rows),
+            [
+                vec![(2.0, 90.5), (5.0, 90.25)],
+                vec![(1.0, 92.0), (3.0, 95.0)]
+            ]
+        );
     }
 
     #[test]

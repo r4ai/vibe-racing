@@ -380,6 +380,7 @@ pub struct App {
     graph_cache: Cache,
     map_cache: Cache,
     scatter_cache: Cache,
+    trend_cache: Cache,
     error: Option<String>,
     tag_input: String,
     mode: Mode,
@@ -485,6 +486,7 @@ impl App {
             graph_cache: Cache::new(),
             map_cache: Cache::new(),
             scatter_cache: Cache::new(),
+            trend_cache: Cache::new(),
             error,
             tag_input: String::new(),
             mode: Mode::Graphs,
@@ -792,7 +794,10 @@ impl App {
             Message::Sheet(id, result) => {
                 if self.record.as_ref().is_some_and(|r| r.id == id) {
                     match result {
-                        Ok(s) => self.sheet = Some(*s),
+                        Ok(s) => {
+                            self.sheet = Some(*s);
+                            self.trend_cache.clear();
+                        }
                         Err(e) => self.error = Some(e),
                     }
                 }

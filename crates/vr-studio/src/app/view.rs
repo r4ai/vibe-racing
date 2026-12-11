@@ -963,11 +963,31 @@ impl App {
         ))
         .size(style::text::XS)
         .style(muted);
-        column![
-            scroll_area(rows.padding(12)).height(Fill),
-            container(foot).padding([8, 12])
-        ]
-        .into()
+        // The run's lap times under the table: the pace of the clean laps
+        // joined, the others (first lap, pits, flags) as grey points.
+        let [clean, other] = vr_lab::sheet::trend(&s.rows);
+        let trend = (clean.len() > 1).then(|| {
+            const COLORS: [Color; 2] = [
+                Color::from_rgb8(0xfa, 0xfa, 0xfa),
+                Color::from_rgb8(0xd4, 0xd4, 0xd8),
+            ];
+            canvas::Canvas::new(Scatter {
+                series: vec![clean, other],
+                colors: &COLORS,
+                x: ("周".into(), ""),
+                y: ("タイム".into(), "s"),
+                same_scale: false,
+                lines: true,
+                cache: &self.trend_cache,
+            })
+            .width(Fill)
+            .height(220)
+        });
+        let mut page = column![scroll_area(rows.padding(12)).height(Fill)];
+        if let Some(t) = trend {
+            page = page.push(separator()).push(container(t).padding([8, 12]));
+        }
+        page.push(container(foot).padding([8, 12])).into()
     }
 
     fn scatter_view(&self) -> Element<'_, Message> {
@@ -1015,6 +1035,7 @@ impl App {
             x: (ix.label, ix.unit),
             y: (iy.label, iy.unit),
             same_scale: self.pair.same_scale(),
+            lines: false,
             cache: &self.scatter_cache,
         };
         let mut legend = row![].spacing(12);
