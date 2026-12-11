@@ -140,6 +140,34 @@ pub fn measured(node: &Node, p: &LapPanel) -> Vec<Measured> {
         .collect()
 }
 
+/// A Histogram's bands for its panel, over its own window (the whole lap
+/// when it has none): each band's range as shown, and each lap's share of
+/// time in it. None for any other component or a channel no lap has.
+pub fn bands(node: &Node, p: &LapPanel) -> Option<(Vec<String>, Vec<Vec<f64>>)> {
+    let Node::Histogram {
+        channel,
+        bins,
+        window,
+        ..
+    } = node
+    else {
+        return None;
+    };
+    let (a, b) = window.unwrap_or((0.0, p.length));
+    let bins = bins.unwrap_or(10).clamp(2, 40);
+    let (edges, shares) = compare::histogram(&p.overlay, (a.min(b), a.max(b)), channel, bins)?;
+    let fine = edges
+        .get(1)
+        .zip(edges.first())
+        .is_some_and(|(b, a)| b - a < 1.0);
+    let digits = if fine { 2 } else { 0 };
+    let labels = edges
+        .windows(2)
+        .map(|e| format!("{:.digits$}–{:.digits$}", e[0], e[1]))
+        .collect();
+    Some((labels, shares))
+}
+
 /// The lap an answer names, in the session open: `best` is its fastest
 /// lap outside the pits and not taken away.
 pub fn key_of(r: &LapRef, session: &str, laps: &[LapRow]) -> Option<Key> {
@@ -164,6 +192,7 @@ fn channels(node: &Node) -> Vec<String> {
         Node::LapGraph { channels, .. } => channels.clone(),
         Node::Scatter { x, y, .. } => vec![x.clone(), y.clone()],
         Node::Measure { channel, .. } => channel.iter().cloned().collect(),
+        Node::Histogram { channel, .. } => vec![channel.clone()],
         _ => Vec::new(),
     }
 }
@@ -172,7 +201,8 @@ fn window(node: &Node) -> Option<(f64, f64)> {
     match node {
         Node::LapGraph { window, .. }
         | Node::Scatter { window, .. }
-        | Node::TrackMap { window, .. } => *window,
+        | Node::TrackMap { window, .. }
+        | Node::Histogram { window, .. } => *window,
         Node::Measure { window, .. } => Some(*window),
         _ => None,
     }
@@ -504,5 +534,55 @@ mod tests {
             let p = panel(node, keys.clone(), &data, &[], "s", None).unwrap();
             assert_eq!(measured(node, &p), gone, "{channel} {window:?}");
         }
+    }
+
+    #[test]
+    fn a_histogram_shares_out_each_lap_by_band() {
+        let keys: Vec<Key> = [1, 2]
+            .map(|lap| Key {
+                session: "s".into(),
+                lap,
+            })
+            .into();
+        let data = HashMap::from([
+            (keys[0].clone(), Arc::new(lap(1, 100.0))),
+            (keys[1].clone(), Arc::new(lap(2, 100.0))),
+        ]);
+        let at = |h: serde_json::Value| {
+            let b = board(json!([h]));
+            let node = &b.surfaces[0].components["root"];
+            let p = panel(node, keys.clone(), &data, &[], "s", None).unwrap();
+            bands(node, &p)
+        };
+        let h = |channel: &str, bins: serde_json::Value, window: serde_json::Value| json!({"id": "root", "component": "Histogram", "laps": ["L1", "L2"], "channel": channel, "bins": bins, "window": window});
+        // Brake rises to 100 % at 200 m and back to 0 at 300 m, at a
+        // steady speed: 149 of the 300 metres under half.
+        let (labels, shares) = at(h("brake_pct", json!(2), json!([300.0, 0.0]))).unwrap();
+        assert_eq!(labels, ["0–50", "50–100"]);
+        let metres: Vec<f64> = shares[1].iter().map(|s| (s * 300.0).round()).collect();
+        assert_eq!(metres, [149.0, 151.0]);
+        assert_eq!(
+            at(h("brake_pct", json!(1), json!(null))).unwrap().0.len(),
+            2
+        );
+        assert_eq!(
+            at(h("brake_pct", json!(99), json!(null))).unwrap().0.len(),
+            40
+        );
+        assert_eq!(
+            at(h("brake_pct", json!(null), json!(null)))
+                .unwrap()
+                .0
+                .len(),
+            10
+        );
+        // A steady speed: one value, shown finely.
+        let (labels, _) = at(h("speed_kmh", json!(2), json!(null))).unwrap();
+        assert_eq!(labels[0], "100.00–100.00");
+        assert_eq!(at(h("rpm", json!(2), json!(null))), None);
+        assert_eq!(
+            at(json!({"id": "root", "component": "TrackMap", "laps": ["L1"]})),
+            None
+        );
     }
 }

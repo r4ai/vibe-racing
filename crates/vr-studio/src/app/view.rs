@@ -1325,6 +1325,70 @@ impl App {
                 )))
                 .into()
             }),
+            Node::Histogram { channel, .. } => lap_panel(&|p: &'a LapPanel| {
+                let Some((labels, shares)) = super::board::bands(node, p) else {
+                    return text(format!("{channel} がありません"))
+                        .size(style::text::XS)
+                        .style(muted)
+                        .into();
+                };
+                let info = vr_lab::channels::info(channel);
+                let mut t = column![
+                    lap_legend(&p.names),
+                    text(format!("{}（{}）ごとの時間の割合", info.label, info.unit))
+                        .size(style::text::XS)
+                        .style(muted),
+                ]
+                .spacing(3);
+                for (k, label) in labels.into_iter().enumerate() {
+                    let mut bars = column![].spacing(1).width(Fill);
+                    for (i, lap) in shares.iter().enumerate() {
+                        let share = lap.get(k).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                        let color = LAP_COLORS[i.min(LAP_COLORS.len() - 1)];
+                        let filled = (share * 1000.0).round() as u16;
+                        bars = bars.push(
+                            row![
+                                container(Space::new())
+                                    .width(iced::Length::FillPortion(filled.max(1)))
+                                    .height(7)
+                                    .style(move |_: &Theme| container::Style {
+                                        background: Some(
+                                            if filled == 0 {
+                                                Color::TRANSPARENT
+                                            } else {
+                                                color
+                                            }
+                                            .into(),
+                                        ),
+                                        border: iced::border::rounded(2),
+                                        ..Default::default()
+                                    }),
+                                Space::new()
+                                    .width(iced::Length::FillPortion(1000 - filled.min(999))),
+                                text(format!("{:.0}%", share * 100.0))
+                                    .size(style::text::XS)
+                                    .font(font::mono())
+                                    .width(40)
+                                    .align_x(iced::alignment::Horizontal::Right),
+                            ]
+                            .spacing(6)
+                            .align_y(Center),
+                        );
+                    }
+                    t = t.push(
+                        row![
+                            text(label)
+                                .size(style::text::XS)
+                                .font(font::mono())
+                                .width(80),
+                            bars
+                        ]
+                        .spacing(8)
+                        .align_y(Center),
+                    );
+                }
+                t.push(verified("画面が周から計算".into())).into()
+            }),
             Node::LapTimes {} => match (&self.sheet, self.coach().trends.get(&pid)) {
                 (Some(sheet), Some(cache)) => lap_times_chart(sheet, cache, 240.0)
                     .map_or_else(|| Space::new().into(), Element::from),

@@ -202,6 +202,17 @@ pub enum Node {
         channel: Option<String>,
         window: (f64, f64),
     },
+    /// How long each lap spent at each level of a channel: throttle,
+    /// brake or steering use at a glance. Worked out by the studio.
+    Histogram {
+        laps: Vec<String>,
+        channel: String,
+        /// Bands, 10 when left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bins: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<(f64, f64)>,
+    },
 }
 
 impl Node {
@@ -223,7 +234,8 @@ impl Node {
             | Node::Scatter { laps, .. }
             | Node::TrackMap { laps, .. }
             | Node::CornerTable { laps }
-            | Node::Measure { laps, .. } => laps,
+            | Node::Measure { laps, .. }
+            | Node::Histogram { laps, .. } => laps,
             _ => &[],
         }
     }
@@ -615,6 +627,7 @@ pub fn check(answer: &str, known: &[String]) -> Result<Board, Vec<String>> {
                 Node::LapGraph { channels, .. } => channels.iter().collect(),
                 Node::Scatter { x, y, .. } => vec![x, y],
                 Node::Measure { channel, .. } => channel.iter().collect(),
+                Node::Histogram { channel, .. } => vec![channel],
                 _ => Vec::new(),
             };
             if let Node::Measure {
@@ -691,6 +704,7 @@ pub fn catalog() -> Value {
         component("LapTimes", "the session's lap times over the run", serde_json::json!({}), &[]),
         component("Callout", "the conclusion: what to try next run; first in a surface", serde_json::json!({"text": text, "tone": {"enum": ["action", "warning"]}}), &["text"]),
         component("Measure", "a number the studio works out over window: time through it, or channel min/max/mean; each lap against the first", serde_json::json!({"label": text, "laps": laps, "stat": {"enum": crate::compare::STATS}, "channel": {"type": "string"}, "window": window}), &["label", "laps", "stat", "window"]),
+        component("Histogram", "share of time at each level of a channel (bins, 10 by default) over window, each lap; computed by the studio", serde_json::json!({"laps": laps, "channel": {"type": "string"}, "bins": {"type": "integer", "minimum": 2, "maximum": 40}, "window": window}), &["laps", "channel"]),
         component("CornerTable", "time gained or lost per corner against the first lap, computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
     ]
     .into_iter()
@@ -721,6 +735,7 @@ CornerTable{laps}（コーナーごとの損。画面が周から計算するの
 Measure{label,laps,stat:time|min|max|mean,channel,window:[m,m]}（区間の通過時間や最低速を画面が周から計算。Stat に数を写すより、これを使う。window は前向きに、ラインをまたぐなら 2 つに分ける）
 LapGraph{laps:[\"L3\",\"best\",\"SESSION:LAP\"],channels:[…],window:[m,m]}（タイム差と波形。データは画面が周から描く）
 Scatter{laps,x,y,window} TrackMap{laps,window} LapTimes{}（周回タイムの推移）
+Histogram{laps,channel,bins,window}（その値で過ごした時間の割合。スロットルの使い方やステアの量を周で比べる）
 laps の先頭が基準（白）。基準はふつう best。符号は「+ が遅い」にそろえ、単位を必ず付ける。
 推測は「推測:」と書き、データで確かめたことと分ける。1 周の比較だけで決めつけず、他の周でも同じかを CornerTable などで示す。
 チャンネル名は `vr lab channels`、数値は `vr lab` で確かめてから書く。`vr lab board check` に答えを渡すと検査できる。
@@ -975,7 +990,7 @@ mod tests {
         );
         assert_eq!(check("  \n", &known).unwrap_err(), ["no A2UI messages"]);
         let measures = r#"{"version":"1.0","createSurface":{"surfaceId":"m"}}
-{"version":"1.0","updateComponents":{"surfaceId":"m","components":[{"id":"root","component":"Column","children":["t","v","w","x","y"]},{"id":"t","component":"Measure","label":"T5","laps":["best","L2"],"stat":"time","window":[10,20]},{"id":"v","component":"Measure","label":"v","laps":["best"],"stat":"min","channel":"speed_kmh","window":[10,20]},{"id":"w","component":"Measure","label":"w","laps":["best"],"stat":"min","window":[10,20]},{"id":"x","component":"Measure","label":"x","laps":["best"],"stat":"p50","channel":"q","window":[10,20]},{"id":"y","component":"Measure","label":"y","laps":["best"],"stat":"mean","channel":"gear","window":[20,20]}]}}"#;
+{"version":"1.0","updateComponents":{"surfaceId":"m","components":[{"id":"root","component":"Column","children":["t","v","w","x","y","z"]},{"id":"t","component":"Measure","label":"T5","laps":["best","L2"],"stat":"time","window":[10,20]},{"id":"v","component":"Measure","label":"v","laps":["best"],"stat":"min","channel":"speed_kmh","window":[10,20]},{"id":"w","component":"Measure","label":"w","laps":["best"],"stat":"min","window":[10,20]},{"id":"x","component":"Measure","label":"x","laps":["best"],"stat":"p50","channel":"q","window":[10,20]},{"id":"y","component":"Measure","label":"y","laps":["best"],"stat":"mean","channel":"gear","window":[20,20]},{"id":"z","component":"Histogram","laps":["best"],"channel":"q"}]}}"#;
         assert_eq!(
             check(measures, &known).unwrap_err(),
             [
@@ -985,12 +1000,13 @@ mod tests {
                 "m/y: no mean of steps; use min or max",
                 "m/y: window runs backwards; split one over the line in two",
                 "m/y: no channel gear (vr lab channels)",
+                "m/z: no channel q (vr lab channels)",
             ]
         );
         let c = catalog();
         assert_eq!(c["catalogId"], CATALOG_ID);
         let names: Vec<&String> = c["components"].as_object().unwrap().keys().collect();
-        assert_eq!(names.len(), 15);
+        assert_eq!(names.len(), 16);
         assert_eq!(
             c["components"]["LapGraph"]["required"],
             json!(["id", "component", "laps", "channels"])

@@ -274,6 +274,64 @@ pub fn over(
 /// The stats [`over`] works out.
 pub const STATS: [&str; 4] = ["time", "min", "max", "mean"];
 
+/// How long each lap spent in each band of `channel` over `[a, b]`
+/// metres, as a share of its time there. The bands split the range of
+/// every lap's values there into `bins` equal parts; their edges come
+/// first. None where no lap has a value of the channel in the window.
+/// Unlike [`stats::histogram`], which counts rows, this weighs by time.
+pub fn histogram(
+    o: &Overlay,
+    (a, b): (f64, f64),
+    channel: &str,
+    bins: usize,
+) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
+    let lo = o.grid.partition_point(|g| *g < a);
+    let hi = o.grid.partition_point(|g| *g <= b);
+    let rows = |l: &Aligned| -> Vec<(f64, f64)> {
+        let Some(v) = l.channels.get(channel) else {
+            return Vec::new();
+        };
+        (lo..hi.min(v.len()).min(l.time.len()))
+            .filter(|i| v[*i].is_finite())
+            .map(|i| {
+                let dt = l
+                    .time
+                    .get(i + 1)
+                    .filter(|_| i + 1 < hi)
+                    .map_or(0.0, |t| t - l.time[i]);
+                (v[i], dt.max(0.0))
+            })
+            .collect()
+    };
+    let all: Vec<Vec<(f64, f64)>> = o.laps.iter().map(rows).collect();
+    let values = || all.iter().flatten().map(|(v, _)| *v);
+    let min = values().reduce(f64::min)?;
+    let max = values().fold(min, f64::max);
+    let bins = bins.max(1);
+    let width = (max - min) / bins as f64;
+    let edges = (0..=bins).map(|k| min + width * k as f64).collect();
+    let shares = all
+        .iter()
+        .map(|rows| {
+            let mut spent = vec![0.0; bins];
+            for (v, dt) in rows {
+                let i = if width > 0.0 {
+                    (((v - min) / width) as usize).min(bins - 1)
+                } else {
+                    0
+                };
+                spent[i] += dt;
+            }
+            let total: f64 = spent.iter().sum();
+            if total > 0.0 {
+                spent.iter_mut().for_each(|s| *s /= total);
+            }
+            spent
+        })
+        .collect();
+    Some((edges, shares))
+}
+
 /// The best of each stretch over the laps: the lap a driver could drive.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Ideal {
@@ -325,6 +383,53 @@ mod tests {
         assert_eq!(at(&xs[..3], &ys[..3], 10.0, false, &mut from), 5.0);
         assert!(at(&[], &[], 1.0, false, &mut 0).is_nan());
     }
+    #[test]
+    fn time_is_shared_out_by_band() {
+        let lap = |n, v: Vec<f64>| Aligned {
+            session: "s".into(),
+            lap: n,
+            time_s: None,
+            time: vec![0.0, 1.0, 3.0, 4.0],
+            channels: BTreeMap::from([("v".to_string(), v)]),
+        };
+        let o = Overlay {
+            grid: vec![0.0, 10.0, 20.0, 30.0],
+            laps: vec![
+                lap(1, vec![0.0, 10.0, 10.0, 20.0]),
+                lap(2, vec![20.0, 20.0, f64::NAN, 0.0]),
+                Aligned {
+                    channels: BTreeMap::new(),
+                    ..lap(3, vec![])
+                },
+            ],
+        };
+        // 1 s at 0, 2 s and 1 s at 10; the last row has no time after it.
+        let (edges, shares) = histogram(&o, (0.0, 30.0), "v", 2).unwrap();
+        assert_eq!(edges, [0.0, 10.0, 20.0]);
+        assert_eq!(shares[0], [0.25, 0.75]);
+        assert_eq!(shares[1], [0.0, 1.0], "a gap holds no time");
+        assert_eq!(shares[2], [0.0, 0.0], "no channel, no time");
+        // The window's last row stops the time.
+        let (edges, shares) = histogram(&o, (10.0, 20.0), "v", 4).unwrap();
+        assert_eq!(edges, [10.0, 12.5, 15.0, 17.5, 20.0]);
+        assert_eq!(shares[0], [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            shares[1],
+            [0.0, 0.0, 0.0, 1.0],
+            "the top value in the top band"
+        );
+        // One value: the first band holds it all.
+        let one = Overlay {
+            grid: o.grid.clone(),
+            laps: vec![o.laps[0].clone()],
+        };
+        let flat = histogram(&one, (10.0, 20.0), "v", 3).unwrap();
+        assert_eq!(flat.0, [10.0, 10.0, 10.0, 10.0]);
+        assert_eq!(flat.1[0], [1.0, 0.0, 0.0]);
+        assert_eq!(histogram(&o, (0.0, 30.0), "w", 2), None);
+        assert_eq!(histogram(&o, (0.0, 30.0), "v", 0).unwrap().0, [0.0, 20.0]);
+    }
+
     #[test]
     fn a_stretch_is_measured_from_its_first_to_its_last_distance() {
         let o = Overlay {
