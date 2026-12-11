@@ -202,6 +202,12 @@ pub enum Node {
         channel: Option<String>,
         window: (f64, f64),
     },
+    /// The setup of the session against the one before on the same car
+    /// and track: what moved, or every item with `all`. From the records.
+    SetupDiff {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
     /// How long each lap spent at each level of a channel: throttle,
     /// brake or steering use at a glance. Worked out by the studio.
     Histogram {
@@ -734,6 +740,7 @@ pub fn catalog() -> Value {
         component("Callout", "the conclusion: what to try next run; first in a surface", serde_json::json!({"text": text, "tone": {"enum": ["action", "warning"]}}), &["text"]),
         component("Measure", "a number the studio works out over window: time through it, or channel min/max/mean; each lap against the first", serde_json::json!({"label": text, "laps": laps, "stat": {"enum": crate::compare::STATS}, "channel": {"type": "string"}, "window": window}), &["label", "laps", "stat", "window"]),
         component("Histogram", "share of time at each level of a channel (bins, 10 by default) over window, each lap; computed by the studio", serde_json::json!({"laps": laps, "channel": {"type": "string"}, "bins": {"type": "integer", "minimum": 2, "maximum": 40}, "window": window}), &["laps", "channel"]),
+        component("SetupDiff", "the setup against the session before on the same car and track: what moved (all: every item); from the records", serde_json::json!({"all": {"type": "boolean"}}), &[]),
         component("CornerTable", "time gained or lost per corner against the first lap, computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
     ]
     .into_iter()
@@ -764,6 +771,7 @@ CornerTable{laps}（コーナーごとの損。画面が周から計算するの
 Measure{label,laps,stat:time|min|max|mean,channel,window:[m,m]}（区間の通過時間や最低速を画面が周から計算。Stat に数を写すより、これを使う。window は前向きに、ラインをまたぐなら 2 つに分ける）
 LapGraph{laps:[\"L3\",\"best\",\"SESSION:LAP\"],channels:[…],window:[m,m]}（タイム差と波形。データは画面が周から描く）
 Scatter{laps,x,y,window} TrackMap{laps,window} LapTimes{}（周回タイムの推移）
+SetupDiff{all}（前回の同じ車・コースからのセットアップ変更。画面が記録から出す）
 Histogram{laps,channel,bins,window}（その値で過ごした時間の割合。スロットルの使い方やステアの量を周で比べる）
 laps の先頭が基準（白）。基準はふつう best。符号は「+ が遅い」にそろえ、単位を必ず付ける。
 推測は「推測:」と書き、データで確かめたことと分ける。1 周の比較だけで決めつけず、他の周でも同じかを CornerTable などで示す。
@@ -1077,7 +1085,7 @@ mod tests {
         let c = catalog();
         assert_eq!(c["catalogId"], CATALOG_ID);
         let names: Vec<&String> = c["components"].as_object().unwrap().keys().collect();
-        assert_eq!(names.len(), 16);
+        assert_eq!(names.len(), 17);
         assert_eq!(
             c["components"]["LapGraph"]["required"],
             json!(["id", "component", "laps", "channels"])

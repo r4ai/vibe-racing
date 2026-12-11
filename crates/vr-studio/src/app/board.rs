@@ -168,6 +168,18 @@ pub fn bands(node: &Node, p: &LapPanel) -> Option<(Vec<String>, Vec<Vec<f64>>)> 
     Some((labels, shares))
 }
 
+/// The setup lines a SetupDiff shows: the items that moved, or all of
+/// them with `all`. Empty for any other component.
+pub fn setup_shown(node: &Node, rows: Vec<vr_lab::race::SetupRow>) -> Vec<vr_lab::race::SetupRow> {
+    match node {
+        Node::SetupDiff { all } => rows
+            .into_iter()
+            .filter(|r| *all || r.before.is_some())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The lap an answer names, in the session open: `best` is its fastest
 /// lap outside the pits and not taken away.
 pub fn key_of(r: &LapRef, session: &str, laps: &[LapRow]) -> Option<Key> {
@@ -580,5 +592,24 @@ mod tests {
             at(json!({"id": "root", "component": "TrackMap", "laps": ["L1"]})),
             None
         );
+    }
+
+    #[test]
+    fn a_setup_diff_shows_what_moved() {
+        let row = |name: &str, before: Option<&str>| vr_lab::race::SetupRow {
+            group: "Chassis".into(),
+            name: name.into(),
+            value: "1".into(),
+            before: before.map(str::to_string),
+            delta: None,
+        };
+        let rows = vec![row("a", None), row("b", Some("0"))];
+        let node = |all: bool| Node::SetupDiff { all };
+        let names = |shown: Vec<vr_lab::race::SetupRow>| -> Vec<String> {
+            shown.into_iter().map(|r| r.name).collect()
+        };
+        assert_eq!(names(setup_shown(&node(false), rows.clone())), ["b"]);
+        assert_eq!(names(setup_shown(&node(true), rows.clone())), ["a", "b"]);
+        assert!(setup_shown(&Node::LapTimes {}, rows).is_empty());
     }
 }

@@ -1389,6 +1389,60 @@ impl App {
                 }
                 t.push(verified("画面が周から計算".into())).into()
             }),
+            Node::SetupDiff { .. } => {
+                let rows = super::board::setup_shown(node, self.setup_rows());
+                if rows.is_empty() {
+                    return text(if self.previous.is_none() {
+                        "比べる前回の走行（同じ車・コース）がありません"
+                    } else {
+                        "前回からセットアップは変わっていません"
+                    })
+                    .size(style::text::SM)
+                    .style(muted)
+                    .into();
+                }
+                let mut t = column![].spacing(3);
+                for r in rows {
+                    let mut line = row![
+                        text(format!(
+                            "{} / {}",
+                            r.group
+                                .split('/')
+                                .map(vr_lab::race::label)
+                                .collect::<Vec<_>>()
+                                .join(" / "),
+                            vr_lab::race::label(&r.name)
+                        ))
+                        .size(style::text::SM)
+                        .width(Fill),
+                    ]
+                    .spacing(10)
+                    .align_y(Center);
+                    if let Some(b) = r.before {
+                        line = line.push(
+                            text(b)
+                                .size(style::text::SM)
+                                .font(font::mono())
+                                .style(muted),
+                        );
+                        line = line.push(text("→").size(style::text::SM).style(muted));
+                    }
+                    line = line.push(text(r.value).size(style::text::SM).font(font::mono()));
+                    if let Some(d) = r.delta {
+                        line = line.push(
+                            text(d)
+                                .size(style::text::XS)
+                                .font(font::mono())
+                                .color(Color::from_rgb8(0xfb, 0xbf, 0x24))
+                                .width(70)
+                                .align_x(iced::alignment::Horizontal::Right),
+                        );
+                    }
+                    t = t.push(line);
+                }
+                t.push(verified("記録から（前回の同じ車・コースと比較）".into()))
+                    .into()
+            }
             Node::LapTimes {} => match (&self.sheet, self.coach().trends.get(&pid)) {
                 (Some(sheet), Some(cache)) => lap_times_chart(sheet, cache, 240.0)
                     .map_or_else(|| Space::new().into(), Element::from),
