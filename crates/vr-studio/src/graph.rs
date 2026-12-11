@@ -44,6 +44,9 @@ pub struct Strip<'a> {
     pub against_first: bool,
     /// Strips with the same kind share one scale.
     pub share: Option<&'static str>,
+    /// Its height against the others': speed and the time behind more,
+    /// gear less.
+    pub weight: f32,
 }
 
 /// The graph of one view: laps' colors, the grid, the strips.
@@ -64,7 +67,7 @@ pub struct Graph<'a, Message> {
 }
 
 /// Room for the labels at the left and the distances at the bottom.
-const LEFT: f32 = 112.0;
+const LEFT: f32 = 132.0;
 const RIGHT: f32 = 12.0;
 const BOTTOM: f32 = 20.0;
 const GAP: f32 = 6.0;
@@ -75,18 +78,28 @@ pub struct State {
     last_click: Option<Instant>,
 }
 
-/// Where each strip is drawn.
-fn strips_at(bounds: Size, n: usize) -> Vec<Rectangle> {
+/// Where each strip is drawn: the height less the gaps and the distances,
+/// shared by weight.
+fn strips_at(bounds: Size, weights: &[f32]) -> Vec<Rectangle> {
+    let n = weights.len();
     if n == 0 {
         return Vec::new();
     }
-    let h = (bounds.height - BOTTOM - GAP * (n as f32 - 1.0)).max(1.0) / n as f32;
-    (0..n)
-        .map(|i| Rectangle {
-            x: LEFT,
-            y: i as f32 * (h + GAP),
-            width: (bounds.width - LEFT - RIGHT).max(1.0),
-            height: h,
+    let room = (bounds.height - BOTTOM - GAP * (n as f32 - 1.0)).max(1.0);
+    let total: f32 = weights.iter().map(|w| w.max(0.1)).sum();
+    let mut y = 0.0;
+    weights
+        .iter()
+        .map(|w| {
+            let h = room * w.max(0.1) / total;
+            let r = Rectangle {
+                x: LEFT,
+                y,
+                width: (bounds.width - LEFT - RIGHT).max(1.0),
+                height: h,
+            };
+            y += h + GAP;
+            r
         })
         .collect()
 }
@@ -275,6 +288,15 @@ fn line(
 }
 
 /// The first row of the grid at or after `m` metres.
+/// The multiples of `step` inside `(a, b)`, at most 64 of them.
+fn steps_over((a, b): (f64, f64), step: f64) -> Vec<f64> {
+    let first = (a / step).ceil() as i64;
+    (0..64)
+        .map(|k| (first + k) as f64 * step)
+        .take_while(|m| *m <= b)
+        .collect()
+}
+
 fn first_from(grid: &[f64], m: f64) -> usize {
     grid.partition_point(|g| *g < m)
 }
@@ -291,6 +313,16 @@ pub fn value_at(grid: &[f64], values: &[f64], m: f64) -> Option<f64> {
         i
     };
     values.get(i).copied().filter(|v| v.is_finite())
+}
+
+/// [`short`] with its sign: `+1.2`, `-0.40`.
+fn signed_short(v: f64) -> String {
+    let t = short(v);
+    if t.starts_with('-') {
+        t
+    } else {
+        format!("+{t}")
+    }
 }
 
 /// `187.4`, `0.62`, `5`: as many places as a number of that size needs.
@@ -412,7 +444,8 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
         let t = shadcn_iced::tokens(theme).palette;
         let size = bounds.size();
         let axis = self.axis(size);
-        let rects = strips_at(size, self.strips.len());
+        let weights: Vec<f32> = self.strips.iter().map(|s| s.weight).collect();
+        let rects = strips_at(size, &weights);
         let rows = rows_in(self.grid, self.window);
         let mut ranges: Vec<(f64, f64)> = self
             .strips
@@ -441,8 +474,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
             // Distances along the bottom, and lines through every strip.
             let span = self.window.1 - self.window.0;
             let step = nice_step(span, f64::from(axis.width / 90.0));
-            let mut m = (self.window.0 / step).ceil() * step;
-            while m <= self.window.1 {
+            for m in steps_over(self.window, step) {
                 let x = axis.x(m);
                 for r in &rects {
                     frame.stroke(
@@ -450,13 +482,6 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         Stroke::default().with_color(faint).with_width(1.0),
                     );
                 }
-                frame.fill_text(paint::centred(paint::text(
-                    format!("{m:.0}"),
-                    Point::new(x, size.height - BOTTOM + 4.0),
-                    t.muted_foreground,
-                    11.0,
-                )));
-                m += step;
             }
             frame.fill_text(paint::right(paint::text(
                 "m",
@@ -536,10 +561,12 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         10.0,
                     ))));
                 }
+                // The name at the top left; the values under the cursor go
+                // below it, off the traces.
                 frame.fill_text(paint::narrow(
                     paint::text(
                         strip.label.clone(),
-                        Point::new(6.0, r.y + r.height / 2.0 - 7.0),
+                        Point::new(6.0, r.y + 2.0),
                         t.foreground,
                         12.0,
                     ),
@@ -548,7 +575,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                 if !strip.unit.is_empty() {
                     frame.fill_text(paint::text(
                         strip.unit.to_string(),
-                        Point::new(6.0, r.y + r.height / 2.0 + 8.0),
+                        Point::new(6.0, r.y + 17.0),
                         t.muted_foreground,
                         10.0,
                     ));
@@ -585,8 +612,27 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
             }
         });
 
-        // The cursor and the values under it: drawn every time.
+        // The cursor and the values under it: drawn every time, with the
+        // distances along the bottom, which give way to the cursor's own.
         let mut over = Frame::new(renderer, size);
+        let cursor_x = self
+            .cursor
+            .filter(|m| *m >= self.window.0 && *m <= self.window.1)
+            .map(|m| axis.x(m));
+        let span = self.window.1 - self.window.0;
+        let step = nice_step(span, f64::from(axis.width / 90.0));
+        for m in steps_over(self.window, step) {
+            let x = axis.x(m);
+            if cursor_x.is_some_and(|c| (c - x).abs() < 60.0) {
+                continue;
+            }
+            over.fill_text(paint::centred(paint::text(
+                format!("{m:.0}"),
+                Point::new(x, size.height - BOTTOM + 4.0),
+                t.muted_foreground,
+                11.0,
+            )));
+        }
         if let Some(m) = self
             .cursor
             .filter(|m| *m >= self.window.0 && *m <= self.window.1)
@@ -599,8 +645,8 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         .with_color(paint::fade(t.foreground, 0.8))
                         .with_width(1.0),
                 );
-                // Each lap's value, in its color, at the top of the strip.
-                let mut at_x = r.x + 6.0;
+                // Each lap's value, in its color, in the label column.
+                let mut at_y = r.y + 31.0;
                 for (k, series) in strip.series.iter().enumerate() {
                     let color = self
                         .colors
@@ -614,39 +660,20 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                             over.fill(&Path::circle(Point::new(x, y), 2.5), color);
                         }
                     }
-                    let content = match (k, v) {
-                        (_, None) => "--".to_string(),
-                        (0, Some(v)) => short(v),
-                        (_, Some(v)) if !strip.against_first => short(v),
-                        (_, Some(v)) => {
-                            let base = value_at(self.grid, strip.series[0], m);
-                            match base {
-                                Some(b) => format!("{} ({:+})", short(v), short(v - b)),
-                                None => short(v),
-                            }
-                        }
+                    let base = (k > 0 && strip.against_first)
+                        .then(|| value_at(self.grid, strip.series[0], m))
+                        .flatten();
+                    let content = match (v, base) {
+                        (None, _) => "--".to_string(),
+                        (Some(v), Some(b)) => format!("{} {}", short(v), signed_short(v - b)),
+                        (Some(v), None) => short(v),
                     };
-                    let width = content.chars().count() as f32 * 6.4 + 14.0;
-                    over.fill_rectangle(
-                        Point::new(at_x - 3.0, r.y + 3.0),
-                        Size::new(width, 15.0),
-                        paint::fade(t.background, 0.85),
-                    );
-                    over.fill_text(paint::text(
-                        content,
-                        Point::new(at_x, r.y + 4.0),
-                        color,
-                        11.0,
-                    ));
-                    at_x += width;
+                    if at_y + 11.0 <= r.y + r.height {
+                        over.fill_text(paint::text(content, Point::new(6.0, at_y), color, 10.0));
+                    }
+                    at_y += 12.0;
                 }
             }
-            // Over the distances printed there.
-            over.fill_rectangle(
-                Point::new(x - 34.0, size.height - BOTTOM + 1.0),
-                Size::new(68.0, BOTTOM - 1.0),
-                t.background,
-            );
             over.fill_text(paint::centred(paint::text(
                 format!("{m:.0} m"),
                 Point::new(x, size.height - BOTTOM + 4.0),
@@ -661,6 +688,13 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distances_are_the_steps_inside_the_window() {
+        assert_eq!(steps_over((150.0, 400.0), 100.0), [200.0, 300.0, 400.0]);
+        assert_eq!(steps_over((-50.0, 50.0), 50.0), [-50.0, 0.0, 50.0]);
+        assert_eq!(steps_over((0.0, 1e9), 1.0).len(), 64);
+    }
 
     #[test]
     fn ticks_are_round() {
@@ -709,7 +743,7 @@ mod tests {
 
     #[test]
     fn strips_share_the_height_and_the_window_maps_both_ways() {
-        let r = strips_at(Size::new(500.0, 320.0), 3);
+        let r = strips_at(Size::new(500.0, 320.0), &[1.0; 3]);
         assert_eq!(r.len(), 3);
         assert_eq!(r[0].x, LEFT);
         assert!((r[2].y + r[2].height - (320.0 - BOTTOM)).abs() < 0.01);
@@ -757,6 +791,7 @@ mod tests {
             first_color: 0,
             against_first: false,
             share: None,
+            weight: 1.0,
         }
     }
 
@@ -813,18 +848,39 @@ mod tests {
 
     #[test]
     fn strips_fill_the_height_less_the_gaps_and_the_distances() {
-        let r = strips_at(Size::new(1000.0, 220.0), 2);
+        let r = strips_at(Size::new(1000.0, 220.0), &[1.0; 2]);
         assert_eq!(
             r[0],
-            Rectangle::new(Point::new(LEFT, 0.0), Size::new(876.0, 97.0))
+            Rectangle::new(Point::new(LEFT, 0.0), Size::new(856.0, 97.0))
         );
         assert_eq!(
             r[1],
-            Rectangle::new(Point::new(LEFT, 103.0), Size::new(876.0, 97.0))
+            Rectangle::new(Point::new(LEFT, 103.0), Size::new(856.0, 97.0))
         );
-        assert!(strips_at(Size::new(1000.0, 220.0), 0).is_empty());
-        let tiny = strips_at(Size::new(10.0, 10.0), 2);
+        assert!(strips_at(Size::new(1000.0, 220.0), &[]).is_empty());
+        let tiny = strips_at(Size::new(10.0, 10.0), &[1.0; 2]);
         assert_eq!((tiny[0].width, tiny[0].height), (1.0, 0.5));
+        // By weight: 200 px of room as 2 : 1 : 0.5 (a weight of nothing
+        // still gets a little).
+        let w = strips_at(Size::new(1000.0, 232.0), &[2.0, 1.0, 0.5]);
+        let at: Vec<(f32, f32)> = w.iter().map(|r| (r.y, r.height)).collect();
+        let want = [
+            (0.0, 114.285_71),
+            (120.285_71, 57.142_857),
+            (183.428_57, 28.571_428),
+        ];
+        for (a, b) in at.iter().zip(want) {
+            assert!(
+                (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3,
+                "{at:?}"
+            );
+        }
+        assert_eq!(
+            strips_at(Size::new(1000.0, 220.0), &[0.0, 0.1])[0].height,
+            97.0
+        );
+        assert_eq!(signed_short(1.234), "+1.23");
+        assert_eq!(signed_short(-0.4), "-0.40");
     }
 
     #[test]
@@ -883,7 +939,10 @@ mod tests {
         e: mouse::Event,
         at: Point,
     ) -> Option<(Option<Got>, iced::event::Status)> {
-        let b = Rectangle::new(Point::new(0.0, 0.0), Size::new(1124.0, 300.0));
+        let b = Rectangle::new(
+            Point::new(0.0, 0.0),
+            Size::new(LEFT + 1000.0 + RIGHT, 300.0),
+        );
         canvas::Program::update(
             g,
             state,

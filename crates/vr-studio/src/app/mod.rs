@@ -9,7 +9,6 @@ use iced::widget::{Space, container, row, text};
 use iced::{Center, Color, Element, Fill, Task, Theme};
 use shadcn_iced::button::{self, Variant};
 use shadcn_iced::prelude::*;
-use shadcn_iced::sidebar::{self, item, unlabeled_group};
 use shadcn_iced::{badge, font, style};
 use tokio::sync::mpsc::UnboundedSender;
 use vr_agent::agent::{AgentCmd, AgentEvent, ToolState, Turn};
@@ -92,6 +91,22 @@ impl Preset {
             Preset::Engine => &["speed_kmh", "rpm", "gear", "throttle_pct", "water_temp_c"],
         }
     }
+}
+
+/// The two screens: the sessions kept, and one session's analysis, which
+/// has the whole window to itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Library,
+    Analysis,
+}
+
+/// The panels either side of the analysis, which can give their room to
+/// the graphs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    Laps,
+    Side,
 }
 
 /// What the middle of the studio shows.
@@ -208,6 +223,9 @@ pub struct View {
 #[derive(Debug, Clone)]
 pub enum Message {
     Library(Result<Vec<Entry>, String>),
+    Screen(Screen),
+    /// Shows or hides a panel beside the analysis.
+    Panel(Panel),
     Filter(String),
     Refresh,
     Open(String),
@@ -368,6 +386,9 @@ pub struct App {
     pinned: Option<Key>,
     /// The stretches by time lost instead of round the lap.
     pub by_loss: bool,
+    pub screen: Screen,
+    /// The lap list and the side panel (map, stretches) shown.
+    pub panels: (bool, bool),
 }
 
 /// The colors of the laps, the reference first: white, then colors that
@@ -464,7 +485,9 @@ impl App {
             coach: Coach::default(),
             previous: None,
             pinned: None,
-            by_loss: false,
+            by_loss: true,
+            screen: Screen::Library,
+            panels: (true, true),
         }
     }
 
@@ -483,6 +506,24 @@ impl App {
     fn refresh(&self) -> Task<Message> {
         let store = self.store.clone();
         Task::perform(blocking(move || load_library(&store)), Message::Library)
+    }
+
+    /// The sessions the filter lets through (its words in the id, the
+    /// track, the car or a tag), newest first as kept.
+    pub fn shown_sessions(&self) -> Vec<&Entry> {
+        let f = self.filter.to_lowercase();
+        self.library
+            .iter()
+            .flatten()
+            .filter(|e| {
+                f.is_empty()
+                    || [Some(&e.id), e.track.as_ref(), e.car.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .chain(&e.tags)
+                        .any(|s| s.to_lowercase().contains(&f))
+            })
+            .collect()
     }
 
     /// Laps waiting to be read.
@@ -520,9 +561,16 @@ impl App {
                 }
             }
             Message::Library(Err(e)) => self.error = Some(e),
+            // Nothing to analyse before a session is opened.
+            Message::Screen(Screen::Analysis)
+                if self.record.is_none() && self.opening.is_none() => {}
+            Message::Screen(screen) => self.screen = screen,
+            Message::Panel(Panel::Laps) => self.panels.0 = !self.panels.0,
+            Message::Panel(Panel::Side) => self.panels.1 = !self.panels.1,
             Message::Filter(f) => self.filter = f,
             Message::Refresh => return self.refresh(),
             Message::Open(id) => {
+                self.screen = Screen::Analysis;
                 self.opening = Some(id.clone());
                 let store = self.store.clone();
                 return Task::perform(blocking(move || open_session(&store, &id)), Message::Opened);
@@ -1425,6 +1473,51 @@ mod tests {
     }
 
     #[test]
+    fn sessions_are_chosen_on_their_own_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(SessionStore::new(dir.path()));
+        assert_eq!(app.screen, Screen::Library);
+        let _ = app.update(Message::Screen(Screen::Analysis));
+        assert_eq!(app.screen, Screen::Library, "nothing open yet");
+        keep(dir.path(), 3);
+        keep_as(
+            dir.path(),
+            "20261211-090000-race-demo-raceway",
+            3,
+            1_797_100_000_000,
+        );
+        let _ = app.update(Message::Library(load_library(&app.store)));
+        // The newest opens straight away, on the analysis.
+        assert_eq!(
+            app.opening.as_deref(),
+            Some("20261211-090000-race-demo-raceway")
+        );
+        assert_eq!(app.screen, Screen::Analysis);
+        let _ = app.update(Message::Screen(Screen::Library));
+        assert_eq!(app.screen, Screen::Library);
+        let _ = app.update(Message::Screen(Screen::Analysis));
+        assert_eq!(app.screen, Screen::Analysis, "back to the session opening");
+        let ids = |app: &App| -> Vec<String> {
+            app.shown_sessions().iter().map(|e| e.id.clone()).collect()
+        };
+        assert_eq!(ids(&app), ["20261211-090000-race-demo-raceway", ID]);
+        let _ = app.update(Message::Filter("1210".into()));
+        assert_eq!(ids(&app), [ID]);
+        let _ = app.update(Message::Filter("DEMO".into()));
+        assert_eq!(ids(&app).len(), 2, "any case, the track too");
+        let _ = app.update(Message::Filter("wet".into()));
+        assert!(ids(&app).is_empty());
+        // The panels beside the analysis give their room and take it back.
+        assert_eq!(app.panels, (true, true));
+        let _ = app.update(Message::Panel(Panel::Laps));
+        assert_eq!(app.panels, (false, true));
+        let _ = app.update(Message::Panel(Panel::Side));
+        assert_eq!(app.panels, (false, false));
+        let _ = app.update(Message::Panel(Panel::Laps));
+        assert_eq!(app.panels, (true, false));
+    }
+
+    #[test]
     fn presets_name_their_channels() {
         assert_eq!(Preset::Driver.channels(), vr_lab::channels::DEFAULT);
         assert_eq!(
@@ -1647,8 +1740,11 @@ mod tests {
             .unwrap();
         let _ = app.update(Message::Segment(t1_index));
 
-        // The stretches by time lost: the most first, gains last.
+        // The stretches by time lost, the most first and gains last, unless
+        // asked round the lap.
         let rows = app.view.as_ref().unwrap().rows.len();
+        assert!(app.by_loss, "by loss first: what to work on");
+        let _ = app.update(Message::ByLoss(false));
         assert_eq!(app.stretch_order(), (0..rows).collect::<Vec<_>>());
         let _ = app.update(Message::ByLoss(true));
         let lost: Vec<f64> = app

@@ -15,7 +15,7 @@ use vr_engine::{RaceState, SessionRecord, SourceKind};
 use vr_replay::{SynthConfig, synth_frames};
 use vr_server::SessionStore;
 use vr_server::lake::Writer;
-use vr_studio::app::{App, Message, Mode as Show, Pair, Preset};
+use vr_studio::app::{App, Message, Mode as Show, Pair, Panel, Preset, Screen};
 use vr_studio::graph::Interaction;
 
 fn settings() -> iced::Settings {
@@ -169,6 +169,18 @@ fn main() {
     let _ = app.update(Message::Segment(1));
     let _ = app.update(Message::Graph(Interaction::Hover(Some(905.0))));
     render("corner", &app, &theme);
+
+    // The graphs alone, the panels put away.
+    let _ = app.update(Message::Panel(Panel::Laps));
+    let _ = app.update(Message::Panel(Panel::Side));
+    render("focus", &app, &theme);
+    let _ = app.update(Message::Panel(Panel::Laps));
+    let _ = app.update(Message::Panel(Panel::Side));
+
+    // The sessions kept, on their own screen.
+    let _ = app.update(Message::Screen(Screen::Library));
+    render("library", &app, &theme);
+    let _ = app.update(Message::Screen(Screen::Analysis));
 
     // The grip used through T1, and the brake against the speed.
     let _ = app.update(Message::Mode(Show::Scatter));

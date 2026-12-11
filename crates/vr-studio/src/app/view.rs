@@ -9,164 +9,288 @@ use iced::widget::column;
 
 impl App {
     pub fn view(&self) -> Element<'_, Message> {
-        let main: Element<'_, Message> = match (&self.library, &self.record) {
-            (None, _) => container(text("読み込み中…").style(muted))
+        match (&self.library, &self.record, self.screen) {
+            (None, _, _) => container(text("読み込み中…").style(muted))
                 .center(Fill)
                 .into(),
-            (Some(l), _) if l.is_empty() => container(
-                empty("保存したセッションがありません")
-                    .icon(lucide::FOLDER_OPEN)
-                    .description(
-                        "走行を残すと、ここに並びます。ゲームなしで試すには vr serve --game demo --keep-sessions",
-                    ),
-            )
-            .center(Fill)
-            .into(),
-            (_, None) => container(text("セッションを選んでください").style(muted))
-                .center(Fill)
-                .into(),
-            (_, Some(r)) => self.session(r),
-        };
-        sidebar::layout(self.sidebar(), main)
+            (_, Some(r), Screen::Analysis) => self.session(r),
+            (_, None, Screen::Analysis) if self.opening.is_some() => {
+                container(row![spinner(), text("開いています…").style(muted)].spacing(8))
+                    .center(Fill)
+                    .into()
+            }
+            _ => self.library_view(),
+        }
     }
 
-    fn sidebar(&self) -> sidebar::Sidebar<'_, Message> {
-        let f = self.filter.to_lowercase();
-        let open = self.record.as_ref().map(|r| r.id.as_str());
-        // One group per track, newest first; each session by its start.
-        let mut groups: Vec<(String, sidebar::Group<'_, Message>)> = Vec::new();
-        for e in self.library.iter().flatten().filter(|e| {
-            f.is_empty()
-                || [Some(&e.id), e.track.as_ref(), e.car.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .chain(&e.tags)
-                    .any(|s| s.to_lowercase().contains(&f))
-        }) {
-            let track = e.track.clone().unwrap_or_else(|| "--".into());
-            let when = vr_engine::fmt_utc(e.started_ms);
-            let it = item(when.get(5..16).unwrap_or(&when).to_string())
-                .active(open == Some(e.id.as_str()))
-                .badge(match e.best_lap_s {
-                    Some(b) => fmt_lap(b),
-                    None => format!("{}周", e.laps),
-                })
-                .on_press(Message::Open(e.id.clone()));
-            match groups.iter_mut().find(|(t, _)| *t == track) {
-                Some((_, g)) => {
-                    let taken = std::mem::replace(g, unlabeled_group());
-                    *g = taken.item(it);
-                }
-                None => groups.push((track.clone(), sidebar::group(track).item(it))),
-            }
-        }
-        let header = column![
-            row![
-                lucide::CHART_SPLINE.sized(18),
-                text("vr studio")
-                    .size(style::text::BASE)
-                    .font(font::semibold()),
-                Space::new().width(Fill),
-                icon_button(lucide::REFRESH_CW)
-                    .variant(Variant::Ghost)
-                    .size(button::Size::Icon)
-                    .on_press(Message::Refresh),
-            ]
-            .spacing(8)
-            .align_y(Center),
-            input("コース・車・タグで絞り込む", &self.filter).on_input(Message::Filter),
-        ]
-        .spacing(10);
-        let total: u64 = self.library.iter().flatten().map(|e| e.bytes).sum();
-        let bar = sidebar::sidebar().width(260.0);
-        let bar = groups.into_iter().fold(bar, |b, (_, g)| b.group(g));
-        bar.header(header).footer(
+    /// The sessions kept, one line each, on a screen of their own.
+    fn library_view(&self) -> Element<'_, Message> {
+        let entries = self.library.as_deref().unwrap_or_default();
+        let total: u64 = entries.iter().map(|e| e.bytes).sum();
+        let back = self.record.as_ref().map(|r| {
+            button(format!("{} に戻る", r.track.as_deref().unwrap_or("解析")))
+                .variant(Variant::Outline)
+                .size(button::Size::Sm)
+                .on_press(Message::Screen(Screen::Analysis))
+        });
+        let mut bar = row![
+            lucide::CHART_SPLINE.sized(18),
+            text("vr studio")
+                .size(style::text::BASE)
+                .font(font::semibold()),
             text(format!(
                 "{} セッション · {}",
-                self.library.as_ref().map_or(0, Vec::len),
+                entries.len(),
                 vr_server::lake::size_text(total)
             ))
             .size(style::text::XS)
             .style(muted),
-        )
-    }
+            Space::new().width(Fill),
+            container(
+                input("コース・車・タグ・日付で絞り込む", &self.filter).on_input(Message::Filter)
+            )
+            .width(320),
+            icon_button(lucide::REFRESH_CW)
+                .variant(Variant::Ghost)
+                .size(button::Size::Icon)
+                .on_press(Message::Refresh),
+        ]
+        .spacing(12)
+        .align_y(Center);
+        if let Some(b) = back {
+            bar = bar.push(b);
+        }
+        let bar = container(bar).padding([10, 20]);
 
-    fn session<'a>(&'a self, r: &'a SessionRecord) -> Element<'a, Message> {
-        let best = r.best_lap_s();
-        let mut tags = row![].spacing(6).align_y(Center);
-        for t in &r.tags {
-            tags = tags.push(
-                badge(t.as_str())
-                    .variant(badge::Variant::Secondary)
-                    .on_press(Message::RemoveTag(t.clone())),
+        if entries.is_empty() {
+            return column![
+                bar,
+                separator(),
+                container(
+                    empty("保存したセッションがありません")
+                        .icon(lucide::FOLDER_OPEN)
+                        .description(
+                            "走行を残すと、ここに並びます。ゲームなしで試すには vr serve --game demo --keep-sessions",
+                        ),
+                )
+                .center(Fill)
+            ]
+            .into();
+        }
+        const W: [f32; 7] = [150.0, 200.0, 60.0, 44.0, 84.0, 84.0, 70.0];
+        let cell = |t: String, w: f32| text(t).size(style::text::SM).width(w);
+        let num = |t: String, w: f32| {
+            text(t)
+                .size(style::text::SM)
+                .font(font::mono())
+                .width(w)
+                .align_x(iced::alignment::Horizontal::Right)
+        };
+        let head = |t: &'static str, w: f32| text(t).size(style::text::XS).style(muted).width(w);
+        let header = row![
+            head("日時", W[0]),
+            head("コース", 0.0).width(Fill),
+            head("車", W[1]),
+            head("種類", W[2]),
+            head("周", W[3]).align_x(iced::alignment::Horizontal::Right),
+            head("ベスト", W[4]).align_x(iced::alignment::Horizontal::Right),
+            head("平均", W[5]).align_x(iced::alignment::Horizontal::Right),
+            head("タグ", 260.0),
+            head("容量", W[6]).align_x(iced::alignment::Horizontal::Right),
+        ]
+        .spacing(16)
+        .padding([6, 20]);
+        let open = self.record.as_ref().map(|r| r.id.as_str());
+        let mut list = column![].spacing(0);
+        let shown = self.shown_sessions();
+        for e in &shown {
+            let this_track = e.track.as_deref().unwrap_or("--");
+            let is_open = open == Some(e.id.as_str());
+            let when = vr_engine::fmt_utc(e.started_ms);
+            let mut tags = row![].spacing(4).align_y(Center);
+            for t in &e.tags {
+                let b = badge(t.as_str()).variant(badge::Variant::Secondary);
+                tags = tags.push(if is_open {
+                    b.on_press(Message::RemoveTag(t.clone()))
+                } else {
+                    b
+                });
+            }
+            if is_open {
+                tags = tags.push(
+                    container(
+                        input("＋タグ", &self.tag_input)
+                            .on_input(Message::TagInput)
+                            .on_submit(Message::AddTag),
+                    )
+                    .width(90),
+                );
+            }
+            let line = row![
+                cell(when.get(..16).unwrap_or(&when).to_string(), W[0])
+                    .font(font::mono())
+                    .wrapping(iced::widget::text::Wrapping::None),
+                text(this_track)
+                    .size(style::text::SM)
+                    .font(font::medium())
+                    .width(Fill),
+                cell(e.car.clone().unwrap_or_else(|| "--".into()), W[1]).style(muted),
+                cell(vr_lab::library::kind_label(e.kind).into(), W[2]).style(muted),
+                num(e.laps.to_string(), W[3]),
+                num(e.best_lap_s.map_or("--".into(), fmt_lap), W[4]),
+                num(e.clean_lap_s.map_or("--".into(), fmt_lap), W[5]).style(muted),
+                container(tags.wrap()).width(260),
+                num(vr_server::lake::size_text(e.bytes), W[6]).style(muted),
+            ]
+            .spacing(16)
+            .align_y(Center);
+            let row_ = container(line)
+                .padding([8, 20])
+                .width(Fill)
+                .style(move |theme: &Theme| container::Style {
+                    background: is_open.then(|| shadcn_iced::tokens(theme).palette.muted.into()),
+                    ..Default::default()
+                });
+            list = list.push(
+                iced::widget::mouse_area(row_)
+                    .interaction(iced::mouse::Interaction::Pointer)
+                    .on_press(Message::Open(e.id.clone())),
+            );
+            list = list.push(separator());
+        }
+        if shown.is_empty() {
+            list = list.push(
+                container(text("条件に合うセッションがありません").style(muted)).padding([16, 20]),
             );
         }
-        tags = tags.push(
-            container(
-                input("タグを追加", &self.tag_input)
-                    .on_input(Message::TagInput)
-                    .on_submit(Message::AddTag),
-            )
-            .width(140),
-        );
-        let facts = [
-            ("ベスト", best.map_or("--".into(), fmt_lap)),
-            (
-                "理論ベスト",
-                self.sheet
-                    .as_ref()
-                    .and_then(|s| s.ideal_by_corner_s)
-                    .map_or("--".into(), fmt_lap),
-            ),
-            ("周", r.laps_completed.to_string()),
-        ];
-        let facts = facts.into_iter().fold(row![].spacing(20), |row, (k, v)| {
-            row.push(
-                column![
-                    text(k).size(style::text::XS).style(muted),
-                    text(v).size(style::text::LG).font(font::semibold()),
-                ]
-                .spacing(2),
-            )
-        });
-        let header = row![
+        let mut page = column![bar, separator()];
+        if let Some(e) = &self.error {
+            page = page.push(
+                container(
+                    alert("読めませんでした")
+                        .icon(lucide::CIRCLE_ALERT)
+                        .description(e.clone())
+                        .variant(shadcn_iced::alert::Variant::Destructive),
+                )
+                .padding([8, 20]),
+            );
+        }
+        page.push(header)
+            .push(separator())
+            .push(scroll_area(list).height(Fill))
+            .into()
+    }
+
+    /// One session's analysis: a single bar on top, the rest for the work.
+    fn session<'a>(&'a self, r: &'a SessionRecord) -> Element<'a, Message> {
+        let best = r.best_lap_s();
+        let modes = toggle_group(&[self.mode], Message::Mode).size(shadcn_iced::toggle::Size::Sm);
+        let modes = Mode::ALL
+            .into_iter()
+            .fold(modes, |g, m| g.label(m, m.label()));
+        let fact = |k: &'static str, v: String| {
+            row![
+                text(k).size(style::text::XS).style(muted),
+                text(v).size(style::text::SM).font(font::semibold()),
+            ]
+            .spacing(5)
+            .align_y(iced::Alignment::End)
+        };
+        let ideal = self
+            .sheet
+            .as_ref()
+            .and_then(|s| s.ideal_by_corner_s)
+            .map_or("--".into(), fmt_lap);
+        let toggle = |on: bool, icon: Icon, panel: Panel| {
+            icon_button(icon)
+                .variant(if on {
+                    Variant::Secondary
+                } else {
+                    Variant::Ghost
+                })
+                .size(button::Size::Icon)
+                .on_press(Message::Panel(panel))
+        };
+        let mut bar = row![
+            button("セッション")
+                .icon(lucide::CHEVRON_LEFT)
+                .variant(Variant::Ghost)
+                .size(button::Size::Sm)
+                .on_press(Message::Screen(Screen::Library)),
             column![
                 text(r.track.as_deref().unwrap_or("--"))
-                    .size(style::text::XL)
-                    .font(font::semibold()),
+                    .size(style::text::SM)
+                    .font(font::semibold())
+                    .wrapping(iced::widget::text::Wrapping::None),
                 text(format!(
-                    "{} · {} · {}",
+                    "{} · {}",
                     r.car.as_deref().unwrap_or("--"),
-                    vr_engine::fmt_utc(r.started_ms),
-                    r.game
+                    vr_engine::fmt_utc(r.started_ms)
+                        .get(..16)
+                        .unwrap_or_default()
                 ))
-                .size(style::text::SM)
-                .style(muted),
-                tags,
-            ]
-            .spacing(6),
+                .size(style::text::XS)
+                .style(muted)
+                .wrapping(iced::widget::text::Wrapping::None),
+            ],
+            container(modes).padding(iced::Padding::new(0.0).left(12)),
             Space::new().width(Fill),
-            facts,
+            fact("ベスト", best.map_or("--".into(), fmt_lap)),
+            fact("理論", ideal),
+            fact("周", r.laps_completed.to_string()),
         ]
-        .align_y(Center)
-        .padding([16, 20]);
+        .spacing(14)
+        .align_y(Center);
+        if self.mode.beside() {
+            // Each says what a press does: close the panel shown, or open it.
+            bar = bar
+                .push(toggle(
+                    self.panels.0,
+                    if self.panels.0 {
+                        lucide::PANEL_LEFT_CLOSE
+                    } else {
+                        lucide::PANEL_LEFT_OPEN
+                    },
+                    Panel::Laps,
+                ))
+                .push(toggle(
+                    self.panels.1,
+                    if self.panels.1 {
+                        lucide::PANEL_RIGHT_CLOSE
+                    } else {
+                        lucide::PANEL_RIGHT_OPEN
+                    },
+                    Panel::Side,
+                ));
+        }
+        let bar = container(bar).padding([6, 12]);
 
         // The sheet is the list of laps itself and needs the width; the map
         // and the corners are about the graphs.
-        let body = if !self.mode.beside() {
-            row![container(self.middle()).width(Fill).height(Fill)]
-        } else {
-            row![
-                container(self.lap_list()).width(300).height(Fill),
-                vertical_separator(),
-                container(self.middle()).width(Fill).height(Fill),
-                vertical_separator(),
-                container(self.side()).width(330).height(Fill),
-            ]
+        let (stretches, map) = self.side();
+        let mut body = row![].height(Fill);
+        if self.mode.beside() && self.panels.0 {
+            // The laps to pick from, and where on the lap they differ.
+            body = body
+                .push(
+                    column![
+                        container(self.lap_list()).max_height(320),
+                        separator(),
+                        stretches
+                    ]
+                    .width(280)
+                    .height(Fill),
+                )
+                .push(vertical_separator());
         }
-        .height(Fill);
+        body = body.push(container(self.middle()).width(Fill).height(Fill));
+        if self.mode.beside() && self.panels.1 {
+            body = body
+                .push(vertical_separator())
+                .push(container(map).width(320).height(Fill));
+        }
 
-        let mut page = column![header, separator()];
+        let mut page = column![bar, separator()];
         if let Some(e) = &self.error {
             page = page.push(
                 container(
@@ -194,29 +318,26 @@ impl App {
             .as_ref()
             .map(|r| r.id.clone())
             .unwrap_or_default();
+        let pinned = self.pinned().is_some() && self.pinned() == self.picked.first();
         let mut list = column![
             row![
                 text("周").size(style::text::SM).font(font::medium()),
+                text(format!("{} / {} を比較", self.picked.len(), MAX_LAPS))
+                    .size(style::text::XS)
+                    .style(muted),
                 Space::new().width(Fill),
-                {
-                    let pinned = self.pinned().is_some() && self.pinned() == self.picked.first();
-                    button(if pinned {
-                        "基準を固定中"
-                    } else {
-                        "基準を固定"
-                    })
+                // Keeps the reference for the next session of the track.
+                icon_button(lucide::ANCHOR)
                     .variant(if pinned {
                         Variant::Secondary
                     } else {
                         Variant::Ghost
                     })
-                    .size(button::Size::Sm)
-                    .on_press_maybe((!self.picked.is_empty()).then_some(Message::Pin(!pinned)))
-                },
-                text(format!("{} / {} を比較", self.picked.len(), MAX_LAPS))
-                    .size(style::text::XS)
-                    .style(muted),
+                    .size(button::Size::IconSm)
+                    .on_press_maybe((!self.picked.is_empty()).then_some(Message::Pin(!pinned))),
             ]
+            .spacing(6)
+            .align_y(Center)
             .padding([0, 4])
         ]
         .spacing(2);
@@ -264,6 +385,14 @@ impl App {
                 (Some(t), Some(b)) => format!("{:+.3}", t - b),
                 _ => String::new(),
             };
+            // Pit and invalid laps say so in place of the gap to the best.
+            let note = if l.pit {
+                "PIT".to_string()
+            } else if l.invalid {
+                "無効".to_string()
+            } else {
+                delta
+            };
             let mut line = row![
                 checkbox(at.is_some()).on_toggle({
                     let lap = l.lap;
@@ -273,28 +402,27 @@ impl App {
                 text(format!("L{}", l.lap))
                     .size(style::text::SM)
                     .font(font::medium())
-                    .width(34),
+                    .width(30),
                 text(l.time_s.map_or("--".into(), fmt_lap))
                     .size(style::text::SM)
                     .font(font::mono())
-                    .width(66),
-                text(delta).size(style::text::XS).style(muted).width(52),
-                Space::new().width(Fill),
+                    .width(64),
+                text(note)
+                    .size(style::text::XS)
+                    .style(muted)
+                    .width(Fill)
+                    .wrapping(iced::widget::text::Wrapping::None),
             ]
-            .spacing(8)
+            .spacing(6)
             .align_y(Center);
-            if l.pit {
-                line = line.push(badge("PIT").variant(badge::Variant::Outline));
-            } else if l.invalid {
-                line = line.push(badge("無効").variant(badge::Variant::Outline));
-            }
             if let Some(i) = at {
                 line = line.push(if i == 0 {
                     Element::from(badge("基準"))
                 } else {
-                    button("基準に")
+                    // The lap compared becomes the one the others are against.
+                    icon_button(lucide::ARROW_UP_TO_LINE)
                         .variant(Variant::Ghost)
-                        .size(button::Size::Sm)
+                        .size(button::Size::IconXs)
                         .on_press(Message::Reference(key.clone()))
                         .into()
                 });
@@ -302,29 +430,20 @@ impl App {
             if self.loading.contains(&key) {
                 line = line.push(spinner());
             }
-            list = list.push(container(line).padding([4, 6]));
+            list = list.push(container(line).padding([3, 4]));
         }
-        scroll_area(list.padding(10)).height(Fill).into()
+        scroll_area(list.padding(8)).into()
     }
 
     fn middle(&self) -> Element<'_, Message> {
-        let modes = toggle_group(&[self.mode], Message::Mode).size(shadcn_iced::toggle::Size::Sm);
-        let modes = Mode::ALL
-            .into_iter()
-            .fold(modes, |g, m| g.label(m, m.label()));
-        let content = match self.mode {
+        match self.mode {
             Mode::Graphs => self.graphs(),
             Mode::Sheet => self.sheet_view(),
             Mode::Scatter => self.scatter_view(),
             Mode::Race => self.race_view(),
             Mode::Setup => self.setup_view(),
             Mode::Coach => self.coach_view(),
-        };
-        column![
-            container(modes).padding(iced::Padding::new(0.0).top(10).left(12)),
-            content
-        ]
-        .into()
+        }
     }
 
     fn race_view(&self) -> Element<'_, Message> {
@@ -867,7 +986,7 @@ impl App {
         let Some(v) = &self.view else {
             return column![
                 bar,
-                container(text("左の一覧から周を選んでください").style(muted)).center(Fill)
+                container(text("左の周の表から周を選んでください").style(muted)).center(Fill)
             ]
             .into();
         };
@@ -914,9 +1033,9 @@ impl App {
                     s = s.option(c.key.clone(), format!("{} · {}", c.group.label(), c.label));
                 }
             }
-            s.width(220)
+            s.width(170)
         };
-        let mut chips = row![].spacing(6).align_y(Center);
+        let mut chips: Vec<Element<'_, Message>> = Vec::new();
         for key in &self.channels {
             let math = self.math.iter().any(|m| m.name == *key);
             let label = if math {
@@ -924,7 +1043,7 @@ impl App {
             } else {
                 vr_lab::channels::info(key).label
             };
-            chips = chips.push(
+            chips.push(
                 badge(label)
                     .variant(if math {
                         badge::Variant::Secondary
@@ -935,7 +1054,8 @@ impl App {
                         Message::RemoveMath(key.clone())
                     } else {
                         Message::RemoveChannel(key.clone())
-                    }),
+                    })
+                    .into(),
             );
         }
         let formula = container(
@@ -943,27 +1063,34 @@ impl App {
                 .on_input(Message::MathInput)
                 .on_submit(Message::AddMath),
         )
-        .width(180);
-        let presets = toggle_group(
-            &self.preset.into_iter().collect::<Vec<_>>(),
-            Message::Preset,
-        )
-        .size(shadcn_iced::toggle::Size::Sm);
-        let presets = Preset::ALL
-            .into_iter()
-            .fold(presets, |g, p| g.label(p, p.label()));
-        let bar = column![
-            row![presets, Space::new().width(Fill), formula, picker]
+        .width(160);
+        let presets = Preset::ALL.into_iter().fold(
+            select(self.preset, Message::Preset).placeholder("自分の組み合わせ"),
+            |s, p| s.option(p, p.label()),
+        );
+        // Always one line: the set on the left, how to draw more on the
+        // right, and what is drawn (a click takes it off) scrolling between.
+        let mut drawn = row![].spacing(6).align_y(Center).padding([6, 0]);
+        for chip in chips {
+            drawn = drawn.push(chip);
+        }
+        let drawn = iced::widget::scrollable(drawn)
+            .direction(iced::widget::scrollable::Direction::Horizontal(
+                iced::widget::scrollable::Scrollbar::new()
+                    .width(3)
+                    .scroller_width(3),
+            ))
+            .width(Fill);
+        let bar = container(
+            row![container(presets).width(150), drawn, formula, picker]
                 .spacing(8)
                 .align_y(Center),
-            chips.wrap(),
-        ]
-        .spacing(8)
-        .padding([10, 12]);
+        )
+        .padding([6, 10]);
 
         let Some(v) = &self.view else {
             let note = if self.loading.is_empty() {
-                "左の一覧から周を選んでください"
+                "左の周の表から周を選んでください"
             } else {
                 "周を読み込み中…"
             };
@@ -981,6 +1108,7 @@ impl App {
                 first_color: 1,
                 against_first: false,
                 share: None,
+                weight: 1.5,
             });
         }
         for key in &self.channels {
@@ -1006,6 +1134,11 @@ impl App {
                 first_color: 0,
                 against_first: true,
                 share: share(key),
+                weight: match key.as_str() {
+                    "speed_kmh" => 1.6,
+                    "gear" => 0.6,
+                    _ => 1.0,
+                },
             });
         }
         let graph = Graph {
@@ -1027,9 +1160,11 @@ impl App {
         .into()
     }
 
-    fn side(&self) -> Element<'_, Message> {
+    /// The panels about the laps compared: the stretches and their totals
+    /// (under the lap list), and the map with the zoomed window (right).
+    fn side(&self) -> (Element<'_, Message>, Element<'_, Message>) {
         let Some(v) = &self.view else {
-            return Space::new().into();
+            return (Space::new().into(), Space::new().into());
         };
         let colors = LAP_COLORS;
         let map = Map {
@@ -1097,15 +1232,16 @@ impl App {
                         .width(62),
                 );
             }
+            let hot = worst.iter().any(|(w, _)| *w == i);
+            // Why, only where the most is lost: one line a stretch else.
             let mut cell = column![line].spacing(1);
-            if let (Some(base), Some(first)) = (r.laps.first(), r.laps.get(1)) {
+            if hot && let (Some(base), Some(first)) = (r.laps.first(), r.laps.get(1)) {
                 let note = how(first, base);
                 if !note.is_empty() {
                     cell = cell.push(text(note).size(style::text::XS).style(muted));
                 }
             }
-            let hot = worst.iter().any(|(w, _)| *w == i);
-            table = table.push(container(cell).padding([3, 6]).width(Fill).style(
+            table = table.push(container(cell).padding([2, 6]).width(Fill).style(
                 move |_: &Theme| container::Style {
                     background: hot.then(|| Color::from_rgba8(0xf8, 0x71, 0x71, 0.12).into()),
                     border: iced::border::rounded(4),
@@ -1150,10 +1286,7 @@ impl App {
         if let Some(r) = readout {
             col = col.push(container(r).padding([0, 12]));
         }
-        let mut summary = column![table, separator(), total].spacing(6).padding(12);
-        if self.zoomed() {
-            summary = column![self.window_panel(v), separator(), summary].spacing(8);
-        }
+        let mut summary = column![total, separator(), table].spacing(6).padding(8);
         if let Some(i) = &v.ideal {
             let mut count: Vec<(i32, usize)> = Vec::new();
             for (_, lap) in &i.from {
@@ -1173,9 +1306,12 @@ impl App {
                 .style(muted),
             );
         }
-        col.push(separator())
-            .push(scroll_area(summary).height(Fill))
-            .into()
+        // The whole lap, or the stretch zoomed on.
+        let window: Element<'_, Message> = scroll_area(container(self.window_panel(v)).padding(12))
+            .height(Fill)
+            .into();
+        let col = col.push(separator()).push(window);
+        (scroll_area(summary).height(Fill).into(), col.into())
     }
 }
 
@@ -1184,59 +1320,43 @@ impl App {
     /// each channel's mean (by time), lowest and highest.
     fn window_panel<'a>(&'a self, v: &'a View) -> Element<'a, Message> {
         let colors = LAP_COLORS;
-        let cell = |t: String, w: f32| {
+        // A column a lap, the reference first: the laps side by side.
+        let cell = |t: String, k: usize| {
             text(t)
                 .size(style::text::XS)
                 .font(font::mono())
-                .width(w)
+                .width(56)
                 .align_x(iced::alignment::Horizontal::Right)
                 .wrapping(iced::widget::text::Wrapping::None)
-        };
-        let name = |k: usize| {
-            text(v.names.get(k).cloned().unwrap_or_default())
-                .size(style::text::XS)
                 .color(colors[k % colors.len()])
-                .width(64)
-                .wrapping(iced::widget::text::Wrapping::None)
         };
-        let mut panel = column![
-            text(format!(
-                "表示範囲 {:.0}–{:.0} m",
-                self.window.0, self.window.1
-            ))
-            .size(style::text::XS)
-            .style(muted)
-        ]
-        .spacing(3);
+        let laps = v.names.len();
+        let heading = |t: String| text(t).size(style::text::XS).style(muted);
+        let mut names = row![].spacing(0);
+        for (k, n) in v.names.iter().enumerate() {
+            names = names.push(cell(n.clone(), k));
+        }
+        let scope = if self.zoomed() {
+            format!("表示範囲 {:.0}–{:.0} m", self.window.0, self.window.1)
+        } else {
+            "1 周全体".to_string()
+        };
+        let mut panel = column![row![heading(scope).width(Fill), names]].spacing(2);
         let times = self.window_times();
         let base = times.first().copied().flatten();
-        let mut through = column![text("通過タイム").size(style::text::XS).style(muted)];
+        let mut through = row![heading("通過タイム".into()).width(Fill)];
         for (k, t) in times.iter().enumerate() {
-            let gap = match (k, t, base) {
-                (0, _, _) => String::new(),
-                (_, Some(t), Some(b)) => signed(t - b),
-                _ => "--".into(),
-            };
-            through = through.push(
-                row![
-                    name(k),
-                    cell(t.map_or("--".into(), |t| format!("{t:.3}")), 72.0),
-                    cell(gap, 72.0)
-                ]
-                .spacing(4),
-            );
+            through = through.push(cell(
+                match (k, t, base) {
+                    (0, Some(t), _) => format!("{t:.3}"),
+                    (_, Some(t), Some(b)) => signed(t - b),
+                    _ => "--".into(),
+                },
+                k,
+            ));
         }
-        panel = panel.push(through);
-        panel = panel.push(
-            row![
-                Space::new().width(64),
-                cell("平均".into(), 72.0).style(muted),
-                cell("最小".into(), 72.0).style(muted),
-                cell("最大".into(), 72.0).style(muted),
-            ]
-            .spacing(4),
-        );
-        for (key, laps) in self.window_stats() {
+        panel = panel.push(through).push(separator());
+        for (key, stats) in self.window_stats() {
             let label = if self.math.iter().any(|m| m.name == key) {
                 key.clone()
             } else {
@@ -1249,34 +1369,43 @@ impl App {
             };
             // A gear is a step, not a level: its mean says nothing.
             let step = key == "gear";
-            let mut block = column![text(label).size(style::text::XS).style(muted)];
-            for (k, st) in laps.iter().enumerate() {
-                let (mean, min, max) = match st {
-                    Some(s) if step => (
-                        String::new(),
-                        format!("{:.0}", s.min),
-                        format!("{:.0}", s.max),
-                    ),
+            let mut mean = row![heading(label).width(Fill)];
+            let mut range = row![heading("最小/最大".into()).width(Fill)];
+            for (k, st) in stats.iter().enumerate().take(laps) {
+                let (m, r) = match st {
+                    Some(s) if step => (format!("{:.0}–{:.0}", s.min, s.max), String::new()),
                     Some(s) => (
                         graph::short(s.mean),
-                        graph::short(s.min),
-                        graph::short(s.max),
+                        format!("{}/{}", short0(s.min), short0(s.max)),
                     ),
-                    None => ("--".into(), "--".into(), "--".into()),
+                    None => ("--".into(), String::new()),
                 };
-                block = block.push(
-                    row![
-                        name(k),
-                        cell(mean, 72.0).color(colors[k % colors.len()]),
-                        cell(min, 72.0),
-                        cell(max, 72.0)
-                    ]
-                    .spacing(4),
+                mean = mean.push(cell(m, k));
+                range = range.push(
+                    text(r)
+                        .size(10)
+                        .font(font::mono())
+                        .width(56)
+                        .align_x(iced::alignment::Horizontal::Right)
+                        .wrapping(iced::widget::text::Wrapping::None)
+                        .style(muted),
                 );
             }
-            panel = panel.push(block);
+            panel = panel.push(mean);
+            if !step {
+                panel = panel.push(range);
+            }
         }
-        panel.padding([0, 12]).into()
+        panel.into()
+    }
+}
+
+/// A number in as few characters as tell it: `273`, `89`, `-0.1`.
+fn short0(v: f64) -> String {
+    if v.abs() >= 10.0 {
+        format!("{v:.0}")
+    } else {
+        format!("{v:.1}")
     }
 }
 

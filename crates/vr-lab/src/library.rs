@@ -147,6 +147,17 @@ pub fn tags(entries: &[Entry]) -> Vec<(String, usize)> {
     out
 }
 
+/// The kind of a session in the words of a Japanese paddock.
+pub fn kind_label(kind: SessionKind) -> &'static str {
+    match kind {
+        SessionKind::Practice => "練習",
+        SessionKind::Qualify => "予選",
+        SessionKind::Warmup => "ウォームアップ",
+        SessionKind::Race => "決勝",
+        SessionKind::Other => "その他",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +179,21 @@ mod tests {
             has_lake: false,
             bytes: 0,
         }
+    }
+
+    #[test]
+    fn kinds_read_in_japanese() {
+        let all = [
+            SessionKind::Practice,
+            SessionKind::Qualify,
+            SessionKind::Warmup,
+            SessionKind::Race,
+            SessionKind::Other,
+        ];
+        assert_eq!(
+            all.map(kind_label),
+            ["練習", "予選", "ウォームアップ", "決勝", "その他"]
+        );
     }
 
     #[test]
