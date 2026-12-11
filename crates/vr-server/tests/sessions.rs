@@ -89,6 +89,16 @@ fn ids_cannot_leave_the_directory() {
 }
 
 #[test]
+fn only_session_files_are_read_as_sessions() {
+    use std::path::Path;
+    assert!(is_session_file(Path::new("a/20261210-race.json.zst")));
+    assert!(is_session_file(Path::new("20261210-race.json")));
+    assert!(!is_session_file(Path::new("math.txt")));
+    assert!(!is_session_file(Path::new("20261210-race.json.zst.tmp")));
+    assert!(!is_session_file(Path::new("lake")));
+}
+
+#[test]
 fn saving_again_joins_the_same_session() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path());

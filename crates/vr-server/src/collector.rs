@@ -401,6 +401,7 @@ mod tests {
         l.push(frame());
         assert!(l.due());
         l.flush(&store, "s1");
+        l.seal(&store, "s1");
         assert!(!l.due(), "just written");
         l.push(frame());
         l.every = Duration::from_secs(3600);
@@ -431,7 +432,12 @@ mod tests {
         // Let go, it has written what it was given.
         drop(l);
         let parts = crate::lake::folder(store.dir(), "s1").join("telemetry");
-        assert_eq!(std::fs::read_dir(&parts).unwrap().count(), 1, "{parts:?}");
+        let names: Vec<String> = std::fs::read_dir(&parts)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names.len(), 1, "{parts:?}");
+        assert!(names[0].starts_with("run-"), "sealed: {names:?}");
         let corners = crate::lake::folder(store.dir(), "s1").join("corners");
         assert_eq!(
             std::fs::read_dir(&corners).unwrap().count(),

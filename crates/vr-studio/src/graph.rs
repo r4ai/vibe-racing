@@ -5,9 +5,10 @@
 //! Wheel zooms around the pointer, dragging pans, a double click shows the
 //! whole lap again.
 
+use crate::paint;
 use iced::mouse;
-use iced::widget::canvas::{self, Cache, Frame, Geometry, LineDash, Path, Stroke, Text};
-use iced::{Color, Pixels, Point, Rectangle, Renderer, Size, Theme, alignment};
+use iced::widget::canvas::{self, Cache, Frame, Geometry, Path, Stroke};
+use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
 use std::time::{Duration, Instant};
 
 /// What the pointer asked of the graph.
@@ -132,13 +133,13 @@ pub fn nice_step(span: f64, n: f64) -> f64 {
 /// Round values inside `(a, b)`: two to four of them.
 pub(crate) fn ticks((a, b): (f64, f64)) -> Vec<f64> {
     let step = nice_step(b - a, 3.0);
-    let mut v = (a / step).ceil() * step;
-    let mut out = Vec::new();
-    while v <= b + step * 1e-9 && out.len() < 8 {
-        out.push(if v.abs() < step * 1e-9 { 0.0 } else { v });
-        v += step;
-    }
-    out
+    // Whole steps counted from zero, so zero itself is exactly 0. The step
+    // leaves room for six at most; eight bounds a step that rounded oddly.
+    let first = (a / step).ceil();
+    (0..8)
+        .map(|i| (first + f64::from(i)) * step)
+        .take_while(|v| *v <= b + step * 1e-9)
+        .collect()
 }
 
 /// A tick with the places its step needs.
@@ -176,11 +177,12 @@ fn bounds_of(strip: &Strip<'_>, lo: usize, hi: usize) -> (f64, f64) {
         a = a.min(0.0);
         b = b.max(0.0);
     }
-    if (b - a).abs() < 1e-9 {
-        return (a - 1.0, b + 1.0);
+    if b > a {
+        let pad = (b - a) * 0.08;
+        (a - pad, b + pad)
+    } else {
+        (a - 1.0, b + 1.0)
     }
-    let pad = (b - a) * 0.08;
-    (a - pad, b + pad)
 }
 
 /// The grid rows in the window.
@@ -272,12 +274,17 @@ fn line(
     })
 }
 
+/// The first row of the grid at or after `m` metres.
+fn first_from(grid: &[f64], m: f64) -> usize {
+    grid.partition_point(|g| *g < m)
+}
+
 /// The value of a series at `m` metres: the nearest row of the grid.
 pub fn value_at(grid: &[f64], values: &[f64], m: f64) -> Option<f64> {
     if grid.is_empty() {
         return None;
     }
-    let i = grid.partition_point(|g| *g < m).min(grid.len() - 1);
+    let i = first_from(grid, m).min(grid.len() - 1);
     let i = if i > 0 && (m - grid[i - 1]).abs() < (grid[i] - m).abs() {
         i - 1
     } else {
@@ -428,10 +435,9 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
         let y_of = |r: &Rectangle, (a, b): (f64, f64), v: f64| -> f32 {
             r.y + r.height - ((v - a) / (b - a).max(1e-12)) as f32 * r.height
         };
-        let small = Pixels(11.0);
 
         let traces = self.cache.draw(renderer, size, |frame: &mut Frame| {
-            let faint = Color { a: 0.5, ..t.border };
+            let faint = paint::fade(t.border, 0.5);
             // Distances along the bottom, and lines through every strip.
             let span = self.window.1 - self.window.0;
             let step = nice_step(span, f64::from(axis.width / 90.0));
@@ -444,24 +450,20 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         Stroke::default().with_color(faint).with_width(1.0),
                     );
                 }
-                frame.fill_text(Text {
-                    content: format!("{m:.0}"),
-                    position: Point::new(x, size.height - BOTTOM + 4.0),
-                    color: t.muted_foreground,
-                    size: small,
-                    align_x: alignment::Horizontal::Center.into(),
-                    ..Text::default()
-                });
+                frame.fill_text(paint::centred(paint::text(
+                    format!("{m:.0}"),
+                    Point::new(x, size.height - BOTTOM + 4.0),
+                    t.muted_foreground,
+                    11.0,
+                )));
                 m += step;
             }
-            frame.fill_text(Text {
-                content: "m".into(),
-                position: Point::new(LEFT - 8.0, size.height - BOTTOM + 4.0),
-                color: t.muted_foreground,
-                size: small,
-                align_x: alignment::Horizontal::Right.into(),
-                ..Text::default()
-            });
+            frame.fill_text(paint::right(paint::text(
+                "m",
+                Point::new(LEFT - 8.0, size.height - BOTTOM + 4.0),
+                t.muted_foreground,
+                11.0,
+            )));
             // Where each stretch begins.
             for (name, at) in self.marks {
                 if *at < self.window.0 || *at > self.window.1 {
@@ -472,29 +474,18 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                     let last = rects.last().unwrap_or(first);
                     frame.stroke(
                         &Path::line(Point::new(x, first.y), Point::new(x, last.y + last.height)),
-                        Stroke {
-                            line_dash: LineDash {
-                                segments: &[3.0, 4.0],
-                                offset: 0,
-                            },
-                            ..Stroke::default()
-                                .with_color(Color {
-                                    a: 0.35,
-                                    ..t.muted_foreground
-                                })
-                                .with_width(1.0)
-                        },
+                        paint::dashed(
+                            Stroke::default()
+                                .with_color(paint::fade(t.muted_foreground, 0.35))
+                                .with_width(1.0),
+                        ),
                     );
-                    frame.fill_text(Text {
-                        content: name.clone(),
-                        position: Point::new(x + 3.0, first.y + 2.0),
-                        color: Color {
-                            a: 0.7,
-                            ..t.muted_foreground
-                        },
-                        size: Pixels(10.0),
-                        ..Text::default()
-                    });
+                    frame.fill_text(paint::text(
+                        name.clone(),
+                        Point::new(x + 3.0, first.y + 2.0),
+                        paint::fade(t.muted_foreground, 0.7),
+                        10.0,
+                    ));
                 }
             }
             let amber = Color::from_rgb8(0xfb, 0xbf, 0x24);
@@ -507,16 +498,15 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                     frame.stroke(
                         &Path::line(Point::new(x, first.y), Point::new(x, last.y + last.height)),
                         Stroke::default()
-                            .with_color(Color { a: 0.7, ..amber })
+                            .with_color(paint::fade(amber, 0.7))
                             .with_width(1.0),
                     );
-                    frame.fill_text(Text {
-                        content: what.clone(),
-                        position: Point::new(x + 3.0, first.y + 14.0),
-                        color: amber,
-                        size: Pixels(10.0),
-                        ..Text::default()
-                    });
+                    frame.fill_text(paint::text(
+                        what.clone(),
+                        Point::new(x + 3.0, first.y + 14.0),
+                        amber,
+                        10.0,
+                    ));
                 }
             }
             for ((strip, r), range) in self.strips.iter().zip(&rects).zip(&ranges) {
@@ -535,39 +525,33 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                             .with_color(if strong {
                                 t.muted_foreground
                             } else {
-                                Color {
-                                    a: 0.25,
-                                    ..t.border
-                                }
+                                paint::fade(t.border, 0.25)
                             })
                             .with_width(1.0),
                     );
-                    frame.fill_text(Text {
-                        content: tick_text(*v, &ticks),
-                        position: Point::new(LEFT - 6.0, y),
-                        color: t.muted_foreground,
-                        size: Pixels(10.0),
-                        align_x: alignment::Horizontal::Right.into(),
-                        align_y: alignment::Vertical::Center,
-                        ..Text::default()
-                    });
+                    frame.fill_text(paint::middle(paint::right(paint::text(
+                        tick_text(*v, &ticks),
+                        Point::new(LEFT - 6.0, y),
+                        t.muted_foreground,
+                        10.0,
+                    ))));
                 }
-                frame.fill_text(Text {
-                    content: strip.label.clone(),
-                    position: Point::new(6.0, r.y + r.height / 2.0 - 7.0),
-                    color: t.foreground,
-                    size: Pixels(12.0),
-                    max_width: LEFT - 46.0,
-                    ..Text::default()
-                });
+                frame.fill_text(paint::narrow(
+                    paint::text(
+                        strip.label.clone(),
+                        Point::new(6.0, r.y + r.height / 2.0 - 7.0),
+                        t.foreground,
+                        12.0,
+                    ),
+                    LEFT - 46.0,
+                ));
                 if !strip.unit.is_empty() {
-                    frame.fill_text(Text {
-                        content: strip.unit.to_string(),
-                        position: Point::new(6.0, r.y + r.height / 2.0 + 8.0),
-                        color: t.muted_foreground,
-                        size: Pixels(10.0),
-                        ..Text::default()
-                    });
+                    frame.fill_text(paint::text(
+                        strip.unit.to_string(),
+                        Point::new(6.0, r.y + r.height / 2.0 + 8.0),
+                        t.muted_foreground,
+                        10.0,
+                    ));
                 }
                 frame.with_clip(*r, |f| {
                     // The reference last, on top.
@@ -612,10 +596,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                 over.stroke(
                     &Path::line(Point::new(x, r.y), Point::new(x, r.y + r.height)),
                     Stroke::default()
-                        .with_color(Color {
-                            a: 0.8,
-                            ..t.foreground
-                        })
+                        .with_color(paint::fade(t.foreground, 0.8))
                         .with_width(1.0),
                 );
                 // Each lap's value, in its color, at the top of the strip.
@@ -649,18 +630,14 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                     over.fill_rectangle(
                         Point::new(at_x - 3.0, r.y + 3.0),
                         Size::new(width, 15.0),
-                        Color {
-                            a: 0.85,
-                            ..t.background
-                        },
+                        paint::fade(t.background, 0.85),
                     );
-                    over.fill_text(Text {
+                    over.fill_text(paint::text(
                         content,
-                        position: Point::new(at_x, r.y + 4.0),
+                        Point::new(at_x, r.y + 4.0),
                         color,
-                        size: small,
-                        ..Text::default()
-                    });
+                        11.0,
+                    ));
                     at_x += width;
                 }
             }
@@ -670,14 +647,12 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                 Size::new(68.0, BOTTOM - 1.0),
                 t.background,
             );
-            over.fill_text(Text {
-                content: format!("{m:.0} m"),
-                position: Point::new(x, size.height - BOTTOM + 4.0),
-                color: t.foreground,
-                size: small,
-                align_x: alignment::Horizontal::Center.into(),
-                ..Text::default()
-            });
+            over.fill_text(paint::centred(paint::text(
+                format!("{m:.0} m"),
+                Point::new(x, size.height - BOTTOM + 4.0),
+                t.foreground,
+                11.0,
+            )));
         }
         vec![traces, over.into_geometry()]
     }
@@ -706,6 +681,9 @@ mod tests {
         let v = [10.0, 20.0, f64::NAN];
         assert_eq!(value_at(&grid, &v, 0.4), Some(10.0));
         assert_eq!(value_at(&grid, &v, 0.6), Some(20.0));
+        assert_eq!(value_at(&grid, &v, 1.4), Some(20.0));
+        assert_eq!(first_from(&grid, 1.0), 1);
+        assert_eq!(first_from(&grid, 1.1), 2);
         assert_eq!(value_at(&grid, &v, 1.9), None);
         assert_eq!(value_at(&grid, &v, 9.0), None);
         assert_eq!(value_at(&[], &v, 1.0), None);
@@ -717,6 +695,7 @@ mod tests {
         assert_eq!(ticks((62.5, 288.0)), [100.0, 200.0]);
         let t = ticks((-0.04, 0.19));
         assert_eq!(t, [0.0, 0.1]);
+        assert_eq!(ticks((-0.31, 0.31)), [-0.2, 0.0, 0.2]);
         assert_eq!(tick_text(t[1], &t), "0.1");
         assert_eq!(tick_text(100.0, &[0.0, 50.0]), "100");
     }
@@ -889,6 +868,7 @@ mod tests {
         assert_eq!(tick_text(0.25, &[0.0, 0.05]), "0.25");
         assert_eq!(tick_text(2.0, &[1.0]), "2");
         assert_eq!(tick_text(2.0, &[0.0, 1.0]), "2");
+        assert_eq!(tick_text(1.5, &[1.0, 1.5]), "1.5");
         assert_eq!(ticks((0.0, 1e9)).len(), 6);
     }
 
@@ -1016,6 +996,15 @@ mod tests {
             Some((Some(Got::I(Interaction::Hover(None))), Ignored))
         );
         assert!(st.drag.is_none());
+        // Zoomed to 500 m over the 1000 px: half a metre a pixel.
+        st.last_click = None;
+        g.window = (1000.0, 1500.0);
+        let _ = act(&g, &mut st, press, Point::new(LEFT + 500.0, 50.0));
+        assert_eq!(
+            act(&g, &mut st, moved, Point::new(LEFT + 400.0, 50.0)),
+            Some((Some(Got::I(Interaction::Pan(50.0))), Ignored))
+        );
+        st.drag = None;
         assert_eq!(
             act(&g, &mut st, press, Point::new(5.0, 900.0)),
             None,

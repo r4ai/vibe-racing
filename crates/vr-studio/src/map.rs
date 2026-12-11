@@ -1,9 +1,10 @@
 //! The track as driven by the reference lap, seen from above: where the
 //! cursor is, the stretch on screen, and the names of the corners.
 
+use crate::paint;
 use iced::mouse;
-use iced::widget::canvas::{self, Cache, Frame, Geometry, Path, Stroke, Text};
-use iced::{Color, Pixels, Point, Rectangle, Renderer, Theme, alignment};
+use iced::widget::canvas::{self, Cache, Frame, Geometry, Path, Stroke};
+use iced::{Color, Point, Rectangle, Renderer, Theme};
 
 /// The line of the lap: metres east and north, at distances from the line.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -32,12 +33,9 @@ impl Line {
 
     /// The distance of the point of the line nearest to `(x, y)`.
     pub fn nearest(&self, x: f64, y: f64) -> Option<f64> {
+        let away = |i: usize| (self.x[i] - x).powi(2) + (self.y[i] - y).powi(2);
         (0..self.x.len())
-            .min_by(|&a, &b| {
-                let da = (self.x[a] - x).powi(2) + (self.y[a] - y).powi(2);
-                let db = (self.x[b] - x).powi(2) + (self.y[b] - y).powi(2);
-                da.total_cmp(&db)
-            })
+            .min_by(|&a, &b| away(a).total_cmp(&away(b)))
             .and_then(|i| self.distance.get(i).copied())
     }
 }
@@ -151,15 +149,12 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
         let t = shadcn_iced::tokens(theme).palette;
         let Some(fit) = Fit::new(self.line, bounds, PAD) else {
             let mut f = Frame::new(renderer, bounds.size());
-            f.fill_text(Text {
-                content: "走行ラインがありません".into(),
-                position: Point::new(bounds.width / 2.0, bounds.height / 2.0),
-                color: t.muted_foreground,
-                size: Pixels(12.0),
-                align_x: alignment::Horizontal::Center.into(),
-                align_y: alignment::Vertical::Center,
-                ..Text::default()
-            });
+            f.fill_text(paint::middle(paint::centred(paint::text(
+                "走行ラインがありません",
+                Point::new(bounds.width / 2.0, bounds.height / 2.0),
+                t.muted_foreground,
+                12.0,
+            ))));
             return vec![f.into_geometry()];
         };
         let l = self.line;
@@ -173,10 +168,7 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
             f.stroke(
                 &path,
                 Stroke::default()
-                    .with_color(Color {
-                        a: 0.35,
-                        ..t.foreground
-                    })
+                    .with_color(paint::fade(t.foreground, 0.35))
                     .with_width(5.0),
             );
             for (a, b, color) in self.stretches {
@@ -200,13 +192,12 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
             for (name, m) in self.labels {
                 if let Some((x, y)) = l.at(*m) {
                     let p = fit.point(x, y);
-                    f.fill_text(Text {
-                        content: name.clone(),
-                        position: Point::new(p.x + 6.0, p.y - 6.0),
-                        color: t.muted_foreground,
-                        size: Pixels(10.0),
-                        ..Text::default()
-                    });
+                    f.fill_text(paint::text(
+                        name.clone(),
+                        Point::new(p.x + 6.0, p.y - 6.0),
+                        t.muted_foreground,
+                        10.0,
+                    ));
                 }
             }
         });
@@ -226,10 +217,7 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
             over.stroke(
                 &path,
                 Stroke::default()
-                    .with_color(Color {
-                        a: 0.5,
-                        ..t.foreground
-                    })
+                    .with_color(paint::fade(t.foreground, 0.5))
                     .with_width(9.0),
             );
         }
@@ -294,7 +282,20 @@ mod tests {
         assert!(one.is_empty());
         assert_eq!(l.nearest(10.0, 90.0), Some(300.0));
         assert_eq!(l.nearest(95.0, 10.0), Some(100.0));
+        // On the line between two corners, the nearer one.
+        assert_eq!(l.nearest(70.0, 0.0), Some(100.0));
         assert_eq!(Line::default().nearest(0.0, 0.0), None);
+    }
+
+    #[test]
+    fn a_small_track_is_drawn_larger() {
+        // 100 m in 200 px: two pixels a metre.
+        let b = Rectangle::new(Point::ORIGIN, iced::Size::new(240.0, 240.0));
+        let f = Fit::new(&square(), b, 20.0).unwrap();
+        assert_eq!(f.point(0.0, 100.0), Point::new(20.0, 20.0));
+        assert_eq!(f.point(100.0, 0.0), Point::new(220.0, 220.0));
+        assert_eq!(f.metres(Point::new(220.0, 20.0)), (100.0, 100.0));
+        assert_eq!(f.metres(Point::new(70.0, 170.0)), (25.0, 25.0));
     }
 
     #[test]

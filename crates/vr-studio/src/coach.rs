@@ -55,7 +55,10 @@ pub fn stream(connect: Connect) -> impl Stream<Item = Event> {
         }
         while let Some(event) = link.rx.recv().await {
             let closed = matches!(event, AgentEvent::Closed { .. });
-            if out.send(Event::Agent(event)).await.is_err() || closed {
+            if out.send(Event::Agent(event)).await.is_err() {
+                return;
+            }
+            if closed {
                 return;
             }
         }

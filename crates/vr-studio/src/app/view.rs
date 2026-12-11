@@ -842,7 +842,7 @@ impl App {
         let pairs = Pair::ALL
             .into_iter()
             .fold(pairs, |g, p| g.label(p, p.label()));
-        let note = if self.window.1 - self.window.0 < self.length() * 0.98 {
+        let note = if self.zoomed() {
             format!(
                 "{:.0}–{:.0} m（グラフの表示範囲）",
                 self.window.0, self.window.1
@@ -1145,7 +1145,7 @@ impl App {
             col = col.push(container(r).padding([0, 12]));
         }
         let mut summary = column![table, separator(), total].spacing(6).padding(12);
-        if self.window.1 - self.window.0 < self.length() * 0.98 {
+        if self.zoomed() {
             summary = column![self.window_panel(v), separator(), summary].spacing(8);
         }
         if let Some(i) = &v.ideal {

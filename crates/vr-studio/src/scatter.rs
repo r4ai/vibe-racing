@@ -3,9 +3,10 @@
 //! against speed. Only the stretch in the graphs' window is drawn, so a
 //! corner zoomed on in the graphs is the corner seen here.
 
+use crate::paint;
 use iced::mouse;
 use iced::widget::canvas::{self, Cache, Frame, Geometry, Path, Stroke, Text};
-use iced::{Color, Pixels, Point, Rectangle, Renderer, Size, Theme, alignment};
+use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::graph::{tick_text, ticks};
 
@@ -73,11 +74,11 @@ pub fn bounds(series: &[Vec<(f64, f64)>], same_scale: bool) -> ((f64, f64), (f64
         return ((-r, r), (-r, r));
     }
     let pad = |a: f64, b: f64| {
-        if b - a < 1e-9 {
-            (a - 1.0, b + 1.0)
-        } else {
+        if b > a {
             let p = (b - a) * 0.05;
             (a - p, b + p)
+        } else {
+            (a - 1.0, b + 1.0)
         }
     };
     (pad(x0, x1), pad(y0, y1))
@@ -130,20 +131,14 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
         let geometry = self.cache.draw(renderer, bounds.size(), |f: &mut Frame| {
             let a = area(bounds.size(), self.same_scale);
             let b = self::bounds(&self.series, self.same_scale);
-            let faint = Color {
-                a: 0.12,
-                ..t.foreground
-            };
-            let label = |f: &mut Frame, s: String, p: Point, x: alignment::Horizontal| {
-                f.fill_text(Text {
-                    content: s,
-                    position: p,
-                    color: t.muted_foreground,
-                    size: Pixels(11.0),
-                    align_x: x.into(),
-                    align_y: alignment::Vertical::Center,
-                    ..Text::default()
-                });
+            let faint = paint::fade(t.foreground, 0.12);
+            let label = |f: &mut Frame, s: String, p: Point, x: fn(Text) -> Text| {
+                f.fill_text(paint::middle(x(paint::text(
+                    s,
+                    p,
+                    t.muted_foreground,
+                    11.0,
+                ))));
             };
             let tx = ticks(b.0);
             for v in &tx {
@@ -156,7 +151,7 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                     f,
                     tick_text(*v, &tx),
                     Point::new(p.x, a.y + a.height + 10.0),
-                    alignment::Horizontal::Center,
+                    paint::centred,
                 );
             }
             let ty = ticks(b.1);
@@ -170,7 +165,7 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                     f,
                     tick_text(*v, &ty),
                     Point::new(a.x - 6.0, p.y),
-                    alignment::Horizontal::Right,
+                    paint::right,
                 );
             }
             let unit = |(n, u): &(String, &str)| {
@@ -184,15 +179,14 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                 f,
                 unit(&self.x),
                 Point::new(a.x + a.width / 2.0, a.y + a.height + 26.0),
-                alignment::Horizontal::Center,
+                paint::centred,
             );
-            f.fill_text(Text {
-                content: unit(&self.y),
-                position: Point::new(a.x + 6.0, a.y + 8.0),
-                color: t.muted_foreground,
-                size: Pixels(11.0),
-                ..Text::default()
-            });
+            f.fill_text(paint::text(
+                unit(&self.y),
+                Point::new(a.x + 6.0, a.y + 8.0),
+                t.muted_foreground,
+                11.0,
+            ));
             if self.same_scale {
                 // Rings of 1 G and 2 G where they fit.
                 let c = place(a, b, (0.0, 0.0));
@@ -208,10 +202,10 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
             }
             // The reference under the others.
             for (i, s) in self.series.iter().enumerate() {
-                let color = Color {
-                    a: if i == 0 { 0.35 } else { 0.55 },
-                    ..self.colors.get(i).copied().unwrap_or(t.foreground)
-                };
+                let color = paint::fade(
+                    self.colors.get(i).copied().unwrap_or(t.foreground),
+                    if i == 0 { 0.35 } else { 0.55 },
+                );
                 let dots = Path::new(|p| {
                     for v in s {
                         p.circle(place(a, b, *v), 1.6);
@@ -231,7 +225,7 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                         f.stroke(
                             &line,
                             Stroke::default()
-                                .with_color(Color { a: 0.9, ..color })
+                                .with_color(paint::fade(color, 0.9))
                                 .with_width(1.5),
                         );
                     }
@@ -289,6 +283,15 @@ mod tests {
         );
         let none = area(Size::new(10.0, 10.0), false);
         assert_eq!((none.width, none.height), (1.0, 1.0));
+    }
+
+    #[test]
+    fn a_value_lands_on_its_pixel() {
+        let a = Rectangle::new(Point::new(10.0, 20.0), Size::new(100.0, 50.0));
+        let b = ((2.0, 6.0), (1.0, 3.0));
+        assert_eq!(place(a, b, (3.0, 2.0)), Point::new(35.0, 45.0));
+        assert_eq!(place(a, b, (2.0, 1.0)), Point::new(10.0, 70.0));
+        assert_eq!(place(a, b, (6.0, 3.0)), Point::new(110.0, 20.0));
     }
 
     #[test]

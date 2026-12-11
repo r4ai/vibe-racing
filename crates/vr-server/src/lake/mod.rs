@@ -549,7 +549,7 @@ impl Writer {
             "telemetry" => TELEMETRY.replace_written(),
             "cars" => CARS.replace_written(),
             "conditions" => CONDITIONS.replace_written(),
-            "channels" => CHANNELS.replace_written(),
+            // `channels` has no fixed columns: its values are written as given.
             _ => "*".to_string(),
         };
         self.db.execute_batch(&format!(
@@ -1012,6 +1012,94 @@ mod tests {
         let mut sorted = order.clone();
         sorted.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         assert_eq!(order, sorted, "each car's rows together");
+    }
+
+    #[test]
+    fn a_seal_puts_old_doubles_of_every_table_to_their_places() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = Writer::new().unwrap();
+        let mut f = player_at(1.0, 0.1, 4000.0);
+        f.timestamp_ms = 2_000;
+        w.push(&f);
+        w.flush(tmp.path(), "s").unwrap();
+        let lake = folder(tmp.path(), "s");
+        // Files of the first format, all doubles, beside the parts.
+        let old = |table: &str, select: &str| {
+            let path = lake.join(table).join("part-1500.parquet");
+            w.db.execute_batch(&format!(
+                "COPY (SELECT 's' AS session, -1.0::DOUBLE AS t, {select}) TO '{}' (FORMAT parquet)",
+                query::sql_path(&path)
+            ))
+            .unwrap();
+        };
+        old("cars", "1 AS idx, 123.456::DOUBLE AS speed_kmh");
+        old("conditions", "21.27::DOUBLE AS air_temp_c");
+        assert!(w.seal(tmp.path(), "s").unwrap() >= 4);
+        let run = |table: &str| query::sql_path(&lake.join(table).join("run-1500.parquet"));
+        let cars: Vec<(i32, String, f64)> =
+            w.db.prepare(&format!(
+                "SELECT idx, typeof(speed_kmh), speed_kmh::DOUBLE FROM read_parquet('{}')",
+                run("cars")
+            ))
+            .unwrap()
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get::<_, Option<f64>>(2)?.unwrap_or(-1.0),
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(cars.len(), 2);
+        assert_eq!(cars[0].0, 0, "each car's rows together, by number");
+        assert_eq!(cars[1], (1, "DECIMAL(18,1)".into(), 123.5));
+        let air: (String, f64) = w
+            .db
+            .query_row(
+                &format!(
+                    "SELECT typeof(air_temp_c), air_temp_c::DOUBLE FROM read_parquet('{}') WHERE t < 0",
+                    run("conditions")
+                ),
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(air, ("DECIMAL(18,1)".into(), 21.3));
+    }
+
+    #[test]
+    fn a_single_part_is_sealed_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = Writer::new().unwrap();
+        let mut f = player_at(1.0, 0.1, 4000.0);
+        f.timestamp_ms = 2_000;
+        w.push(&f);
+        w.flush(tmp.path(), "s").unwrap();
+        let lake = folder(tmp.path(), "s");
+        assert_eq!(files(&lake.join("cars")), ["part-2000.parquet"]);
+        // Written in the format of now, but not yet the run of a session.
+        assert!(w.seal(tmp.path(), "s").unwrap() >= 3);
+        assert_eq!(files(&lake.join("cars")), ["run-2000.parquet"]);
+        assert_eq!(files(&lake.join("telemetry")), ["run-2000.parquet"]);
+        assert_eq!(w.seal(tmp.path(), "s").unwrap(), 0);
+    }
+
+    #[test]
+    fn rows_are_ordered_so_that_each_differs_little_from_the_one_before() {
+        assert_eq!(order("cars"), "idx, t");
+        assert_eq!(order("crossings"), "idx, t");
+        assert_eq!(order("channels"), "name, t");
+        assert_eq!(order("corners"), "lap, number");
+        assert_eq!(order("telemetry"), "t");
+        let numbers = telemetry_numbers();
+        assert_eq!(
+            numbers[..6],
+            ["t", "ts_ms", "lap", "lap_pct", "lap_m", "lap_time"]
+        );
+        assert!(numbers.iter().any(|n| n == "speed_kmh"));
+        assert!(!numbers.iter().any(|n| n == "session" || n == "surface"));
     }
 
     #[test]

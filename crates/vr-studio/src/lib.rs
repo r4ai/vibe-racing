@@ -6,4 +6,5 @@ pub mod coach;
 pub mod fonts;
 pub mod graph;
 pub mod map;
+mod paint;
 pub mod scatter;

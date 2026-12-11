@@ -382,6 +382,12 @@ pub const LAP_COLORS: [Color; 5] = [
 
 const MAX_LAPS: usize = 5;
 
+/// Laps within a metre of each other are of the same track: the window
+/// stays where it was when the laps compared change.
+fn same_length(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1.0
+}
+
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -659,9 +665,8 @@ impl App {
             },
             Message::Pick(m) => {
                 self.cursor = Some(m);
-                let half = (self.window.1 - self.window.0) / 2.0;
-                let span = self.length();
-                if half * 2.0 < span * 0.98 {
+                if self.zoomed() {
+                    let half = (self.window.1 - self.window.0) / 2.0;
                     self.set_window(m - half, m + half);
                 }
             }
@@ -804,7 +809,7 @@ impl App {
                 })
                 .collect()
         });
-        let zoomed = self.window.1 - self.window.0 < self.length() * 0.98;
+        let zoomed = self.zoomed();
         let context = vr_lab::coach::Context {
             session: id,
             track: self.record.as_ref().and_then(|r| r.track.as_deref()),
@@ -1007,6 +1012,12 @@ impl App {
         self.view.as_ref().map_or(1.0, |v| v.length.max(1.0))
     }
 
+    /// Whether the window shows less than the whole lap. A window within 2 %
+    /// of the lap is the lap: the edges are rounding, not a choice.
+    pub fn zoomed(&self) -> bool {
+        self.window.1 - self.window.0 < self.length() * 0.98
+    }
+
     fn set_window(&mut self, a: f64, b: f64) {
         let len = self.length();
         let span = (b - a).clamp(20.0, len);
@@ -1180,12 +1191,7 @@ impl App {
             .iter()
             .map(|k| {
                 let d = &self.data[k];
-                let mut l = LapData {
-                    channels: Default::default(),
-                    x: Vec::new(),
-                    y: Vec::new(),
-                    ..(**d).clone_without_channels()
-                };
+                let mut l = d.clone_without_channels();
                 for c in &raw {
                     if let Some(v) = d.channels.get(c) {
                         l.channels.insert(c.clone(), v.clone());
@@ -1265,7 +1271,7 @@ impl App {
         let same = self
             .view
             .as_ref()
-            .is_some_and(|v| (v.length - length).abs() < 1.0);
+            .is_some_and(|v| same_length(v.length, length));
         self.view = Some(View {
             keys,
             line: map::Line {
@@ -1416,6 +1422,109 @@ mod tests {
 
     fn close(a: (f64, f64), b: (f64, f64)) -> bool {
         (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+    }
+
+    #[test]
+    fn presets_name_their_channels() {
+        assert_eq!(Preset::Driver.channels(), vr_lab::channels::DEFAULT);
+        assert_eq!(
+            Preset::Tyres.channels(),
+            [
+                "speed_kmh",
+                "lf_temp_m_c",
+                "rf_temp_m_c",
+                "lr_temp_m_c",
+                "rr_temp_m_c"
+            ]
+        );
+        assert_eq!(
+            Preset::Suspension.channels(),
+            [
+                "speed_kmh",
+                "lf_ride_mm",
+                "rr_ride_mm",
+                "lf_shock_mps",
+                "rr_shock_mps"
+            ]
+        );
+        assert_eq!(
+            Preset::Engine.channels(),
+            ["speed_kmh", "rpm", "gear", "throttle_pct", "water_temp_c"]
+        );
+        assert_eq!(err("no such session"), "no such session");
+        assert!(same_length(4600.0, 4600.5) && same_length(4600.5, 4600.0));
+        assert!(!same_length(4600.0, 4601.0) && !same_length(4601.0, 4600.0));
+    }
+
+    #[test]
+    fn a_pick_moves_the_window_only_when_zoomed() {
+        let dir = tempfile::tempdir().unwrap();
+        keep(dir.path(), 5);
+        let mut app = App::new(SessionStore::new(dir.path()));
+        let _ = app.update(Message::Library(load_library(&app.store)));
+        let record = open_session(&app.store, ID).unwrap();
+        let _ = app.update(Message::Opened(Ok(record.clone())));
+
+        // A lap is read once, however often it is asked for.
+        let first = app.picked[0].clone();
+        assert_eq!(app.load(first.clone()).units(), 0, "already being read");
+        settle(&mut app);
+        assert_eq!(app.load(first).units(), 0, "already read");
+        let other = record
+            .laps
+            .iter()
+            .map(|l| key(l.lap))
+            .find(|k| !app.picked.contains(k))
+            .unwrap();
+        assert_eq!(app.load(other.clone()).units(), 1);
+        assert_eq!(app.load(other).units(), 0);
+        settle(&mut app);
+
+        let l = app.length();
+        assert!(l > 4000.0, "{l}");
+        assert!(!app.zoomed());
+        let _ = app.update(Message::Pick(1000.0));
+        assert_eq!((app.cursor, app.window), (Some(1000.0), (0.0, l)));
+        // Within 2 % of the lap is the whole lap.
+        app.window = (0.0, l * 0.98);
+        assert!(!app.zoomed());
+        app.window = (l * 0.01, l);
+        assert!(!app.zoomed());
+        app.window = (l * 0.5, l * 0.6);
+        assert!(app.zoomed());
+        app.window = (1000.0, 1200.0);
+        let _ = app.update(Message::Pick(2000.0));
+        assert_eq!(app.window, (1900.0, 2100.0), "centred on the pick");
+
+        // A zoom keeps the point under the pointer where it is.
+        app.window = (1000.0, 2000.0);
+        let _ = app.update(Message::Graph(Interaction::Zoom {
+            at: 1500.0,
+            factor: 0.5,
+        }));
+        assert_eq!(app.window, (1250.0, 1750.0));
+        // The rows of a window: from the first at or after its start.
+        let g = app.view.as_ref().unwrap().overlay.grid.clone();
+        app.window = (g[10], g[20]);
+        assert_eq!(app.window_rows(app.view.as_ref().unwrap()), 10..21);
+        app.window = (g[10], g[10]);
+        assert!(
+            app.window_times().iter().all(Option::is_none),
+            "one row: no time"
+        );
+
+        // Taking one expression away leaves the others.
+        for text in ["p = throttle_pct - brake_pct", "q = 2 * brake_pct"] {
+            let _ = app.update(Message::MathInput(text.into()));
+            let _ = app.update(Message::AddMath);
+        }
+        let _ = app.update(Message::RemoveMath("q".into()));
+        assert_eq!(
+            app.math.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+            ["p"]
+        );
+        assert!(app.channels.iter().any(|c| c == "p"));
+        assert!(!app.channels.iter().any(|c| c == "q"));
     }
 
     #[test]
@@ -1981,6 +2090,14 @@ mod tests {
         let _ = app.update(tool(ToolState::Running, Some("x")));
         let _ = app.update(tool(ToolState::Failed, None));
         assert_eq!(app.coach().tool, None);
+        // A tool of an earlier turn is not this one's.
+        let _ = app.update(agent(AgentEvent::Tool {
+            turn: 0,
+            id: "old".into(),
+            title: Some("old".into()),
+            state: ToolState::Running,
+        }));
+        assert_eq!(app.coach().tool, None);
         let chunk = |turn, text: &str| {
             agent(AgentEvent::Chunk {
                 turn,
@@ -2080,6 +2197,10 @@ mod tests {
             app.coach().log.last().unwrap().1,
             "エージェントとの接続が切れました"
         );
+        // The agent is started once, however often it is asked.
+        assert_eq!(app.update(Message::Ask).units(), 1);
+        app.coach.busy = false;
+        assert_eq!(app.update(Message::Ask).units(), 0, "already starting");
     }
 
     #[test]

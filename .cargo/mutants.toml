@@ -14,6 +14,10 @@
 # vr-studio/src/app/view.rs and main.rs: layout, styling and window options,
 # like vr-radio's. What the studio shows is worked out and tested in
 # app/mod.rs; the look is reviewed with `cargo run -p vr-studio --example screens`.
+# vr-studio/src/paint.rs: how the canvases write and color (text size,
+# alignment, opacity, dashes). Only the look depends on it; it is reviewed
+# with the screens example. It holds the canvases' struct expressions
+# because cargo-mutants 27 deletes their fields whatever `exclude_re` says.
 # vr-replay/src/circuit.rs: the demo circuit's car model, a generator of
 # demo data like synth. What analysis relies on (lap times in a band, the
 # corners where tracks.rs names them, braking before and full throttle
@@ -27,6 +31,7 @@ exclude_globs = [
     "crates/vr-lfs/src/fake.rs",
     "crates/vr-studio/src/app/view.rs",
     "crates/vr-studio/src/main.rs",
+    "crates/vr-studio/src/paint.rs",
     "crates/vr-replay/src/circuit.rs",
 ]
 
@@ -233,6 +238,9 @@ exclude_re = [
     # the value under the cursor) are tested; the look is reviewed with the
     # screens example.
     'vr-studio/src/(graph|map|scatter)\.rs:.*(in|replace) <impl canvas::Program<Message> for (Graph|Map|Scatter)<._(, Message)?>>::(draw|mouse_interaction)',
+    # Equality boundary on a wall-clock wait: a second click exactly 350 ms
+    # after the first, to the nanosecond.
+    'vr-studio/src/graph\.rs:.*replace < with <= in <impl canvas::Program<Message> for Graph<._, Message>>::update',
     # Equivalent: a step of 0 s adds nothing to any share of the lap.
     'vr-lab/src/stats\.rs:.*replace > with >= in pedals$',
 ]
