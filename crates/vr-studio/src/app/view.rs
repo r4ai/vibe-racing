@@ -1161,10 +1161,8 @@ impl App {
             Space::new().height(6),
         ]
         .spacing(6);
-        let mut asks: Vec<String> = self.selection_question().into_iter().collect();
-        // Few, so they are read: the stretch first, then three to start.
-        asks.extend(EXAMPLES.iter().take(3).map(|q| q.to_string()));
-        for q in asks {
+        // Few, so they are read: the stretch first, then what the tab is for.
+        for q in self.suggestions() {
             list = list.push(
                 iced::widget::mouse_area(
                     container(

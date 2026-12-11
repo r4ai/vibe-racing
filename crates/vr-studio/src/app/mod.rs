@@ -1131,6 +1131,7 @@ impl App {
         });
         let zoomed = self.zoomed();
         let context = vr_lab::coach::Context {
+            screen: Some(self.screen_name()),
             session: id,
             track: self.record.as_ref().and_then(|r| r.track.as_deref()),
             car: self.record.as_ref().and_then(|r| r.car.as_deref()),
@@ -1566,19 +1567,62 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// What the analysis shows, by name: the tab, or the AI's board.
+    pub fn screen_name(&self) -> &'static str {
+        if self.ai == Ai::Full {
+            "AI のボード"
+        } else {
+            self.mode.label()
+        }
+    }
+
+    /// Questions to start from, for what is on screen: the stretch zoomed
+    /// on first, then what the tab is for.
+    pub fn suggestions(&self) -> Vec<String> {
+        let mut asks: Vec<String> = self.selection_question().into_iter().collect();
+        let tab: &[&str] = match self.mode {
+            Mode::Graphs | Mode::Scatter => &[
+                "一番タイムを失っているコーナーを、ベストと比べて見せて",
+                "ブレーキングを最速の周と比べて、どこを直せばいい？",
+            ],
+            Mode::Sheet => &[
+                "周回ごとのペースの落ち方と、その原因になりそうなもの",
+                "タイヤ温度の推移と、前後のバランス",
+            ],
+            Mode::Race => &[
+                "順位や差が動いた周に、何があった？",
+                "前の車との差を詰めるには、どの区間で何を変える？",
+            ],
+            Mode::Setup => &[
+                "前回からのセットアップ変更は、タイムと挙動にどう効いた？",
+                "次に試すセットアップ変更を、理由と一緒に 1 つ",
+            ],
+        };
+        asks.extend(tab.iter().map(|q| q.to_string()));
+        asks.push("一番タイムを失っているコーナーを、ベストと比べて見せて".into());
+        let mut seen = HashSet::new();
+        asks.retain(|q| seen.insert(q.clone()));
+        asks.truncate(3);
+        asks
+    }
+
     /// What goes to the AI with a question, in a line: the laps compared
     /// and the stretch looked at.
     pub fn ai_context(&self) -> String {
         let names = self.view.as_ref().map_or(&[][..], |v| &v.names[..]);
+        let screen = self.screen_name();
         let Some(v) = self.view.as_ref().filter(|_| self.zoomed()) else {
-            return context_line(names, None, None);
+            return format!("{screen} · {}", context_line(names, None, None));
         };
         let spans = v
             .rows
             .iter()
             .map(|r| (r.segment.name.as_str(), r.segment.from_m, r.segment.to_m));
         let name = stretch_named(spans, self.window);
-        context_line(names, Some(self.window), name)
+        format!(
+            "{screen} · {}",
+            context_line(names, Some(self.window), name)
+        )
     }
 
     /// The question about the stretch zoomed on, named when it is one of
@@ -2995,14 +3039,14 @@ mod tests {
         // The AI is told the laps and the stretch; asked about the
         // stretch, it opens beside the analysis.
         let names = app.view.as_ref().unwrap().names.join("・");
-        assert_eq!(app.ai_context(), format!("{names} · 1 周全体"));
+        assert_eq!(app.ai_context(), format!("グラフ · {names} · 1 周全体"));
         assert_eq!(app.selection_question(), None);
         let seg = app.view.as_ref().unwrap().rows[1].segment.clone();
         let _ = app.update(Message::Segment(1));
         let (a, b) = app.window;
         assert_eq!(
             app.ai_context(),
-            format!("{names} · {} {a:.0}–{b:.0} m", seg.name)
+            format!("グラフ · {names} · {} {a:.0}–{b:.0} m", seg.name)
         );
         let asked = about_window(Some(&seg.name), app.window);
         assert_eq!(app.selection_question(), Some(asked.clone()));
@@ -3028,6 +3072,45 @@ mod tests {
         let _ = app.update(Message::Ai(Ai::Closed));
         let _ = app.update(Message::Mode(Mode::Graphs));
         assert_eq!(app.ai, Ai::Closed, "a tab does not open the AI");
+        // The questions to start from follow the tab, the stretch first.
+        assert_eq!(app.suggestions()[0], app.selection_question().unwrap());
+        assert_eq!(app.suggestions().len(), 3);
+        assert_eq!(app.screen_name(), "グラフ");
+        assert!(app.brief("x").contains("画面は「グラフ」を見ています。\n"));
+        let _ = app.update(Message::Mode(Mode::Setup));
+        assert_eq!(
+            app.suggestions(),
+            [
+                app.selection_question().unwrap(),
+                "前回からのセットアップ変更は、タイムと挙動にどう効いた？".to_string(),
+                "次に試すセットアップ変更を、理由と一緒に 1 つ".to_string(),
+            ]
+        );
+        let _ = app.update(Message::Ai(Ai::Full));
+        assert_eq!(app.screen_name(), "AI のボード");
+        let _ = app.update(Message::Ai(Ai::Closed));
+        let _ = app.update(Message::Mode(Mode::Graphs));
+        let _ = app.update(Message::Nav(Nav::Reset));
+        assert_eq!(
+            app.suggestions(),
+            [
+                "一番タイムを失っているコーナーを、ベストと比べて見せて",
+                "ブレーキングを最速の周と比べて、どこを直せばいい？",
+            ],
+            "the same question once"
+        );
+        let _ = app.update(Message::Mode(Mode::Race));
+        assert_eq!(app.suggestions().len(), 3);
+        assert_eq!(app.suggestions()[0], "順位や差が動いた周に、何があった？");
+        let _ = app.update(Message::Mode(Mode::Sheet));
+        assert_eq!(app.suggestions()[1], "タイヤ温度の推移と、前後のバランス");
+        let _ = app.update(Message::Mode(Mode::Scatter));
+        assert_eq!(
+            app.suggestions()[1],
+            "ブレーキングを最速の周と比べて、どこを直せばいい？"
+        );
+        let _ = app.update(Message::Mode(Mode::Graphs));
+        let _ = app.update(Message::Segment(1));
         let _ = app.update(Message::Nav(Nav::Reset));
         let mut bare = App::new(app.store.clone());
         assert!(bare.race_log().is_empty() && bare.setup_rows().is_empty());

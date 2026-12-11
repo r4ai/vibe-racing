@@ -46,6 +46,8 @@ pub struct Context<'a> {
     /// What the driver changed in the car on the laps compared:
     /// `L2 1234 m BB 56.5 → 56`.
     pub adjustments: Vec<String>,
+    /// The view open when asked (`ランシート`): what "this" means.
+    pub screen: Option<&'a str>,
 }
 
 /// `8 m 遅い` for metres further on, `5 m 早い` for metres sooner.
@@ -91,6 +93,9 @@ pub fn brief(c: &Context, question: &str) -> String {
             c.session,
             about.join("、")
         ));
+    }
+    if let Some(s) = c.screen {
+        out.push_str(&format!("画面は「{s}」を見ています。\n"));
     }
     if !c.laps.is_empty() {
         let laps: Vec<String> = c
@@ -320,10 +325,12 @@ mod tests {
             window: Some((818.4, 1111.6)),
             setup_changes: vec!["WingAngle 6 deg → 7 deg（+1 deg）".into()],
             adjustments: vec!["L5 1234 m BB 56.5 → 56".into(), "L5 2000 m TC 3 → 4".into()],
+            screen: Some("グラフ"),
         };
         let b = brief(&c, "  T1 は？ ");
         let want = "vr-studio からの相談です。\n\
             セッション s（Spa、GT3）\n\
+            画面は「グラフ」を見ています。\n\
             比べている周: L1 1:30.100（基準）、L2 --\n\
             同じ表は `vr lab compare s:1 s:2`、波形は `vr lab trace s:1 s:2` で出せます。\n\
             いま 818–1112 m を拡大して見ています。\n\

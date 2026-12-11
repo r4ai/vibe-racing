@@ -222,6 +222,11 @@ fn main() {
     let _ = app.update(Message::Previous(id.into(), Some(Box::new(before))));
     let _ = app.update(Message::Mode(Show::Setup));
     render("setup", &app, &theme);
+    // The AI beside the setup: questions about the setup to start from.
+    let _ = app.update(Message::Graph(Interaction::Reset));
+    let _ = app.update(Message::Ai(Ai::Side));
+    render("dock-setup", &app, &theme);
+    let _ = app.update(Message::Ai(Ai::Closed));
     let _ = app.update(Message::Mode(Show::Graphs));
 
     // A channel worked out from two others.
