@@ -359,27 +359,27 @@ fn smooth(v: &[f64], time: &[f64], seconds: f64) -> Vec<f64> {
         return v[..n].to_vec();
     }
     let half = seconds / 2.0;
-    let (mut lo, mut hi, mut sum, mut count) = (0, 0, 0.0, 0usize);
-    (0..n)
-        .map(|i| {
-            while hi < n && time[hi] <= time[i] + half {
-                if v[hi].is_finite() {
-                    sum += v[hi];
-                    count += 1;
-                }
-                hi += 1;
-            }
-            while lo < hi && time[lo] < time[i] - half {
-                if v[lo].is_finite() {
-                    sum -= v[lo];
-                    count -= 1;
-                }
-                lo += 1;
-            }
+    let time = &time[..n];
+    // Running sums of the finite values and their count, so each window is
+    // two lookups: rows [lo, hi) are the ones within half a window.
+    let mut sums = vec![(0.0, 0usize)];
+    for x in &v[..n] {
+        let (sum, count) = sums[sums.len() - 1];
+        sums.push(if x.is_finite() {
+            (sum + x, count + 1)
+        } else {
+            (sum, count)
+        });
+    }
+    time.iter()
+        .map(|t| {
+            let lo = time.partition_point(|s| *s < t - half);
+            let hi = time.partition_point(|s| *s <= t + half);
+            let count = sums[hi].1 - sums[lo].1;
             if count == 0 {
                 f64::NAN
             } else {
-                sum / count as f64
+                (sums[hi].0 - sums[lo].0) / count as f64
             }
         })
         .collect()
@@ -460,6 +460,7 @@ mod tests {
         assert_eq!(eval("8 / 2 / 2"), [2.0; 4]);
         assert_eq!(eval("8 - 2 - 2"), [4.0; 4]);
         assert_eq!(eval("-2 * -3"), [6.0; 4]);
+        assert_eq!(eval("-(1 + 2) + 1"), [-2.0; 4]);
         assert_eq!(eval("1.5"), [1.5; 4]);
     }
 
