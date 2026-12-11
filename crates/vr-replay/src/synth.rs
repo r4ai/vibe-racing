@@ -848,6 +848,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_demo_driver_varies_by_lap_and_heats_the_car() {
+        assert_eq!(SynthConfig::demo().tyre_deg_s, 0.08, "tyres wear");
+        assert!((PIT_LIMIT_MPS * 3.6 - 80.0).abs() < 1e-9);
+        let mut d = Demo::new();
+        d.plan(1, 0.0, 0.0);
+        let first = d.lap.time.last().copied().unwrap();
+        d.plan(2, 0.0, 0.0);
+        let second = d.lap.time.last().copied().unwrap();
+        assert_ne!(first, second, "no two laps alike");
+        let (brakes, tyres) = (d.brakes, d.tyres);
+        for k in 0..600 {
+            d.heat(f64::from(k) / 600.0, 0.05);
+        }
+        assert_ne!(d.brakes, brakes);
+        assert_ne!(d.tyres, tyres);
+    }
+
+    #[test]
     fn synthetic_race_finishes() {
         let frames = synth_frames(
             SynthConfig {
