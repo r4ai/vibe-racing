@@ -849,6 +849,7 @@ fn sessions_can_be_managed() {
     );
     // Kept expressions: added, replaced, forgotten, read by every command.
     assert_eq!(stdout(&run(&disc, &["lab", "math"])), "");
+    assert!(!dir.join("math.txt").exists(), "a listing writes nothing");
     let kept = stdout(&run(
         &disc,
         &["lab", "math", "--add", "a=1", "--add", "b = a * 2"],
