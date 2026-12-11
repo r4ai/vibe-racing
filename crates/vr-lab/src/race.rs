@@ -286,6 +286,91 @@ pub fn words(key: &str) -> String {
     out
 }
 
+/// Setup words in Japanese, longest first: the words of [`words`], lower
+/// case. A word not here stays as the game wrote it.
+const JAPANESE: [(&str, &str); 44] = [
+    ("brake pressure bias", "ブレーキバランス"),
+    ("anti roll bar", "スタビライザー"),
+    ("traction control", "トラクションコントロール"),
+    ("starting pressure", "冷間空気圧"),
+    ("cold pressure", "冷間空気圧"),
+    ("ride height", "車高"),
+    ("wing angle", "ウイング角"),
+    ("wing setting", "ウイング"),
+    ("spring rate", "スプリングレート"),
+    ("bump stiff", "バンプ"),
+    ("rebound stiff", "リバウンド"),
+    ("ls bump", "低速バンプ"),
+    ("hs bump", "高速バンプ"),
+    ("ls rebound", "低速リバウンド"),
+    ("hs rebound", "高速リバウンド"),
+    ("brake bias", "ブレーキバランス"),
+    ("fuel level", "燃料"),
+    ("diff preload", "デフプリロード"),
+    ("toe in", "トー"),
+    ("left front", "左フロント"),
+    ("right front", "右フロント"),
+    ("left rear", "左リア"),
+    ("right rear", "右リア"),
+    ("in car dials", "車内調整"),
+    ("arb", "スタビライザー"),
+    ("blades", "ブレード"),
+    ("camber", "キャンバー"),
+    ("caster", "キャスター"),
+    ("toe", "トー"),
+    ("front", "フロント"),
+    ("rear", "リア"),
+    ("tyres", "タイヤ"),
+    ("tires", "タイヤ"),
+    ("chassis", "シャシー"),
+    ("brakes", "ブレーキ"),
+    ("dampers", "ダンパー"),
+    ("damper", "ダンパー"),
+    ("aero", "エアロ"),
+    ("drivetrain", "駆動系"),
+    ("gear", "ギア"),
+    ("preload", "プリロード"),
+    ("bump", "バンプ"),
+    ("rebound", "リバウンド"),
+    ("spring", "スプリング"),
+];
+
+/// A setup key read in Japanese where its words are known: `ColdPressure`
+/// → `冷間空気圧`, `LeftFront` → `左フロント`, `ArbBlades` →
+/// `スタビライザーブレード`. Unknown words stay in English, spaced by
+/// [`words`]. For reading only; the key is what agents look up.
+pub fn label(key: &str) -> String {
+    let spaced = words(key);
+    let given: Vec<&str> = spaced.split(' ').filter(|w| !w.is_empty()).collect();
+    let lower: Vec<String> = given.iter().map(|w| w.to_lowercase()).collect();
+    let mut pieces: Vec<String> = Vec::new();
+    // What is left to read: each piece takes its words off the front, so
+    // the reading always moves on.
+    let (mut rest, mut rest_given) = (&lower[..], &given[..]);
+    while let Some(first) = rest_given.first() {
+        let found = JAPANESE.iter().find_map(|(en, ja)| {
+            let n = en.split(' ').count();
+            (rest.get(..n)?.join(" ") == *en).then_some((n, ja))
+        });
+        let (n, piece) = match found {
+            Some((n, ja)) => (n, ja.to_string()),
+            None => (1, first.to_string()),
+        };
+        pieces.push(piece);
+        (rest, rest_given) = (&rest[n..], &rest_given[n..]);
+    }
+    // Japanese runs on without spaces; a space sets English apart.
+    let mut out = String::new();
+    for p in pieces {
+        let english = p.is_ascii();
+        if out.chars().last().is_some_and(|c| c.is_ascii()) || (english && !out.is_empty()) {
+            out.push(' ');
+        }
+        out.push_str(&p);
+    }
+    out
+}
+
 /// `now - before` where both start with a number and share a unit.
 pub fn delta(before: &str, now: &str) -> Option<String> {
     fn split(v: &str) -> Option<(f64, &str, usize)> {
@@ -694,6 +779,21 @@ mod tests {
         assert_eq!(words("Rear2Wing"), "Rear2 Wing");
         assert_eq!(words("aB"), "a B");
         assert_eq!(words(""), "");
+    }
+
+    #[test]
+    fn setup_keys_read_in_japanese_where_known() {
+        assert_eq!(label("ColdPressure"), "冷間空気圧");
+        assert_eq!(label("LeftFront"), "左フロント");
+        assert_eq!(label("ArbBlades"), "スタビライザーブレード");
+        assert_eq!(label("BrakePressureBias"), "ブレーキバランス");
+        assert_eq!(label("Brake bias"), "ブレーキバランス");
+        assert_eq!(label("LsBump"), "低速バンプ");
+        // Unknown words stay, spaced, and sit beside known ones.
+        assert_eq!(label("TopSpeedGear"), "Top Speed ギア");
+        assert_eq!(label("FrontMasterCylinder"), "フロント Master Cylinder");
+        assert_eq!(label("Rear2Wing"), "Rear2 Wing");
+        assert_eq!(label(""), "");
     }
 
     #[test]

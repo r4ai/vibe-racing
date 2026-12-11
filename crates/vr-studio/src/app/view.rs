@@ -517,7 +517,7 @@ impl App {
                         text(
                             row_.group
                                 .split('/')
-                                .map(vr_lab::race::words)
+                                .map(vr_lab::race::label)
                                 .collect::<Vec<_>>()
                                 .join(" / "),
                         )
@@ -530,9 +530,15 @@ impl App {
             }
             let changed = row_.before.is_some();
             let mut line = row![
-                text(vr_lab::race::words(&row_.name))
-                    .size(style::text::SM)
-                    .width(260),
+                // In Japanese, with the game's own word below for those who
+                // know the garage by it.
+                column![
+                    text(vr_lab::race::label(&row_.name)).size(style::text::SM),
+                    text(vr_lab::race::words(&row_.name))
+                        .size(style::text::XS)
+                        .style(muted),
+                ]
+                .width(260),
                 text(row_.value)
                     .size(style::text::SM)
                     .font(if changed {
