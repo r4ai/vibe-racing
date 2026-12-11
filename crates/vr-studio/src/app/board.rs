@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use iced::widget::canvas::Cache;
-use vr_lab::board::{Board, LapRef, Node};
+use vr_lab::board::{Board, LapRef, Node, Surface};
 use vr_lab::compare::{self, Overlay, SegmentRow};
 use vr_lab::lap::LapData;
 use vr_lab::math::Definition;
@@ -216,6 +216,34 @@ fn window(node: &Node) -> Option<(f64, f64)> {
     }
 }
 
+/// Where an answer looks, to open in the graphs: the laps and window of
+/// its lap graph, else of the first part with a window.
+pub fn focus_of(s: &Surface) -> Option<(Vec<String>, (f64, f64))> {
+    let graph = s
+        .components
+        .values()
+        .find(|n| matches!(n, Node::LapGraph { .. }) && window(n).is_some());
+    let node = graph.or_else(|| {
+        s.components
+            .values()
+            .find(|n| !n.laps().is_empty() && window(n).is_some())
+    })?;
+    Some((node.laps().to_vec(), window(node)?))
+}
+
+/// What to try next run: the call to action of the newest answer that has
+/// one; a warning is not one.
+pub fn next_run(board: &Board) -> Option<String> {
+    board.surfaces.iter().rev().find_map(|s| {
+        s.components.values().find_map(|n| match n {
+            Node::Callout { text, tone } if tone.as_deref() != Some("warning") => {
+                Some(s.text(text)).filter(|t| !t.is_empty())
+            }
+            _ => None,
+        })
+    })
+}
+
 /// Every lap panel of the board, with the laps it names (`None` where a
 /// name is wrong or names no lap).
 pub fn wanted(
@@ -387,6 +415,52 @@ mod tests {
             b.apply(serde_json::from_value(m).unwrap()).unwrap();
         }
         b
+    }
+
+    #[test]
+    fn an_answer_opens_in_the_graphs_and_says_what_to_try() {
+        // The lap graph first, whatever its id; else the first part with
+        // laps and a window; a part without a window says nothing.
+        let b = board(json!([
+            {"id": "a", "component": "Measure", "label": "T", "laps": ["L3"], "stat": "time", "window": [10.0, 20.0]},
+            {"id": "z", "component": "LapGraph", "laps": ["best", "L2"], "channels": ["speed_kmh"], "window": [100.0, 200.0]},
+            {"id": "c", "component": "Callout", "text": "T5 で 2 m 奥まで", "tone": "warning"}
+        ]));
+        let s = &b.surfaces[0];
+        assert_eq!(
+            focus_of(s),
+            Some((vec!["best".to_string(), "L2".to_string()], (100.0, 200.0)))
+        );
+        assert_eq!(next_run(&b), None, "a warning is not a thing to try");
+        let b = board(json!([
+            {"id": "g", "component": "LapGraph", "laps": ["L1"], "channels": ["speed_kmh"]},
+            {"id": "m", "component": "TrackMap", "laps": ["L4"], "window": [5.0, 6.0]},
+            {"id": "c", "component": "Callout", "text": "T1 を 3 m 奥へ"}
+        ]));
+        assert_eq!(
+            focus_of(&b.surfaces[0]),
+            Some((vec!["L4".to_string()], (5.0, 6.0)))
+        );
+        assert_eq!(next_run(&b).as_deref(), Some("T1 を 3 m 奥へ"));
+        let b = board(json!([
+            {"id": "g", "component": "LapGraph", "laps": ["L1"], "channels": ["speed_kmh"]},
+            {"id": "c", "component": "Callout", "text": "", "tone": "action"}
+        ]));
+        assert_eq!(focus_of(&b.surfaces[0]), None);
+        assert_eq!(next_run(&b), None, "nothing written is nothing to try");
+        // The newest answer's: the last surface first.
+        let mut b = board(json!([{"id": "c", "component": "Callout", "text": "古い"}]));
+        for m in [
+            json!({"version": "1.0", "createSurface": {"surfaceId": "n"}}),
+            json!({"version": "1.0", "updateComponents": {"surfaceId": "n", "components": [
+                {"id": "c", "component": "Callout", "text": "新しい", "tone": "action"}
+            ]}}),
+        ] {
+            b.apply(serde_json::from_value(m).unwrap()).unwrap();
+        }
+        assert_eq!(next_run(&b).as_deref(), Some("新しい"));
+        b.surfaces.reverse();
+        assert_eq!(next_run(&b).as_deref(), Some("古い"));
     }
 
     #[test]

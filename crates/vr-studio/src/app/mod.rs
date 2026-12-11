@@ -133,9 +133,24 @@ pub enum Mode {
     Race,
     /// The garage setup, against the last run of the car on the track.
     Setup,
-    /// Questions to the AI coach about what is on screen.
-    Coach,
 }
+
+/// Where the AI is: put away, beside the analysis, or with the whole
+/// window for its board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Ai {
+    #[default]
+    Closed,
+    /// A column on the right, beside whatever tab is open: questions and
+    /// answers as a conversation, the analysis still in view.
+    Side,
+    /// The answers' board over the middle, laid out in two columns.
+    Full,
+}
+
+/// The id of the box the questions are typed in, focused when the AI
+/// opens.
+pub const AI_INPUT: &str = "ai-input";
 
 impl Mode {
     /// The modes about the laps compared, with the lap list and the map
@@ -144,13 +159,12 @@ impl Mode {
         matches!(self, Mode::Graphs | Mode::Scatter)
     }
 
-    pub const ALL: [Mode; 6] = [
+    pub const ALL: [Mode; 5] = [
         Mode::Graphs,
         Mode::Sheet,
         Mode::Scatter,
         Mode::Race,
         Mode::Setup,
-        Mode::Coach,
     ];
 
     pub fn label(self) -> &'static str {
@@ -160,7 +174,6 @@ impl Mode {
             Mode::Scatter => "散布図",
             Mode::Race => "レース",
             Mode::Setup => "セットアップ",
-            Mode::Coach => "AI ダッシュボード",
         }
     }
 }
@@ -274,6 +287,15 @@ pub enum Message {
     /// The last run of the same car on the same track, for the setup.
     Previous(String, Option<Box<SessionRecord>>),
     CoachInput(String),
+    /// Opens the AI beside the analysis or over it, or puts it away.
+    Ai(Ai),
+    /// Shows an answer's laps and stretch in the graphs.
+    OpenInGraphs(String),
+    /// Opens or folds an earlier answer beside the analysis.
+    Unfold(String),
+    /// Opens the AI if it is put away and asks this: the question about
+    /// what is selected.
+    AskAbout(String),
     /// Pointing and zooming on a lap panel of the board.
     BoardGraph(PanelId, Interaction),
     /// A button of a surface: sent to the agent with its context.
@@ -309,6 +331,8 @@ pub enum Nav {
     /// The stretch before (-1) or after (1) the one at the cursor.
     Stretch(i32),
     Mode(Mode),
+    /// Opens the AI beside the analysis, ready to type.
+    Ai,
 }
 
 /// Metres the cursor moves on an arrow, and with Shift.
@@ -318,7 +342,7 @@ pub const LEAP_M: f64 = 100.0;
 impl Nav {
     /// The key pressed, as a move: arrows step the cursor (Shift for
     /// further), up and down zoom, Escape shows the whole lap, `[` and `]`
-    /// go from stretch to stretch, 1 to 6 open the tabs.
+    /// go from stretch to stretch, 1 to 5 open the tabs, `/` opens the AI.
     pub fn of(key: &iced::keyboard::Key, shift: bool) -> Option<Nav> {
         use iced::keyboard::Key;
         use iced::keyboard::key::Named;
@@ -332,6 +356,7 @@ impl Nav {
             Key::Character(c) => match c.as_str() {
                 "[" => Nav::Stretch(-1),
                 "]" => Nav::Stretch(1),
+                "/" => Nav::Ai,
                 d => {
                     let n: usize = d.parse().ok()?;
                     Nav::Mode(*Mode::ALL.get(n.checked_sub(1)?)?)
@@ -387,6 +412,12 @@ pub struct Coach {
     answer: String,
     applied: usize,
     question: String,
+    /// What each question was asked about, in a line: the laps and the
+    /// stretch, as they were then.
+    pub asked_with: HashMap<String, String>,
+    /// Earlier answers opened again beside the analysis; the others are
+    /// folded to a line.
+    pub unfolded: HashSet<String>,
     /// The lap panels drawn, and why the others are not.
     pub panels: HashMap<PanelId, LapPanel>,
     pub problems: HashMap<PanelId, String>,
@@ -440,6 +471,8 @@ pub struct App {
     /// The stretches by time lost instead of round the lap.
     pub by_loss: bool,
     pub time_axis: bool,
+    /// Where the AI is shown.
+    pub ai: Ai,
     pub screen: Screen,
     pub order: Order,
     /// The lap list and the side panel (map, stretches) shown.
@@ -462,6 +495,52 @@ const MAX_LAPS: usize = 5;
 /// stays where it was when the laps compared change.
 fn same_length(a: f64, b: f64) -> bool {
     (a - b).abs() < 1.0
+}
+
+/// The laps and the stretch the AI is told about, in a line.
+pub fn context_line(names: &[String], window: Option<(f64, f64)>, name: Option<&str>) -> String {
+    let laps = if names.is_empty() {
+        "周を選んでいません".to_string()
+    } else {
+        names.join("・")
+    };
+    match window {
+        Some((a, b)) => match name {
+            Some(n) => format!("{laps} · {n} {a:.0}–{b:.0} m"),
+            None => format!("{laps} · {a:.0}–{b:.0} m"),
+        },
+        None => format!("{laps} · 1 周全体"),
+    }
+}
+
+/// Metres shown either side of a stretch picked: some of the way in and
+/// out of it.
+fn margin(length: f64) -> f64 {
+    (length * 0.15).max(20.0)
+}
+
+/// The stretch a window is on: the one under its middle, when the window
+/// is no wider than that stretch picked with its margins.
+pub fn stretch_named<'a>(
+    spans: impl IntoIterator<Item = (&'a str, f64, f64)>,
+    (a, b): (f64, f64),
+) -> Option<&'a str> {
+    let mid = (a + b) / 2.0;
+    let (name, from, to) = spans
+        .into_iter()
+        .find(|(_, from, to)| mid >= *from && mid < *to)?;
+    let widest = to - from + 2.0 * margin(to - from) + 1.0;
+    (b - a <= widest).then_some(name)
+}
+
+/// The question about a stretch: where the difference comes from, and
+/// what to try.
+pub fn about_window(name: Option<&str>, (a, b): (f64, f64)) -> String {
+    let at = match name {
+        Some(n) => format!("{n}（{a:.0}–{b:.0} m）"),
+        None => format!("{a:.0}–{b:.0} m の区間"),
+    };
+    format!("{at}で、基準の周との差はどこから来ている？次の走行で試すことは？")
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -544,6 +623,7 @@ impl App {
             pinned: None,
             by_loss: true,
             time_axis: false,
+            ai: Ai::Closed,
             screen: Screen::Library,
             order: Order::Newest,
             panels: (true, true),
@@ -811,7 +891,7 @@ impl App {
             Message::Segment(i) => {
                 if let Some(r) = self.view.as_ref().and_then(|v| v.rows.get(i)) {
                     let (a, b) = (r.segment.from_m, r.segment.to_m);
-                    let pad = ((b - a) * 0.15).max(20.0);
+                    let pad = margin(b - a);
                     self.set_window(a - pad, b + pad);
                 }
             }
@@ -850,7 +930,33 @@ impl App {
                 }
             }
             Message::Tagged(Err(e)) => self.error = Some(e),
-            Message::Mode(m) => self.mode = m,
+            Message::Mode(m) => {
+                self.mode = m;
+                // A tab is a look at the analysis: the board steps aside
+                // for it and stays at hand.
+                if self.ai == Ai::Full {
+                    self.ai = Ai::Side;
+                }
+            }
+            Message::Ai(a) => {
+                self.ai = a;
+                if a != Ai::Closed {
+                    return iced::widget::operation::focus(AI_INPUT);
+                }
+            }
+            Message::OpenInGraphs(surface) => return self.open_in_graphs(&surface),
+            Message::Unfold(surface) => {
+                if !self.coach.unfolded.remove(&surface) {
+                    self.coach.unfolded.insert(surface);
+                }
+            }
+            Message::AskAbout(q) => {
+                if self.ai == Ai::Closed {
+                    self.ai = Ai::Side;
+                }
+                self.coach.input = q;
+                return self.ask();
+            }
             Message::Pair(p) => {
                 self.pair = p;
                 self.rebuild();
@@ -1042,8 +1148,11 @@ impl App {
             return Task::none();
         }
         let typed = std::mem::take(&mut self.coach.input);
+        // Nothing typed asks about the stretch looked at, else the usual.
         let question = match typed.trim() {
-            "" => vr_lab::coach::DEFAULT_QUESTION.to_string(),
+            "" => self
+                .selection_question()
+                .unwrap_or_else(|| vr_lab::coach::DEFAULT_QUESTION.to_string()),
             t => t.to_string(),
         };
         self.put(question.clone(), self.brief(&question))
@@ -1081,6 +1190,9 @@ impl App {
             return Task::none();
         }
         self.remember();
+        self.coach
+            .asked_with
+            .insert(question.clone(), self.ai_context());
         self.coach.question = question.clone();
         self.coach.answer.clear();
         self.coach.applied = 0;
@@ -1396,6 +1508,66 @@ impl App {
         self.view.as_ref().map_or(1.0, |v| v.length.max(1.0))
     }
 
+    /// The laps and the stretch of an answer, in the graphs: what it
+    /// says, where it can be checked and taken further.
+    fn open_in_graphs(&mut self, surface: &str) -> Task<Message> {
+        let (Some(s), Some(r)) = (self.coach.board.surface(surface), &self.record) else {
+            return Task::none();
+        };
+        let Some((names, (a, b))) = board::focus_of(s) else {
+            return Task::none();
+        };
+        let keys: Vec<Key> = names
+            .iter()
+            .filter_map(|n| board::key_of(&vr_lab::board::lap_ref(n).ok()?, &r.id, &self.laps))
+            .take(MAX_LAPS)
+            .collect();
+        if keys.is_empty() {
+            return Task::none();
+        }
+        self.mode = Mode::Graphs;
+        if self.ai == Ai::Full {
+            self.ai = Ai::Side;
+        }
+        self.picked = keys.clone();
+        let tasks: Vec<Task<Message>> = keys.into_iter().map(|k| self.load(k)).collect();
+        self.rebuild();
+        if self.view.is_some() {
+            self.set_window(a, b);
+            self.cursor = None;
+        }
+        Task::batch(tasks)
+    }
+
+    /// What goes to the AI with a question, in a line: the laps compared
+    /// and the stretch looked at.
+    pub fn ai_context(&self) -> String {
+        let names = self.view.as_ref().map_or(&[][..], |v| &v.names[..]);
+        let Some(v) = self.view.as_ref().filter(|_| self.zoomed()) else {
+            return context_line(names, None, None);
+        };
+        let spans = v
+            .rows
+            .iter()
+            .map(|r| (r.segment.name.as_str(), r.segment.from_m, r.segment.to_m));
+        let name = stretch_named(spans, self.window);
+        context_line(names, Some(self.window), name)
+    }
+
+    /// The question about the stretch zoomed on, named when it is one of
+    /// the track's; none on the whole lap.
+    pub fn selection_question(&self) -> Option<String> {
+        let v = self.view.as_ref()?;
+        if !self.zoomed() {
+            return None;
+        }
+        let spans = v
+            .rows
+            .iter()
+            .map(|r| (r.segment.name.as_str(), r.segment.from_m, r.segment.to_m));
+        Some(about_window(stretch_named(spans, self.window), self.window))
+    }
+
     /// Whether the window shows less than the whole lap. A window within 2 %
     /// of the lap is the lap: the edges are rounding, not a choice.
     pub fn zoomed(&self) -> bool {
@@ -1432,6 +1604,14 @@ impl App {
             Nav::Zoom(f) => self.zoom(at, f),
             Nav::Reset => self.reset(),
             Nav::Mode(m) => return self.update(Message::Mode(m)),
+            Nav::Ai => {
+                let to = if self.ai == Ai::Closed {
+                    Ai::Side
+                } else {
+                    self.ai
+                };
+                return self.update(Message::Ai(to));
+            }
             Nav::Stretch(d) => {
                 let Some(v) = &self.view else {
                     return Task::none();
@@ -2195,14 +2375,7 @@ mod tests {
         assert_eq!(Pair::Steering.keys(), ("speed_kmh", "steer_deg"));
         assert_eq!(
             Mode::ALL.map(Mode::label),
-            [
-                "グラフ",
-                "ランシート",
-                "散布図",
-                "レース",
-                "セットアップ",
-                "AI ダッシュボード"
-            ]
+            ["グラフ", "ランシート", "散布図", "レース", "セットアップ",]
         );
         let _ = app.update(Message::Mode(Mode::Sheet));
         assert_eq!(app.mode, Mode::Sheet);
@@ -2391,8 +2564,11 @@ mod tests {
                 usage: None,
             })
         };
-        // An example question asks at once.
+        // An example question asks at once, and what it was about is kept
+        // with it.
+        let told = app.ai_context();
         let _ = app.update(Message::AskThis("T1 は？".into()));
+        assert_eq!(app.coach().asked_with.get("T1 は？"), Some(&told));
         let Ok(AgentCmd::Prompt { turn: 1, text, .. }) = rx.try_recv() else {
             panic!("asked");
         };
@@ -2407,6 +2583,7 @@ mod tests {
         ));
         // What came is on the board; the line being written waits.
         assert_eq!(app.coach().board.surfaces.len(), 1);
+        assert_eq!(app.coach.applied, 3);
         assert_eq!(
             app.coach().board.surfaces[0].question.as_deref(),
             Some("T1 は？")
@@ -2511,6 +2688,44 @@ mod tests {
         let _ = app.update(graph("\"L3\""));
         settle(&mut app);
         assert_eq!(app.coach().panels[&id].keys, [key(3)]);
+        // An answer opens in the graphs: its laps, its stretch.
+        let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"g\",\"component\":\"LapGraph\",\"laps\":[\"L3\",\"best\"],\"channels\":[\"speed_kmh\"],\"window\":[100.0,300.0]}]}}\n"));
+        let best = board::key_of(&vr_lab::board::LapRef::Best, ID, &app.laps).unwrap();
+        let _ = app.update(Message::Ai(Ai::Full));
+        let _ = app.update(Message::Mode(Mode::Race));
+        let _ = app.update(Message::Ai(Ai::Full));
+        let _ = app.update(Message::OpenInGraphs("gone".into()));
+        assert_eq!((app.mode, app.ai), (Mode::Race, Ai::Full));
+        let _ = app.update(Message::OpenInGraphs("t1".into()));
+        settle(&mut app);
+        assert_eq!(app.picked, [key(3), best]);
+        assert_eq!((app.mode, app.ai), (Mode::Graphs, Ai::Side));
+        assert_eq!(app.window, (100.0, 300.0));
+        assert_eq!(app.cursor, None);
+        // Another answer leaves this panel as it is, pointed at; new
+        // channels for the same laps draw it again; closing the other takes
+        // only its drawing.
+        let _ = app.update(Message::BoardGraph(
+            id.clone(),
+            Interaction::Hover(Some(150.0)),
+        ));
+        let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"t2\",\"catalogId\":\"vr:telemetry/1\"}}\n{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t2\",\"components\":[{\"id\":\"h\",\"component\":\"LapGraph\",\"laps\":[\"L3\"],\"channels\":[\"speed_kmh\"]}]}}\n"));
+        let other = ("t2".to_string(), "h".to_string());
+        assert!(app.coach().panels.contains_key(&other));
+        assert_eq!(app.coach().panels[&id].cursor, Some(150.0));
+        let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"g\",\"component\":\"LapGraph\",\"laps\":[\"L3\",\"best\"],\"channels\":[\"brake_pct\"],\"window\":[100.0,300.0]}]}}\n"));
+        assert!(matches!(
+            &app.coach().panels[&id].node,
+            vr_lab::board::Node::LapGraph { channels, .. } if channels == &["brake_pct"]
+        ));
+        let _ = app.update(Message::ClosePanel("t2".into()));
+        assert!(app.coach().panels.contains_key(&id));
+        assert!(!app.coach().panels.contains_key(&other));
+        // An earlier answer is opened and folded again.
+        let _ = app.update(Message::Unfold("t1".into()));
+        assert!(app.coach().unfolded.contains("t1"));
+        let _ = app.update(Message::Unfold("t1".into()));
+        assert!(app.coach().unfolded.is_empty());
         let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"g\",\"component\":\"LapGraph\",\"laps\":[\"x\"],\"channels\":[]}]}}\n"));
         assert!(app.coach().problems[&id].starts_with("x: not a lap"));
         // Taking a panel away takes its drawings too.
@@ -2521,6 +2736,20 @@ mod tests {
         let _ = app.update(Message::ClosePanel("t1".into()));
         assert!(app.error.is_none());
         assert!(app.coach().trends.is_empty() && app.coach().problems.is_empty());
+        assert!(app.coach().panels.is_empty());
+        // Nothing kept is nothing to take away; what cannot be taken away
+        // says so.
+        app.keep_board();
+        assert_eq!(app.error, None);
+        std::fs::create_dir_all(&kept).unwrap();
+        app.keep_board();
+        assert!(
+            app.error
+                .take()
+                .unwrap()
+                .starts_with("ダッシュボードを保存できません")
+        );
+        std::fs::remove_dir(&kept).unwrap();
         let _ = app.update(Message::ShowLog(true));
         assert!(app.coach().show_log);
         // Undo waits for the answer, then puts the panel back, kept again.
@@ -2676,7 +2905,44 @@ mod tests {
         settle(&mut app);
         assert!(Mode::Graphs.beside() && Mode::Scatter.beside());
         assert!(!Mode::Sheet.beside() && !Mode::Race.beside() && !Mode::Setup.beside());
-        assert!(!Mode::Coach.beside(), "the board has the whole window");
+
+        // The AI is told the laps and the stretch; asked about the
+        // stretch, it opens beside the analysis.
+        let names = app.view.as_ref().unwrap().names.join("・");
+        assert_eq!(app.ai_context(), format!("{names} · 1 周全体"));
+        assert_eq!(app.selection_question(), None);
+        let seg = app.view.as_ref().unwrap().rows[1].segment.clone();
+        let _ = app.update(Message::Segment(1));
+        let (a, b) = app.window;
+        assert_eq!(
+            app.ai_context(),
+            format!("{names} · {} {a:.0}–{b:.0} m", seg.name)
+        );
+        let asked = about_window(Some(&seg.name), app.window);
+        assert_eq!(app.selection_question(), Some(asked.clone()));
+        assert_eq!(app.ai, Ai::Closed);
+        let _ = app.update(Message::AskAbout(asked));
+        assert_eq!(app.ai, Ai::Side);
+        assert_eq!(
+            app.coach().log.last().map(|(w, _)| *w),
+            Some(Who::Note),
+            "no agent here: said so where the question was asked"
+        );
+        let _ = app.update(Message::Ai(Ai::Full));
+        let _ = app.update(Message::AskAbout("x".into()));
+        assert_eq!(app.ai, Ai::Full, "a question keeps the board where it is");
+        let _ = app.update(Message::Mode(Mode::Sheet));
+        assert_eq!((app.mode, app.ai), (Mode::Sheet, Ai::Side));
+        let _ = app.update(Message::Ai(Ai::Closed));
+        let _ = app.update(Message::Nav(Nav::Ai));
+        assert_eq!(app.ai, Ai::Side);
+        let _ = app.update(Message::Ai(Ai::Full));
+        let _ = app.update(Message::Nav(Nav::Ai));
+        assert_eq!(app.ai, Ai::Full, "/ does not shrink the board");
+        let _ = app.update(Message::Ai(Ai::Closed));
+        let _ = app.update(Message::Mode(Mode::Graphs));
+        assert_eq!(app.ai, Ai::Closed, "a tab does not open the AI");
+        let _ = app.update(Message::Nav(Nav::Reset));
         let mut bare = App::new(app.store.clone());
         assert!(bare.race_log().is_empty() && bare.setup_rows().is_empty());
         let _ = bare.update(Message::Opened(Ok(Box::new(record))));
@@ -2727,10 +2993,11 @@ mod tests {
         let _ = app.update(Message::CoachInput("  ".into()));
         let _ = app.update(Message::Ask);
         assert!(app.coach().busy && app.coach.started);
+        // Nothing typed, zoomed on a stretch: the stretch is asked about.
         assert_eq!(
             app.coach().log,
             [
-                (Who::User, vr_lab::coach::DEFAULT_QUESTION.to_string()),
+                (Who::User, about_window(None, (750.0, 1900.0))),
                 (Who::Coach, String::new())
             ]
         );
@@ -2748,7 +3015,7 @@ mod tests {
         else {
             panic!("the waiting question goes out");
         };
-        assert_eq!(text, app.brief(vr_lab::coach::DEFAULT_QUESTION));
+        assert_eq!(text, app.brief(&about_window(None, (750.0, 1900.0))));
         let agent = |e| Message::Coach(coach::Event::Agent(e));
         let _ = app.update(agent(AgentEvent::Ready {
             name: "claude".into(),
@@ -2829,6 +3096,11 @@ mod tests {
         };
         assert!(text.ends_with("質問: T2 は？\n"));
         let _ = app.update(chunk(2, "T2"));
+        // While it answers, what is typed waits in the box.
+        let _ = app.update(Message::CoachInput("T3 は？".into()));
+        let _ = app.update(Message::Ask);
+        assert_eq!(app.coach().input, "T3 は？");
+        let _ = app.update(Message::CoachInput(String::new()));
         let _ = app.update(Message::StopCoach);
         assert_eq!(rx.try_recv(), Ok(AgentCmd::Cancel));
         let _ = app.update(agent(AgentEvent::TurnFailed {
@@ -2966,9 +3238,10 @@ mod tests {
         assert_eq!(Nav::of(&c("["), false), Some(Nav::Stretch(-1)));
         assert_eq!(Nav::of(&c("]"), false), Some(Nav::Stretch(1)));
         assert_eq!(Nav::of(&c("1"), false), Some(Nav::Mode(Mode::Graphs)));
-        assert_eq!(Nav::of(&c("6"), false), Some(Nav::Mode(Mode::Coach)));
+        assert_eq!(Nav::of(&c("5"), false), Some(Nav::Mode(Mode::Setup)));
+        assert_eq!(Nav::of(&c("/"), true), Some(Nav::Ai));
         assert_eq!(Nav::of(&c("0"), false), None);
-        assert_eq!(Nav::of(&c("7"), false), None);
+        assert_eq!(Nav::of(&c("6"), false), None);
         assert_eq!(Nav::of(&c("a"), false), None);
         assert_eq!(Nav::of(&K::Named(Named::Enter), false), None);
         let pressed = |key| iced::keyboard::Event::KeyPressed {
@@ -3093,5 +3366,42 @@ mod tests {
         assert_eq!(share("lf_camber_deg"), None);
         assert_eq!(share("speed_kmh"), None);
         assert_eq!(Preset::ALL.map(Preset::label)[1], "タイヤ");
+    }
+
+    #[test]
+    fn the_ai_is_told_the_laps_and_the_stretch_in_a_line() {
+        let names = ["L3".to_string(), "L5".to_string()];
+        assert_eq!(context_line(&names, None, None), "L3・L5 · 1 周全体");
+        assert_eq!(
+            context_line(&names[..1], Some((1200.4, 1799.6)), None),
+            "L3 · 1200–1800 m"
+        );
+        assert_eq!(
+            context_line(&names[..1], Some((1200.0, 1800.0)), Some("T4")),
+            "L3 · T4 1200–1800 m"
+        );
+        assert_eq!(
+            context_line(&[], None, None),
+            "周を選んでいません · 1 周全体"
+        );
+        assert_eq!(
+            about_window(Some("T1"), (100.0, 250.0)),
+            "T1（100–250 m）で、基準の周との差はどこから来ている？次の走行で試すことは？"
+        );
+        assert_eq!(
+            about_window(None, (100.0, 250.0)),
+            "100–250 m の区間で、基準の周との差はどこから来ている？次の走行で試すことは？"
+        );
+        // 100 m picked shows 20 m either side: 140 m, one more for
+        // rounding, is still the stretch; wider is the lap round it.
+        let spans = [("T1", 0.0, 100.0), ("T2", 100.0, 300.0)];
+        assert_eq!(stretch_named(spans, (-20.0, 120.0)), Some("T1"));
+        assert_eq!(stretch_named(spans, (-20.5, 120.5)), Some("T1"));
+        assert_eq!(stretch_named(spans, (-21.0, 120.1)), None);
+        assert_eq!(stretch_named(spans, (90.0, 110.0)), Some("T2"));
+        assert_eq!(stretch_named(spans, (300.0, 320.0)), None);
+        // 200 m: 15 % is 30 m.
+        assert_eq!(stretch_named(spans, (70.0, 330.0)), Some("T2"));
+        assert_eq!(stretch_named(spans, (69.0, 331.0)), None);
     }
 }

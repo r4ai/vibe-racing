@@ -15,7 +15,7 @@ use vr_engine::{RaceState, SessionRecord, SourceKind};
 use vr_replay::{SynthConfig, synth_frames};
 use vr_server::SessionStore;
 use vr_server::lake::Writer;
-use vr_studio::app::{App, Message, Mode as Show, Pair, Panel, Preset, Screen};
+use vr_studio::app::{Ai, App, Message, Mode as Show, Pair, Panel, Preset, Screen};
 use vr_studio::graph::Interaction;
 
 fn settings() -> iced::Settings {
@@ -236,14 +236,17 @@ fn main() {
     let _ = app.update(Message::Graph(Interaction::Hover(Some(2600.0))));
     render("tyres", &app, &theme);
 
-    // The AI dashboard: empty, then an answer built as panels.
+    // The AI beside the graphs: empty with the stretch zoomed on as the
+    // first question, then an answer built as panels; then the board
+    // over the whole middle.
     use vr_agent::agent::{AgentEvent, AgentLink, ToolState};
     use vr_studio::coach::Event;
     let mut app = app.with_coach(std::sync::Arc::new(|| AgentLink::failed(String::new())));
     let _ = app.update(Message::Preset(Preset::Driver));
     let _ = app.update(Message::Graph(Interaction::Reset));
-    let _ = app.update(Message::Mode(Show::Coach));
-    render("board-empty", &app, &theme);
+    let _ = app.update(Message::Segment(4));
+    let _ = app.update(Message::Ai(Ai::Side));
+    render("dock-empty", &app, &theme);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let _ = app.update(Message::Coach(Event::Ready(tx)));
     let agent = |e| Message::Coach(Event::Agent(e));
@@ -283,9 +286,17 @@ fn main() {
     }));
     let id = ("t5".to_string(), "graph".to_string());
     let _ = app.update(Message::BoardGraph(id, Interaction::Hover(Some(2520.0))));
+    render("dock", &app, &theme);
+    render_at("dock-tall", &app, &theme, 1700.0);
+    let _ = app.update(Message::Mode(Show::Sheet));
+    render("dock-sheet", &app, &theme);
+    let _ = app.update(Message::Mode(Show::Graphs));
+    let _ = app.update(Message::Ai(Ai::Full));
     render("board", &app, &theme);
     render_at("board-full", &app, &theme, 1700.0);
-    // Building while the answer comes in, the conversation beside it.
+    // Building while the answer comes in: beside the graphs, the earlier
+    // answers folded; then over the middle with the conversation.
+    let _ = app.update(Message::Ai(Ai::Side));
     let _ = app.update(Message::CoachInput("T9 も同じように".into()));
     let _ = app.update(Message::Ask);
     let _ = app.update(agent(AgentEvent::Tool {
@@ -294,6 +305,8 @@ fn main() {
         title: Some("vr lab compare".into()),
         state: ToolState::Running,
     }));
+    render("dock-busy", &app, &theme);
+    let _ = app.update(Message::Ai(Ai::Full));
     let _ = app.update(Message::ShowLog(true));
     render("board-log", &app, &theme);
 }

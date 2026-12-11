@@ -851,6 +851,11 @@ mod tests {
         assert_eq!(interp(&[0.0, 10.0, 20.0], &[0.0, 1.0, 3.0], -1.0), 0.0);
         assert_eq!(interp(&[0.0, 10.0, 20.0], &[0.0, 1.0, 3.0], 25.0), 3.0);
         assert_eq!(interp(&[], &[], 7.0), 7.0);
+        // Where the axis stands still, the first of the repeated points.
+        assert_eq!(
+            interp(&[0.0, 10.0, 10.0, 20.0], &[0.0, 1.0, 2.0, 3.0], 10.0),
+            1.0
+        );
         // 10 s for the first 100 m, 20 s for the next.
         let grid = [0.0, 100.0, 200.0];
         let time = [0.0, 10.0, 30.0];

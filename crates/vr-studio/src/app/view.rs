@@ -6,6 +6,7 @@ use super::*;
 use crate::graph;
 use crate::scatter::Scatter;
 use iced::widget::column;
+use shadcn_iced::input_group::{group_icon_button, input_group};
 
 impl App {
     pub fn view(&self) -> Element<'_, Message> {
@@ -249,7 +250,8 @@ impl App {
         ]
         .spacing(14)
         .align_y(Center);
-        if self.mode.beside() {
+        let full = self.ai == Ai::Full;
+        if self.mode.beside() && !full {
             // Each says what a press does: close the panel shown, or open it.
             bar = bar
                 .push(toggle(
@@ -261,23 +263,39 @@ impl App {
                     },
                     Panel::Laps,
                 ))
-                .push(toggle(
-                    self.panels.1,
-                    if self.panels.1 {
-                        lucide::PANEL_RIGHT_CLOSE
-                    } else {
-                        lucide::PANEL_RIGHT_OPEN
-                    },
-                    Panel::Side,
-                ));
+                .push((self.ai == Ai::Closed).then(|| {
+                    toggle(
+                        self.panels.1,
+                        if self.panels.1 {
+                            lucide::PANEL_RIGHT_CLOSE
+                        } else {
+                            lucide::PANEL_RIGHT_OPEN
+                        },
+                        Panel::Side,
+                    )
+                }));
         }
+        // The AI, from every tab: a press opens it beside the analysis or
+        // puts it away; `/` opens it from the keyboard.
+        let open = self.ai != Ai::Closed;
+        bar = bar.push(
+            button("AI")
+                .icon(lucide::SPARKLES)
+                .variant(if open {
+                    Variant::Secondary
+                } else {
+                    Variant::Outline
+                })
+                .size(button::Size::Sm)
+                .on_press(Message::Ai(if open { Ai::Closed } else { Ai::Side })),
+        );
         let bar = container(bar).padding([6, 12]);
 
         // The sheet is the list of laps itself and needs the width; the map
         // and the corners are about the graphs.
         let (stretches, map) = self.side();
         let mut body = row![].height(Fill);
-        if self.mode.beside() && self.panels.0 {
+        if self.mode.beside() && !full && self.panels.0 {
             // The laps to pick from, and where on the lap they differ.
             body = body
                 .push(
@@ -291,8 +309,18 @@ impl App {
                 )
                 .push(vertical_separator());
         }
-        body = body.push(container(self.middle()).width(Fill).height(Fill));
-        if self.mode.beside() && self.panels.1 {
+        let middle = if full {
+            self.coach_view()
+        } else {
+            self.middle()
+        };
+        body = body.push(container(middle).width(Fill).height(Fill));
+        // One column on the right: the AI when it is open, the map else.
+        if self.ai == Ai::Side {
+            body = body
+                .push(vertical_separator())
+                .push(container(self.dock()).width(DOCK_WIDTH).height(Fill));
+        } else if self.mode.beside() && !full && self.panels.1 {
             body = body
                 .push(vertical_separator())
                 .push(container(map).width(320).height(Fill));
@@ -450,7 +478,6 @@ impl App {
             Mode::Scatter => self.scatter_view(),
             Mode::Race => self.race_view(),
             Mode::Setup => self.setup_view(),
-            Mode::Coach => self.coach_view(),
         }
     }
 
@@ -757,28 +784,21 @@ impl App {
             (None, false, Some(a)) => format!("エージェント: {a}"),
             (None, false, None) => String::new(),
         };
-        let mut ask = row![
-            lucide::SPARKLES.sized(18),
-            container(
-                input(
-                    "聞きたいことを書くと、AI が答えのパネルをここに組み立てます",
-                    &c.input
-                )
-                .on_input(Message::CoachInput)
-                .on_submit(Message::Ask),
-            )
-            .width(Fill),
-            button("聞く").on_press_maybe((!c.busy).then_some(Message::Ask)),
+        let ask = row![
+            container(self.ai_input("聞きたいことを書くと、AI が答えのパネルをここに組み立てます"))
+                .width(Fill),
+            button("サイドに戻す")
+                .icon(lucide::MINIMIZE_2)
+                .variant(Variant::Ghost)
+                .size(button::Size::Sm)
+                .on_press(Message::Ai(Ai::Side)),
+            icon_button(lucide::X)
+                .variant(Variant::Ghost)
+                .size(button::Size::IconSm)
+                .on_press(Message::Ai(Ai::Closed)),
         ]
         .spacing(10)
         .align_y(Center);
-        if c.busy {
-            ask = ask.push(
-                button("止める")
-                    .variant(Variant::Outline)
-                    .on_press(Message::StopCoach),
-            );
-        }
         let latest = c
             .log
             .iter()
@@ -902,14 +922,9 @@ impl App {
     /// The board before the first answer: what it does, and questions to
     /// start from.
     fn board_empty(&self) -> Element<'_, Message> {
-        let examples = [
-            "一番タイムを失っているコーナーを、ベストと比べて見せて",
-            "周回ごとのペースの落ち方と、その原因になりそうなもの",
-            "ブレーキングを最速の周と比べて、どこを直せばいい？",
-            "タイヤ温度の推移と、前後のバランス",
-        ];
+        let examples = EXAMPLES;
         let mut list = column![
-            text("AI ダッシュボード").size(style::text::XL).font(font::semibold()),
+            text("AI").size(style::text::XL).font(font::semibold()),
             text(
                 "質問すると、AI がグラフ・表・走行ラインを組み合わせた答えのパネルをここに作ります。\
                  パネルのボタンから続けて深掘りでき、同じ質問の作り直しはそのパネルを置き換えます。"
@@ -928,6 +943,245 @@ impl App {
             );
         }
         container(list).center(Fill).into()
+    }
+
+    /// The box questions are typed in, with send (or stop while the AI
+    /// answers) at its end.
+    fn ai_input<'a>(&'a self, hint: &'a str) -> Element<'a, Message> {
+        let c = self.coach();
+        let end = if c.busy {
+            group_icon_button(lucide::SQUARE).on_press(Message::StopCoach)
+        } else {
+            group_icon_button(lucide::ARROW_UP).on_press(Message::Ask)
+        };
+        input_group(
+            input(hint, &c.input)
+                .id(AI_INPUT)
+                .on_input(Message::CoachInput)
+                .on_submit(Message::Ask),
+        )
+        .leading_icon(lucide::SPARKLES)
+        .trailing_button(end)
+        .into()
+    }
+
+    /// The AI beside the analysis: what it is told, the answers as a
+    /// conversation, newest at the bottom by the box to ask in.
+    fn dock(&self) -> Element<'_, Message> {
+        let c = self.coach();
+        // Each says what it does on hover; undo stays away from close.
+        let ghost = |icon: Icon, tip: &'static str, on: Option<Message>| {
+            tooltip(
+                icon_button(icon)
+                    .variant(Variant::Ghost)
+                    .size(button::Size::IconSm)
+                    .on_press_maybe(on),
+                tip,
+            )
+        };
+        let head = row![
+            lucide::SPARKLES.sized(16),
+            text("AI").font(font::semibold()),
+            ghost(
+                lucide::UNDO_2,
+                "パネルを前の状態に戻す",
+                (!c.busy && !c.before.is_empty()).then_some(Message::UndoBoard)
+            ),
+            Space::new().width(Fill),
+            ghost(
+                if c.show_brief {
+                    lucide::EYE_OFF
+                } else {
+                    lucide::EYE
+                },
+                "AI に送る内容を見る",
+                Some(Message::ShowBrief(!c.show_brief))
+            ),
+            ghost(
+                lucide::MAXIMIZE_2,
+                "答えを全画面で並べる",
+                Some(Message::Ai(Ai::Full))
+            ),
+            ghost(
+                lucide::X,
+                "閉じる（答えは残る）",
+                Some(Message::Ai(Ai::Closed))
+            ),
+        ]
+        .spacing(4)
+        .align_y(Center);
+        // What goes with a question, always in view: no guessing what the
+        // AI is looking at.
+        let told = row![
+            text("見ているもの").size(style::text::XS).style(muted),
+            text(self.ai_context())
+                .size(style::text::XS)
+                .font(font::medium())
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        ]
+        .spacing(6);
+        let mut top = column![head, told].spacing(4);
+        // The one thing to try next run stays in view, however far the
+        // answers scroll.
+        if let Some(todo) = super::board::next_run(&c.board) {
+            top = top.push(next_run_line(todo));
+        }
+        let mut page = column![container(top).padding([8, 12]), separator()];
+        if c.show_brief && self.record.is_some() {
+            page = page.push(
+                container(scroll_area(
+                    text(self.brief(if c.input.is_empty() {
+                        vr_lab::coach::DEFAULT_QUESTION
+                    } else {
+                        &c.input
+                    }))
+                    .size(style::text::XS)
+                    .font(font::mono())
+                    .width(Fill),
+                ))
+                .padding([8, 12])
+                .max_height(200)
+                .style(|theme: &Theme| container::Style {
+                    background: Some(shadcn_iced::tokens(theme).palette.muted.into()),
+                    ..Default::default()
+                }),
+            );
+        }
+        let thread: Element<'_, Message> = if c.board.surfaces.is_empty() && c.log.is_empty() {
+            self.dock_empty()
+        } else {
+            // Earlier answers fold to a line each; the last question's
+            // answer follows it in full, its words before its panels, as
+            // in a conversation.
+            let last = |s: &&vr_lab::board::Surface| {
+                s.question.as_deref() == Some(c.question.as_str()) && !c.question.is_empty()
+            };
+            let mut items: Vec<Element<'_, Message>> = Vec::new();
+            for s in c.board.surfaces.iter().filter(|s| !last(s)) {
+                if c.unfolded.contains(&s.id) {
+                    items.push(self.surface_card(s));
+                } else {
+                    items.push(folded(s));
+                }
+            }
+            if !c.question.is_empty() {
+                items.push(
+                    column![asked(&c.question)]
+                        .push(c.asked_with.get(&c.question).map(|w| {
+                            container(text(w.clone()).size(style::text::XS).style(muted))
+                                .width(Fill)
+                                .align_x(iced::Alignment::End)
+                        }))
+                        .spacing(4)
+                        .into(),
+                );
+            }
+            // Only what was said since the last question: an older answer
+            // under the new question would read as its answer.
+            let latest = c
+                .log
+                .iter()
+                .rev()
+                .take_while(|(w, _)| *w != Who::User)
+                .find(|(_, said)| !said.is_empty());
+            if let Some((who, said)) = latest {
+                let words = text(said.clone())
+                    .size(style::text::SM)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
+                items.push(if *who == Who::Note {
+                    words.style(muted).into()
+                } else {
+                    words.into()
+                });
+            }
+            for s in c.board.surfaces.iter().filter(last) {
+                items.push(self.surface_card(s));
+            }
+            if c.busy {
+                let doing = c
+                    .tool
+                    .clone()
+                    .unwrap_or_else(|| "パネルを組み立てています…".into());
+                items.push(
+                    row![spinner(), text(doing).size(style::text::XS).style(muted)]
+                        .spacing(8)
+                        .align_y(Center)
+                        .into(),
+                );
+            }
+            // From the top: earlier answers are a line each, so the last
+            // question and its conclusion are what shows first.
+            scroll_area(
+                iced::widget::Column::with_children(items)
+                    .spacing(16)
+                    .padding(12),
+            )
+            .height(Fill)
+            .into()
+        };
+        page.push(container(thread).height(Fill))
+            .push(separator())
+            .push(
+                container(
+                    column![
+                        self.ai_input(if self.selection_question().is_some() {
+                            "この画面について聞く（空で Enter: この区間）"
+                        } else {
+                            "この画面について聞く…"
+                        }),
+                        text("Enter で送る · / でいつでも開く")
+                            .size(style::text::XS)
+                            .style(muted),
+                    ]
+                    .spacing(6),
+                )
+                .padding(12),
+            )
+            .into()
+    }
+
+    /// The AI beside the analysis before the first question: what it does,
+    /// and questions to start from, the selection's first.
+    fn dock_empty(&self) -> Element<'_, Message> {
+        let mut list = column![
+            text("この画面のデータについて聞けます。答えはグラフや表のパネルになって、ここに届きます。")
+                .size(style::text::SM)
+                .style(muted)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            Space::new().height(6),
+        ]
+        .spacing(6);
+        let mut asks: Vec<String> = self.selection_question().into_iter().collect();
+        asks.extend(EXAMPLES.iter().map(|q| q.to_string()));
+        for q in asks {
+            list = list.push(
+                iced::widget::mouse_area(
+                    container(
+                        row![
+                            lucide::SPARKLES.sized(12),
+                            text(q.clone())
+                                .size(style::text::SM)
+                                .width(Fill)
+                                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                        ]
+                        .spacing(8)
+                        .align_y(Center),
+                    )
+                    .padding([8, 10])
+                    .width(Fill)
+                    .style(|theme: &Theme| {
+                        let t = shadcn_iced::tokens(theme).palette;
+                        container::Style {
+                            border: iced::border::rounded(8).color(t.border).width(1),
+                            ..Default::default()
+                        }
+                    }),
+                )
+                .interaction(iced::mouse::Interaction::Pointer)
+                .on_press(Message::AskAbout(q)),
+            );
+        }
+        scroll_area(container(list).padding(12)).height(Fill).into()
     }
 
     /// The conversation behind the board.
@@ -966,7 +1220,8 @@ impl App {
         if let Some(t) = &s.title {
             head = head.push(text(t.clone()).font(font::semibold()));
         }
-        if let Some(q) = asked {
+        // Beside the analysis the question is the bubble above.
+        if let Some(q) = asked.filter(|_| self.ai == Ai::Full) {
             head = head.push(text(q.clone()).size(style::text::XS).style(muted));
         }
         let first = self
@@ -975,12 +1230,34 @@ impl App {
             .surfaces
             .first()
             .is_some_and(|f| f.id == s.id);
-        let top = row![
-            head,
+        // Beside the analysis the answers run in the order asked: only
+        // the whole board has a top to raise a panel to.
+        let raise = (self.ai == Ai::Full).then(|| {
             icon_button(lucide::ARROW_UP_TO_LINE)
                 .variant(Variant::Ghost)
                 .size(button::Size::IconSm)
-                .on_press_maybe((!first).then(|| Message::RaisePanel(s.id.clone()))),
+                .on_press_maybe((!first).then(|| Message::RaisePanel(s.id.clone())))
+        });
+        let open = super::board::focus_of(s).map(|_| {
+            tooltip(
+                icon_button(lucide::CHART_LINE)
+                    .variant(Variant::Ghost)
+                    .size(button::Size::IconSm)
+                    .on_press(Message::OpenInGraphs(s.id.clone())),
+                "グラフで開く（この周と区間）",
+            )
+        });
+        let fold = (self.ai == Ai::Side && self.coach().unfolded.contains(&s.id)).then(|| {
+            icon_button(lucide::CHEVRON_DOWN)
+                .variant(Variant::Ghost)
+                .size(button::Size::IconSm)
+                .on_press(Message::Unfold(s.id.clone()))
+        });
+        let top = row![
+            fold,
+            head,
+            open,
+            raise,
             icon_button(lucide::X)
                 .variant(Variant::Ghost)
                 .size(button::Size::IconSm)
@@ -1742,9 +2019,17 @@ impl App {
                 .variant(Variant::Outline)
                 .size(button::Size::Sm)
                 .on_press(Message::TimeAxis(!self.time_axis)),
-                formula,
-                picker
             ]
+            .push(self.selection_question().map(|q| {
+                // The stretch zoomed on is the selection: ask about it.
+                button("この区間を聞く")
+                    .icon(lucide::SPARKLES)
+                    .variant(Variant::Secondary)
+                    .size(button::Size::Sm)
+                    .on_press(Message::AskAbout(q))
+            }))
+            .push(formula)
+            .push(picker)
             .spacing(8)
             .align_y(Center),
         )
@@ -2023,6 +2308,102 @@ impl App {
 }
 
 /// A number in as few characters as tell it: `273`, `89`, `-0.1`.
+/// An earlier answer beside the analysis, folded to its title.
+fn folded(s: &vr_lab::board::Surface) -> Element<'_, Message> {
+    let title = s.title.clone().unwrap_or_else(|| s.id.clone());
+    iced::widget::mouse_area(
+        container(
+            row![
+                lucide::CHEVRON_RIGHT.sized(14),
+                column![text(title).size(style::text::SM).font(font::medium())]
+                    .push(s.question.as_ref().map(|q| {
+                        text(q.clone())
+                            .size(style::text::XS)
+                            .style(muted)
+                            .wrapping(iced::widget::text::Wrapping::None)
+                    }))
+                    .width(Fill),
+            ]
+            .spacing(8)
+            .align_y(Center),
+        )
+        .padding([6, 10])
+        .width(Fill)
+        .style(|theme: &Theme| {
+            let t = shadcn_iced::tokens(theme).palette;
+            container::Style {
+                border: iced::border::rounded(8).color(t.border).width(1),
+                ..Default::default()
+            }
+        }),
+    )
+    .interaction(iced::mouse::Interaction::Pointer)
+    .on_press(Message::Unfold(s.id.clone()))
+    .into()
+}
+
+/// What to try next run, pinned at the top of the AI.
+fn next_run_line<'a>(todo: String) -> Element<'a, Message> {
+    // The label says it already.
+    let todo = todo
+        .trim_start_matches("次の走行")
+        .trim_start_matches([':', '：', ' '])
+        .to_string();
+    container(
+        row![
+            text("次の走行")
+                .size(style::text::XS)
+                .font(font::semibold()),
+            text(todo)
+                .size(style::text::SM)
+                .width(Fill)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        ]
+        .spacing(8)
+        .align_y(Center),
+    )
+    .padding([6, 10])
+    .width(Fill)
+    .style(|_: &Theme| container::Style {
+        background: Some(Color::from_rgba8(0x22, 0xc5, 0x5e, 0.14).into()),
+        border: iced::border::rounded(6),
+        ..Default::default()
+    })
+    .into()
+}
+
+/// A question asked, on the right as in a conversation.
+fn asked(q: &str) -> Element<'_, Message> {
+    column![
+        container(
+            text(q)
+                .size(style::text::SM)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+        )
+        .padding([8, 12])
+        .max_width(300)
+        .style(|theme: &Theme| container::Style {
+            background: Some(shadcn_iced::tokens(theme).palette.secondary.into()),
+            border: iced::border::rounded(12),
+            ..Default::default()
+        })
+    ]
+    .width(Fill)
+    .align_x(iced::Alignment::End)
+    .into()
+}
+
+/// How wide the AI is beside the analysis.
+const DOCK_WIDTH: f32 = 400.0;
+
+/// Questions to start from, before the first.
+const EXAMPLES: [&str; 4] = [
+    "一番タイムを失っているコーナーを、ベストと比べて見せて",
+    "周回ごとのペースの落ち方と、その原因になりそうなもの",
+    "ブレーキングを最速の周と比べて、どこを直せばいい？",
+    "タイヤ温度の推移と、前後のバランス",
+];
+
 fn short0(v: f64) -> String {
     if v.abs() >= 10.0 {
         format!("{v:.0}")
