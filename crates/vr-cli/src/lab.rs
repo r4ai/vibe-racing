@@ -127,7 +127,14 @@ pub enum BoardCmd {
     /// Reads an answer (A2UI JSON lines, or text with ```a2ui fences) from
     /// the file, or stdin, and says what the board would show or what is
     /// wrong.
-    Check { file: Option<std::path::PathBuf> },
+    Check {
+        file: Option<std::path::PathBuf>,
+        /// Also checks that the laps it names are there: `L5` and `best`
+        /// in this session (id, its beginning, `last` or a number), and
+        /// `SESSION:LAP` in theirs.
+        #[arg(long)]
+        session: Option<String>,
+    },
 }
 
 pub fn run(cmd: LabCmd, fmt: Format) -> anyhow::Result<ExitCode> {
@@ -601,7 +608,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             cmd: BoardCmd::Catalog,
         } => crate::out::json(&vr_lab::board::catalog())?,
         LabCmd::Board {
-            cmd: BoardCmd::Check { file },
+            cmd: BoardCmd::Check { file, session },
         } => {
             let answer = match file {
                 Some(f) => {
@@ -615,6 +622,23 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             known.extend(kept.into_iter().map(|d| d.name));
             match vr_lab::board::check(&answer, &known) {
                 Ok(board) => {
+                    if let Some(session) = session {
+                        // The laps of the record, as the studio finds them.
+                        let open = store.find(&session)?;
+                        let has = |r: &vr_lab::board::LapRef| match r {
+                            vr_lab::board::LapRef::Lap(n) => open.laps.iter().any(|l| l.lap == *n),
+                            vr_lab::board::LapRef::Best => {
+                                vr_lab::race::best_clean(&open).is_some()
+                            }
+                            vr_lab::board::LapRef::Of(s, n) => store
+                                .find(s)
+                                .is_ok_and(|o| o.laps.iter().any(|l| l.lap == *n)),
+                        };
+                        let gone = vr_lab::board::missing(&board, has);
+                        if !gone.is_empty() {
+                            bail!("{}", gone.join("\n"));
+                        }
+                    }
                     let surfaces: Vec<serde_json::Value> = board
                         .surfaces
                         .iter()

@@ -252,6 +252,16 @@ pub enum LapRef {
     Of(String, i32),
 }
 
+/// The lap `best` names: the fastest of (lap, time, clean) where clean
+/// means outside the pits and not taken away.
+pub fn best(laps: impl IntoIterator<Item = (i32, Option<f64>, bool)>) -> Option<i32> {
+    laps.into_iter()
+        .filter(|l| l.2)
+        .filter_map(|(lap, t, _)| Some((lap, t?)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(lap, _)| lap)
+}
+
 /// `L5`, `5`, `best` or `<session>:<lap>`.
 pub fn lap_ref(s: &str) -> Result<LapRef, String> {
     let s = s.trim();
@@ -672,6 +682,23 @@ pub fn check(answer: &str, known: &[String]) -> Result<Board, Vec<String>> {
     }
 }
 
+/// The laps a board names that `has` says are not there, as
+/// `surface/component: name: no such lap`. Names that are not laps at all
+/// are [`check`]'s to tell.
+pub fn missing(board: &Board, has: impl Fn(&LapRef) -> bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in &board.surfaces {
+        for (id, node) in &s.components {
+            for lap in node.laps() {
+                if lap_ref(lap).is_ok_and(|r| !has(&r)) {
+                    out.push(format!("{}/{id}: {lap}: no such lap", s.id));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The catalog in A2UI's catalog shape: each component's properties.
 pub fn catalog() -> Value {
     let text = serde_json::json!({"type": ["string", "number", "object"], "description": "a literal or {\"@path\": \"/pointer\"}"});
@@ -738,7 +765,7 @@ Scatter{laps,x,y,window} TrackMap{laps,window} LapTimes{}（周回タイムの�
 Histogram{laps,channel,bins,window}（その値で過ごした時間の割合。スロットルの使い方やステアの量を周で比べる）
 laps の先頭が基準（白）。基準はふつう best。符号は「+ が遅い」にそろえ、単位を必ず付ける。
 推測は「推測:」と書き、データで確かめたことと分ける。1 周の比較だけで決めつけず、他の周でも同じかを CornerTable などで示す。
-チャンネル名は `vr lab channels`、数値は `vr lab` で確かめてから書く。`vr lab board check` に答えを渡すと検査できる。
+チャンネル名は `vr lab channels`、数値は `vr lab` で確かめてから書く。`vr lab board check --session <id>` に答えを渡すと、周があるかまで検査できる。
 同じ surfaceId で作り直すと、そのパネルを置き換える。
 ";
 
@@ -989,6 +1016,16 @@ mod tests {
             ]
         );
         assert_eq!(check("  \n", &known).unwrap_err(), ["no A2UI messages"]);
+        let laps = r#"{"version":"1.0","createSurface":{"surfaceId":"l"}}
+{"version":"1.0","updateComponents":{"surfaceId":"l","components":[{"id":"root","component":"TrackMap","laps":["L1","best","L9","x","other:2"]}]}}"#;
+        let board = check(laps, &known).unwrap_err();
+        assert_eq!(board, ["l/root: x: not a lap (L5, best or SESSION:LAP)"]);
+        let b = Board::from_lines(laps);
+        let has = |r: &LapRef| matches!(r, LapRef::Lap(1) | LapRef::Best);
+        assert_eq!(
+            missing(&b, has),
+            ["l/root: L9: no such lap", "l/root: other:2: no such lap"]
+        );
         let measures = r#"{"version":"1.0","createSurface":{"surfaceId":"m"}}
 {"version":"1.0","updateComponents":{"surfaceId":"m","components":[{"id":"root","component":"Column","children":["t","v","w","x","y","z"]},{"id":"t","component":"Measure","label":"T5","laps":["best","L2"],"stat":"time","window":[10,20]},{"id":"v","component":"Measure","label":"v","laps":["best"],"stat":"min","channel":"speed_kmh","window":[10,20]},{"id":"w","component":"Measure","label":"w","laps":["best"],"stat":"min","window":[10,20]},{"id":"x","component":"Measure","label":"x","laps":["best"],"stat":"p50","channel":"q","window":[10,20]},{"id":"y","component":"Measure","label":"y","laps":["best"],"stat":"mean","channel":"gear","window":[20,20]},{"id":"z","component":"Histogram","laps":["best"],"channel":"q"}]}}"#;
         assert_eq!(

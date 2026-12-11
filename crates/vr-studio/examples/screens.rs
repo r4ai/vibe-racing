@@ -134,21 +134,31 @@ fn settle(app: &mut App, store: &SessionStore) {
 
 fn main() {
     let theme = shadcn_iced::theme::zinc(Mode::Dark).build();
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path());
+    // To try a real agent on the demo: `VR_SCREENS_DIR` keeps the demo
+    // sessions there (for `VR_SESSIONS=... vr lab ...`), `VR_SCREENS_BRIEF`
+    // writes what the agent would be told, and `VR_SCREENS_ANSWER` draws
+    // its answer, read from a file, in place of the one written here.
+    let temp = tempfile::tempdir().unwrap();
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    let kept = env("VR_SCREENS_DIR").map(std::path::PathBuf::from);
+    if let Some(k) = &kept {
+        std::fs::create_dir_all(k).unwrap();
+    }
+    let dir = kept.as_deref().unwrap_or(temp.path());
+    let store = SessionStore::new(dir);
 
     let mut empty = App::new(store.clone());
     let _ = empty.update(Message::Library(Ok(Vec::new())));
     render("empty", &empty, &theme);
 
     keep(
-        dir.path(),
+        dir,
         "20261210-090000-race-demo-raceway",
         6,
         1_797_000_000_000,
     );
     keep(
-        dir.path(),
+        dir,
         "20261210-100000-race-demo-raceway",
         4,
         1_797_003_600_000,
@@ -236,9 +246,13 @@ fn main() {
     let _ = app.update(agent(AgentEvent::Ready {
         name: "claude-agent-acp".into(),
     }));
-    let _ = app.update(Message::CoachInput(
-        "一番タイムを失っているコーナーを、ベストと比べて見せて".into(),
-    ));
+    let question = std::env::var("VR_SCREENS_QUESTION")
+        .unwrap_or_else(|_| "一番タイムを失っているコーナーを、ベストと比べて見せて".into());
+    if let Some(path) = env("VR_SCREENS_BRIEF") {
+        let told = format!("{}\n\n{}", vr_studio::coach::primer(), app.brief(&question));
+        std::fs::write(path, told).unwrap();
+    }
+    let _ = app.update(Message::CoachInput(question));
     let _ = app.update(Message::Ask);
     let answer = r#"L2 は T5 のブレーキが 2 m 早く、ここで 0.040 秒失っています。
 ```a2ui
@@ -250,9 +264,12 @@ fn main() {
 {"version":"1.0","updateDataModel":{"surfaceId":"pace","path":"/rows","value":[["L2","1:29.550","+0.150","+0.040"],["L3","1:29.767","+0.367","+0.052"],["L4","1:29.867","+0.467","+0.061"],["L5","1:30.000","+0.600","+0.127"]]}}
 ```
 "#;
+    let answer = env("VR_SCREENS_ANSWER")
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .unwrap_or_else(|| answer.to_string());
     let _ = app.update(agent(AgentEvent::Chunk {
         turn: 1,
-        text: answer.into(),
+        text: answer,
     }));
     settle(&mut app, &store);
     let _ = app.update(agent(AgentEvent::TurnEnd {

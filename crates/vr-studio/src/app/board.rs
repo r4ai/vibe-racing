@@ -174,14 +174,10 @@ pub fn key_of(r: &LapRef, session: &str, laps: &[LapRow]) -> Option<Key> {
     let (session, lap) = match r {
         LapRef::Lap(n) => (session.to_string(), laps.iter().find(|l| l.lap == *n)?.lap),
         LapRef::Of(s, n) => (s.clone(), *n),
-        LapRef::Best => {
-            let best = laps
-                .iter()
-                .filter(|l| !l.pit && !l.invalid)
-                .filter_map(|l| Some((l.lap, l.time_s?)))
-                .min_by(|a, b| a.1.total_cmp(&b.1))?;
-            (session.to_string(), best.0)
-        }
+        LapRef::Best => (
+            session.to_string(),
+            vr_lab::board::best(laps.iter().map(|l| (l.lap, l.time_s, !l.pit && !l.invalid)))?,
+        ),
     };
     Some(Key { session, lap })
 }

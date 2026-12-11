@@ -63,6 +63,16 @@ pub fn best_lap(r: &SessionRecord) -> Option<f64> {
         .min_by(f64::total_cmp)
 }
 
+/// The lap the dashboard's `best` names: the fastest outside the pits and
+/// not taken away.
+pub fn best_clean(r: &SessionRecord) -> Option<i32> {
+    crate::board::best(
+        r.laps
+            .iter()
+            .map(|l| (l.lap, l.time_s, !l.pit && !l.invalid)),
+    )
+}
+
 /// A flag by its name on a Japanese timing screen.
 pub fn flag_name(f: Flag) -> String {
     match f {
@@ -958,6 +968,13 @@ mod tests {
         // Lap 3 is invalid.
         r.laps[2].time_s = Some(80.0);
         assert_eq!(best_lap(&r), Some(95.0));
+        assert_eq!(best_clean(&r), Some(1));
+        // A lap in the pits does not count either.
+        r.laps[0].pit = true;
+        r.laps[2].invalid = false;
+        assert_eq!(best_clean(&r), Some(3));
+        r.laps[2].pit = true;
+        assert_eq!(best_clean(&r), None);
     }
 
     #[test]

@@ -897,6 +897,34 @@ fn sessions_can_be_managed() {
         listed,
         serde_json::json!([{"surface": "a", "title": "T1", "components": 1}])
     );
+    // Against a session: the laps it names are there.
+    let checked = |text: &str| {
+        let f = d.path().join("laps.txt");
+        std::fs::write(&f, text).unwrap();
+        check(&[f.to_str().unwrap(), "--session", "last"])
+    };
+    let laps = |names: &str| {
+        format!(
+            "{{\"version\":\"1.0\",\"createSurface\":{{\"surfaceId\":\"a\"}}}}\n\
+             {{\"version\":\"1.0\",\"updateComponents\":{{\"surfaceId\":\"a\",\"components\":[{{\"id\":\"root\",\"component\":\"TrackMap\",\"laps\":[{names}]}}]}}}}\n"
+        )
+    };
+    let o = checked(&laps("\"best\",\"L1\",\"last:1\""));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "ok: a (no title) 1 components\n",
+        "{}",
+        stderr(&o)
+    );
+    let o = checked(&laps("\"L99\",\"nope:1\",\"last:99\""));
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        stderr(&o),
+        "error: a/root: L99: no such lap\na/root: nope:1: no such lap\na/root: last:99: no such lap\n"
+    );
+    let f = d.path().join("laps.txt");
+    let o = check(&[f.to_str().unwrap(), "--session", "nope"]);
+    assert_eq!(o.status.code(), Some(4), "{}", stderr(&o));
     stdout(&run(&disc, &["lab", "math", "--remove", "q"]));
     assert_eq!(stdout(&run(&disc, &["lab", "math"])), "a = 3\n");
     std::fs::write(d.path().join("sessions").join("math.txt"), "bad\n").unwrap();

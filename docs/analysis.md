@@ -157,7 +157,7 @@ sequenceDiagram
 - 答えは流れてくるそばから描く。改行で終わった行だけを適用し、書きかけの行は待つ。1 つのメッセージは全部適用するか何もしないかで、間違った行は「パネルを作れません」と理由を出して残りを続ける
 - 同じ `surfaceId` で作り直すと、そのパネルを置き換える。1 つの答えのパネルはカーソルと表示範囲を共有する
 - ボードはセッションごとに `boards/<id>.jsonl`（A2UI のメッセージ）に残し、次に開くと戻る。エージェントなしで読み直せる
-- エージェントは `vr lab board catalog` でカタログを読み、`vr lab board check` で答えを確かめられる。画面と同じ規則で検査する
+- エージェントは `vr lab board catalog` でカタログを読み、`vr lab board check` で答えを確かめられる。画面と同じ規則で検査する。`--session` を付けると、名前を挙げた周がそのセッションにあるかも確かめる（エージェント役で通して試したとき、ない周を書いても気づけなかったため）
 - 送る要約（[`coach::brief`](../crates/vr-lab/src/coach.rs)）は、比べている周とその `vr lab` の指定、損の大きい 5 区間と理由、ランシートの直近 20 周、拡大中の範囲。「送る要約」でその場で読める
 - エージェントは既定で Claude Code の ACP 版（`--agent` か `VR_STUDIO_AGENT` で変える）。権限は無線と同じ安全側（読み取りと `vr` の問い合わせだけ）。接続は [`vr-agent`](../crates/vr-agent) を無線と共有する
 
@@ -186,7 +186,7 @@ sequenceDiagram
 | `vr lab trace <指定:周>... [--channel] [--step] [--math]` | 距離で揃えた値とデルタ（グラフ用）       |
 | `vr lab math [--add 名=式]... [--remove 名]...`           | 残した数式チャンネルの一覧・追加・削除   |
 | `vr lab board catalog`                                    | AI ダッシュボードの部品（A2UI カタログ） |
-| `vr lab board check [ファイル]`                           | 答え（A2UI）を画面と同じ規則で検査       |
+| `vr lab board check [ファイル] [--session ID]`            | 答え（A2UI）を画面と同じ規則で検査       |
 | `vr sessions tag <指定> [--add] [--remove]`               | タグの付け外し                           |
 
 `--format json` で同じ内容を JSON で返す。`vr mcp` ではこれらがそのままツールになる。
