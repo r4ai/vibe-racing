@@ -177,6 +177,10 @@ fn main() {
         vr_studio::app::load_sheet(&store, id),
     ));
     render("overview", &app, &theme);
+    // The same laps against the reference lap's time.
+    let _ = app.update(Message::TimeAxis(true));
+    render("time-axis", &app, &theme);
+    let _ = app.update(Message::TimeAxis(false));
 
     // A third lap, the cursor at the braking for T1, zoomed on it.
     let _ = app.update(Message::Toggle(5));

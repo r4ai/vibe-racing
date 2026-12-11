@@ -1200,6 +1200,7 @@ impl App {
                     events: &[],
                     cache: &p.cache,
                     on: Box::new(move |i| Message::BoardGraph(pid.clone(), i)),
+                    time: None,
                 };
                 column![
                     lap_legend(&p.names),
@@ -1728,9 +1729,24 @@ impl App {
             ))
             .width(Fill);
         let bar = container(
-            row![container(presets).width(150), drawn, formula, picker]
-                .spacing(8)
-                .align_y(Center),
+            row![
+                container(presets).width(150),
+                drawn,
+                // Distance, or the reference lap's time: a slow corner
+                // as wide as the time it takes.
+                button(if self.time_axis {
+                    "時間軸"
+                } else {
+                    "距離軸"
+                })
+                .variant(Variant::Outline)
+                .size(button::Size::Sm)
+                .on_press(Message::TimeAxis(!self.time_axis)),
+                formula,
+                picker
+            ]
+            .spacing(8)
+            .align_y(Center),
         )
         .padding([6, 10]);
 
@@ -1754,6 +1770,10 @@ impl App {
             events: &v.adjustments,
             cache: &self.graph_cache,
             on: Box::new(Message::Graph),
+            time: self
+                .time_axis
+                .then(|| v.overlay.laps.first().map(|l| l.time.as_slice()))
+                .flatten(),
         };
         column![
             bar,

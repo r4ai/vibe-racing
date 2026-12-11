@@ -64,6 +64,9 @@ pub struct Graph<'a, Message> {
     pub events: &'a [(f64, String)],
     pub cache: &'a Cache,
     pub on: Box<dyn Fn(Interaction) -> Message + 'a>,
+    /// The reference lap's time at each distance of the grid: drawn
+    /// against it instead of distance.
+    pub time: Option<&'a [f64]>,
 }
 
 /// Room for the labels at the left and the distances at the bottom.
@@ -104,23 +107,68 @@ fn strips_at(bounds: Size, weights: &[f32]) -> Vec<Rectangle> {
         .collect()
 }
 
-/// Metres at a pixel column and back.
+/// Metres at a pixel column and back. With `warp` (the grid and the
+/// reference lap's time at it) the columns go by that time instead, so a
+/// slow corner takes the room it takes the driver.
 #[derive(Debug, Clone, Copy)]
-struct Axis {
+struct Axis<'a> {
     from: f64,
     to: f64,
     left: f32,
     width: f32,
+    warp: Option<(&'a [f64], &'a [f64])>,
 }
 
-impl Axis {
+impl Axis<'_> {
+    /// Where `m` metres falls along the axis: metres, or seconds.
+    fn u(&self, m: f64) -> f64 {
+        match self.warp {
+            Some((grid, time)) => interp(grid, time, m),
+            None => m,
+        }
+    }
+
+    /// The window along the axis, in its own unit.
+    fn units(&self) -> (f64, f64) {
+        (self.u(self.from), self.u(self.to))
+    }
+
+    /// The column of a point along the axis in its own unit.
+    fn ux(&self, u: f64) -> f32 {
+        let (a, b) = self.units();
+        self.left + ((u - a) / (b - a).max(1e-9)) as f32 * self.width
+    }
+
     fn x(&self, m: f64) -> f32 {
-        self.left + ((m - self.from) / (self.to - self.from).max(1e-9)) as f32 * self.width
+        self.ux(self.u(m))
     }
 
     fn m(&self, x: f32) -> f64 {
-        self.from + f64::from((x - self.left) / self.width.max(1.0)) * (self.to - self.from)
+        let (a, b) = self.units();
+        let u = a + f64::from(x - self.left) / f64::from(self.width.max(1.0)) * (b - a);
+        match self.warp {
+            Some((grid, time)) => interp(time, grid, u),
+            None => u,
+        }
     }
+}
+
+/// `ys` at `x` along `xs` (rising), in a straight line between rows and
+/// held past the ends; `x` itself where there are no rows.
+fn interp(xs: &[f64], ys: &[f64], x: f64) -> f64 {
+    let n = xs.len().min(ys.len());
+    if n == 0 {
+        return x;
+    }
+    let i = xs[..n].partition_point(|v| *v < x);
+    if i == 0 {
+        return ys[0];
+    }
+    if i == n {
+        return ys[n - 1];
+    }
+    let (x0, x1) = (xs[i - 1], xs[i]);
+    ys[i - 1] + (ys[i] - ys[i - 1]) * (x - x0) / (x1 - x0)
 }
 
 /// A round step for about `n` ticks over `span`.
@@ -220,7 +268,7 @@ fn columns(
     grid: &[f64],
     values: &[f64],
     (lo, hi): (usize, usize),
-    axis: Axis,
+    axis: Axis<'_>,
     y: impl Fn(f64) -> f32,
 ) -> Vec<Option<Column>> {
     let mut out: Vec<Option<Column>> = Vec::new();
@@ -258,7 +306,7 @@ fn line(
     grid: &[f64],
     values: &[f64],
     rows: (usize, usize),
-    axis: Axis,
+    axis: Axis<'_>,
     y: impl Fn(f64) -> f32,
     stepped: bool,
 ) -> Path {
@@ -295,6 +343,13 @@ fn steps_over((a, b): (f64, f64), step: f64) -> Vec<f64> {
         .map(|k| (first + k) as f64 * step)
         .take_while(|m| *m <= b)
         .collect()
+}
+
+/// A tick's number: whole at steps of 1 or more, else to the step's
+/// first decimal that moves.
+fn tick(u: f64, step: f64) -> String {
+    let digits = (-step.log10().floor()).clamp(0.0, 3.0) as usize;
+    format!("{u:.digits$}")
 }
 
 fn first_from(grid: &[f64], m: f64) -> usize {
@@ -348,13 +403,19 @@ pub fn short(v: f64) -> String {
 }
 
 impl<Message> Graph<'_, Message> {
-    fn axis(&self, bounds: Size) -> Axis {
+    fn axis(&self, bounds: Size) -> Axis<'_> {
         Axis {
             from: self.window.0,
             to: self.window.1,
             left: LEFT,
             width: (bounds.width - LEFT - RIGHT).max(1.0),
+            warp: self.time.map(|t| (self.grid, t)),
         }
+    }
+
+    /// The unit along the bottom.
+    fn unit(&self) -> &'static str {
+        if self.time.is_some() { "s" } else { "m" }
     }
 }
 
@@ -377,8 +438,12 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
         match e {
             mouse::Event::CursorMoved { .. } => {
                 if let (Some((x0, window)), Some(p)) = (state.drag, cursor.position_in(bounds)) {
-                    let per_px = (window.1 - window.0) / f64::from(axis.width.max(1.0));
-                    let target = window.0 - f64::from(p.x - x0) * per_px;
+                    let start = Axis {
+                        from: window.0,
+                        to: window.1,
+                        ..axis
+                    };
+                    let target = start.m(LEFT - (p.x - x0));
                     return publish(Interaction::Pan(target - self.window.0));
                 }
                 match inside {
@@ -482,10 +547,10 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
         let traces = self.cache.draw(renderer, size, |frame: &mut Frame| {
             let faint = paint::fade(t.border, 0.5);
             // Distances along the bottom, and lines through every strip.
-            let span = self.window.1 - self.window.0;
-            let step = nice_step(span, f64::from(axis.width / 90.0));
-            for m in steps_over(self.window, step) {
-                let x = axis.x(m);
+            let units = axis.units();
+            let step = nice_step(units.1 - units.0, f64::from(axis.width / 90.0));
+            for u in steps_over(units, step) {
+                let x = axis.ux(u);
                 for r in &rects {
                     frame.stroke(
                         &Path::line(Point::new(x, r.y), Point::new(x, r.y + r.height)),
@@ -494,7 +559,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                 }
             }
             frame.fill_text(paint::right(paint::text(
-                "m",
+                self.unit(),
                 Point::new(LEFT - 8.0, size.height - BOTTOM + 4.0),
                 t.muted_foreground,
                 11.0,
@@ -629,16 +694,16 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
             .cursor
             .filter(|m| *m >= self.window.0 && *m <= self.window.1)
             .map(|m| axis.x(m));
-        let span = self.window.1 - self.window.0;
-        let step = nice_step(span, f64::from(axis.width / 90.0));
-        for m in steps_over(self.window, step) {
-            let x = axis.x(m);
+        let units = axis.units();
+        let step = nice_step(units.1 - units.0, f64::from(axis.width / 90.0));
+        for u in steps_over(units, step) {
+            let x = axis.ux(u);
             // Clear of the cursor's distance and of the unit at the left.
             if cursor_x.is_some_and(|c| (c - x).abs() < 60.0) || x < LEFT + 14.0 {
                 continue;
             }
             over.fill_text(paint::centred(paint::text(
-                format!("{m:.0}"),
+                tick(u, step),
                 Point::new(x, size.height - BOTTOM + 4.0),
                 t.muted_foreground,
                 11.0,
@@ -682,7 +747,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                 }
             }
             over.fill_text(paint::centred(paint::text(
-                format!("{m:.0} m"),
+                format!("{} {}", tick(axis.u(m), step / 10.0), self.unit()),
                 Point::new(x, size.height - BOTTOM + 4.0),
                 t.foreground,
                 11.0,
@@ -771,10 +836,38 @@ mod tests {
             to: 200.0,
             left: 10.0,
             width: 100.0,
+            warp: None,
         };
         assert_eq!(a.x(150.0), 60.0);
         assert_eq!(a.m(60.0), 150.0);
         assert_eq!(rows_in(&[0.0, 1.0, 2.0, 3.0, 4.0], (1.5, 2.5)), (1, 4));
+    }
+
+    #[test]
+    fn against_time_a_slow_stretch_takes_its_time() {
+        assert_eq!(interp(&[0.0, 10.0, 20.0], &[0.0, 1.0, 3.0], 5.0), 0.5);
+        assert_eq!(interp(&[0.0, 10.0, 20.0], &[0.0, 1.0, 3.0], 15.0), 2.0);
+        assert_eq!(interp(&[0.0, 10.0, 20.0], &[0.0, 1.0, 3.0], 10.0), 1.0);
+        assert_eq!(interp(&[0.0, 10.0, 20.0], &[0.0, 1.0, 3.0], -1.0), 0.0);
+        assert_eq!(interp(&[0.0, 10.0, 20.0], &[0.0, 1.0, 3.0], 25.0), 3.0);
+        assert_eq!(interp(&[], &[], 7.0), 7.0);
+        // 10 s for the first 100 m, 20 s for the next.
+        let grid = [0.0, 100.0, 200.0];
+        let time = [0.0, 10.0, 30.0];
+        let a = Axis {
+            from: 0.0,
+            to: 200.0,
+            left: 0.0,
+            width: 300.0,
+            warp: Some((&grid, &time)),
+        };
+        assert_eq!(a.units(), (0.0, 30.0));
+        assert_eq!((a.x(100.0), a.x(200.0)), (100.0, 300.0));
+        assert_eq!((a.m(100.0), a.m(200.0)), (100.0, 150.0));
+        assert_eq!(a.ux(15.0), 150.0);
+        assert_eq!(tick(12.345, 0.1), "12.3");
+        assert_eq!(tick(12.6, 5.0), "13");
+        assert_eq!(tick(1.23456, 0.0001), "1.235");
     }
 
     #[test]
@@ -784,6 +877,7 @@ mod tests {
             to: 10.0,
             left: 0.0,
             width: 2.0,
+            warp: None,
         };
         let grid = [0.0, 1.0, 2.0, 3.0, 6.0, 7.0, 8.0];
         let v = [1.0, 5.0, 3.0, f64::NAN, 2.0, 4.0, 0.0];
@@ -907,6 +1001,7 @@ mod tests {
             to: 5.0,
             left: 10.0,
             width: 0.0,
+            warp: None,
         };
         assert_eq!(a.x(5.0), 10.0);
         assert_eq!(a.m(10.0), 5.0);
@@ -915,6 +1010,7 @@ mod tests {
             to: 300.0,
             left: 112.0,
             width: 200.0,
+            warp: None,
         };
         assert_eq!((b.x(100.0), b.x(300.0)), (112.0, 312.0));
         assert_eq!((b.m(112.0), b.m(312.0)), (100.0, 300.0));
@@ -989,7 +1085,12 @@ mod tests {
             events: &[],
             cache: &cache,
             on: Box::new(Got::I),
+            time: None,
         };
+        assert_eq!(g.unit(), "m");
+        g.time = Some(&[0.0]);
+        assert_eq!(g.unit(), "s");
+        g.time = None;
         let mut st = State::default();
         let moved = mouse::Event::CursorMoved {
             position: Point::ORIGIN,

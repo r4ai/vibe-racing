@@ -268,6 +268,8 @@ pub enum Message {
     Pin(bool),
     /// Lists the stretches by time lost, or round the lap.
     ByLoss(bool),
+    /// Graphs against the reference lap's time, not distance.
+    TimeAxis(bool),
     Nav(Nav),
     /// The last run of the same car on the same track, for the setup.
     Previous(String, Option<Box<SessionRecord>>),
@@ -437,6 +439,7 @@ pub struct App {
     pinned: Option<Key>,
     /// The stretches by time lost instead of round the lap.
     pub by_loss: bool,
+    pub time_axis: bool,
     pub screen: Screen,
     pub order: Order,
     /// The lap list and the side panel (map, stretches) shown.
@@ -540,6 +543,7 @@ impl App {
             previous: None,
             pinned: None,
             by_loss: true,
+            time_axis: false,
             screen: Screen::Library,
             order: Order::Newest,
             panels: (true, true),
@@ -885,6 +889,10 @@ impl App {
                 self.rebuild();
             }
             Message::ByLoss(on) => self.by_loss = on,
+            Message::TimeAxis(on) => {
+                self.time_axis = on;
+                self.graph_cache.clear();
+            }
             Message::ShowBrief(on) => self.coach.show_brief = on,
             Message::Nav(nav) => return self.nav(nav),
             Message::Pin(on) => {
@@ -2107,6 +2115,10 @@ mod tests {
         // asked round the lap.
         let rows = app.view.as_ref().unwrap().rows.len();
         assert!(app.by_loss, "by loss first: what to work on");
+        let _ = app.update(Message::TimeAxis(true));
+        assert!(app.time_axis);
+        let _ = app.update(Message::TimeAxis(false));
+        assert!(!app.time_axis);
         let _ = app.update(Message::ByLoss(false));
         assert_eq!(app.stretch_order(), (0..rows).collect::<Vec<_>>());
         let _ = app.update(Message::ByLoss(true));
