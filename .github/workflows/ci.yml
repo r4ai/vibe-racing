@@ -270,7 +270,14 @@ jobs:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      # Two build copies of a tree that links DuckDB fill the runner's disk;
+      # incremental caches would only add to it.
+      CARGO_INCREMENTAL: 0
     steps:
+      # A runner out of disk drops off ("lost communication") instead of
+      # failing: make room the toolchains below never use.
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
