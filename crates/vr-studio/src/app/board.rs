@@ -619,6 +619,72 @@ mod tests {
     }
 
     #[test]
+    fn panels_read_what_they_draw_and_leave_out_the_gaps() {
+        let keys: Vec<Key> = vec![Key {
+            session: "s".into(),
+            lap: 1,
+        }];
+        let mut gappy = lap(1, 100.0);
+        gappy
+            .channels
+            .insert("brake_pct".into(), vec![0.0, f64::NAN, 100.0, 0.0]);
+        gappy
+            .channels
+            .insert("gear".into(), vec![0.0, 2.0, 2.0, 0.0]);
+        let data = HashMap::from([(keys[0].clone(), Arc::new(gappy))]);
+        let at = |c: serde_json::Value| {
+            let b = board(json!([c]));
+            let node = b.surfaces[0].components["root"].clone();
+            let p = panel(&node, keys.clone(), &data, &[], "s", None).unwrap();
+            (node, p)
+        };
+        // A graph and a scatter read their channels; a point with a gap in
+        // either is left out.
+        let (_, p) = at(
+            json!({"id": "root", "component": "LapGraph", "laps": ["L1"], "channels": ["brake_pct"]}),
+        );
+        assert!(p.overlay.laps[0].channels.contains_key("brake_pct"));
+        let (_, p) = at(
+            json!({"id": "root", "component": "Scatter", "laps": ["L1"], "x": "speed_kmh", "y": "brake_pct"}),
+        );
+        let points = p.points("speed_kmh", "brake_pct");
+        assert!(!points[0].is_empty());
+        assert!(
+            points[0].len() < p.overlay.grid.len(),
+            "the gap is left out"
+        );
+        assert!(
+            points[0]
+                .iter()
+                .all(|(x, y)| x.is_finite() && y.is_finite())
+        );
+        // Time is in seconds whatever channel is named; an empty window
+        // has nothing in it.
+        let (node, p) = at(
+            json!({"id": "root", "component": "Measure", "label": "T", "laps": ["L1"], "stat": "time", "channel": "speed_kmh", "window": [100.0, 200.0]}),
+        );
+        assert_eq!(measured(&node, &p)[0].value, "5.000 s");
+        assert_eq!(p.window, (100.0, 200.0), "the measure's window");
+        let (node, p) = at(
+            json!({"id": "root", "component": "Measure", "label": "T", "laps": ["L1"], "stat": "time", "window": [100.0, 100.0]}),
+        );
+        assert_eq!(measured(&node, &p)[0].value, "—");
+        // Bands a whole unit wide are whole numbers.
+        let (node, p) = at(
+            json!({"id": "root", "component": "Histogram", "laps": ["L1"], "channel": "gear", "bins": 2}),
+        );
+        assert_eq!(bands(&node, &p).unwrap().0, ["0–1", "1–2"]);
+        // A measure alone opens at its window.
+        let b = board(
+            json!([{"id": "m", "component": "Measure", "label": "T", "laps": ["L3"], "stat": "time", "window": [10.0, 20.0]}]),
+        );
+        assert_eq!(
+            focus_of(&b.surfaces[0]),
+            Some((vec!["L3".to_string()], (10.0, 20.0)))
+        );
+    }
+
+    #[test]
     fn a_histogram_shares_out_each_lap_by_band() {
         let keys: Vec<Key> = [1, 2]
             .map(|lap| Key {
