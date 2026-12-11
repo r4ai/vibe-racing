@@ -147,6 +147,25 @@ pub fn tags(entries: &[Entry]) -> Vec<(String, usize)> {
     out
 }
 
+/// The sessions that hold the best lap of their track and car: a driver
+/// looks for the record to beat. A session without a track or car has no
+/// pair to be best in.
+pub fn personal_bests(entries: &[Entry]) -> Vec<&str> {
+    let mut best: Vec<((&str, &str), f64, &str)> = Vec::new();
+    for e in entries {
+        let (Some(track), Some(car), Some(t)) = (&e.track, &e.car, e.best_lap_s) else {
+            continue;
+        };
+        let pair = (track.as_str(), car.as_str());
+        match best.iter_mut().find(|(p, _, _)| *p == pair) {
+            Some(b) if t < b.1 => *b = (pair, t, &e.id),
+            Some(_) => {}
+            None => best.push((pair, t, &e.id)),
+        }
+    }
+    best.into_iter().map(|(_, _, id)| id).collect()
+}
+
 /// The kind of a session in the words of a Japanese paddock.
 pub fn kind_label(kind: SessionKind) -> &'static str {
     match kind {
@@ -179,6 +198,26 @@ mod tests {
             has_lake: false,
             bytes: 0,
         }
+    }
+
+    #[test]
+    fn the_best_of_each_track_and_car_is_marked() {
+        let timed = |id, track, car, t: Option<f64>| Entry {
+            best_lap_s: t,
+            ..entry(id, track, car, &[], None)
+        };
+        let all = [
+            timed("a", "spa", "gt3", Some(140.0)),
+            timed("b", "spa", "gt3", Some(139.5)),
+            timed("c", "spa", "gt3", Some(139.5)),
+            timed("d", "spa", "gt4", Some(150.0)),
+            timed("e", "monza", "gt3", None),
+            Entry {
+                car: None,
+                ..timed("f", "spa", "gt3", Some(100.0))
+            },
+        ];
+        assert_eq!(personal_bests(&all), ["b", "d"]);
     }
 
     #[test]

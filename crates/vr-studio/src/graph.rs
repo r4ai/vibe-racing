@@ -316,12 +316,22 @@ pub fn value_at(grid: &[f64], values: &[f64], m: f64) -> Option<f64> {
 }
 
 /// [`short`] with its sign: `+1.2`, `-0.40`.
-fn signed_short(v: f64) -> String {
-    let t = short(v);
-    if t.starts_with('-') {
-        t
-    } else {
-        format!("+{t}")
+/// The value under the cursor, with its difference to the first lap's;
+/// whole numbers where the values step (gear).
+fn told(v: Option<f64>, base: Option<f64>, stepped: bool) -> String {
+    let num = |v: f64| if stepped { format!("{v:.0}") } else { short(v) };
+    let signed = |d: f64| {
+        let t = num(d);
+        if t.starts_with('-') {
+            t
+        } else {
+            format!("+{t}")
+        }
+    };
+    match (v, base) {
+        (None, _) => "--".to_string(),
+        (Some(v), Some(b)) => format!("{} {}", num(v), signed(v - b)),
+        (Some(v), None) => num(v),
     }
 }
 
@@ -663,11 +673,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                     let base = (k > 0 && strip.against_first)
                         .then(|| value_at(self.grid, strip.series[0], m))
                         .flatten();
-                    let content = match (v, base) {
-                        (None, _) => "--".to_string(),
-                        (Some(v), Some(b)) => format!("{} {}", short(v), signed_short(v - b)),
-                        (Some(v), None) => short(v),
-                    };
+                    let content = told(v, base, strip.stepped);
                     if at_y + 11.0 <= r.y + r.height {
                         over.fill_text(paint::text(content, Point::new(6.0, at_y), color, 10.0));
                     }
@@ -688,6 +694,18 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_under_the_cursor_are_told_against_the_first() {
+        assert_eq!(told(None, Some(1.0), false), "--");
+        assert_eq!(told(Some(231.4), Some(232.5), false), "231 -1.10");
+        assert_eq!(told(Some(231.4), None, false), "231");
+        assert_eq!(told(Some(5.0), Some(6.0), true), "5 -1");
+        assert_eq!(told(Some(6.0), Some(6.0), true), "6 +0");
+        assert_eq!(told(Some(1.234), Some(1.634), false), "1.23 -0.40");
+        assert_eq!(told(Some(1.234), Some(0.0), false), "1.23 +1.23");
+        assert_eq!(told(Some(4.0), Some(3.0), true), "4 +1");
+    }
 
     #[test]
     fn distances_are_the_steps_inside_the_window() {
@@ -879,8 +897,6 @@ mod tests {
             strips_at(Size::new(1000.0, 220.0), &[0.0, 0.1])[0].height,
             97.0
         );
-        assert_eq!(signed_short(1.234), "+1.23");
-        assert_eq!(signed_short(-0.4), "-0.40");
     }
 
     #[test]

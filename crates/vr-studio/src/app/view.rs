@@ -46,6 +46,10 @@ impl App {
             .size(style::text::XS)
             .style(muted),
             Space::new().width(Fill),
+            toggle_group(&[self.order], Message::Order)
+                .size(shadcn_iced::toggle::Size::Sm)
+                .label(Order::Newest, "新しい順")
+                .label(Order::Track, "コース・車ごと"),
             container(
                 input("コース・車・タグ・日付で絞り込む", &self.filter).on_input(Message::Filter)
             )
@@ -103,6 +107,9 @@ impl App {
         let open = self.record.as_ref().map(|r| r.id.as_str());
         let mut list = column![].spacing(0);
         let shown = self.shown_sessions();
+        // The best lap of each track and car, in the color of a best.
+        let bests = vr_lab::library::personal_bests(entries);
+        let purple = Color::from_rgb8(0xc0, 0x84, 0xfc);
         for e in &shown {
             let this_track = e.track.as_deref().unwrap_or("--");
             let is_open = open == Some(e.id.as_str());
@@ -137,7 +144,8 @@ impl App {
                 cell(e.car.clone().unwrap_or_else(|| "--".into()), W[1]).style(muted),
                 cell(vr_lab::library::kind_label(e.kind).into(), W[2]).style(muted),
                 num(e.laps.to_string(), W[3]),
-                num(e.best_lap_s.map_or("--".into(), fmt_lap), W[4]),
+                num(e.best_lap_s.map_or("--".into(), fmt_lap), W[4])
+                    .color_maybe(bests.contains(&e.id.as_str()).then_some(purple)),
                 num(e.clean_lap_s.map_or("--".into(), fmt_lap), W[5]).style(muted),
                 container(tags.wrap()).width(260),
                 num(vr_server::lake::size_text(e.bytes), W[6]).style(muted),

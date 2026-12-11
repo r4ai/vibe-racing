@@ -101,6 +101,14 @@ pub enum Screen {
     Analysis,
 }
 
+/// How the sessions are listed: newest first, or by track and car with the
+/// fastest first, to find the record to beat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    Newest,
+    Track,
+}
+
 /// The panels either side of the analysis, which can give their room to
 /// the graphs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,6 +232,7 @@ pub struct View {
 pub enum Message {
     Library(Result<Vec<Entry>, String>),
     Screen(Screen),
+    Order(Order),
     /// Shows or hides a panel beside the analysis.
     Panel(Panel),
     Filter(String),
@@ -387,6 +396,7 @@ pub struct App {
     /// The stretches by time lost instead of round the lap.
     pub by_loss: bool,
     pub screen: Screen,
+    pub order: Order,
     /// The lap list and the side panel (map, stretches) shown.
     pub panels: (bool, bool),
 }
@@ -487,6 +497,7 @@ impl App {
             pinned: None,
             by_loss: true,
             screen: Screen::Library,
+            order: Order::Newest,
             panels: (true, true),
         }
     }
@@ -512,7 +523,8 @@ impl App {
     /// track, the car or a tag), newest first as kept.
     pub fn shown_sessions(&self) -> Vec<&Entry> {
         let f = self.filter.to_lowercase();
-        self.library
+        let mut shown: Vec<&Entry> = self
+            .library
             .iter()
             .flatten()
             .filter(|e| {
@@ -523,7 +535,19 @@ impl App {
                         .chain(&e.tags)
                         .any(|s| s.to_lowercase().contains(&f))
             })
-            .collect()
+            .collect();
+        if self.order == Order::Track {
+            // Stable: equal times stay newest first.
+            shown.sort_by(|a, b| {
+                (&a.track, &a.car).cmp(&(&b.track, &b.car)).then_with(|| {
+                    match (a.best_lap_s, b.best_lap_s) {
+                        (Some(x), Some(y)) => x.total_cmp(&y),
+                        (x, y) => y.is_some().cmp(&x.is_some()),
+                    }
+                })
+            });
+        }
+        shown
     }
 
     /// Laps waiting to be read.
@@ -565,6 +589,7 @@ impl App {
             Message::Screen(Screen::Analysis)
                 if self.record.is_none() && self.opening.is_none() => {}
             Message::Screen(screen) => self.screen = screen,
+            Message::Order(order) => self.order = order,
             Message::Panel(Panel::Laps) => self.panels.0 = !self.panels.0,
             Message::Panel(Panel::Side) => self.panels.1 = !self.panels.1,
             Message::Filter(f) => self.filter = f,
@@ -1515,6 +1540,44 @@ mod tests {
         assert_eq!(app.panels, (false, false));
         let _ = app.update(Message::Panel(Panel::Laps));
         assert_eq!(app.panels, (true, false));
+    }
+
+    #[test]
+    fn sessions_list_by_track_with_the_fastest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(SessionStore::new(dir.path()));
+        let e = |id: &str, track: &str, best: Option<f64>| Entry {
+            id: id.into(),
+            game: "demo".into(),
+            started_ms: 0,
+            duration_s: 0.0,
+            kind: vr_core::SessionKind::Practice,
+            track: Some(track.into()),
+            car: Some("gt3".into()),
+            laps: 0,
+            best_lap_s: best,
+            clean_lap_s: None,
+            note: None,
+            tags: Vec::new(),
+            has_lake: false,
+            bytes: 0,
+        };
+        app.library = Some(vec![
+            e("new", "spa", None),
+            e("mid", "monza", Some(110.0)),
+            e("old", "spa", Some(140.0)),
+            e("older", "spa", Some(139.0)),
+            e("oldest", "spa", Some(139.0)),
+            e("first", "monza", Some(109.0)),
+        ]);
+        let ids = |app: &App| -> Vec<String> {
+            app.shown_sessions().iter().map(|e| e.id.clone()).collect()
+        };
+        assert_eq!(ids(&app), ["new", "mid", "old", "older", "oldest", "first"]);
+        let _ = app.update(Message::Order(Order::Track));
+        assert_eq!(ids(&app), ["first", "mid", "older", "oldest", "old", "new"]);
+        let _ = app.update(Message::Order(Order::Newest));
+        assert_eq!(ids(&app)[0], "new");
     }
 
     #[test]
