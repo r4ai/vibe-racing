@@ -315,11 +315,8 @@ pub fn histogram(
         .map(|rows| {
             let mut spent = vec![0.0; bins];
             for (v, dt) in rows {
-                let i = if width > 0.0 {
-                    (((v - min) / width) as usize).min(bins - 1)
-                } else {
-                    0
-                };
+                // One value only: 0 / 0 is NaN, which falls in the first.
+                let i = (((v - min) / width) as usize).min(bins - 1);
                 spent[i] += dt;
             }
             let total: f64 = spent.iter().sum();
@@ -409,6 +406,11 @@ mod tests {
         assert_eq!(shares[0], [0.25, 0.75]);
         assert_eq!(shares[1], [0.0, 1.0], "a gap holds no time");
         assert_eq!(shares[2], [0.0, 0.0], "no channel, no time");
+        let (_, shares) = histogram(&o, (0.0, 30.0), "v", 4).unwrap();
+        assert_eq!(shares[0], [0.25, 0.0, 0.75, 0.0]);
+        // The time after the window's last row is not the window's.
+        let (_, shares) = histogram(&o, (0.0, 20.0), "v", 2).unwrap();
+        assert_eq!(shares[0][0] * 3.0, 1.0);
         // The window's last row stops the time.
         let (edges, shares) = histogram(&o, (10.0, 20.0), "v", 4).unwrap();
         assert_eq!(edges, [10.0, 12.5, 15.0, 17.5, 20.0]);
