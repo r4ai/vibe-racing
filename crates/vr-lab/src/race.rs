@@ -84,16 +84,11 @@ pub fn flag_name(f: Flag) -> String {
 /// belong in the log (laps, phases, other cars' stops).
 pub fn say(e: &Event) -> Option<String> {
     Some(match &e.kind {
-        EventKind::SessionChanged { .. }
-        | EventKind::PhaseChanged { .. }
-        | EventKind::LapCompleted { .. }
-        | EventKind::FlagCleared { .. } => return None,
         EventKind::FlagRaised { flag } => flag_name(*flag),
         EventKind::PositionChanged { from, to } => format!("P{from} → P{to}"),
         EventKind::PersonalBest { time_s, .. } => format!("自己ベスト {}", fmt_lap(*time_s)),
         EventKind::PitEntry { is_player, .. } if *is_player => "ピットイン".into(),
         EventKind::PitExit { is_player, .. } if *is_player => "ピットアウト".into(),
-        EventKind::PitEntry { .. } | EventKind::PitExit { .. } => return None,
         EventKind::Incident { added, total, .. } => {
             format!("インシデント +{added}（計 {total}）")
         }
@@ -114,8 +109,9 @@ pub fn say(e: &Event) -> Option<String> {
         | EventKind::Retired { .. }
         | EventKind::DriverChanged { .. }
         | EventKind::EngineStalled => e.text.clone(),
-        // The radio's running commentary (gaps, traffic, temperatures,
-        // pace): told live, noise afterwards.
+        // Laps, phases, flags cleared, other cars' stops and the radio's
+        // running commentary (gaps, traffic, temperatures, pace): told
+        // live, noise afterwards.
         _ => return None,
     })
 }
@@ -709,6 +705,35 @@ mod tests {
         assert!(l[2].invalid && l[2].caution && l[2].incident);
         assert!(!l[0].incident && !l[0].compromised());
         assert!(l[1].compromised() && !l[1].incident);
+        // Any one of them is enough.
+        let clean = LapLog {
+            pit: false,
+            invalid: false,
+            caution: false,
+            incident: false,
+            ..l[0].clone()
+        };
+        assert!(!clean.compromised());
+        for one in [
+            LapLog {
+                pit: true,
+                ..clean.clone()
+            },
+            LapLog {
+                invalid: true,
+                ..clean.clone()
+            },
+            LapLog {
+                caution: true,
+                ..clean.clone()
+            },
+            LapLog {
+                incident: true,
+                ..clean.clone()
+            },
+        ] {
+            assert!(one.compromised(), "{one:?}");
+        }
         assert_eq!((l[2].position, l[2].time_s), (Some(3), Some(90.0)));
         assert_eq!(l[0].fuel_used_l, Some(2.5));
         assert_eq!(

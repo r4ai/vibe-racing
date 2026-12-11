@@ -36,6 +36,10 @@ exclude_globs = [
 ]
 
 exclude_re = [
+    # Caught, but as a hang: stepping back over a token the parser just
+    # matched reads it again forever, so the tests time out instead of
+    # failing, and a timeout fails the gate.
+    'replace \+= with -= in Parser::eat',
     # vr-iracing/src/shm.rs `imp`: the live Win32 mapping and its non-Windows
     # stub. Only testable against a running iRacing; the parsing it feeds is
     # covered through `MemoryImage`.

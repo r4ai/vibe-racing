@@ -278,6 +278,10 @@ pub enum Message {
     BoardAction(String, String),
     /// Takes a surface off the board.
     ClosePanel(String),
+    /// Puts a surface first on the board.
+    RaisePanel(String),
+    /// Puts the board back as it was before the last change.
+    UndoBoard,
     ShowLog(bool),
     /// Asks this question (an example on the empty board).
     AskThis(String),
@@ -388,7 +392,13 @@ pub struct Coach {
     pub trends: HashMap<PanelId, Cache>,
     /// Laps that could not be read, not asked for again.
     failed: HashSet<Key>,
+    /// The boards before the last changes, the latest last: what undo
+    /// goes back to.
+    pub before: Vec<vr_lab::board::Board>,
 }
+
+/// How many boards back undo reaches.
+const UNDO_DEPTH: usize = 20;
 
 pub struct App {
     store: SessionStore,
@@ -678,6 +688,7 @@ impl App {
                 self.gaps_cache.clear();
                 // Each session has its own board.
                 self.coach.board = vr_lab::board::Board::default();
+                self.coach.before.clear();
                 self.coach.panels.clear();
                 self.coach.problems.clear();
                 self.view = None;
@@ -911,9 +922,32 @@ impl App {
             }
             Message::BoardAction(surface, id) => return self.board_action(&surface, &id),
             Message::ClosePanel(surface) => {
+                if !self.coach.board.surfaces.iter().any(|s| s.id == surface) {
+                    return Task::none();
+                }
+                self.remember();
                 self.coach.board.surfaces.retain(|s| s.id != surface);
                 self.keep_board();
                 return self.refresh_panels();
+            }
+            Message::RaisePanel(surface) => {
+                let b = &self.coach.board.surfaces;
+                if let Some(i) = b.iter().position(|s| s.id == surface).filter(|i| *i > 0) {
+                    self.remember();
+                    let s = self.coach.board.surfaces.remove(i);
+                    self.coach.board.surfaces.insert(0, s);
+                    self.keep_board();
+                }
+            }
+            Message::UndoBoard => {
+                if self.coach.busy {
+                    return Task::none();
+                }
+                if let Some(b) = self.coach.before.pop() {
+                    self.coach.board = b;
+                    self.keep_board();
+                    return self.refresh_panels();
+                }
             }
             Message::ShowLog(on) => self.coach.show_log = on,
             Message::BoardKept(id, board) => {
@@ -1038,6 +1072,7 @@ impl App {
             ));
             return Task::none();
         }
+        self.remember();
         self.coach.question = question.clone();
         self.coach.answer.clear();
         self.coach.applied = 0;
@@ -1113,6 +1148,10 @@ impl App {
                 // The last line may end without a newline.
                 self.coach.answer.push('\n');
                 let task = self.read_answer();
+                // An answer that built nothing leaves nothing to undo.
+                if self.coach.before.last() == Some(&self.coach.board) {
+                    self.coach.before.pop();
+                }
                 self.keep_board();
                 self.coach.busy = false;
                 self.coach.tool = None;
@@ -1191,6 +1230,13 @@ impl App {
     }
 
     /// Keeps the board of the open session for the next time it opens.
+    /// Keeps the board as it is now for undo.
+    fn remember(&mut self) {
+        self.coach.before.push(self.coach.board.clone());
+        let over = self.coach.before.len().saturating_sub(UNDO_DEPTH);
+        self.coach.before.drain(..over);
+    }
+
     fn keep_board(&mut self) {
         let Some(id) = self.record.as_ref().map(|r| r.id.clone()) else {
             return;
@@ -2465,6 +2511,45 @@ mod tests {
         assert!(app.coach().trends.is_empty() && app.coach().problems.is_empty());
         let _ = app.update(Message::ShowLog(true));
         assert!(app.coach().show_log);
+        // Undo waits for the answer, then puts the panel back, kept again.
+        let _ = app.update(Message::UndoBoard);
+        assert!(app.coach().board.surfaces.is_empty(), "not while answering");
+        app.coach.busy = false;
+        let _ = app.update(Message::UndoBoard);
+        assert_eq!(app.coach().board.surfaces[0].id, "t1");
+        assert!(kept.exists(), "kept again");
+        // A panel put first; the first stays where it is.
+        app.coach
+            .board
+            .apply(
+                serde_json::from_str(r#"{"version":"1.0","createSurface":{"surfaceId":"t2"}}"#)
+                    .unwrap(),
+            )
+            .unwrap();
+        let depth = app.coach().before.len();
+        let _ = app.update(Message::RaisePanel("t1".into()));
+        assert_eq!(app.coach().before.len(), depth, "already first");
+        let _ = app.update(Message::RaisePanel("t2".into()));
+        let ids = |app: &App| -> Vec<String> {
+            app.coach()
+                .board
+                .surfaces
+                .iter()
+                .map(|s| s.id.clone())
+                .collect()
+        };
+        assert_eq!(ids(&app), ["t2", "t1"]);
+        assert_eq!(app.coach().before.len(), depth + 1);
+        let _ = app.update(Message::UndoBoard);
+        assert_eq!(ids(&app), ["t1", "t2"]);
+        // Undo reaches back only so far.
+        for _ in 0..30 {
+            app.remember();
+        }
+        assert_eq!(app.coach().before.len(), UNDO_DEPTH);
+        app.coach.before.clear();
+        let _ = app.update(Message::UndoBoard);
+        assert_eq!(ids(&app), ["t1", "t2"], "nothing to go back to");
     }
 
     #[test]
@@ -2712,6 +2797,10 @@ mod tests {
             usage: None,
         }));
         assert!(!app.coach().busy);
+        assert!(
+            app.coach().before.is_empty(),
+            "nothing built, nothing to undo"
+        );
         assert_eq!(
             app.coach().log[1..],
             [

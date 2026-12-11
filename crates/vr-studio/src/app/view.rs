@@ -792,6 +792,11 @@ impl App {
                 .size(style::text::XS)
                 .width(Fill)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            button("元に戻す")
+                .icon(lucide::UNDO_2)
+                .variant(Variant::Ghost)
+                .size(button::Size::Sm)
+                .on_press_maybe((!c.busy && !c.before.is_empty()).then_some(Message::UndoBoard)),
             button(if c.show_brief {
                 "要約を隠す"
             } else {
@@ -964,8 +969,18 @@ impl App {
         if let Some(q) = asked {
             head = head.push(text(q.clone()).size(style::text::XS).style(muted));
         }
+        let first = self
+            .coach()
+            .board
+            .surfaces
+            .first()
+            .is_some_and(|f| f.id == s.id);
         let top = row![
             head,
+            icon_button(lucide::ARROW_UP_TO_LINE)
+                .variant(Variant::Ghost)
+                .size(button::Size::IconSm)
+                .on_press_maybe((!first).then(|| Message::RaisePanel(s.id.clone()))),
             icon_button(lucide::X)
                 .variant(Variant::Ghost)
                 .size(button::Size::IconSm)
@@ -1112,9 +1127,16 @@ impl App {
                 tone,
                 source,
             } => {
+                // A number typed into the answer with nowhere to check it
+                // is shown quieter than one with its source.
+                let value = text(s.text(value)).size(style::text::XL).font(font::mono());
                 let mut col = column![
                     text(s.text(label)).size(style::text::XS).style(muted),
-                    text(s.text(value)).size(style::text::XL).font(font::mono())
+                    if source.is_some() {
+                        value
+                    } else {
+                        value.style(muted)
+                    }
                 ]
                 .spacing(2);
                 if let Some(d) = delta {
@@ -1130,9 +1152,13 @@ impl App {
                             .color_maybe(color),
                     );
                 }
-                if let Some(src) = source {
-                    col = col.push(provenance(src));
-                }
+                col = col.push(match source {
+                    Some(src) => provenance(src),
+                    None => text("出典なし（未確認の数）")
+                        .size(style::text::XS)
+                        .color(Color::from_rgb8(0xfb, 0xbf, 0x24))
+                        .into(),
+                });
                 col.into()
             }
             Node::Table {
@@ -1259,9 +1285,45 @@ impl App {
                     }
                     t = t.push(line);
                 }
-                column![t, provenance("画面が周から計算（損の大きい 8 区間）")]
+                column![t, verified("画面が周から計算（損の大きい 8 区間）".into())]
                     .spacing(6)
                     .into()
+            }),
+            Node::Measure {
+                label,
+                window: (a, b),
+                ..
+            } => lap_panel(&|p: &'a LapPanel| {
+                let mut col =
+                    column![text(s.text(label)).size(style::text::XS).style(muted)].spacing(3);
+                for (i, m) in super::board::measured(node, p).into_iter().enumerate() {
+                    let swatch = LAP_COLORS[i.min(LAP_COLORS.len() - 1)];
+                    let mut line = row![
+                        text(m.name).size(style::text::SM).color(swatch).width(30),
+                        text(m.value)
+                            .size(style::text::BASE)
+                            .font(font::mono())
+                            .wrapping(iced::widget::text::Wrapping::None),
+                    ]
+                    .spacing(8)
+                    .align_y(Center);
+                    if let Some((d, gain)) = m.against {
+                        line = line.push(
+                            text(d)
+                                .size(style::text::XS)
+                                .font(font::mono())
+                                .color_maybe(gain.map(gain_color))
+                                .wrapping(iced::widget::text::Wrapping::None),
+                        );
+                    }
+                    col = col.push(line);
+                }
+                col.push(verified(format!(
+                    "画面が周から計算（{:.0}–{:.0} m）",
+                    a.min(*b),
+                    a.max(*b)
+                )))
+                .into()
             }),
             Node::LapTimes {} => match (&self.sheet, self.coach().trends.get(&pid)) {
                 (Some(sheet), Some(cache)) => lap_times_chart(sheet, cache, 240.0)
@@ -1979,4 +2041,16 @@ fn provenance(source: &str) -> Element<'_, Message> {
         .font(font::mono())
         .style(muted)
         .into()
+}
+
+/// A mark that the studio worked the numbers out itself from the laps,
+/// not copied them from the answer.
+fn verified<'a>(what: String) -> Element<'a, Message> {
+    row![
+        lucide::BADGE_CHECK.sized(12).color(gain_color(-1.0)),
+        text(what).size(style::text::XS).style(muted),
+    ]
+    .spacing(4)
+    .align_y(Center)
+    .into()
 }

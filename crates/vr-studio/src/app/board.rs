@@ -87,6 +87,59 @@ impl LapPanel {
     }
 }
 
+/// One lap's line of a Measure: its name, its value, and how far from
+/// the first lap it is, with whether that is a gain (time only: for other
+/// numbers more is not plainly better or worse).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Measured {
+    pub name: String,
+    pub value: String,
+    pub against: Option<(String, Option<f64>)>,
+}
+
+/// What a Measure shows for its panel: a line per lap, the laps after the
+/// first against it. Empty for any other component.
+pub fn measured(node: &Node, p: &LapPanel) -> Vec<Measured> {
+    let Node::Measure {
+        stat,
+        channel,
+        window: (a, b),
+        ..
+    } = node
+    else {
+        return Vec::new();
+    };
+    let time = stat == "time";
+    let unit = match channel {
+        Some(c) if !time => vr_lab::channels::info(c).unit,
+        _ => "s",
+    };
+    let digits = if time { 3 } else { 1 };
+    let values: Vec<Option<f64>> = (0..p.names.len())
+        .map(|i| {
+            (a < b)
+                .then(|| compare::over(&p.overlay, i, (*a, *b), stat, channel.as_deref()))
+                .flatten()
+        })
+        .collect();
+    p.names
+        .iter()
+        .zip(&values)
+        .enumerate()
+        .map(|(i, (name, v))| Measured {
+            name: name.clone(),
+            value: v.map_or_else(|| "—".to_string(), |v| format!("{v:.digits$} {unit}")),
+            against: match (i, values[0], v) {
+                (1.., Some(first), Some(v)) => {
+                    let d = v - first;
+                    Some((format!("{d:+.digits$} {unit}"), time.then_some(d)))
+                }
+                _ => None,
+            },
+        })
+        .collect()
+}
+
 /// The lap an answer names, in the session open: `best` is its fastest
 /// lap outside the pits and not taken away.
 pub fn key_of(r: &LapRef, session: &str, laps: &[LapRow]) -> Option<Key> {
@@ -110,6 +163,7 @@ fn channels(node: &Node) -> Vec<String> {
     match node {
         Node::LapGraph { channels, .. } => channels.clone(),
         Node::Scatter { x, y, .. } => vec![x.clone(), y.clone()],
+        Node::Measure { channel, .. } => channel.iter().cloned().collect(),
         _ => Vec::new(),
     }
 }
@@ -119,6 +173,7 @@ fn window(node: &Node) -> Option<(f64, f64)> {
         Node::LapGraph { window, .. }
         | Node::Scatter { window, .. }
         | Node::TrackMap { window, .. } => *window,
+        Node::Measure { window, .. } => Some(*window),
         _ => None,
     }
 }
@@ -380,5 +435,74 @@ mod tests {
         more.insert(other.clone(), Arc::new(lap(1, 90.0)));
         let p = panel(node, vec![keys[0].clone(), other], &more, &math, "s", None).unwrap();
         assert_eq!(p.names, ["L1", "20261211 L1"]);
+    }
+
+    #[test]
+    fn a_measure_is_worked_out_from_the_laps() {
+        let b = board(json!([
+            {"id": "root", "component": "Column", "children": ["t", "v", "g"]},
+            {"id": "t", "component": "Measure", "label": "T", "laps": ["L1", "L2"], "stat": "time", "window": [100.0, 200.0]},
+            {"id": "v", "component": "Measure", "label": "V", "laps": ["L1", "L2"], "stat": "min", "channel": "speed_kmh", "window": [100.0, 200.0]},
+            {"id": "g", "component": "Measure", "label": "G", "laps": ["L1", "L2"], "stat": "max", "channel": "brake_pct", "window": [100.0, 200.0]}
+        ]));
+        let keys: Vec<Key> = [1, 2]
+            .map(|lap| Key {
+                session: "s".into(),
+                lap,
+            })
+            .into();
+        let mut slow = lap(2, 200.0);
+        slow.time = vec![0.0, 6.0, 12.0, 18.0];
+        let data = HashMap::from([
+            (keys[0].clone(), Arc::new(lap(1, 100.0))),
+            (keys[1].clone(), Arc::new(slow)),
+        ]);
+        let s = &b.surfaces[0];
+        let at = |id: &str| {
+            let node = &s.components[id];
+            let p = panel(node, keys.clone(), &data, &[], "s", None).unwrap();
+            measured(node, &p)
+        };
+        let line = |name: &str, value: &str, against: Option<(&str, Option<f64>)>| Measured {
+            name: name.into(),
+            value: value.into(),
+            against: against.map(|(d, g)| (d.to_string(), g)),
+        };
+        assert_eq!(
+            at("t"),
+            [
+                line("L1", "5.000 s", None),
+                line("L2", "6.000 s", Some(("+1.000 s", Some(1.0))))
+            ]
+        );
+        assert_eq!(
+            at("v"),
+            [
+                line("L1", "100.0 km/h", None),
+                line("L2", "200.0 km/h", Some(("+100.0 km/h", None)))
+            ]
+        );
+        // Each lap brakes fully at 200 m.
+        assert_eq!(
+            at("g"),
+            [
+                line("L1", "100.0 %", None),
+                line("L2", "100.0 %", Some(("+0.0 %", None)))
+            ]
+        );
+        let graph = board(json!([{"id": "root", "component": "TrackMap", "laps": ["L1"]}]));
+        let node = &graph.surfaces[0].components["root"];
+        let p = panel(node, keys.clone(), &data, &[], "s", None).unwrap();
+        assert!(measured(node, &p).is_empty());
+        // No such channel, or a window over the line: nothing to show.
+        let gone = [line("L1", "—", None), line("L2", "—", None)];
+        for (channel, window) in [("rpm", [100.0, 200.0]), ("speed_kmh", [200.0, 100.0])] {
+            let none = board(
+                json!([{"id": "root", "component": "Measure", "label": "N", "laps": ["L1", "L2"], "stat": "min", "channel": channel, "window": window}]),
+            );
+            let node = &none.surfaces[0].components["root"];
+            let p = panel(node, keys.clone(), &data, &[], "s", None).unwrap();
+            assert_eq!(measured(node, &p), gone, "{channel} {window:?}");
+        }
     }
 }

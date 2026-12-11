@@ -189,6 +189,19 @@ pub enum Node {
     },
     /// The session's lap times over the run.
     LapTimes {},
+    /// A number the studio works out from the laps itself over a stretch:
+    /// the time through it, or a channel's min, max or mean there, each
+    /// lap against the first. Surer than a number copied into a Stat.
+    Measure {
+        label: Dyn,
+        laps: Vec<String>,
+        /// `time`, `min`, `max` or `mean`.
+        stat: String,
+        /// The channel, for all but `time`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
+        window: (f64, f64),
+    },
 }
 
 impl Node {
@@ -209,7 +222,8 @@ impl Node {
             Node::LapGraph { laps, .. }
             | Node::Scatter { laps, .. }
             | Node::TrackMap { laps, .. }
-            | Node::CornerTable { laps } => laps,
+            | Node::CornerTable { laps }
+            | Node::Measure { laps, .. } => laps,
             _ => &[],
         }
     }
@@ -600,8 +614,34 @@ pub fn check(answer: &str, known: &[String]) -> Result<Board, Vec<String>> {
             let channels: Vec<&String> = match node {
                 Node::LapGraph { channels, .. } => channels.iter().collect(),
                 Node::Scatter { x, y, .. } => vec![x, y],
+                Node::Measure { channel, .. } => channel.iter().collect(),
                 _ => Vec::new(),
             };
+            if let Node::Measure {
+                stat,
+                channel,
+                window: (a, b),
+                ..
+            } = node
+            {
+                if !crate::compare::STATS.contains(&stat.as_str()) {
+                    wrong.push(format!(
+                        "{}/{id}: stat {stat} is not time, min, max or mean",
+                        s.id
+                    ));
+                } else if stat != "time" && channel.is_none() {
+                    wrong.push(format!("{}/{id}: {stat} needs a channel", s.id));
+                }
+                if stat == "mean" && channel.as_deref().is_some_and(crate::compare::stepped) {
+                    wrong.push(format!("{}/{id}: no mean of steps; use min or max", s.id));
+                }
+                if a >= b {
+                    wrong.push(format!(
+                        "{}/{id}: window runs backwards; split one over the line in two",
+                        s.id
+                    ));
+                }
+            }
             for c in channels {
                 if !known.contains(c) {
                     wrong.push(format!("{}/{id}: no channel {c} (vr lab channels)", s.id));
@@ -650,6 +690,7 @@ pub fn catalog() -> Value {
         component("TrackMap", "the racing line of the first lap, window marked", serde_json::json!({"laps": laps, "window": window}), &["laps"]),
         component("LapTimes", "the session's lap times over the run", serde_json::json!({}), &[]),
         component("Callout", "the conclusion: what to try next run; first in a surface", serde_json::json!({"text": text, "tone": {"enum": ["action", "warning"]}}), &["text"]),
+        component("Measure", "a number the studio works out over window: time through it, or channel min/max/mean; each lap against the first", serde_json::json!({"label": text, "laps": laps, "stat": {"enum": crate::compare::STATS}, "channel": {"type": "string"}, "window": window}), &["label", "laps", "stat", "window"]),
         component("CornerTable", "time gained or lost per corner against the first lap, computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
     ]
     .into_iter()
@@ -677,6 +718,7 @@ Button{child,action:{event:{name,userMessage,context}}}（押すと name と con
 Callout{text,tone:action|warning}（各パネルの先頭に「次の走行で試すこと」を 1 つ。根拠より先に結論）
 Stat{label,value,delta,tone:good|bad,source} Table{columns:[…],rows:[[…]],source}（source に数を出した `vr lab` コマンドを書く）
 CornerTable{laps}（コーナーごとの損。画面が周から計算するので、数を写すより確か）
+Measure{label,laps,stat:time|min|max|mean,channel,window:[m,m]}（区間の通過時間や最低速を画面が周から計算。Stat に数を写すより、これを使う。window は前向きに、ラインをまたぐなら 2 つに分ける）
 LapGraph{laps:[\"L3\",\"best\",\"SESSION:LAP\"],channels:[…],window:[m,m]}（タイム差と波形。データは画面が周から描く）
 Scatter{laps,x,y,window} TrackMap{laps,window} LapTimes{}（周回タイムの推移）
 laps の先頭が基準（白）。基準はふつう best。符号は「+ が遅い」にそろえ、単位を必ず付ける。
@@ -932,10 +974,23 @@ mod tests {
             ]
         );
         assert_eq!(check("  \n", &known).unwrap_err(), ["no A2UI messages"]);
+        let measures = r#"{"version":"1.0","createSurface":{"surfaceId":"m"}}
+{"version":"1.0","updateComponents":{"surfaceId":"m","components":[{"id":"root","component":"Column","children":["t","v","w","x","y"]},{"id":"t","component":"Measure","label":"T5","laps":["best","L2"],"stat":"time","window":[10,20]},{"id":"v","component":"Measure","label":"v","laps":["best"],"stat":"min","channel":"speed_kmh","window":[10,20]},{"id":"w","component":"Measure","label":"w","laps":["best"],"stat":"min","window":[10,20]},{"id":"x","component":"Measure","label":"x","laps":["best"],"stat":"p50","channel":"q","window":[10,20]},{"id":"y","component":"Measure","label":"y","laps":["best"],"stat":"mean","channel":"gear","window":[20,20]}]}}"#;
+        assert_eq!(
+            check(measures, &known).unwrap_err(),
+            [
+                "m/w: min needs a channel",
+                "m/x: stat p50 is not time, min, max or mean",
+                "m/x: no channel q (vr lab channels)",
+                "m/y: no mean of steps; use min or max",
+                "m/y: window runs backwards; split one over the line in two",
+                "m/y: no channel gear (vr lab channels)",
+            ]
+        );
         let c = catalog();
         assert_eq!(c["catalogId"], CATALOG_ID);
         let names: Vec<&String> = c["components"].as_object().unwrap().keys().collect();
-        assert_eq!(names.len(), 14);
+        assert_eq!(names.len(), 15);
         assert_eq!(
             c["components"]["LapGraph"]["required"],
             json!(["id", "component", "laps", "channels"])

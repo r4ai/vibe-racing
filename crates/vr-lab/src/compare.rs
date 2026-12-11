@@ -28,7 +28,7 @@ pub struct Aligned {
 }
 
 /// Channels that hold a step, not a slope, between two rows.
-fn stepped(key: &str) -> bool {
+pub fn stepped(key: &str) -> bool {
     matches!(key, "gear") || key.ends_with("_active") || key.starts_with("pit_")
 }
 
@@ -243,6 +243,37 @@ pub fn by_segment(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Segmen
         .collect()
 }
 
+/// What lap `lap` of the overlay did over `[a, b]` metres: `time`, the
+/// seconds through it, or a channel's `min`, `max` or `mean` (weighted by
+/// time) there. None where the window holds no distance of the grid, the
+/// channel is missing or `stat` is none of these.
+pub fn over(
+    o: &Overlay,
+    lap: usize,
+    (a, b): (f64, f64),
+    stat: &str,
+    channel: Option<&str>,
+) -> Option<f64> {
+    let l = o.laps.get(lap)?;
+    let lo = o.grid.partition_point(|g| *g < a);
+    let hi = o.grid.partition_point(|g| *g <= b);
+    let time = l.time.get(lo..hi).filter(|t| !t.is_empty())?;
+    if stat == "time" {
+        return Some(time[time.len() - 1] - time[0]);
+    }
+    let values = l.channels.get(channel?)?.get(lo..hi)?;
+    let s = stats::span(time, values)?;
+    match stat {
+        "min" => Some(s.min),
+        "max" => Some(s.max),
+        "mean" => Some(s.mean),
+        _ => None,
+    }
+}
+
+/// The stats [`over`] works out.
+pub const STATS: [&str; 4] = ["time", "min", "max", "mean"];
+
 /// The best of each stretch over the laps: the lap a driver could drive.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Ideal {
@@ -294,6 +325,34 @@ mod tests {
         assert_eq!(at(&xs[..3], &ys[..3], 10.0, false, &mut from), 5.0);
         assert!(at(&[], &[], 1.0, false, &mut 0).is_nan());
     }
+    #[test]
+    fn a_stretch_is_measured_from_its_first_to_its_last_distance() {
+        let o = Overlay {
+            grid: vec![0.0, 10.0, 20.0, 30.0],
+            laps: vec![Aligned {
+                session: "s".into(),
+                lap: 1,
+                time_s: Some(4.0),
+                time: vec![0.0, 1.0, 3.0, 4.0],
+                channels: BTreeMap::from([("v".to_string(), vec![100.0, 50.0, 80.0, 90.0])]),
+            }],
+        };
+        let at = |w: (f64, f64), stat: &str, c: Option<&str>| over(&o, 0, w, stat, c);
+        // Both ends are in.
+        assert_eq!(at((10.0, 20.0), "time", None), Some(2.0));
+        assert_eq!(at((5.0, 25.0), "time", None), Some(2.0));
+        assert_eq!(at((10.0, 10.0), "time", None), Some(0.0));
+        assert_eq!(at((11.0, 19.0), "time", None), None);
+        assert_eq!(at((10.0, 30.0), "min", Some("v")), Some(50.0));
+        assert_eq!(at((10.0, 30.0), "max", Some("v")), Some(90.0));
+        // 50 for 2 s, 80 for 1 s.
+        assert_eq!(at((10.0, 30.0), "mean", Some("v")), Some(60.0));
+        assert_eq!(at((10.0, 30.0), "median", Some("v")), None);
+        assert_eq!(at((10.0, 30.0), "min", Some("w")), None);
+        assert_eq!(at((10.0, 30.0), "min", None), None);
+        assert_eq!(over(&o, 1, (0.0, 30.0), "time", None), None);
+    }
+
     use crate::lap::Source;
 
     /// A lap at a constant speed, except slower between 40 and 60 m.
