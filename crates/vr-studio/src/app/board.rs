@@ -1,0 +1,384 @@
+//! The panels of the AI dashboard that draw laps: what each needs, and the
+//! laps put on one distance for it. The board itself (surfaces, their
+//! components and data) is [`vr_lab::board`]; this holds what the studio
+//! adds to it, the telemetry.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use iced::widget::canvas::Cache;
+use vr_lab::board::{Board, LapRef, Node};
+use vr_lab::compare::{self, Overlay, SegmentRow};
+use vr_lab::lap::LapData;
+use vr_lab::math::Definition;
+
+use super::{CloneWithout, Key, LapRow};
+use crate::graph::Interaction;
+use crate::map;
+
+/// A component that draws laps: its surface and its id.
+pub type PanelId = (String, String);
+
+/// The laps of one panel on one distance, and where it is looking.
+pub struct LapPanel {
+    /// The component it was made for: made again when that changes.
+    pub node: Node,
+    pub keys: Vec<Key>,
+    pub names: Vec<String>,
+    pub overlay: Overlay,
+    /// Each lap behind the first at each distance.
+    pub delta: Vec<Vec<f64>>,
+    pub line: map::Line,
+    /// Corner by corner against the first lap.
+    pub rows: Vec<SegmentRow>,
+    pub length: f64,
+    pub window: (f64, f64),
+    pub cursor: Option<f64>,
+    pub cache: Cache,
+}
+
+impl LapPanel {
+    /// Hover, zoom, pan and reset, as on the main graphs.
+    pub fn interact(&mut self, i: Interaction) {
+        match i {
+            Interaction::Hover(m) => {
+                self.cursor = m;
+                return;
+            }
+            Interaction::Zoom { at, factor } => {
+                let (a, b) = self.window;
+                self.set_window(at - (at - a) * factor, at + (b - at) * factor);
+            }
+            Interaction::Pan(dm) => {
+                let (a, b) = self.window;
+                self.set_window(a + dm, b + dm);
+            }
+            Interaction::Reset => self.set_window(0.0, self.length),
+        }
+        self.cache.clear();
+    }
+
+    fn set_window(&mut self, a: f64, b: f64) {
+        let span = (b - a).clamp(20.0f64.min(self.length), self.length);
+        let a = a.clamp(0.0, (self.length - span).max(0.0));
+        self.window = (a, a + span);
+    }
+
+    /// The points of `x` against `y` in the window, a series per lap.
+    pub fn points(&self, x: &str, y: &str) -> Vec<Vec<(f64, f64)>> {
+        let g = &self.overlay.grid;
+        let lo = g.partition_point(|m| *m < self.window.0);
+        let hi = g.partition_point(|m| *m <= self.window.1).max(lo);
+        self.overlay
+            .laps
+            .iter()
+            .map(|l| {
+                let (Some(xs), Some(ys)) = (l.channels.get(x), l.channels.get(y)) else {
+                    return Vec::new();
+                };
+                xs[lo.min(xs.len())..hi.min(xs.len())]
+                    .iter()
+                    .zip(&ys[lo.min(ys.len())..hi.min(ys.len())])
+                    .filter(|(x, y)| x.is_finite() && y.is_finite())
+                    .map(|(x, y)| (*x, *y))
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+/// The lap an answer names, in the session open: `best` is its fastest
+/// lap outside the pits and not taken away.
+pub fn key_of(r: &LapRef, session: &str, laps: &[LapRow]) -> Option<Key> {
+    let (session, lap) = match r {
+        LapRef::Lap(n) => (session.to_string(), laps.iter().find(|l| l.lap == *n)?.lap),
+        LapRef::Of(s, n) => (s.clone(), *n),
+        LapRef::Best => {
+            let best = laps
+                .iter()
+                .filter(|l| !l.pit && !l.invalid)
+                .filter_map(|l| Some((l.lap, l.time_s?)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))?;
+            (session.to_string(), best.0)
+        }
+    };
+    Some(Key { session, lap })
+}
+
+/// The channels a component draws.
+fn channels(node: &Node) -> Vec<String> {
+    match node {
+        Node::LapGraph { channels, .. } => channels.clone(),
+        Node::Scatter { x, y, .. } => vec![x.clone(), y.clone()],
+        _ => Vec::new(),
+    }
+}
+
+fn window(node: &Node) -> Option<(f64, f64)> {
+    match node {
+        Node::LapGraph { window, .. }
+        | Node::Scatter { window, .. }
+        | Node::TrackMap { window, .. } => *window,
+        _ => None,
+    }
+}
+
+/// Every lap panel of the board, with the laps it names (`None` where a
+/// name is wrong or names no lap).
+pub fn wanted(
+    board: &Board,
+    session: &str,
+    laps: &[LapRow],
+) -> Vec<(PanelId, Result<Vec<Key>, String>)> {
+    let mut out = Vec::new();
+    for s in &board.surfaces {
+        for (id, node) in &s.components {
+            if node.laps().is_empty() {
+                continue;
+            }
+            let keys = node
+                .laps()
+                .iter()
+                .map(|name| {
+                    let r = vr_lab::board::lap_ref(name)?;
+                    key_of(&r, session, laps).ok_or_else(|| format!("{name}: no such lap"))
+                })
+                .collect();
+            out.push(((s.id.clone(), id.clone()), keys));
+        }
+    }
+    out
+}
+
+/// The lap-time panels of the board.
+pub fn lap_times(board: &Board) -> Vec<PanelId> {
+    board
+        .surfaces
+        .iter()
+        .flat_map(|s| {
+            s.components
+                .iter()
+                .filter(|(_, n)| matches!(n, Node::LapTimes {}))
+                .map(|(id, _)| (s.id.clone(), id.clone()))
+        })
+        .collect()
+}
+
+/// The panel of a component from its laps, every one loaded.
+pub fn panel(
+    node: &Node,
+    keys: Vec<Key>,
+    data: &HashMap<Key, Arc<LapData>>,
+    math: &[Definition],
+    session: &str,
+    track: Option<&str>,
+) -> Result<LapPanel, String> {
+    let want = channels(node);
+    let need: Vec<&str> = want.iter().map(String::as_str).collect();
+    let raw = vr_lab::math::needs(&need, math);
+    let mut laps = Vec::new();
+    for k in &keys {
+        let d = data
+            .get(k)
+            .ok_or_else(|| format!("L{} not loaded", k.lap))?;
+        let mut l = d.clone_without_channels();
+        for c in &raw {
+            if let Some(v) = d.channels.get(c) {
+                l.channels.insert(c.clone(), v.clone());
+            }
+        }
+        vr_lab::math::apply(&mut l, math)?;
+        laps.push(l);
+    }
+    let first = &data[keys.first().ok_or("no laps")?];
+    let line = map::Line {
+        distance: first.distance.clone(),
+        x: first.x.clone(),
+        y: first.y.clone(),
+    };
+    let overlay = compare::overlay(&laps, 1.0);
+    let delta = overlay
+        .laps
+        .iter()
+        .map(|l| compare::delta(&overlay.laps[0], l))
+        .collect();
+    let length = overlay.grid.last().copied().unwrap_or(1.0).max(1.0);
+    let rows = compare::by_segment(&overlay, &compare::segments(track, first.length_m), 0);
+    let names = keys
+        .iter()
+        .map(|k| {
+            if k.session == session {
+                format!("L{}", k.lap)
+            } else {
+                format!("{} L{}", &k.session[..8.min(k.session.len())], k.lap)
+            }
+        })
+        .collect();
+    let mut p = LapPanel {
+        node: node.clone(),
+        keys,
+        names,
+        overlay,
+        delta,
+        line,
+        rows,
+        length,
+        window: (0.0, length),
+        cursor: None,
+        cache: Cache::new(),
+    };
+    if let Some((a, b)) = window(node) {
+        p.set_window(a.min(b), a.max(b));
+    }
+    Ok(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use serde_json::json;
+    use vr_lab::lap::Source;
+
+    fn row(lap: i32, t: Option<f64>, pit: bool, invalid: bool) -> LapRow {
+        LapRow {
+            lap,
+            time_s: t,
+            pit,
+            invalid,
+        }
+    }
+
+    #[test]
+    fn laps_are_found_by_name() {
+        let laps = [
+            row(1, Some(89.0), true, false),
+            row(2, Some(89.5), false, true),
+            row(3, Some(90.0), false, false),
+            row(4, Some(89.9), false, false),
+            row(5, None, false, false),
+        ];
+        let key = |r| key_of(&r, "s", &laps).map(|k| (k.session, k.lap));
+        assert_eq!(key(LapRef::Best), Some(("s".into(), 4)));
+        assert_eq!(key(LapRef::Lap(2)), Some(("s".into(), 2)));
+        assert_eq!(key(LapRef::Lap(6)), None, "not a lap of the session");
+        assert_eq!(key(LapRef::Of("o".into(), 7)), Some(("o".into(), 7)));
+        assert_eq!(key_of(&LapRef::Best, "s", &laps[..2]), None);
+    }
+
+    fn lap(n: i32, speed: f64) -> LapData {
+        LapData {
+            session: "s".into(),
+            lap: n,
+            time_s: Some(10.0 + f64::from(n)),
+            length_m: 300.0,
+            source: Source::Lake,
+            time: vec![0.0, 5.0, 10.0, 15.0],
+            channels: BTreeMap::from([
+                ("speed_kmh".into(), vec![speed; 4]),
+                ("brake_pct".into(), vec![0.0, 50.0, 100.0, 0.0]),
+            ]),
+            distance: vec![0.0, 100.0, 200.0, 300.0],
+            x: vec![0.0, 1.0, 2.0, 3.0],
+            y: vec![0.0; 4],
+        }
+    }
+
+    fn board(components: serde_json::Value) -> Board {
+        let mut b = Board::default();
+        for m in [
+            json!({"version": "1.0", "createSurface": {"surfaceId": "a"}}),
+            json!({"version": "1.0", "updateComponents": {"surfaceId": "a", "components": components}}),
+        ] {
+            b.apply(serde_json::from_value(m).unwrap()).unwrap();
+        }
+        b
+    }
+
+    #[test]
+    fn panels_name_their_laps_and_draw_them() {
+        let b = board(json!([
+            {"id": "root", "component": "Column", "children": ["g", "s", "m"]},
+            {"id": "g", "component": "LapGraph", "laps": ["L1", "L2"], "channels": ["speed_kmh", "v"], "window": [250.0, 50.0]},
+            {"id": "s", "component": "Scatter", "laps": ["L1", "x"], "x": "speed_kmh", "y": "brake_pct"},
+            {"id": "m", "component": "TrackMap", "laps": ["L9"]}
+        ]));
+        let laps = [
+            row(1, Some(11.0), false, false),
+            row(2, Some(12.0), false, false),
+        ];
+        let want = wanted(&b, "s", &laps);
+        let ids: Vec<&str> = want.iter().map(|((_, id), _)| id.as_str()).collect();
+        assert_eq!(ids, ["g", "m", "s"]);
+        assert!(lap_times(&b).is_empty());
+        let t = board(json!([{"id": "root", "component": "LapTimes"}]));
+        assert_eq!(lap_times(&t), [("a".to_string(), "root".to_string())]);
+        assert_eq!(want[1].1, Err("L9: no such lap".to_string()));
+        assert!(want[2].1.as_ref().unwrap_err().starts_with("x: not a lap"));
+        let keys = want[0].1.clone().unwrap();
+        let data: HashMap<Key, Arc<LapData>> = keys
+            .iter()
+            .map(|k| (k.clone(), Arc::new(lap(k.lap, 100.0 * f64::from(k.lap)))))
+            .collect();
+        let math = vr_lab::math::definitions(&["v = speed_kmh * 2".to_string()]).unwrap();
+        let node = &b.surfaces[0].components["g"];
+        let mut p = panel(node, keys.clone(), &data, &math, "s", None).unwrap();
+        assert_eq!(p.names, ["L1", "L2"]);
+        assert_eq!(p.length, 300.0);
+        assert_eq!(p.window, (50.0, 250.0), "its window, either way round");
+        assert_eq!(p.overlay.laps[1].channels["v"][0], 400.0);
+        assert!(
+            !p.overlay.laps[0].channels.contains_key("brake_pct"),
+            "only what it draws"
+        );
+        assert_eq!(p.line.x, [0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(p.delta.len(), 2);
+        assert_eq!(p.rows[0].laps.len(), 2, "corners against the first lap");
+        // Pointing, zooming, moving, and back to the lap.
+        p.interact(Interaction::Hover(Some(120.0)));
+        assert_eq!(p.cursor, Some(120.0));
+        p.interact(Interaction::Zoom {
+            at: 150.0,
+            factor: 0.5,
+        });
+        assert_eq!(p.window, (100.0, 200.0));
+        p.interact(Interaction::Pan(150.0));
+        assert_eq!(p.window, (200.0, 300.0), "held at the end");
+        p.interact(Interaction::Zoom {
+            at: 250.0,
+            factor: 0.01,
+        });
+        assert_eq!(p.window, (249.5, 269.5), "no narrower than 20 m");
+        p.interact(Interaction::Reset);
+        assert_eq!(p.window, (0.0, 300.0));
+        // The scatter's points: in the window, a series per lap.
+        p.window = (100.0, 200.0);
+        let pts = p.points("speed_kmh", "v");
+        assert_eq!(pts.len(), 2);
+        assert_eq!(pts[1].first(), Some(&(200.0, 400.0)));
+        assert_eq!(pts[1].len(), 101);
+        assert!(p.points("speed_kmh", "none").iter().all(Vec::is_empty));
+        // A lap not loaded, or none at all.
+        let missing = Key {
+            session: "s".into(),
+            lap: 7,
+        };
+        assert_eq!(
+            panel(node, vec![missing], &data, &math, "s", None).err(),
+            Some("L7 not loaded".into())
+        );
+        assert_eq!(
+            panel(node, Vec::new(), &data, &math, "s", None).err(),
+            Some("no laps".into())
+        );
+        let other = Key {
+            session: "20261211-090000-race".into(),
+            lap: 1,
+        };
+        let mut more = data.clone();
+        more.insert(other.clone(), Arc::new(lap(1, 90.0)));
+        let p = panel(node, vec![keys[0].clone(), other], &more, &math, "s", None).unwrap();
+        assert_eq!(p.names, ["L1", "20261211 L1"]);
+    }
+}

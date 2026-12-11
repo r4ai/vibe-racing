@@ -633,7 +633,8 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
         let step = nice_step(span, f64::from(axis.width / 90.0));
         for m in steps_over(self.window, step) {
             let x = axis.x(m);
-            if cursor_x.is_some_and(|c| (c - x).abs() < 60.0) {
+            // Clear of the cursor's distance and of the unit at the left.
+            if cursor_x.is_some_and(|c| (c - x).abs() < 60.0) || x < LEFT + 14.0 {
                 continue;
             }
             over.fill_text(paint::centred(paint::text(

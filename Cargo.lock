@@ -7091,6 +7091,7 @@ dependencies = [
  "clap",
  "iced",
  "iced_test",
+ "serde_json",
  "shadcn-iced",
  "tempfile",
  "tokio",

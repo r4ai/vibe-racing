@@ -27,7 +27,10 @@ use crate::coach;
 use crate::graph::{Graph, Interaction, Strip};
 use crate::map::{self, Map};
 
+mod board;
 mod view;
+
+pub use board::{LapPanel, PanelId};
 
 /// A lap of a session.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -138,7 +141,7 @@ impl Mode {
     /// The modes about the laps compared, with the lap list and the map
     /// beside them; the others are tables of the whole session.
     pub fn beside(self) -> bool {
-        matches!(self, Mode::Graphs | Mode::Scatter | Mode::Coach)
+        matches!(self, Mode::Graphs | Mode::Scatter)
     }
 
     pub const ALL: [Mode; 6] = [
@@ -157,7 +160,7 @@ impl Mode {
             Mode::Scatter => "散布図",
             Mode::Race => "レース",
             Mode::Setup => "セットアップ",
-            Mode::Coach => "AI コーチ",
+            Mode::Coach => "AI ダッシュボード",
         }
     }
 }
@@ -269,6 +272,17 @@ pub enum Message {
     /// The last run of the same car on the same track, for the setup.
     Previous(String, Option<Box<SessionRecord>>),
     CoachInput(String),
+    /// Pointing and zooming on a lap panel of the board.
+    BoardGraph(PanelId, Interaction),
+    /// A button of a surface: sent to the agent with its context.
+    BoardAction(String, String),
+    /// Takes a surface off the board.
+    ClosePanel(String),
+    ShowLog(bool),
+    /// Asks this question (an example on the empty board).
+    AskThis(String),
+    /// The board kept for a session, read when it opens.
+    BoardKept(String, vr_lab::board::Board),
     /// Shows or hides what the coach is told with each question.
     ShowBrief(bool),
     /// Asks the coach what is typed, or the usual question.
@@ -358,6 +372,22 @@ pub struct Coach {
     pub input: String,
     /// What the coach would be told now is shown above the conversation.
     pub show_brief: bool,
+    /// The conversation is shown beside the board.
+    pub show_log: bool,
+    /// The dashboard the answers build.
+    pub board: vr_lab::board::Board,
+    /// The answer coming in, as written, and how many of its messages are
+    /// on the board already.
+    answer: String,
+    applied: usize,
+    question: String,
+    /// The lap panels drawn, and why the others are not.
+    pub panels: HashMap<PanelId, LapPanel>,
+    pub problems: HashMap<PanelId, String>,
+    /// The canvases of the lap-time panels.
+    pub trends: HashMap<PanelId, Cache>,
+    /// Laps that could not be read, not asked for again.
+    failed: HashSet<Key>,
 }
 
 pub struct App {
@@ -646,6 +676,10 @@ impl App {
                 let id = r.id.clone();
                 self.record = Some(*r);
                 self.gaps_cache.clear();
+                // Each session has its own board.
+                self.coach.board = vr_lab::board::Board::default();
+                self.coach.panels.clear();
+                self.coach.problems.clear();
                 self.view = None;
                 self.cursor = None;
                 self.sheet = None;
@@ -657,6 +691,15 @@ impl App {
                     .map(|k| self.load(k))
                     .collect();
                 let store = self.store.clone();
+                let kept = vr_lab::board::path(store.dir(), &id);
+                let board_of = id.clone();
+                tasks.push(Task::perform(
+                    blocking(move || {
+                        let text = std::fs::read_to_string(kept).unwrap_or_default();
+                        (board_of, vr_lab::board::Board::from_lines(&text))
+                    }),
+                    |(id, b)| Message::BoardKept(id, b),
+                ));
                 tasks.push(Task::perform(
                     blocking(move || {
                         let s = load_sheet(&store, &id);
@@ -730,10 +773,12 @@ impl App {
                     }
                     Err(e) => {
                         self.picked.retain(|k| *k != key);
+                        self.coach.failed.insert(key);
                         self.error = Some(e);
                     }
                 }
                 self.rebuild();
+                return self.refresh_panels();
             }
             Message::Graph(i) => match i {
                 Interaction::Hover(m) => self.cursor = m,
@@ -857,7 +902,31 @@ impl App {
                     let _ = tx.send(AgentCmd::Cancel);
                 }
             }
-            Message::Coach(e) => self.coached(e),
+            Message::Coach(e) => return self.coached(e),
+            Message::BoardGraph(id, i) => {
+                // The panels of one answer look at the same place.
+                for (_, p) in self.coach.panels.iter_mut().filter(|(k, _)| k.0 == id.0) {
+                    p.interact(i);
+                }
+            }
+            Message::BoardAction(surface, id) => return self.board_action(&surface, &id),
+            Message::ClosePanel(surface) => {
+                self.coach.board.surfaces.retain(|s| s.id != surface);
+                self.keep_board();
+                return self.refresh_panels();
+            }
+            Message::ShowLog(on) => self.coach.show_log = on,
+            Message::BoardKept(id, board) => {
+                if self.record.as_ref().is_some_and(|r| r.id == id) {
+                    self.coach.board = board;
+                    self.coach.panels.clear();
+                    return self.refresh_panels();
+                }
+            }
+            Message::AskThis(q) => {
+                self.coach.input = q;
+                return self.ask();
+            }
         }
         Task::none()
     }
@@ -930,6 +999,38 @@ impl App {
         if self.coach.busy || self.record.is_none() {
             return Task::none();
         }
+        let typed = std::mem::take(&mut self.coach.input);
+        let question = match typed.trim() {
+            "" => vr_lab::coach::DEFAULT_QUESTION.to_string(),
+            t => t.to_string(),
+        };
+        self.put(question.clone(), self.brief(&question))
+    }
+
+    /// A button pressed on the board: what it asks, with its context.
+    fn board_action(&mut self, surface: &str, id: &str) -> Task<Message> {
+        let Some(s) = self.coach.board.surface(surface) else {
+            return Task::none();
+        };
+        let Some(vr_lab::board::Node::Button { action, .. }) = s.components.get(id) else {
+            return Task::none();
+        };
+        let e = &action.event;
+        let shown = e.user_message.clone().unwrap_or_else(|| e.name.clone());
+        let context = serde_json::to_string(&s.context(e)).unwrap_or_default();
+        let question = format!(
+            "ダッシュボードの操作: surfaceId={surface} name={} context={context}",
+            e.name
+        );
+        let text = self.brief(&question);
+        self.put(shown, text)
+    }
+
+    /// Sends a prompt; starts the agent the first time.
+    fn put(&mut self, question: String, text: String) -> Task<Message> {
+        if self.coach.busy || self.record.is_none() {
+            return Task::none();
+        }
         if self.coach.tx.is_none() && self.coach.connect.is_none() {
             self.coach.log.push((
                 Who::Note,
@@ -937,12 +1038,9 @@ impl App {
             ));
             return Task::none();
         }
-        let typed = std::mem::take(&mut self.coach.input);
-        let question = match typed.trim() {
-            "" => vr_lab::coach::DEFAULT_QUESTION.to_string(),
-            t => t.to_string(),
-        };
-        let text = self.brief(&question);
+        self.coach.question = question.clone();
+        self.coach.answer.clear();
+        self.coach.applied = 0;
         self.coach.log.push((Who::User, question));
         self.coach.log.push((Who::Coach, String::new()));
         self.coach.turn += 1;
@@ -981,7 +1079,7 @@ impl App {
     }
 
     /// What the coach's session said.
-    fn coached(&mut self, e: coach::Event) {
+    fn coached(&mut self, e: coach::Event) -> Task<Message> {
         let mine = |turn: Turn, c: &Coach| turn == c.turn;
         match e {
             coach::Event::Ready(tx) => {
@@ -992,10 +1090,8 @@ impl App {
             }
             coach::Event::Agent(AgentEvent::Ready { name }) => self.coach.agent = Some(name),
             coach::Event::Agent(AgentEvent::Chunk { turn, text }) if mine(turn, &self.coach) => {
-                match self.coach.log.last_mut() {
-                    Some((Who::Coach, said)) => said.push_str(&text),
-                    _ => self.coach.log.push((Who::Coach, text)),
-                }
+                self.coach.answer.push_str(&text);
+                return self.read_answer();
             }
             coach::Event::Agent(AgentEvent::Tool {
                 turn, title, state, ..
@@ -1014,12 +1110,17 @@ impl App {
                 .log
                 .push((Who::Note, format!("許可しませんでした: {title}"))),
             coach::Event::Agent(AgentEvent::TurnEnd { turn, .. }) if mine(turn, &self.coach) => {
+                // The last line may end without a newline.
+                self.coach.answer.push('\n');
+                let task = self.read_answer();
+                self.keep_board();
                 self.coach.busy = false;
                 self.coach.tool = None;
                 // An answer cut off before a word leaves nothing to show.
                 if matches!(self.coach.log.last(), Some((Who::Coach, said)) if said.is_empty()) {
                     self.coach.log.pop();
                 }
+                return task;
             }
             coach::Event::Agent(AgentEvent::TurnFailed { turn, error })
                 if mine(turn, &self.coach) =>
@@ -1044,6 +1145,153 @@ impl App {
             }
             coach::Event::Agent(_) => {}
         }
+        Task::none()
+    }
+
+    /// Puts the new messages of the answer on the board, and its words in
+    /// the conversation.
+    fn read_answer(&mut self) -> Task<Message> {
+        let (messages, words) = vr_lab::board::split(&self.coach.answer);
+        let fresh: Vec<_> = messages.into_iter().skip(self.coach.applied).collect();
+        self.coach.applied += fresh.len();
+        for m in fresh {
+            let made = match &m {
+                Ok(vr_lab::board::Envelope {
+                    message: vr_lab::board::Msg::CreateSurface(c),
+                    ..
+                }) => Some(c.surface_id.clone()),
+                _ => None,
+            };
+            match m.and_then(|e| self.coach.board.apply(e)) {
+                Ok(()) => {
+                    let asked = self.coach.question.clone();
+                    if let Some(s) = made
+                        .and_then(|id| self.coach.board.surfaces.iter_mut().find(|s| s.id == id))
+                    {
+                        s.question = Some(asked);
+                    }
+                }
+                Err(e) => self
+                    .coach
+                    .log
+                    .push((Who::Note, format!("パネルを作れません: {e}"))),
+            }
+        }
+        match self
+            .coach
+            .log
+            .iter_mut()
+            .rev()
+            .find(|(w, _)| *w != Who::Note)
+        {
+            Some((Who::Coach, said)) => *said = words,
+            _ => self.coach.log.push((Who::Coach, words)),
+        }
+        self.refresh_panels()
+    }
+
+    /// Keeps the board of the open session for the next time it opens.
+    fn keep_board(&mut self) {
+        let Some(id) = self.record.as_ref().map(|r| r.id.clone()) else {
+            return;
+        };
+        let path = vr_lab::board::path(self.store.dir(), &id);
+        let kept = if self.coach.board.surfaces.is_empty() {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            }
+        } else {
+            std::fs::create_dir_all(path.parent().expect("boards/ has a parent"))
+                .and_then(|()| std::fs::write(&path, self.coach.board.to_lines()))
+        };
+        if let Err(e) = kept {
+            self.error = Some(format!("ダッシュボードを保存できません: {e}"));
+        }
+    }
+
+    /// Makes the lap panels the board asks for, reading the laps they need.
+    fn refresh_panels(&mut self) -> Task<Message> {
+        let Some(session) = self.record.as_ref().map(|r| r.id.clone()) else {
+            return Task::none();
+        };
+        let want = board::wanted(&self.coach.board, &session, &self.laps);
+        let times = board::lap_times(&self.coach.board);
+        self.coach.trends.retain(|id, _| times.contains(id));
+        for id in times {
+            self.coach.trends.entry(id).or_default();
+        }
+        let mut tasks = Vec::new();
+        let mut load = Vec::new();
+        self.coach
+            .panels
+            .retain(|id, _| want.iter().any(|(w, _)| w == id));
+        self.coach.problems.clear();
+        for (id, keys) in want {
+            let keys = match keys {
+                Ok(k) => k,
+                Err(e) => {
+                    // An old drawing of a panel asked again would mislead.
+                    self.coach.panels.remove(&id);
+                    self.coach.problems.insert(id, e);
+                    continue;
+                }
+            };
+            let Some(node) = self
+                .coach
+                .board
+                .surface(&id.0)
+                .and_then(|s| s.components.get(&id.1))
+            else {
+                continue;
+            };
+            if self
+                .coach
+                .panels
+                .get(&id)
+                .is_some_and(|p| p.keys == keys && p.node == *node)
+            {
+                continue;
+            }
+            if let Some(k) = keys.iter().find(|k| self.coach.failed.contains(*k)) {
+                self.coach.panels.remove(&id);
+                self.coach
+                    .problems
+                    .insert(id, format!("L{} を読めません", k.lap));
+                continue;
+            }
+            let missing: Vec<Key> = keys
+                .iter()
+                .filter(|k| !self.data.contains_key(*k))
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                self.coach.panels.remove(&id);
+                load.extend(missing);
+                continue;
+            }
+            let track = self.record.as_ref().and_then(|r| r.track.clone());
+            match board::panel(
+                node,
+                keys,
+                &self.data,
+                &self.math,
+                &session,
+                track.as_deref(),
+            ) {
+                Ok(p) => {
+                    self.coach.panels.insert(id, p);
+                }
+                Err(e) => {
+                    self.coach.panels.remove(&id);
+                    self.coach.problems.insert(id, e);
+                }
+            }
+        }
+        for k in load {
+            tasks.push(self.load(k));
+        }
+        Task::batch(tasks)
     }
 
     /// The open session lap by lap.
@@ -1898,7 +2146,7 @@ mod tests {
                 "散布図",
                 "レース",
                 "セットアップ",
-                "AI コーチ"
+                "AI ダッシュボード"
             ]
         );
         let _ = app.update(Message::Mode(Mode::Sheet));
@@ -2062,6 +2310,167 @@ mod tests {
     }
 
     #[test]
+    fn answers_build_the_board_as_they_stream_in() {
+        let dir = tempfile::tempdir().unwrap();
+        keep(dir.path(), 4);
+        let mut app = App::new(SessionStore::new(dir.path())).with_coach(Arc::new(|| {
+            vr_agent::agent::AgentLink::failed(String::new())
+        }));
+        let _ = app.update(Message::Library(load_library(&app.store)));
+        let _ = app.update(Message::Opened(open_session(&app.store, ID)));
+        settle(&mut app);
+        let _ = app.update(Message::Sheet(ID.into(), load_sheet(&app.store, ID)));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let _ = app.update(Message::Coach(coach::Event::Ready(tx)));
+        let agent = |e| Message::Coach(coach::Event::Agent(e));
+        let chunk = |turn, text: &str| {
+            agent(AgentEvent::Chunk {
+                turn,
+                text: text.into(),
+            })
+        };
+        let end = |turn| {
+            agent(AgentEvent::TurnEnd {
+                turn,
+                stop: "end_turn".into(),
+                usage: None,
+            })
+        };
+        // An example question asks at once.
+        let _ = app.update(Message::AskThis("T1 は？".into()));
+        let Ok(AgentCmd::Prompt { turn: 1, text, .. }) = rx.try_recv() else {
+            panic!("asked");
+        };
+        assert!(text.ends_with("質問: T1 は？\n"), "{text}");
+        let _ = app.update(chunk(1, "T1 で 0.1 秒。\n```a2ui\n"));
+        let _ = app.update(chunk(
+            1,
+            r#"{"version":"1.0","createSurface":{"surfaceId":"t1","catalogId":"vr:telemetry/1","metadata":{"title":"T1"}}}
+{"version":"1.0","updateComponents":{"surfaceId":"t1","components":[{"id":"root","component":"Column","children":["g","times","more"]},{"id":"g","component":"LapGraph","laps":["L2","best"],"channels":["speed_kmh"]},{"id":"times","component":"LapTimes"},{"id":"more","component":"Button","child":"more_label","action":{"event":{"name":"deeper","userMessage":"もっと詳しく","context":{"lap":{"@path":"/lap"}}}}},{"id":"more_label","component":"Text","text":"もっと詳しく"}]}}
+{"version":"1.0","updateDataModel":{"surfaceId":"t1","path":"/lap","value":2}}
+{"version":"1.0","updateComponents""#,
+        ));
+        // What came is on the board; the line being written waits.
+        assert_eq!(app.coach().board.surfaces.len(), 1);
+        assert_eq!(
+            app.coach().board.surfaces[0].question.as_deref(),
+            Some("T1 は？")
+        );
+        assert_eq!(
+            app.coach().log.last().unwrap(),
+            &(Who::Coach, "T1 で 0.1 秒。".to_string())
+        );
+        let id = ("t1".to_string(), "g".to_string());
+        assert!(
+            app.coach().panels.contains_key(&id),
+            "its laps were read already"
+        );
+        let times = ("t1".to_string(), "times".to_string());
+        assert!(app.coach().trends.contains_key(&times));
+        settle(&mut app);
+        let p = &app.coach().panels[&id];
+        assert_eq!(p.keys[0], key(2));
+        assert_eq!(p.names.len(), 2);
+        let _ = app.update(Message::BoardGraph(
+            id.clone(),
+            Interaction::Hover(Some(10.0)),
+        ));
+        assert_eq!(app.coach().panels[&id].cursor, Some(10.0));
+        // A wrong line says why; the rest of the answer still comes.
+        let _ = app.update(chunk(
+            1,
+            ":{}}\n{\"version\":\"1.0\",\"deleteSurface\":{\"surfaceId\":\"nope\"}}\n```\n",
+        ));
+        let notes: Vec<&String> = app
+            .coach()
+            .log
+            .iter()
+            .filter(|(w, _)| *w == Who::Note)
+            .map(|(_, s)| s)
+            .collect();
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[1].ends_with("no surface nope"), "{notes:?}");
+        // A button is busy while the agent answers, then asks with its
+        // context.
+        let _ = app.update(Message::BoardAction("t1".into(), "more".into()));
+        assert!(rx.try_recv().is_err());
+        let _ = app.update(end(1));
+        // Kept for the next time the session opens.
+        let kept = vr_lab::board::path(app.store.dir(), ID);
+        let lines = std::fs::read_to_string(&kept).unwrap();
+        assert_eq!(vr_lab::board::Board::from_lines(&lines), app.coach().board);
+        let board = app.coach().board.clone();
+        let _ = app.update(Message::BoardKept("other".into(), Default::default()));
+        assert_eq!(app.coach().board, board, "for another session");
+        let _ = app.update(Message::Opened(open_session(&app.store, ID)));
+        assert!(app.coach().board.surfaces.is_empty() && app.coach().panels.is_empty());
+        let _ = app.update(Message::BoardKept(
+            ID.into(),
+            vr_lab::board::Board::from_lines(&lines),
+        ));
+        settle(&mut app);
+        assert_eq!(app.coach().board, board);
+        assert!(app.coach().panels.contains_key(&id));
+        let _ = app.update(Message::BoardAction("t1".into(), "g".into()));
+        let _ = app.update(Message::BoardAction("gone".into(), "more".into()));
+        assert!(rx.try_recv().is_err(), "only buttons ask");
+        let _ = app.update(Message::BoardAction("t1".into(), "more".into()));
+        let Ok(AgentCmd::Prompt { turn: 2, text, .. }) = rx.try_recv() else {
+            panic!("the button asks");
+        };
+        assert!(
+            text.ends_with(
+                "質問: ダッシュボードの操作: surfaceId=t1 name=deeper context={\"lap\":2}\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            app.coach().log[app.coach().log.len() - 2],
+            (Who::User, "もっと詳しく".to_string())
+        );
+        // A panel asked again is drawn again: a lap not of the session
+        // says so; laps are read first; one that cannot be read is not
+        // asked for again.
+        let graph = |laps: &str| {
+            chunk(
+                2,
+                &format!(
+                    "{{\"version\":\"1.0\",\"updateComponents\":{{\"surfaceId\":\"t1\",\"components\":[{{\"id\":\"g\",\"component\":\"LapGraph\",\"laps\":[{laps}],\"channels\":[\"speed_kmh\"]}}]}}}}\n"
+                ),
+            )
+        };
+        let _ = app.update(chunk(2, "```a2ui\n"));
+        let _ = app.update(graph("\"L3\",\"L99\""));
+        assert_eq!(app.coach().problems[&id], "L99: no such lap");
+        assert!(!app.coach().panels.contains_key(&id));
+        let _ = app.update(graph("\"L3\",\"other:1\""));
+        let other = Key {
+            session: "other".into(),
+            lap: 1,
+        };
+        assert!(app.pending().contains(&other) && !app.coach().problems.contains_key(&id));
+        app.loading.remove(&other);
+        let _ = app.update(Message::Loaded(other.clone(), Err("no lap".into())));
+        assert_eq!(app.coach().problems[&id], "L1 を読めません");
+        assert!(!app.pending().contains(&other), "not asked for again");
+        let _ = app.update(graph("\"L3\""));
+        settle(&mut app);
+        assert_eq!(app.coach().panels[&id].keys, [key(3)]);
+        let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"g\",\"component\":\"LapGraph\",\"laps\":[\"x\"],\"channels\":[]}]}}\n"));
+        assert!(app.coach().problems[&id].starts_with("x: not a lap"));
+        // Taking a panel away takes its drawings too.
+        let _ = app.update(Message::ClosePanel("t1".into()));
+        assert!(app.coach().board.surfaces.is_empty());
+        assert!(!kept.exists(), "an empty board is not kept");
+        app.error = None;
+        let _ = app.update(Message::ClosePanel("t1".into()));
+        assert!(app.error.is_none());
+        assert!(app.coach().trends.is_empty() && app.coach().problems.is_empty());
+        let _ = app.update(Message::ShowLog(true));
+        assert!(app.coach().show_log);
+    }
+
+    #[test]
     fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = App::new(SessionStore::new(dir.path()));
@@ -2163,8 +2572,9 @@ mod tests {
         assert_eq!(app.view.as_ref().unwrap().names.len(), 1);
         let _ = app.update(Message::Inspect(lap));
         settle(&mut app);
-        assert!(Mode::Graphs.beside() && Mode::Scatter.beside() && Mode::Coach.beside());
+        assert!(Mode::Graphs.beside() && Mode::Scatter.beside());
         assert!(!Mode::Sheet.beside() && !Mode::Race.beside() && !Mode::Setup.beside());
+        assert!(!Mode::Coach.beside(), "the board has the whole window");
         let mut bare = App::new(app.store.clone());
         assert!(bare.race_log().is_empty() && bare.setup_rows().is_empty());
         let _ = bare.update(Message::Opened(Ok(Box::new(record))));

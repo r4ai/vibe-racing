@@ -747,21 +747,188 @@ impl App {
         .into()
     }
 
+    /// The AI dashboard: one question bar over a board of panels the
+    /// agent builds. The conversation is there only when asked for.
     fn coach_view(&self) -> Element<'_, Message> {
         let c = self.coach();
-        let mut log = column![].spacing(10);
-        if c.log.is_empty() {
-            log = log.push(
-                text(
-                    "比べている周の区間ごとの差、ランシート、拡大中の範囲をまとめて AI コーチに送ります。\
-                     何も書かずに送ると、次の周で試すことを聞きます。\
-                     エージェントは読み取りと vr コマンドだけ許可されています。",
+        let status = match (&c.tool, c.busy, &c.agent) {
+            (Some(t), _, _) => format!("実行中: {t}"),
+            (None, true, _) => "パネルを組み立てています…".into(),
+            (None, false, Some(a)) => format!("エージェント: {a}"),
+            (None, false, None) => String::new(),
+        };
+        let mut ask = row![
+            lucide::SPARKLES.sized(18),
+            container(
+                input(
+                    "聞きたいことを書くと、AI が答えのパネルをここに組み立てます",
+                    &c.input
                 )
-                .size(style::text::SM)
-                .style(muted),
+                .on_input(Message::CoachInput)
+                .on_submit(Message::Ask),
+            )
+            .width(Fill),
+            button("聞く").on_press_maybe((!c.busy).then_some(Message::Ask)),
+        ]
+        .spacing(10)
+        .align_y(Center);
+        if c.busy {
+            ask = ask.push(
+                button("止める")
+                    .variant(Variant::Outline)
+                    .on_press(Message::StopCoach),
             );
         }
-        for (who, said) in &c.log {
+        let latest = c
+            .log
+            .iter()
+            .rev()
+            .find(|(w, said)| *w != Who::User && !said.is_empty())
+            .map(|(_, said)| said.clone())
+            .unwrap_or_default();
+        let tools = row![
+            text(status).size(style::text::XS).style(muted),
+            text(latest)
+                .size(style::text::XS)
+                .width(Fill)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            button(if c.show_brief {
+                "要約を隠す"
+            } else {
+                "送る要約"
+            })
+            .variant(Variant::Ghost)
+            .size(button::Size::Sm)
+            .on_press(Message::ShowBrief(!c.show_brief)),
+            button(if c.show_log {
+                "やりとりを隠す"
+            } else {
+                "やりとり"
+            })
+            .variant(Variant::Ghost)
+            .size(button::Size::Sm)
+            .on_press(Message::ShowLog(!c.show_log)),
+        ]
+        .spacing(12)
+        .align_y(Center);
+        let mut page = column![
+            container(column![ask, tools].spacing(6)).padding([10, 16]),
+            separator()
+        ];
+        if c.show_brief && self.record.is_some() {
+            page = page.push(
+                container(scroll_area(
+                    text(self.brief(if c.input.is_empty() {
+                        vr_lab::coach::DEFAULT_QUESTION
+                    } else {
+                        &c.input
+                    }))
+                    .size(style::text::XS)
+                    .font(font::mono())
+                    .width(Fill),
+                ))
+                .padding([8, 16])
+                .max_height(220)
+                .style(|theme: &Theme| container::Style {
+                    background: Some(shadcn_iced::tokens(theme).palette.muted.into()),
+                    ..Default::default()
+                }),
+            );
+        }
+        let board: Element<'_, Message> = if c.board.surfaces.is_empty() {
+            self.board_empty()
+        } else {
+            // Two columns, each panel under the one before it in its
+            // column; a single panel has the whole width.
+            let mut cols = [column![].spacing(12), column![].spacing(12)];
+            let two = c.board.surfaces.len() > 1;
+            if c.busy {
+                let first = std::mem::replace(&mut cols[0], column![]);
+                cols[0] = first.spacing(12).push(
+                    container(
+                        row![
+                            text("組み立て中")
+                                .size(style::text::SM)
+                                .font(font::semibold()),
+                            text(
+                                c.tool
+                                    .clone()
+                                    .unwrap_or_else(|| "データを確かめています…".into())
+                            )
+                            .size(style::text::XS)
+                            .style(muted),
+                        ]
+                        .spacing(10)
+                        .align_y(Center),
+                    )
+                    .padding(14)
+                    .width(Fill)
+                    .style(|theme: &Theme| {
+                        let t = shadcn_iced::tokens(theme).palette;
+                        container::Style {
+                            border: iced::border::rounded(10).color(t.border).width(1),
+                            ..Default::default()
+                        }
+                    }),
+                );
+            }
+            for (i, surface) in c.board.surfaces.iter().enumerate() {
+                let k = if two { i % 2 } else { 0 };
+                let col = std::mem::replace(&mut cols[k], column![]);
+                cols[k] = col.push(self.surface_card(surface)).spacing(12);
+            }
+            let [left, right] = cols;
+            let grid = if two {
+                row![left.width(Fill), right.width(Fill)].spacing(12)
+            } else {
+                row![left.width(Fill)]
+            };
+            scroll_area(container(grid).padding(16)).height(Fill).into()
+        };
+        let mut body = row![container(board).width(Fill).height(Fill)];
+        if c.show_log {
+            body = body
+                .push(vertical_separator())
+                .push(container(self.coach_log()).width(360).height(Fill));
+        }
+        page.push(body).into()
+    }
+
+    /// The board before the first answer: what it does, and questions to
+    /// start from.
+    fn board_empty(&self) -> Element<'_, Message> {
+        let examples = [
+            "一番タイムを失っているコーナーを、ベストと比べて見せて",
+            "周回ごとのペースの落ち方と、その原因になりそうなもの",
+            "ブレーキングを最速の周と比べて、どこを直せばいい？",
+            "タイヤ温度の推移と、前後のバランス",
+        ];
+        let mut list = column![
+            text("AI ダッシュボード").size(style::text::XL).font(font::semibold()),
+            text(
+                "質問すると、AI がグラフ・表・走行ラインを組み合わせた答えのパネルをここに作ります。\
+                 パネルのボタンから続けて深掘りでき、同じ質問の作り直しはそのパネルを置き換えます。"
+            )
+            .size(style::text::SM)
+            .style(muted),
+            Space::new().height(8),
+        ]
+        .spacing(6)
+        .max_width(640);
+        for q in examples {
+            list = list.push(
+                button(q)
+                    .variant(Variant::Outline)
+                    .on_press(Message::AskThis(q.to_string())),
+            );
+        }
+        container(list).center(Fill).into()
+    }
+
+    /// The conversation behind the board.
+    fn coach_log(&self) -> Element<'_, Message> {
+        let mut log = column![].spacing(10);
+        for (who, said) in &self.coach().log {
             let line = match who {
                 Who::User => container(text(said.clone()).size(style::text::SM))
                     .padding([6, 10])
@@ -784,76 +951,327 @@ impl App {
             };
             log = log.push(line.width(Fill));
         }
-        let status = match (&c.tool, c.busy, &c.agent) {
-            (Some(t), _, _) => format!("実行中: {t}"),
-            (None, true, _) => "考えています…".into(),
-            (None, false, Some(a)) => format!("エージェント: {a}"),
-            (None, false, None) => String::new(),
+        scroll_area(log.padding(12)).height(Fill).into()
+    }
+
+    /// One answer on the board: its title, the question, and its parts.
+    fn surface_card<'a>(&'a self, s: &'a vr_lab::board::Surface) -> Element<'a, Message> {
+        let asked = s.question.as_ref();
+        let mut head = column![].spacing(2).width(Fill);
+        if let Some(t) = &s.title {
+            head = head.push(text(t.clone()).font(font::semibold()));
+        }
+        if let Some(q) = asked {
+            head = head.push(text(q.clone()).size(style::text::XS).style(muted));
+        }
+        let top = row![
+            head,
+            icon_button(lucide::X)
+                .variant(Variant::Ghost)
+                .size(button::Size::IconSm)
+                .on_press(Message::ClosePanel(s.id.clone())),
+        ]
+        .align_y(iced::Alignment::Start);
+        let body: Element<'a, Message> = if s.components.contains_key("root") {
+            self.part(s, "root", 0)
+        } else {
+            text("組み立て中…")
+                .size(style::text::SM)
+                .style(muted)
+                .into()
         };
-        let mut bar = row![
-            container(
-                input(vr_lab::coach::DEFAULT_QUESTION, &c.input)
-                    .on_input(Message::CoachInput)
-                    .on_submit(Message::Ask),
-            )
-            .width(Fill),
-            button("聞く").on_press_maybe((!c.busy).then_some(Message::Ask)),
-        ]
-        .spacing(8)
-        .align_y(Center);
-        if c.busy {
-            bar = bar.push(
-                button("止める")
-                    .variant(Variant::Outline)
-                    .on_press(Message::StopCoach),
-            );
-        }
-        let mut top = row![
-            text("質問ごとに、いま画面にあるものの要約を添えて送ります。")
-                .size(style::text::XS)
-                .style(muted),
-            Space::new().width(Fill),
-            button(if c.show_brief {
-                "要約を隠す"
-            } else {
-                "送る要約を見る"
+        container(column![top, body].spacing(10))
+            .padding(14)
+            .width(Fill)
+            .style(|theme: &Theme| {
+                let t = shadcn_iced::tokens(theme).palette;
+                container::Style {
+                    background: Some(t.card.into()),
+                    border: iced::border::rounded(10).color(t.border).width(1),
+                    ..Default::default()
+                }
             })
-            .variant(Variant::Ghost)
-            .size(button::Size::Sm)
-            .on_press(Message::ShowBrief(!c.show_brief)),
-        ]
-        .align_y(Center);
-        if self.record.is_none() {
-            top = row![];
-        }
-        let mut body = column![container(top).padding([4, 16])];
-        if c.show_brief && self.record.is_some() {
-            body = body.push(
-                container(scroll_area(
-                    text(self.brief(if c.input.is_empty() {
-                        vr_lab::coach::DEFAULT_QUESTION
-                    } else {
-                        &c.input
-                    }))
-                    .size(style::text::XS)
-                    .font(font::mono())
-                    .width(Fill),
-                ))
-                .padding([8, 16])
-                .max_height(260)
+            .into()
+    }
+
+    /// A component of a surface and the ones inside it.
+    fn part<'a>(
+        &'a self,
+        s: &'a vr_lab::board::Surface,
+        id: &str,
+        depth: usize,
+    ) -> Element<'a, Message> {
+        use vr_lab::board::Node;
+        let Some(node) = s.components.get(id).filter(|_| depth < 16) else {
+            return Space::new().into();
+        };
+        let pid = (s.id.clone(), id.to_string());
+        let lap_panel =
+            |draw: &dyn Fn(&'a LapPanel) -> Element<'a, Message>| -> Element<'a, Message> {
+                match (
+                    self.coach().panels.get(&pid),
+                    self.coach().problems.get(&pid),
+                ) {
+                    (Some(p), _) => draw(p),
+                    (None, Some(e)) => text(format!("描けません: {e}"))
+                        .size(style::text::XS)
+                        .style(muted)
+                        .into(),
+                    (None, None) => {
+                        container(text("周を読み込み中…").size(style::text::XS).style(muted))
+                            .height(120)
+                            .center_y(120)
+                            .into()
+                    }
+                }
+            };
+        match node {
+            Node::Text { text: t, variant } => {
+                let words = text(s.text(t));
+                match variant.as_deref() {
+                    Some("h2") => words.size(style::text::LG).font(font::semibold()).into(),
+                    Some("caption") => words.size(style::text::XS).style(muted).into(),
+                    _ => words.size(style::text::SM).into(),
+                }
+            }
+            Node::Row { children } => children
+                .iter()
+                .fold(row![].spacing(12), |r, c| {
+                    r.push(container(self.part(s, c, depth + 1)).width(Fill))
+                })
+                .into(),
+            Node::Column { children } => children
+                .iter()
+                .fold(column![].spacing(10), |col, c| {
+                    col.push(self.part(s, c, depth + 1))
+                })
+                .into(),
+            Node::Card { child } => container(self.part(s, child, depth + 1))
+                .padding(10)
+                .width(Fill)
                 .style(|theme: &Theme| container::Style {
                     background: Some(shadcn_iced::tokens(theme).palette.muted.into()),
+                    border: iced::border::rounded(8),
                     ..Default::default()
-                }),
-            );
+                })
+                .into(),
+            Node::Divider {} => separator().into(),
+            Node::Button { child, .. } => {
+                let label = match s.components.get(child) {
+                    Some(Node::Text { text: t, .. }) => s.text(t),
+                    _ => child.clone(),
+                };
+                button(label)
+                    .variant(Variant::Outline)
+                    .size(button::Size::Sm)
+                    .on_press_maybe(
+                        (!self.coach().busy)
+                            .then(|| Message::BoardAction(s.id.clone(), id.to_string())),
+                    )
+                    .into()
+            }
+            Node::Callout { text: t, tone } => {
+                let warning = tone.as_deref() == Some("warning");
+                container(
+                    row![
+                        if warning {
+                            lucide::TRIANGLE_ALERT.sized(18)
+                        } else {
+                            lucide::FLAG.sized(18)
+                        },
+                        text(s.text(t))
+                            .size(style::text::LG)
+                            .font(font::semibold())
+                            .width(Fill),
+                    ]
+                    .spacing(10)
+                    .align_y(Center),
+                )
+                .padding([10, 12])
+                .width(Fill)
+                .style(move |theme: &Theme| {
+                    let t = shadcn_iced::tokens(theme).palette;
+                    let edge = if warning {
+                        Color::from_rgb8(0xfb, 0xbf, 0x24)
+                    } else {
+                        gain_color(-1.0)
+                    };
+                    container::Style {
+                        background: Some(crate::paint::fade(edge, 0.12).into()),
+                        border: iced::border::rounded(8).color(edge).width(1),
+                        text_color: Some(t.foreground),
+                        ..Default::default()
+                    }
+                })
+                .into()
+            }
+            Node::Stat {
+                label,
+                value,
+                delta,
+                tone,
+                source,
+            } => {
+                let mut col = column![
+                    text(s.text(label)).size(style::text::XS).style(muted),
+                    text(s.text(value)).size(style::text::XL).font(font::mono())
+                ]
+                .spacing(2);
+                if let Some(d) = delta {
+                    let color = match tone.as_deref() {
+                        Some("good") => Some(gain_color(-1.0)),
+                        Some("bad") => Some(gain_color(1.0)),
+                        _ => None,
+                    };
+                    col = col.push(
+                        text(s.text(d))
+                            .size(style::text::SM)
+                            .font(font::mono())
+                            .color_maybe(color),
+                    );
+                }
+                if let Some(src) = source {
+                    col = col.push(provenance(src));
+                }
+                col.into()
+            }
+            Node::Table {
+                columns,
+                rows,
+                source,
+            } => {
+                let head = columns.iter().fold(row![].spacing(10), |r, c| {
+                    r.push(
+                        text(c.clone())
+                            .size(style::text::XS)
+                            .style(muted)
+                            .width(Fill),
+                    )
+                });
+                let mut t = column![head].spacing(4);
+                for cells in s.cells(rows) {
+                    t = t.push(cells.into_iter().fold(row![].spacing(10), |r, c| {
+                        r.push(text(c).size(style::text::SM).font(font::mono()).width(Fill))
+                    }));
+                }
+                if let Some(src) = source {
+                    t = t.push(provenance(src));
+                }
+                t.into()
+            }
+            Node::LapGraph { channels, .. } => lap_panel(&|p: &'a LapPanel| {
+                let strips = lap_strips(&p.overlay, &p.delta, channels);
+                let n = strips.len().max(1) as f32;
+                let pid = pid.clone();
+                let graph = Graph {
+                    grid: &p.overlay.grid,
+                    colors: &LAP_COLORS[..p.keys.len().min(LAP_COLORS.len())],
+                    names: &p.names,
+                    strips,
+                    window: p.window,
+                    cursor: p.cursor,
+                    marks: &[],
+                    events: &[],
+                    cache: &p.cache,
+                    on: Box::new(move |i| Message::BoardGraph(pid.clone(), i)),
+                };
+                column![
+                    lap_legend(&p.names),
+                    canvas::Canvas::new(graph)
+                        .width(Fill)
+                        .height(60.0 + 110.0 * n),
+                ]
+                .spacing(4)
+                .into()
+            }),
+            Node::Scatter { x, y, .. } => lap_panel(&|p: &'a LapPanel| {
+                let (ix, iy) = (vr_lab::channels::info(x), vr_lab::channels::info(y));
+                let same = matches!((x.as_str(), y.as_str()), ("lat_g", "long_g"));
+                column![
+                    lap_legend(&p.names),
+                    canvas::Canvas::new(Scatter {
+                        series: p.points(x, y),
+                        colors: &LAP_COLORS[..p.keys.len().min(LAP_COLORS.len())],
+                        x: (ix.label, ix.unit),
+                        y: (iy.label, iy.unit),
+                        same_scale: same,
+                        joined: 0,
+                        cache: &p.cache,
+                    })
+                    .width(Fill)
+                    .height(320),
+                ]
+                .spacing(4)
+                .into()
+            }),
+            Node::TrackMap { .. } => lap_panel(&|p: &'a LapPanel| {
+                let pid = pid.clone();
+                canvas::Canvas::new(Map {
+                    line: &p.line,
+                    window: p.window,
+                    cursor: p.cursor,
+                    color: LAP_COLORS[1],
+                    labels: &[],
+                    stretches: &[],
+                    cache: &p.cache,
+                    on_pick: Box::new(move |m| {
+                        Message::BoardGraph(pid.clone(), Interaction::Hover(Some(m)))
+                    }),
+                })
+                .width(Fill)
+                .height(260)
+                .into()
+            }),
+            Node::CornerTable { .. } => lap_panel(&|p: &'a LapPanel| {
+                let mut head = row![
+                    text("コーナー")
+                        .size(style::text::XS)
+                        .style(muted)
+                        .width(90)
+                ]
+                .spacing(10);
+                for n in p.names.iter().skip(1) {
+                    head = head.push(
+                        text(format!("{n}（+ が遅い）"))
+                            .size(style::text::XS)
+                            .style(muted)
+                            .width(Fill),
+                    );
+                }
+                let mut rows: Vec<&vr_lab::compare::SegmentRow> = p.rows.iter().collect();
+                let loss = |r: &vr_lab::compare::SegmentRow| {
+                    r.laps.iter().skip(1).map(|l| l.delta_s).fold(0.0, f64::max)
+                };
+                rows.sort_by(|a, b| loss(b).total_cmp(&loss(a)));
+                let mut t = column![head].spacing(3);
+                for r in rows.into_iter().take(8) {
+                    let mut line =
+                        row![text(r.segment.name.clone()).size(style::text::SM).width(90)]
+                            .spacing(10);
+                    for l in r.laps.iter().skip(1) {
+                        line = line.push(
+                            text(format!("{:+.3}", l.delta_s))
+                                .size(style::text::SM)
+                                .font(font::mono())
+                                .color(gain_color(l.delta_s))
+                                .width(Fill),
+                        );
+                    }
+                    t = t.push(line);
+                }
+                column![t, provenance("画面が周から計算（損の大きい 8 区間）")]
+                    .spacing(6)
+                    .into()
+            }),
+            Node::LapTimes {} => match (&self.sheet, self.coach().trends.get(&pid)) {
+                (Some(sheet), Some(cache)) => lap_times_chart(sheet, cache, 240.0)
+                    .map_or_else(|| Space::new().into(), Element::from),
+                _ => text("ランシートを作成中…")
+                    .size(style::text::XS)
+                    .style(muted)
+                    .into(),
+            },
         }
-        column![
-            body,
-            scroll_area(log.padding(16)).height(Fill),
-            container(text(status).size(style::text::XS).style(muted)).padding([0, 16]),
-            container(bar).padding([8, 16]),
-        ]
-        .into()
     }
 
     fn sheet_view(&self) -> Element<'_, Message> {
@@ -1001,24 +1419,7 @@ impl App {
         .style(muted);
         // The run's lap times under the table: the pace of the clean laps
         // joined, the others (first lap, pits, flags) as grey points.
-        let [clean, other] = vr_lab::sheet::trend(&s.rows);
-        let trend = (clean.len() > 1).then(|| {
-            const COLORS: [Color; 2] = [
-                Color::from_rgb8(0xfa, 0xfa, 0xfa),
-                Color::from_rgb8(0xd4, 0xd4, 0xd8),
-            ];
-            canvas::Canvas::new(Scatter {
-                series: vec![clean, other],
-                colors: &COLORS,
-                x: ("周".into(), ""),
-                y: ("タイム".into(), "s"),
-                same_scale: false,
-                joined: 1,
-                cache: &self.trend_cache,
-            })
-            .width(Fill)
-            .height(220)
-        });
+        let trend = lap_times_chart(s, &self.trend_cache, 220.0);
         let mut page = column![scroll_area(rows.padding(12)).height(Fill)];
         if let Some(t) = trend {
             page = page.push(separator()).push(container(t).padding([8, 12]));
@@ -1161,51 +1562,7 @@ impl App {
             };
             return column![bar, container(text(note).style(muted)).center(Fill)].into();
         };
-        let mut strips = Vec::new();
-        if v.keys.len() > 1 {
-            strips.push(Strip {
-                label: "タイム差".into(),
-                unit: "s（+ 遅い）",
-                series: v.delta[1..].iter().map(Vec::as_slice).collect::<Vec<_>>(),
-                range: None,
-                stepped: false,
-                zero: true,
-                first_color: 1,
-                against_first: false,
-                share: None,
-                weight: 1.5,
-            });
-        }
-        for key in &self.channels {
-            let info = vr_lab::channels::info(key);
-            let series: Vec<&[f64]> = v
-                .overlay
-                .laps
-                .iter()
-                .map(|l| l.channels.get(key).map_or(&[][..], Vec::as_slice))
-                .collect();
-            if series.iter().all(|s| s.is_empty()) {
-                continue;
-            }
-            strips.push(Strip {
-                label: info.label,
-                unit: info.unit,
-                series,
-                range: matches!(key.as_str(), "throttle_pct" | "brake_pct" | "clutch_pct")
-                    .then_some((-4.0, 104.0)),
-                stepped: key == "gear",
-                zero: matches!(key.as_str(), "steer_deg" | "lat_g" | "long_g" | "yaw_dps")
-                    || key.ends_with("_shock_mps"),
-                first_color: 0,
-                against_first: true,
-                share: share(key),
-                weight: match key.as_str() {
-                    "speed_kmh" => 1.6,
-                    "gear" => 0.6,
-                    _ => 1.0,
-                },
-            });
-        }
+        let strips = lap_strips(&v.overlay, &v.delta, &self.channels);
         let graph = Graph {
             grid: &v.overlay.grid,
             colors: &LAP_COLORS[..v.keys.len().min(LAP_COLORS.len())],
@@ -1512,4 +1869,114 @@ fn muted(theme: &Theme) -> text::Style {
     text::Style {
         color: Some(shadcn_iced::tokens(theme).palette.muted_foreground),
     }
+}
+
+/// The strips of laps on one distance: the time behind the first (when
+/// there are two laps or more), then each channel that has values.
+fn lap_strips<'a>(
+    overlay: &'a vr_lab::compare::Overlay,
+    delta: &'a [Vec<f64>],
+    channels: &[String],
+) -> Vec<Strip<'a>> {
+    let mut strips = Vec::new();
+    if overlay.laps.len() > 1 {
+        strips.push(Strip {
+            label: "タイム差".into(),
+            unit: "s（+ 遅い）",
+            series: delta[1..].iter().map(Vec::as_slice).collect::<Vec<_>>(),
+            range: None,
+            stepped: false,
+            zero: true,
+            first_color: 1,
+            against_first: false,
+            share: None,
+            weight: 1.5,
+        });
+    }
+    for key in channels {
+        let info = vr_lab::channels::info(key);
+        let series: Vec<&[f64]> = overlay
+            .laps
+            .iter()
+            .map(|l| l.channels.get(key).map_or(&[][..], Vec::as_slice))
+            .collect();
+        if series.iter().all(|s| s.is_empty()) {
+            continue;
+        }
+        strips.push(Strip {
+            label: info.label,
+            unit: info.unit,
+            series,
+            range: matches!(key.as_str(), "throttle_pct" | "brake_pct" | "clutch_pct")
+                .then_some((-4.0, 104.0)),
+            stepped: key == "gear",
+            zero: matches!(key.as_str(), "steer_deg" | "lat_g" | "long_g" | "yaw_dps")
+                || key.ends_with("_shock_mps"),
+            first_color: 0,
+            against_first: true,
+            share: share(key),
+            weight: match key.as_str() {
+                "speed_kmh" => 1.6,
+                "gear" => 0.6,
+                _ => 1.0,
+            },
+        });
+    }
+    strips
+}
+
+/// The laps of a panel in their colors, the reference marked.
+fn lap_legend(names: &[String]) -> Element<'_, Message> {
+    names
+        .iter()
+        .enumerate()
+        .fold(row![].spacing(12), |r, (i, n)| {
+            r.push(
+                text(if i == 0 {
+                    format!("{n}（基準）")
+                } else {
+                    n.clone()
+                })
+                .size(style::text::XS)
+                .font(font::mono())
+                .color(LAP_COLORS[i % LAP_COLORS.len()]),
+            )
+        })
+        .into()
+}
+
+/// The run's lap times: the pace of the clean laps joined, the others
+/// (first lap, pits, flags) as grey points.
+fn lap_times_chart<'a>(
+    s: &Sheet,
+    cache: &'a Cache,
+    height: f32,
+) -> Option<iced::widget::Canvas<Scatter<'a>, Message>> {
+    let [clean, other] = vr_lab::sheet::trend(&s.rows);
+    (clean.len() > 1).then(|| {
+        const COLORS: [Color; 2] = [
+            Color::from_rgb8(0xfa, 0xfa, 0xfa),
+            Color::from_rgb8(0xd4, 0xd4, 0xd8),
+        ];
+        canvas::Canvas::new(Scatter {
+            series: vec![clean, other],
+            colors: &COLORS,
+            x: ("周".into(), ""),
+            y: ("タイム".into(), "s"),
+            same_scale: false,
+            joined: 1,
+            cache,
+        })
+        .width(Fill)
+        .height(height)
+    })
+}
+
+/// Where the numbers come from, under them.
+fn provenance(source: &str) -> Element<'_, Message> {
+    text(format!("出典: {source}"))
+        .size(style::text::XS)
+        .font(font::mono())
+        .style(muted)
+        .into()
 }

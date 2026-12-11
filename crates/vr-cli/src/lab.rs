@@ -102,6 +102,12 @@ pub enum LabCmd {
         #[arg(long)]
         math: Vec<String>,
     },
+    /// The AI dashboard's answers: the catalog of panels, and a check of an
+    /// answer before it is given.
+    Board {
+        #[command(subcommand)]
+        cmd: BoardCmd,
+    },
     /// The kept channel expressions (`math.txt` in the sessions folder),
     /// which every command and the studio can draw by name.
     Math {
@@ -112,6 +118,16 @@ pub enum LabCmd {
         #[arg(long)]
         remove: Vec<String>,
     },
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum BoardCmd {
+    /// The components an answer may use (A2UI catalog `vr:telemetry/1`).
+    Catalog,
+    /// Reads an answer (A2UI JSON lines, or text with ```a2ui fences) from
+    /// the file, or stdin, and says what the board would show or what is
+    /// wrong.
+    Check { file: Option<std::path::PathBuf> },
 }
 
 pub fn run(cmd: LabCmd, fmt: Format) -> anyhow::Result<ExitCode> {
@@ -579,6 +595,52 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                         println!("{}", row.join(" "));
                     }
                 }
+            }
+        }
+        LabCmd::Board {
+            cmd: BoardCmd::Catalog,
+        } => crate::out::json(&vr_lab::board::catalog())?,
+        LabCmd::Board {
+            cmd: BoardCmd::Check { file },
+        } => {
+            let answer = match file {
+                Some(f) => {
+                    std::fs::read_to_string(&f).with_context(|| format!("{}", f.display()))?
+                }
+                None => std::io::read_to_string(std::io::stdin())?,
+            };
+            let mut known: Vec<String> =
+                vr_lab::channels::all().into_iter().map(|c| c.key).collect();
+            let kept = vr_lab::math::load(store.dir()).map_err(anyhow::Error::msg)?;
+            known.extend(kept.into_iter().map(|d| d.name));
+            match vr_lab::board::check(&answer, &known) {
+                Ok(board) => {
+                    let surfaces: Vec<serde_json::Value> = board
+                        .surfaces
+                        .iter()
+                        .map(|s| {
+                            serde_json::json!({
+                                "surface": s.id,
+                                "title": s.title,
+                                "components": s.components.len(),
+                            })
+                        })
+                        .collect();
+                    match fmt {
+                        Format::Json => crate::out::json(&surfaces)?,
+                        Format::Text => {
+                            for s in &board.surfaces {
+                                println!(
+                                    "ok: {} ({}) {} components",
+                                    s.id,
+                                    s.title.as_deref().unwrap_or("no title"),
+                                    s.components.len()
+                                );
+                            }
+                        }
+                    }
+                }
+                Err(wrong) => bail!("{}", wrong.join("\n")),
             }
         }
         LabCmd::Math { add, remove } => {

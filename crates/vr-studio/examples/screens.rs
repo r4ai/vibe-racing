@@ -98,7 +98,12 @@ fn redraw(ui: &mut Simulator<'_, Message>) {
 }
 
 fn render(name: &str, app: &App, theme: &Theme) {
-    let size = Size::new(1440.0, 900.0);
+    render_at(name, app, theme, 900.0);
+}
+
+/// A taller window, to see a whole board at once.
+fn render_at(name: &str, app: &App, theme: &Theme, height: f32) {
+    let size = Size::new(1440.0, height);
     let mut ui = Simulator::with_size(settings(), size, app.view());
     redraw(&mut ui);
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -217,42 +222,57 @@ fn main() {
     let _ = app.update(Message::Graph(Interaction::Hover(Some(2600.0))));
     render("tyres", &app, &theme);
 
-    // A question to the coach, answered while it looks at the data.
+    // The AI dashboard: empty, then an answer built as panels.
     use vr_agent::agent::{AgentEvent, AgentLink, ToolState};
     use vr_studio::coach::Event;
     let mut app = app.with_coach(std::sync::Arc::new(|| AgentLink::failed(String::new())));
     let _ = app.update(Message::Preset(Preset::Driver));
+    let _ = app.update(Message::Graph(Interaction::Reset));
     let _ = app.update(Message::Mode(Show::Coach));
-    let _ = app.update(Message::Ask);
+    render("board-empty", &app, &theme);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let _ = app.update(Message::Coach(Event::Ready(tx)));
     let agent = |e| Message::Coach(Event::Agent(e));
     let _ = app.update(agent(AgentEvent::Ready {
         name: "claude-agent-acp".into(),
     }));
+    let _ = app.update(Message::CoachInput(
+        "一番タイムを失っているコーナーを、ベストと比べて見せて".into(),
+    ));
+    let _ = app.update(Message::Ask);
+    let answer = r#"L2 は T5 のブレーキが 2 m 早く、ここで 0.040 秒失っています。
+```a2ui
+{"version":"1.0","createSurface":{"surfaceId":"t5","catalogId":"vr:telemetry/1","metadata":{"title":"T5 のブレーキング（L2 とベスト）"}}}
+{"version":"1.0","updateComponents":{"surfaceId":"t5","components":[{"id":"root","component":"Column","children":["todo","stats","graph","bottom","corners","actions"]},{"id":"todo","component":"Callout","text":"次の走行: T5 のブレーキを 2 m 奥へ。減速 G は同じなので止まれます"},{"id":"stats","component":"Row","children":["loss","brake","vmin"]},{"id":"loss","component":"Stat","label":"T5 の損","value":{"@path":"/loss"},"delta":"全区間で最大","tone":"bad","source":"vr lab compare last:1 last:2"},{"id":"brake","component":"Stat","label":"ブレーキ開始","value":"2 m 早い","delta":"減速 G は同じ","source":"vr lab trace last:1 last:2 --channel brake_pct"},{"id":"vmin","component":"Stat","label":"最低速度","value":"-0.8 km/h","delta":"立ち上がりは同じ"},{"id":"graph","component":"LapGraph","laps":["best","L2"],"channels":["speed_kmh","brake_pct","throttle_pct"],"window":[2400,2850]},{"id":"bottom","component":"Row","children":["map","gg"]},{"id":"corners","component":"CornerTable","laps":["best","L2","L3","L4"]},{"id":"map","component":"TrackMap","laps":["L2"],"window":[2400,2850]},{"id":"gg","component":"Scatter","laps":["best","L2"],"x":"brake_pct","y":"long_g","window":[2400,2850]},{"id":"actions","component":"Row","children":["t9","why"]},{"id":"t9","component":"Button","child":"t9_label","action":{"event":{"name":"next_corner","userMessage":"次に損の大きい T9 も見る","context":{"corner":"T9"}}}},{"id":"t9_label","component":"Text","text":"次に損の大きい T9 も見る"},{"id":"why","component":"Button","child":"why_label","action":{"event":{"name":"explain","userMessage":"なぜ早く踏むのか","context":{"corner":"T5"}}}},{"id":"why_label","component":"Text","text":"なぜ早く踏むのか"}]}}
+{"version":"1.0","updateDataModel":{"surfaceId":"t5","path":"/loss","value":"+0.040 s"}}
+{"version":"1.0","createSurface":{"surfaceId":"pace","catalogId":"vr:telemetry/1","metadata":{"title":"ペースの推移"}}}
+{"version":"1.0","updateComponents":{"surfaceId":"pace","components":[{"id":"root","component":"Column","children":["times","note","table"]},{"id":"times","component":"LapTimes"},{"id":"note","component":"Text","text":"L2 から L5 まで周ごとに約 0.15 秒落ちています。推測: タイヤ温度は安定しているので、タイヤより T5 の進入（表の右列）が効いています。","variant":"caption"},{"id":"table","component":"Table","columns":["周","タイム","ベストとの差","T5 の損"],"rows":{"@path":"/rows"},"source":"vr lab sheet last"}]}}
+{"version":"1.0","updateDataModel":{"surfaceId":"pace","path":"/rows","value":[["L2","1:29.550","+0.150","+0.040"],["L3","1:29.767","+0.367","+0.052"],["L4","1:29.867","+0.467","+0.061"],["L5","1:30.000","+0.600","+0.127"]]}}
+```
+"#;
     let _ = app.update(agent(AgentEvent::Chunk {
         turn: 1,
-        text: "L2 が L1 に負けているのは T5（+0.040）と T7（+0.026）です。\n\n\
-               1. T5: ブレーキが 2 m 早い。L1 と同じ減速 G で止まれているので、2 m 奥まで我慢する。\n\
-               2. T7: ブレーキが 2 m 早く、最低速度も 1.6 km/h 低い。踏力を早めに抜いて転がす。\n\
-               3. T1 は L2 のほうが 0.021 速い。この進入はそのまま。"
-            .into(),
+        text: answer.into(),
     }));
+    settle(&mut app, &store);
     let _ = app.update(agent(AgentEvent::TurnEnd {
         turn: 1,
         stop: "end_turn".into(),
         usage: None,
     }));
-    let _ = app.update(Message::CoachInput(
-        "T7 のブレーキの抜き方をもっと詳しく".into(),
-    ));
+    let id = ("t5".to_string(), "graph".to_string());
+    let _ = app.update(Message::BoardGraph(id, Interaction::Hover(Some(2520.0))));
+    render("board", &app, &theme);
+    render_at("board-full", &app, &theme, 1700.0);
+    // Building while the answer comes in, the conversation beside it.
+    let _ = app.update(Message::CoachInput("T9 も同じように".into()));
     let _ = app.update(Message::Ask);
     let _ = app.update(agent(AgentEvent::Tool {
         turn: 2,
         id: "1".into(),
-        title: Some("vr lab trace --channel brake_pct".into()),
+        title: Some("vr lab compare".into()),
         state: ToolState::Running,
     }));
-    let _ = app.update(Message::ShowBrief(true));
-    render("coach", &app, &theme);
+    let _ = app.update(Message::ShowLog(true));
+    render("board-log", &app, &theme);
 }

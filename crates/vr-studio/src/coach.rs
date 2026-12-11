@@ -25,13 +25,19 @@ pub enum Event {
     Agent(AgentEvent),
 }
 
+/// The rules sent with the first question: how to coach, and how to
+/// answer on the board.
+pub fn primer() -> String {
+    format!("{}\n{}", vr_lab::coach::PRIMER, vr_lab::board::PRIMER)
+}
+
 /// How the coach's session is set up.
 pub fn session(cwd: PathBuf) -> SessionConfig {
     SessionConfig {
         cwd,
         permissions: Permissions::Safe,
         options: Vec::new(),
-        primer: Some(vr_lab::coach::PRIMER.to_string()),
+        primer: Some(primer()),
         // Questions about one session are few; the cache keeps them cheap.
         renew: Renew::NEVER,
     }
@@ -117,7 +123,7 @@ mod tests {
         let sent = prompts.lock().unwrap().clone();
         assert_eq!(sent.len(), 1);
         assert!(
-            sent[0].starts_with(vr_lab::coach::PRIMER) && sent[0].ends_with("T1 は？"),
+            sent[0].starts_with(&primer()) && sent[0].ends_with("T1 は？"),
             "the rules come with the first question: {sent:?}"
         );
     }
@@ -146,7 +152,8 @@ mod tests {
         });
         let s = session(PathBuf::from("/x"));
         assert_eq!(s.permissions, Permissions::Safe);
-        assert_eq!(s.primer.as_deref(), Some(vr_lab::coach::PRIMER));
+        assert_eq!(s.primer, Some(primer()));
+        assert!(primer().contains("【ダッシュボードで答える】"));
         assert_eq!(s.renew, Renew::NEVER);
     }
 }

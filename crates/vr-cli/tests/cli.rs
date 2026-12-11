@@ -869,6 +869,36 @@ fn sessions_can_be_managed() {
         "a = 3\n",
         "unchanged"
     );
+    // The dashboard's answers: the catalog, and a check of an answer
+    // that knows the kept expressions.
+    let catalog = json(&run(&disc, &["lab", "board", "catalog"]));
+    assert_eq!(catalog["catalogId"], "vr:telemetry/1");
+    let answer = d.path().join("answer.txt");
+    std::fs::write(
+        &answer,
+        "答え\n```a2ui\n{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"a\",\"metadata\":{\"title\":\"T1\"}}}\n\
+         {\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"a\",\"components\":[{\"id\":\"root\",\"component\":\"LapGraph\",\"laps\":[\"best\"],\"channels\":[\"speed_kmh\",\"q\"]}]}}\n```\n",
+    )
+    .unwrap();
+    let check = |args: &[&str]| run(&disc, &[&["lab", "board", "check"], args].concat());
+    let o = check(&[answer.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        stderr(&o),
+        "error: a/root: no channel q (vr lab channels)\n"
+    );
+    stdout(&run(&disc, &["lab", "math", "--add", "q = speed_kmh / 2"]));
+    assert_eq!(
+        stdout(&check(&[answer.to_str().unwrap()])),
+        "ok: a (T1) 1 components\n"
+    );
+    let listed = json(&check(&[answer.to_str().unwrap(), "-f", "json"]));
+    assert_eq!(
+        listed,
+        serde_json::json!([{"surface": "a", "title": "T1", "components": 1}])
+    );
+    stdout(&run(&disc, &["lab", "math", "--remove", "q"]));
+    assert_eq!(stdout(&run(&disc, &["lab", "math"])), "a = 3\n");
     std::fs::write(d.path().join("sessions").join("math.txt"), "bad\n").unwrap();
     let o = run(&disc, &["lab", "stats", "last:1"]);
     assert_eq!(o.status.code(), Some(1));

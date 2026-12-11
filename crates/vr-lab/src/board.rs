@@ -133,6 +133,13 @@ pub enum Node {
         child: String,
         action: Action,
     },
+    /// What to do: the answer's conclusion, first and large.
+    Callout {
+        text: Dyn,
+        /// `action` (the default: what to try next run) or `warning`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tone: Option<String>,
+    },
     /// A number that matters, with what it is against.
     Stat {
         label: Dyn,
@@ -142,11 +149,21 @@ pub enum Node {
         /// `good`, `bad` or none: the color of the delta.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tone: Option<String>,
+        /// Where the number comes from: the `vr lab` command run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
     /// Rows of cells; `rows` is a list of lists, or a path to one.
     Table {
         columns: Vec<String>,
         rows: Dyn,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
+    /// The time each lap gained or lost against the first, corner by
+    /// corner, worked out by the studio from the laps.
+    CornerTable {
+        laps: Vec<String>,
     },
     /// Laps overlaid against distance, the time behind on top.
     LapGraph {
@@ -191,7 +208,8 @@ impl Node {
         match self {
             Node::LapGraph { laps, .. }
             | Node::Scatter { laps, .. }
-            | Node::TrackMap { laps, .. } => laps,
+            | Node::TrackMap { laps, .. }
+            | Node::CornerTable { laps } => laps,
             _ => &[],
         }
     }
@@ -236,6 +254,9 @@ pub struct Surface {
     pub id: String,
     /// From the metadata's `title`.
     pub title: Option<String>,
+    /// From the metadata's `question`: what was asked when it was made
+    /// (the studio keeps it there when it saves the board).
+    pub question: Option<String>,
     pub components: BTreeMap<String, Node>,
     pub data: Value,
 }
@@ -349,15 +370,17 @@ impl Board {
                 if let Some(cat) = c.catalog_id.as_deref().filter(|c| *c != CATALOG_ID) {
                     return Err(format!("catalog {cat} (expected {CATALOG_ID})"));
                 }
-                let title = c
-                    .metadata
-                    .as_ref()
-                    .and_then(|m| m.get("title"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
+                let meta = |k: &str| {
+                    c.metadata
+                        .as_ref()
+                        .and_then(|m| m.get(k))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                };
                 let fresh = Surface {
                     id: c.surface_id.clone(),
-                    title,
+                    title: meta("title"),
+                    question: meta("question"),
                     data: Value::Object(Default::default()),
                     ..Default::default()
                 };
@@ -393,6 +416,73 @@ impl Board {
         }
         Ok(())
     }
+}
+
+impl Board {
+    /// The board as messages that make it again: each surface made, its
+    /// components, its data. What is kept between runs of the studio.
+    pub fn messages(&self) -> Vec<Envelope> {
+        let env = |message| Envelope {
+            version: VERSION.into(),
+            message,
+        };
+        let mut out = Vec::new();
+        for s in &self.surfaces {
+            let mut meta = serde_json::Map::new();
+            for (k, v) in [("title", &s.title), ("question", &s.question)] {
+                if let Some(v) = v {
+                    meta.insert(k.into(), Value::String(v.clone()));
+                }
+            }
+            out.push(env(Msg::CreateSurface(CreateSurface {
+                surface_id: s.id.clone(),
+                catalog_id: Some(CATALOG_ID.into()),
+                metadata: (!meta.is_empty()).then_some(Value::Object(meta)),
+            })));
+            out.push(env(Msg::UpdateComponents(UpdateComponents {
+                surface_id: s.id.clone(),
+                components: s
+                    .components
+                    .iter()
+                    .map(|(id, node)| Component {
+                        id: id.clone(),
+                        node: node.clone(),
+                    })
+                    .collect(),
+            })));
+            out.push(env(Msg::UpdateDataModel(UpdateDataModel {
+                surface_id: s.id.clone(),
+                path: None,
+                value: s.data.clone(),
+            })));
+        }
+        out
+    }
+
+    /// The board kept for a session, as JSON lines.
+    pub fn to_lines(&self) -> String {
+        self.messages()
+            .iter()
+            .filter_map(|m| serde_json::to_string(m).ok())
+            .map(|l| l + "\n")
+            .collect()
+    }
+
+    /// A kept board read again; lines that no longer apply are left out.
+    pub fn from_lines(text: &str) -> Board {
+        let mut b = Board::default();
+        for l in text.lines().filter(|l| !l.trim().is_empty()) {
+            if let Ok(e) = serde_json::from_str::<Envelope>(l) {
+                let _ = b.apply(e);
+            }
+        }
+        b
+    }
+}
+
+/// Where the board of a session is kept, beside its sessions.
+pub fn path(dir: &std::path::Path, session: &str) -> std::path::PathBuf {
+    dir.join("boards").join(format!("{session}.jsonl"))
 }
 
 /// Puts `value` at `path` (a JSON Pointer) in `data`, making the objects
@@ -467,6 +557,111 @@ pub fn split(answer: &str) -> (Vec<Result<Envelope, String>>, String) {
     (messages, words.trim().to_string())
 }
 
+/// The messages of an answer, or of bare JSON lines when it has no
+/// ```a2ui fence.
+fn lines(answer: &str) -> Vec<Result<Envelope, String>> {
+    if answer.lines().any(|l| l.trim() == FENCE) {
+        return split(&format!("{answer}\n")).0;
+    }
+    answer
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| serde_json::from_str::<Envelope>(l).map_err(|e| format!("{e}: {l}")))
+        .collect()
+}
+
+/// Checks an answer the way the studio reads it: every message applies,
+/// laps are named in a way the studio finds, channels are ones it has
+/// (`known`), and every surface has its root. The board it makes, or
+/// everything wrong.
+pub fn check(answer: &str, known: &[String]) -> Result<Board, Vec<String>> {
+    let mut board = Board::default();
+    let mut wrong = Vec::new();
+    let messages = lines(answer);
+    if messages.is_empty() {
+        wrong.push("no A2UI messages".to_string());
+    }
+    for (n, m) in messages.into_iter().enumerate() {
+        if let Err(e) = m.and_then(|e| board.apply(e)) {
+            wrong.push(format!("message {}: {e}", n + 1));
+        }
+    }
+    for s in &board.surfaces {
+        if !s.components.contains_key("root") {
+            wrong.push(format!("{}: no root", s.id));
+        }
+        for (id, node) in &s.components {
+            for lap in node.laps() {
+                if let Err(e) = lap_ref(lap) {
+                    wrong.push(format!("{}/{id}: {e}", s.id));
+                }
+            }
+            let channels: Vec<&String> = match node {
+                Node::LapGraph { channels, .. } => channels.iter().collect(),
+                Node::Scatter { x, y, .. } => vec![x, y],
+                _ => Vec::new(),
+            };
+            for c in channels {
+                if !known.contains(c) {
+                    wrong.push(format!("{}/{id}: no channel {c} (vr lab channels)", s.id));
+                }
+            }
+            if node.laps().len() > 5 {
+                wrong.push(format!("{}/{id}: at most 5 laps", s.id));
+            }
+        }
+    }
+    if wrong.is_empty() {
+        Ok(board)
+    } else {
+        Err(wrong)
+    }
+}
+
+/// The catalog in A2UI's catalog shape: each component's properties.
+pub fn catalog() -> Value {
+    let text = serde_json::json!({"type": ["string", "number", "object"], "description": "a literal or {\"@path\": \"/pointer\"}"});
+    let ids = serde_json::json!({"type": "array", "items": {"type": "string"}});
+    let laps = serde_json::json!({"type": "array", "items": {"type": "string"}, "maxItems": 5, "description": "L5, best or SESSION:LAP; the first is the reference"});
+    let window = serde_json::json!({"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "metres from the line"});
+    let component = |name: &str, about: &str, props: Value, required: &[&str]| {
+        let mut p = props;
+        p["component"] = serde_json::json!({"const": name});
+        p["id"] = serde_json::json!({"type": "string"});
+        let mut req = vec!["id", "component"];
+        req.extend(required);
+        (
+            name.to_string(),
+            serde_json::json!({"description": about, "type": "object", "properties": p, "required": req}),
+        )
+    };
+    let components: serde_json::Map<String, Value> = [
+        component("Text", "words; variant h2, body or caption", serde_json::json!({"text": text, "variant": {"enum": ["h2", "body", "caption"]}}), &["text"]),
+        component("Row", "children side by side", serde_json::json!({"children": ids}), &["children"]),
+        component("Column", "children one under another", serde_json::json!({"children": ids}), &["children"]),
+        component("Card", "a child on a raised area", serde_json::json!({"child": {"type": "string"}}), &["child"]),
+        component("Divider", "a line", serde_json::json!({}), &[]),
+        component("Button", "sends action.event (name, context) back to the agent", serde_json::json!({"child": {"type": "string"}, "action": {"type": "object"}}), &["child", "action"]),
+        component("Stat", "a number that matters; tone colors the delta", serde_json::json!({"label": text, "value": text, "delta": text, "tone": {"enum": ["good", "bad"]}}), &["label", "value"]),
+        component("Table", "rows of cells: a list of lists, or a path to one", serde_json::json!({"columns": {"type": "array", "items": {"type": "string"}}, "rows": {"type": ["array", "object"]}}), &["columns", "rows"]),
+        component("LapGraph", "laps against distance: the time behind the first, then each channel", serde_json::json!({"laps": laps, "channels": {"type": "array", "items": {"type": "string"}}, "window": window}), &["laps", "channels"]),
+        component("Scatter", "channel x against channel y, each lap in its color", serde_json::json!({"laps": laps, "x": {"type": "string"}, "y": {"type": "string"}, "window": window}), &["laps", "x", "y"]),
+        component("TrackMap", "the racing line of the first lap, window marked", serde_json::json!({"laps": laps, "window": window}), &["laps"]),
+        component("LapTimes", "the session's lap times over the run", serde_json::json!({}), &[]),
+        component("Callout", "the conclusion: what to try next run; first in a surface", serde_json::json!({"text": text, "tone": {"enum": ["action", "warning"]}}), &["text"]),
+        component("CornerTable", "time gained or lost per corner against the first lap, computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
+    ]
+    .into_iter()
+    .collect();
+    serde_json::json!({
+        "catalogId": CATALOG_ID,
+        "instructions": PRIMER,
+        "components": components,
+        "functions": {},
+    })
+}
+
 /// What the agent is told about the board: how to answer, and the
 /// catalog's pieces. Kept short; `vr lab board catalog` has the schema.
 pub const PRIMER: &str = "\
@@ -479,9 +674,13 @@ pub const PRIMER: &str = "\
 3. 必要なら {\"version\":\"1.0\",\"updateDataModel\":{\"surfaceId\":\"…\",\"path\":\"/x\",\"value\":…}} と {\"@path\":\"/x\"} で値を参照
 部品: Text{text,variant:h2|body|caption} Row{children} Column{children} Card{child} Divider{}
 Button{child,action:{event:{name,userMessage,context}}}（押すと name と context があなたに届く）
-Stat{label,value,delta,tone:good|bad} Table{columns:[…],rows:[[…]]}
+Callout{text,tone:action|warning}（各パネルの先頭に「次の走行で試すこと」を 1 つ。根拠より先に結論）
+Stat{label,value,delta,tone:good|bad,source} Table{columns:[…],rows:[[…]],source}（source に数を出した `vr lab` コマンドを書く）
+CornerTable{laps}（コーナーごとの損。画面が周から計算するので、数を写すより確か）
 LapGraph{laps:[\"L3\",\"best\",\"SESSION:LAP\"],channels:[…],window:[m,m]}（タイム差と波形。データは画面が周から描く）
 Scatter{laps,x,y,window} TrackMap{laps,window} LapTimes{}（周回タイムの推移）
+laps の先頭が基準（白）。基準はふつう best。符号は「+ が遅い」にそろえ、単位を必ず付ける。
+推測は「推測:」と書き、データで確かめたことと分ける。1 周の比較だけで決めつけず、他の周でも同じかを CornerTable などで示す。
 チャンネル名は `vr lab channels`、数値は `vr lab` で確かめてから書く。`vr lab board check` に答えを渡すと検査できる。
 同じ surfaceId で作り直すと、そのパネルを置き換える。
 ";
@@ -707,6 +906,83 @@ mod tests {
         let (none, words) = split("ただの答え");
         assert!(none.is_empty());
         assert_eq!(words, "ただの答え");
+    }
+
+    #[test]
+    fn an_answer_is_checked_as_the_studio_reads_it() {
+        let known = vec!["speed_kmh".to_string(), "brake_pct".to_string()];
+        let good = r#"{"version":"1.0","createSurface":{"surfaceId":"a"}}
+{"version":"1.0","updateComponents":{"surfaceId":"a","components":[{"id":"root","component":"LapGraph","laps":["best","L2"],"channels":["speed_kmh"]}]}}"#;
+        let b = check(good, &known).unwrap();
+        assert_eq!(b.surfaces[0].components.len(), 1);
+        let fenced = format!("答え\n```a2ui\n{good}\n```");
+        assert!(check(&fenced, &known).is_ok(), "fenced too");
+        let bad = r#"{"version":"1.0","createSurface":{"surfaceId":"a"}}
+{"version":"1.0","createSurface":{"surfaceId":"b"}}
+{"version":"1.0","updateComponents":{"surfaceId":"a","components":[{"id":"root","component":"Scatter","laps":["L1","x","L2","L3","L4","L5"],"x":"speed_kmh","y":"nope"}]}}
+{"version":"1.0","deleteSurface":{"surfaceId":"c"}}"#;
+        assert_eq!(
+            check(bad, &known).unwrap_err(),
+            [
+                "message 4: no surface c",
+                "a/root: x: not a lap (L5, best or SESSION:LAP)",
+                "a/root: no channel nope (vr lab channels)",
+                "a/root: at most 5 laps",
+                "b: no root",
+            ]
+        );
+        assert_eq!(check("  \n", &known).unwrap_err(), ["no A2UI messages"]);
+        let c = catalog();
+        assert_eq!(c["catalogId"], CATALOG_ID);
+        let names: Vec<&String> = c["components"].as_object().unwrap().keys().collect();
+        assert_eq!(names.len(), 14);
+        assert_eq!(
+            c["components"]["LapGraph"]["required"],
+            json!(["id", "component", "laps", "channels"])
+        );
+        assert_eq!(
+            c["components"]["Divider"]["properties"]["component"]["const"],
+            "Divider"
+        );
+    }
+
+    #[test]
+    fn a_board_is_kept_as_messages_and_read_again() {
+        let mut b = Board::default();
+        b.apply(msg(json!({"version": "1.0", "createSurface": {"surfaceId": "a", "metadata": {"title": "T", "question": "Q"}}})))
+            .unwrap();
+        b.apply(msg(
+            json!({"version": "1.0", "updateComponents": {"surfaceId": "a", "components": [
+                {"id": "root", "component": "Column", "children": ["c", "t"]},
+                {"id": "c", "component": "Callout", "text": "T5 で 2 m 奥まで"},
+                {"id": "t", "component": "CornerTable", "laps": ["best", "L2"]}
+            ]}}),
+        ))
+        .unwrap();
+        b.apply(msg(json!({"version": "1.0", "updateDataModel": {"surfaceId": "a", "path": "/x", "value": 1}})))
+            .unwrap();
+        b.apply(msg(
+            json!({"version": "1.0", "createSurface": {"surfaceId": "plain"}}),
+        ))
+        .unwrap();
+        assert_eq!(b.surfaces[0].question.as_deref(), Some("Q"));
+        assert_eq!(b.surfaces[0].components["t"].laps(), ["best", "L2"]);
+        let lines = b.to_lines();
+        assert_eq!(lines.lines().count(), 6);
+        assert!(lines.ends_with('\n'));
+        assert_eq!(Board::from_lines(&lines), b);
+        assert_eq!(
+            Board::from_lines(
+                "junk\n\n{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"z\"}}\n"
+            )
+            .surfaces
+            .len(),
+            1
+        );
+        assert_eq!(
+            path(std::path::Path::new("/s"), "id"),
+            std::path::Path::new("/s/boards/id.jsonl")
+        );
     }
 
     #[test]
