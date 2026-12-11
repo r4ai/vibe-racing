@@ -129,7 +129,7 @@ fn gap(r: &SessionRecord, lap: &vr_engine::LapRecord, by: i64) -> Option<f64> {
         .iter()
         .flat_map(|c| &c.laps)
         .find(|o| o.lap == lap.lap && o.position.map(i64::from) == Some(place))?;
-    Some((lap.session_time_s - other.session_time_s) * -(by as f64))
+    Some((lap.session_time_s - other.session_time_s).abs())
 }
 
 /// The player's laps with the events of each: an event belongs to the lap
@@ -594,6 +594,8 @@ mod tests {
                 },
             ),
             event(279.0, EventKind::OffTrack { lap: None }),
+            // Off after the last lap: told, on no lap of the table.
+            event(285.0, EventKind::OffTrack { lap: None }),
             event(
                 300.0,
                 EventKind::FlagRaised {
@@ -625,7 +627,7 @@ mod tests {
                 ahead_s: None,
                 behind_s: None,
                 incident: false,
-                events: vec!["チェッカー".into(), "P3 → P2".into()],
+                events: vec!["コースアウト".into(), "チェッカー".into(), "P3 → P2".into()],
             }
         );
         // No laps at all: what happened is on the first.
@@ -767,7 +769,8 @@ mod tests {
                 (900.0, "BB 56.5 → 2".to_string())
             ]
         );
-        r.adjustments = vec![adj(20.0, 9.0)];
+        // Lap 1 from 10 s: before it is not on it.
+        r.adjustments = vec![adj(5.0, 8.0), adj(20.0, 9.0)];
         assert_eq!(
             adjustments_on(&r, &data(1)),
             [(300.0, "BB 56.5 → 9".to_string())]

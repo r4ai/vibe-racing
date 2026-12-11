@@ -241,6 +241,8 @@ exclude_re = [
     # Equality boundary on a wall-clock wait: a second click exactly 350 ms
     # after the first, to the nanosecond.
     'vr-studio/src/graph\.rs:.*replace < with <= in <impl canvas::Program<Message> for Graph<._, Message>>::update',
+    # Equivalent: a step of 0 s adds nothing to the weighted sum or the time.
+    'vr-lab/src/stats\.rs:.*replace > with >= in span$',
     # Equivalent: a step of 0 s adds nothing to any share of the lap.
     'vr-lab/src/stats\.rs:.*replace > with >= in pedals$',
 ]
