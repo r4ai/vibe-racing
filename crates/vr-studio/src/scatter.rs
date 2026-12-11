@@ -8,7 +8,10 @@ use iced::mouse;
 use iced::widget::canvas::{self, Cache, Frame, Geometry, Path, Stroke, Text};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
 
-use crate::graph::{tick_text, ticks};
+use crate::graph::{lap_text, tick_text, ticks};
+
+/// The unit of lap times up the side: ticks read `1:29.6`.
+pub const LAP: &str = "lap";
 
 /// The scatter of a pair of channels.
 pub struct Scatter<'a> {
@@ -166,13 +169,17 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                 );
                 label(
                     f,
-                    tick_text(*v, &ty),
+                    if self.y.1 == LAP {
+                        lap_text(*v, &ty)
+                    } else {
+                        tick_text(*v, &ty)
+                    },
                     Point::new(a.x - 6.0, p.y),
                     paint::right,
                 );
             }
             let unit = |(n, u): &(String, &str)| {
-                if u.is_empty() {
+                if u.is_empty() || *u == LAP {
                     n.clone()
                 } else {
                     format!("{n} ({u})")

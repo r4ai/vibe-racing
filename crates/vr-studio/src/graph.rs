@@ -217,6 +217,18 @@ pub(crate) fn tick_text(v: f64, ticks: &[f64]) -> String {
     format!("{v:.places$}")
 }
 
+/// A tick of lap times, in seconds, as a lap time: `1:29.6`.
+pub(crate) fn lap_text(v: f64, ticks: &[f64]) -> String {
+    let m = (v / 60.0).floor();
+    let secs = tick_text(v - m * 60.0, ticks);
+    let pad = if secs.split('.').next().is_some_and(|w| w.len() < 2) {
+        "0"
+    } else {
+        ""
+    };
+    format!("{m:.0}:{pad}{secs}")
+}
+
 /// The bounds of the visible values, a little wider.
 fn bounds_of(strip: &Strip<'_>, lo: usize, hi: usize) -> (f64, f64) {
     if let Some(r) = strip.range {
@@ -778,6 +790,18 @@ mod tests {
         assert_eq!(steps_over((150.0, 400.0), 100.0), [200.0, 300.0, 400.0]);
         assert_eq!(steps_over((-50.0, 50.0), 50.0), [-50.0, 0.0, 50.0]);
         assert_eq!(steps_over((0.0, 1e9), 1.0).len(), 64);
+    }
+
+    #[test]
+    fn lap_times_read_as_lap_times() {
+        let t = [89.4, 89.6];
+        assert_eq!(lap_text(89.6, &t), "1:29.6");
+        assert_eq!(lap_text(65.0, &t), "1:05.0");
+        assert_eq!(lap_text(60.0, &t), "1:00.0");
+        assert_eq!(lap_text(119.8, &t), "1:59.8");
+        assert_eq!(lap_text(125.0, &[120.0, 125.0]), "2:05");
+        assert_eq!(lap_text(130.0, &[120.0, 130.0]), "2:10");
+        assert_eq!(lap_text(59.5, &t), "0:59.5");
     }
 
     #[test]

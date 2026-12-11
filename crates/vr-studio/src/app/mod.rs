@@ -291,6 +291,9 @@ pub enum Message {
     Ai(Ai),
     /// Shows an answer's laps and stretch in the graphs.
     OpenInGraphs(String),
+    /// Shows these laps through this stretch in the graphs, with some of
+    /// the way in and out: a corner of an answer's table.
+    ShowStretch(Vec<Key>, (f64, f64)),
     /// Opens or folds an earlier answer beside the analysis.
     Unfold(String),
     /// Opens the AI if it is put away and asks this: the question about
@@ -876,7 +879,17 @@ impl App {
                 return self.refresh_panels();
             }
             Message::Graph(i) => match i {
-                Interaction::Hover(m) => self.cursor = m,
+                Interaction::Hover(m) => {
+                    self.cursor = m;
+                    // The answers beside the graphs point at the same place.
+                    if let (Some(m), Ai::Side) = (m, self.ai) {
+                        for p in self.coach.panels.values_mut() {
+                            if m >= p.window.0 && m <= p.window.1 {
+                                p.cursor = Some(m);
+                            }
+                        }
+                    }
+                }
                 Interaction::Zoom { at, factor } => self.zoom(at, factor),
                 Interaction::Pan(dm) => self.pan(dm),
                 Interaction::Reset => self.reset(),
@@ -945,6 +958,10 @@ impl App {
                 }
             }
             Message::OpenInGraphs(surface) => return self.open_in_graphs(&surface),
+            Message::ShowStretch(keys, (a, b)) => {
+                let pad = margin(b - a);
+                return self.show_in_graphs(keys, (a - pad, b + pad));
+            }
             Message::Unfold(surface) => {
                 if !self.coach.unfolded.remove(&surface) {
                     self.coach.unfolded.insert(surface);
@@ -1032,6 +1049,10 @@ impl App {
                 // The panels of one answer look at the same place.
                 for (_, p) in self.coach.panels.iter_mut().filter(|(k, _)| k.0 == id.0) {
                     p.interact(i);
+                }
+                // Beside the graphs, the graphs follow the answer's cursor.
+                if let (Interaction::Hover(Some(m)), Ai::Side, Some(_)) = (i, self.ai, &self.view) {
+                    self.cursor = Some(m.clamp(0.0, self.length()));
                 }
             }
             Message::BoardAction(surface, id) => return self.board_action(&surface, &id),
@@ -1522,6 +1543,12 @@ impl App {
             .filter_map(|n| board::key_of(&vr_lab::board::lap_ref(n).ok()?, &r.id, &self.laps))
             .take(MAX_LAPS)
             .collect();
+        self.show_in_graphs(keys, (a, b))
+    }
+
+    /// These laps in the graphs, zoomed on this window; the board steps
+    /// aside for them.
+    fn show_in_graphs(&mut self, keys: Vec<Key>, (a, b): (f64, f64)) -> Task<Message> {
         if keys.is_empty() {
             return Task::none();
         }
@@ -2698,10 +2725,26 @@ mod tests {
         assert_eq!((app.mode, app.ai), (Mode::Race, Ai::Full));
         let _ = app.update(Message::OpenInGraphs("t1".into()));
         settle(&mut app);
-        assert_eq!(app.picked, [key(3), best]);
+        assert_eq!(app.picked, [key(3), best.clone()]);
         assert_eq!((app.mode, app.ai), (Mode::Graphs, Ai::Side));
         assert_eq!(app.window, (100.0, 300.0));
         assert_eq!(app.cursor, None);
+        // A corner of an answer's table: those laps, the corner with 20 m
+        // either side.
+        let _ = app.update(Message::Ai(Ai::Full));
+        let _ = app.update(Message::ShowStretch(vec![best.clone()], (500.0, 600.0)));
+        settle(&mut app);
+        assert_eq!(app.picked, std::slice::from_ref(&best));
+        assert_eq!(app.window, (480.0, 620.0));
+        assert_eq!(app.ai, Ai::Side);
+        let _ = app.update(Message::ShowStretch(Vec::new(), (0.0, 10.0)));
+        assert_eq!(
+            app.picked,
+            std::slice::from_ref(&best),
+            "no laps: nothing changes"
+        );
+        let _ = app.update(Message::OpenInGraphs("t1".into()));
+        settle(&mut app);
         // Another answer leaves this panel as it is, pointed at; new
         // channels for the same laps draw it again; closing the other takes
         // only its drawing.
@@ -2713,6 +2756,49 @@ mod tests {
         let other = ("t2".to_string(), "h".to_string());
         assert!(app.coach().panels.contains_key(&other));
         assert_eq!(app.coach().panels[&id].cursor, Some(150.0));
+        // Beside the graphs, the two point at the same place both ways;
+        // over the middle, the board keeps to itself.
+        assert_eq!(app.ai, Ai::Side);
+        assert_eq!(app.cursor, Some(150.0));
+        let _ = app.update(Message::Graph(Interaction::Hover(Some(120.0))));
+        assert_eq!(app.coach().panels[&id].cursor, Some(120.0));
+        let _ = app.update(Message::Graph(Interaction::Hover(Some(400.0))));
+        assert_eq!(
+            app.coach().panels[&id].cursor,
+            Some(120.0),
+            "outside the panel's window"
+        );
+        let _ = app.update(Message::Graph(Interaction::Hover(Some(300.0))));
+        assert_eq!(app.coach().panels[&id].cursor, Some(300.0), "its end");
+        let _ = app.update(Message::Graph(Interaction::Hover(Some(100.0))));
+        assert_eq!(app.coach().panels[&id].cursor, Some(100.0), "its start");
+        let _ = app.update(Message::Graph(Interaction::Hover(None)));
+        assert_eq!(app.coach().panels[&id].cursor, Some(100.0));
+        let _ = app.update(Message::BoardGraph(
+            id.clone(),
+            Interaction::Hover(Some(1e9)),
+        ));
+        assert_eq!(app.cursor, Some(app.length()), "on the lap");
+        let _ = app.update(Message::BoardGraph(
+            id.clone(),
+            Interaction::Hover(Some(-5.0)),
+        ));
+        assert_eq!(app.cursor, Some(0.0));
+        let _ = app.update(Message::BoardGraph(id.clone(), Interaction::Hover(None)));
+        assert_eq!(app.cursor, Some(0.0));
+        let _ = app.update(Message::Ai(Ai::Full));
+        let _ = app.update(Message::BoardGraph(
+            id.clone(),
+            Interaction::Hover(Some(150.0)),
+        ));
+        assert_eq!(app.cursor, Some(0.0));
+        let _ = app.update(Message::Graph(Interaction::Hover(Some(200.0))));
+        assert_eq!(app.coach().panels[&id].cursor, Some(150.0));
+        let _ = app.update(Message::Ai(Ai::Side));
+        let _ = app.update(Message::BoardGraph(
+            id.clone(),
+            Interaction::Hover(Some(150.0)),
+        ));
         let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"g\",\"component\":\"LapGraph\",\"laps\":[\"L3\",\"best\"],\"channels\":[\"brake_pct\"],\"window\":[100.0,300.0]}]}}\n"));
         assert!(matches!(
             &app.coach().panels[&id].node,

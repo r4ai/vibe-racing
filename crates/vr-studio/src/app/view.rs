@@ -778,11 +778,12 @@ impl App {
     /// agent builds. The conversation is there only when asked for.
     fn coach_view(&self) -> Element<'_, Message> {
         let c = self.coach();
-        let status = match (&c.tool, c.busy, &c.agent) {
-            (Some(t), _, _) => format!("実行中: {t}"),
-            (None, true, _) => "パネルを組み立てています…".into(),
-            (None, false, Some(a)) => format!("エージェント: {a}"),
-            (None, false, None) => String::new(),
+        // What the AI is doing, while it does it; which agent it is
+        // matters to no one between runs.
+        let status = match (&c.tool, c.busy) {
+            (Some(t), _) => format!("実行中: {t}"),
+            (None, true) => "パネルを組み立てています…".into(),
+            (None, false) => String::new(),
         };
         let ask = row![
             container(self.ai_input("聞きたいことを書くと、AI が答えのパネルをここに組み立てます"))
@@ -1091,7 +1092,16 @@ impl App {
                 items.push(if *who == Who::Note {
                     words.style(muted).into()
                 } else {
-                    words.into()
+                    // The words are the AI's own: their numbers are checked
+                    // only where a panel says so.
+                    column![
+                        words,
+                        text("AI の要約。数はパネルの ✓（画面が計算）で確かめられます")
+                            .size(style::text::XS)
+                            .style(muted),
+                    ]
+                    .spacing(4)
+                    .into()
                 });
             }
             for s in c.board.surfaces.iter().filter(last) {
@@ -1152,7 +1162,8 @@ impl App {
         ]
         .spacing(6);
         let mut asks: Vec<String> = self.selection_question().into_iter().collect();
-        asks.extend(EXAMPLES.iter().map(|q| q.to_string()));
+        // Few, so they are read: the stretch first, then three to start.
+        asks.extend(EXAMPLES.iter().take(3).map(|q| q.to_string()));
         for q in asks {
             list = list.push(
                 iced::widget::mouse_area(
@@ -1326,6 +1337,27 @@ impl App {
                     _ => words.size(style::text::SM).into(),
                 }
             }
+            // Beside the analysis a row of numbers or charts has no room:
+            // its parts go one under the other. Buttons stay side by side
+            // and wrap.
+            Node::Row { children }
+                if self.ai == Ai::Side
+                    && children
+                        .iter()
+                        .any(|c| !matches!(s.components.get(c), Some(Node::Button { .. }))) =>
+            {
+                children
+                    .iter()
+                    .fold(column![].spacing(10), |col, c| {
+                        col.push(self.part(s, c, depth + 1))
+                    })
+                    .into()
+            }
+            Node::Row { children } if self.ai == Ai::Side => children
+                .iter()
+                .fold(row![].spacing(8), |r, c| r.push(self.part(s, c, depth + 1)))
+                .wrap()
+                .into(),
             Node::Row { children } => children
                 .iter()
                 .fold(row![].spacing(12), |r, c| {
@@ -1536,7 +1568,7 @@ impl App {
                 .spacing(10);
                 for n in p.names.iter().skip(1) {
                     head = head.push(
-                        text(format!("{n}（+ が遅い）"))
+                        text(format!("{n} 差"))
                             .size(style::text::XS)
                             .style(muted)
                             .width(Fill),
@@ -1561,11 +1593,23 @@ impl App {
                                 .width(Fill),
                         );
                     }
-                    t = t.push(line);
+                    // A corner pressed opens in the graphs.
+                    let at = (r.segment.from_m, r.segment.to_m);
+                    t = t.push(
+                        iced::widget::mouse_area(line)
+                            .interaction(iced::mouse::Interaction::Pointer)
+                            .on_press(Message::ShowStretch(p.keys.clone(), at)),
+                    );
                 }
-                column![t, verified("画面が周から計算（損の大きい 8 区間）".into())]
-                    .spacing(6)
-                    .into()
+                column![
+                    t,
+                    verified(
+                        "画面が周から計算（損の大きい 8 区間、+ が遅い。押すとグラフで開く）"
+                            .into()
+                    )
+                ]
+                .spacing(6)
+                .into()
             }),
             Node::Measure {
                 label,
@@ -2543,7 +2587,7 @@ fn lap_times_chart<'a>(
             series: vec![clean, other],
             colors: &COLORS,
             x: ("周".into(), ""),
-            y: ("タイム".into(), "s"),
+            y: ("タイム".into(), crate::scatter::LAP),
             same_scale: false,
             joined: 1,
             cache,
