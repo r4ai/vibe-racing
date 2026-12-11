@@ -123,33 +123,29 @@ enum Token {
 
 fn tokens(text: &str) -> Result<Vec<Token>, String> {
     let mut out = Vec::new();
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c.is_whitespace() {
-            i += 1;
-        } else if c.is_ascii_digit() || c == '.' {
-            let start = i;
-            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
-                i += 1;
-            }
-            let s: String = chars[start..i].iter().collect();
-            out.push(Token::Num(
-                s.parse().map_err(|_| format!("not a number: {s}"))?,
-            ));
+    // What is left to read; each token takes its length off the front, so
+    // the reading always moves on.
+    let mut rest = text.trim_start();
+    while let Some(c) = rest.chars().next() {
+        // At least the first character, which `keep` takes.
+        let run =
+            |keep: fn(char) -> bool| rest.find(|c: char| !keep(c)).unwrap_or(rest.len()).max(1);
+        let (token, len) = if c.is_ascii_digit() || c == '.' {
+            let len = run(|c| c.is_ascii_digit() || c == '.');
+            let word = &rest[..len];
+            let n = word.parse().map_err(|_| format!("not a number: {word}"))?;
+            (Token::Num(n), len)
         } else if c.is_ascii_alphabetic() || c == '_' {
-            let start = i;
-            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
-                i += 1;
-            }
-            out.push(Token::Name(chars[start..i].iter().collect()));
+            let len = run(|c| c.is_ascii_alphanumeric() || c == '_');
+            (Token::Name(rest[..len].to_string()), len)
         } else if "+-*/(),".contains(c) {
-            out.push(Token::Sym(c));
-            i += 1;
+            (Token::Sym(c), 1)
         } else {
             return Err(format!("unexpected {c:?}"));
-        }
+        };
+        out.push(token);
+        let tail = &rest[len..];
+        rest = tail.trim_start();
     }
     Ok(out)
 }
