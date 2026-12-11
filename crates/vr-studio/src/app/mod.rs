@@ -1371,11 +1371,8 @@ impl App {
             Nav::Step(dm) => {
                 let m = (at + dm).clamp(0.0, self.length());
                 self.cursor = Some(m);
-                if m < a {
-                    self.pan(m - a);
-                } else if m > b {
-                    self.pan(m - b);
-                }
+                // Out past either edge, the window follows by as much.
+                self.pan((m - a).min(0.0) + (m - b).max(0.0));
                 self.graph_cache.clear();
             }
             Nav::Zoom(f) => self.zoom(at, f),
@@ -2504,6 +2501,14 @@ mod tests {
         assert_eq!(app.race_log(), vr_lab::race::log(&record));
         assert!(app.race_log().len() >= record.laps.len());
         assert!(previous(&app.store, &record).is_none(), "the only run");
+        let mut earlier = record.clone();
+        earlier.id = "earlier".into();
+        earlier.started_ms -= 1000;
+        app.store.save(earlier).unwrap();
+        assert_eq!(
+            previous(&app.store, &record).map(|r| r.id),
+            Some("earlier".to_string())
+        );
         assert!(app.setup_rows().iter().all(|r| r.before.is_none()));
         assert_eq!(
             app.setup_rows().len(),
@@ -2937,6 +2942,10 @@ mod tests {
         assert_eq!(app.window, (rows[2].0 - pad, rows[2].1 + pad));
         let _ = app.update(Message::Nav(Nav::Stretch(-1)));
         assert_eq!(app.cursor, Some((rows[1].0 + rows[1].1) / 2.0));
+        // Exactly at a stretch's end is already the next one.
+        app.cursor = Some(rows[1].1);
+        let _ = app.update(Message::Nav(Nav::Stretch(1)));
+        assert_eq!(app.cursor, Some((rows[3].0 + rows[3].1) / 2.0));
         // Before the first and after the last: nowhere to go.
         app.cursor = Some(1.0);
         let _ = app.update(Message::Nav(Nav::Stretch(-1)));

@@ -258,6 +258,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_point_just_below_a_full_turn_falls_in_the_last_direction() {
+        // -1e-300 radians rounds up to a whole turn.
+        assert_eq!(envelope(&[(1.0, -1e-300)], 8), vec![(1.0, -1e-300)]);
+        assert_eq!(envelope(&[(1.0, -1e-300)], 1), vec![(1.0, -1e-300)]);
+        assert!(envelope(&[(1.0, 0.0)], 0).is_empty());
+    }
+
+    #[test]
     fn points_get_a_little_room_and_a_flat_series_some() {
         let s = vec![vec![(0.0, 10.0), (100.0, 30.0)], vec![(50.0, 20.0)]];
         assert_eq!(bounds(&s, false), ((-5.0, 105.0), (9.0, 31.0)));
