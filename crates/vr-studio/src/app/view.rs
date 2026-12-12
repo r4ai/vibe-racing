@@ -3403,7 +3403,8 @@ fn exit_advice<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Element<'a, Mess
 /// (understeer) by part of the corner and speed band, then what the lean
 /// asks of the setup. Narrow, the reasons go under the change.
 fn balance_body<'a>(b: Option<&vr_lab::balance::Balance>, narrow: bool) -> Element<'a, Message> {
-    use vr_lab::balance::{BANDS, PHASES};
+    use vr_lab::balance::PHASES;
+    use vr_lab::lap::SPEED_BANDS as BANDS;
     let Some(b) = b else {
         return text("ハンドル角・ヨーレート・速度・横 G がそろわず、曲がり方はわかりません")
             .size(style::text::SM)
@@ -3476,7 +3477,7 @@ fn balance_body<'a>(b: Option<&vr_lab::balance::Balance>, narrow: bool) -> Eleme
 /// its time from fast rebound to fast bump with the floor, then the
 /// changes.
 fn platform_body<'a>(p: Option<&vr_lab::platform::Platform>, narrow: bool) -> Element<'a, Message> {
-    use vr_lab::platform::{BANDS, NAMES};
+    use vr_lab::lap::{SPEED_BANDS, WHEELS};
     let Some(p) = p else {
         return text("車高とダンパー速度が記録されていません")
             .size(style::text::SM)
@@ -3505,7 +3506,7 @@ fn platform_body<'a>(p: Option<&vr_lab::platform::Platform>, narrow: bool) -> El
         head("レーキ")
     ]]
     .spacing(4);
-    for (b, h) in BANDS.iter().zip(&p.bands) {
+    for (b, h) in SPEED_BANDS.iter().zip(&p.bands) {
         let Some(h) = h else { continue };
         table = table.push(row![
             text(b.0).size(style::text::SM).width(first),
@@ -3531,7 +3532,7 @@ fn platform_body<'a>(p: Option<&vr_lab::platform::Platform>, narrow: bool) -> El
             .align_x(iced::alignment::Horizontal::Right),
     ]]
     .spacing(4);
-    for (k, name) in NAMES.iter().enumerate() {
+    for (k, (_, name)) in WHEELS.iter().enumerate() {
         let Some(d) = p.dampers[k] else { continue };
         let mut bar = row![].height(10);
         for (j, s) in d.share.iter().enumerate() {
@@ -3606,7 +3607,8 @@ fn paint_fade(c: Color, a: f32) -> Color {
 /// window, with pressure and wear; then the changes they ask for.
 fn tyre_body<'a>(laps: &[vr_lab::tyres::LapTyres], narrow: bool) -> Element<'a, Message> {
     use std::cmp::Ordering;
-    use vr_lab::tyres::{WHEELS, WINDOW_C};
+    use vr_lab::lap::WHEELS;
+    use vr_lab::tyres::WINDOW_C;
     let all = vr_lab::tyres::overall(laps);
     if all.iter().all(Option::is_none) {
         return text("タイヤの外・中・内の温度が記録されていません")

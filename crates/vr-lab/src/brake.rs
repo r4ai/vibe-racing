@@ -47,7 +47,7 @@ pub fn reads(key: &str) -> bool {
     matches!(
         key,
         "brake_pct" | "throttle_pct" | "speed_kmh" | "long_g" | "lat_g" | "steer_deg" | "yaw_dps"
-    ) || ["lf_", "rf_", "lr_", "rr_"].iter().any(|w| {
+    ) || crate::lap::WHEELS.iter().any(|(w, _)| {
         key.strip_prefix(w)
             .is_some_and(|rest| matches!(rest, "speed_kmh" | "load_n" | "brake_bar"))
     })

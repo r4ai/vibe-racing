@@ -10,15 +10,8 @@
 
 use serde::Serialize;
 
-use crate::lap::LapData;
+use crate::lap::{LapData, WHEELS, row_seconds};
 
-/// The wheels: the prefix of their channels and their names.
-pub const WHEELS: [(&str, &str); 4] = [
-    ("lf_", "左前"),
-    ("rf_", "右前"),
-    ("lr_", "左後"),
-    ("rr_", "右後"),
-];
 /// Slower than this the car is in the pits or crawling: not read.
 pub const MIN_KMH: f64 = 60.0;
 /// The working window of a slick's surface, °C.
@@ -89,10 +82,12 @@ fn mean(l: &LapData, v: &[f64]) -> Option<f64> {
     let speed = l.channel("speed_kmh")?;
     let lat = l.channel("lat_g");
     let (mut sum, mut s) = (0.0, 0.0);
-    for i in 0..v.len().min(l.time.len()).saturating_sub(1) {
-        let dt = l.time[i + 1] - l.time[i];
+    for i in 0..v.len() {
+        let Some(dt) = row_seconds(&l.time, i) else {
+            continue;
+        };
         let loaded = lat.is_none_or(|g| g[i].abs() >= CORNER_G);
-        if v[i].is_finite() && dt.is_finite() && dt > 0.0 && speed[i] >= MIN_KMH && loaded {
+        if v[i].is_finite() && speed[i] >= MIN_KMH && loaded {
             sum += v[i] * dt;
             s += dt;
         }

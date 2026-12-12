@@ -90,13 +90,6 @@ pub fn unit(key: &str) -> &'static str {
         .map_or("", |(_, u)| u)
 }
 
-const CORNERS: [(&str, &str); 4] = [
-    ("lf_", "左前"),
-    ("rf_", "右前"),
-    ("lr_", "左後"),
-    ("rr_", "右後"),
-];
-
 /// The name of a value of one wheel, and its group.
 fn wheel(rest: &str) -> Option<(&'static str, Group)> {
     Some(match rest {
@@ -163,7 +156,7 @@ fn car(key: &str) -> Option<(&'static str, Group)> {
 
 /// What a column is.
 pub fn info(key: &str) -> ChannelInfo {
-    let (label, group) = CORNERS
+    let (label, group) = crate::lap::WHEELS
         .iter()
         .find_map(|(p, name)| {
             let rest = key.strip_prefix(p)?;

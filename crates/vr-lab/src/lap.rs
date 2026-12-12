@@ -11,6 +11,35 @@ use serde::Serialize;
 use vr_engine::LapTrace;
 use vr_server::SessionStore;
 
+/// The wheels: the prefix of their channels and their names.
+pub const WHEELS: [(&str, &str); 4] = [
+    ("lf_", "左前"),
+    ("rf_", "右前"),
+    ("lr_", "左後"),
+    ("rr_", "右後"),
+];
+
+/// Speed bands, km/h from and to: aero shows in the fast one.
+pub const SPEED_BANDS: [(&str, f64, f64); 3] = [
+    ("低速", 0.0, 100.0),
+    ("中速", 100.0, 160.0),
+    ("高速", 160.0, f64::INFINITY),
+];
+
+/// The speed band of `kmh`; none below zero or unknown.
+pub fn speed_band(kmh: f64) -> Option<usize> {
+    SPEED_BANDS
+        .iter()
+        .position(|&(_, a, b)| kmh >= a && kmh < b)
+}
+
+/// The seconds row `i` stands for, up to the next row: none for the last
+/// row, a time lost, or a step that does not go forward.
+pub fn row_seconds(time: &[f64], i: usize) -> Option<f64> {
+    let d = time.get(i + 1)? - time.get(i)?;
+    (d.is_finite() && d > 0.0).then_some(d)
+}
+
 /// Where a lap was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -446,6 +475,27 @@ pub fn laps(store: &SessionStore, id: &str) -> Result<Vec<i32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_stands_for_the_time_to_the_next() {
+        assert_eq!(row_seconds(&[0.0, 0.25], 0), Some(0.25));
+        assert_eq!(row_seconds(&[0.0, 0.25], 1), None, "the last row");
+        assert_eq!(row_seconds(&[0.0, 0.25], 2), None);
+        assert_eq!(row_seconds(&[1.0, 1.0], 0), None, "no time passes");
+        assert_eq!(row_seconds(&[1.0, 0.5], 0), None);
+        assert_eq!(row_seconds(&[0.0, f64::NAN], 0), None);
+        assert_eq!(row_seconds(&[0.0, f64::INFINITY], 0), None);
+    }
+
+    #[test]
+    fn speed_bands_from_their_edges() {
+        assert_eq!(speed_band(-0.1), None);
+        assert_eq!(speed_band(0.0), Some(0));
+        assert_eq!(speed_band(99.9), Some(0));
+        assert_eq!(speed_band(100.0), Some(1));
+        assert_eq!(speed_band(160.0), Some(2));
+        assert_eq!(speed_band(f64::NAN), None);
+    }
 
     #[test]
     fn a_lap_goes_forward_from_its_start_to_the_line() {

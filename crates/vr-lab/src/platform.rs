@@ -10,14 +10,8 @@
 
 use serde::Serialize;
 
-use crate::lap::LapData;
+use crate::lap::{LapData, WHEELS, row_seconds, speed_band};
 
-/// Speed bands, km/h: the same as the balance's.
-pub const BANDS: [(&str, f64, f64); 3] = [
-    ("低速", 0.0, 100.0),
-    ("中速", 100.0, 160.0),
-    ("高速", 160.0, f64::INFINITY),
-];
 /// Slower than this the car is in the pits: not read.
 pub const MIN_KMH: f64 = 30.0;
 /// A ride height at or under this is the floor on the road, mm.
@@ -86,13 +80,6 @@ pub struct Change {
     pub change: &'static str,
 }
 
-const WHEELS: [&str; 4] = ["lf_", "rf_", "lr_", "rr_"];
-pub const NAMES: [&str; 4] = ["左前", "右前", "左後", "右後"];
-
-fn band(kmh: f64) -> Option<usize> {
-    BANDS.iter().position(|&(_, a, b)| kmh >= a && kmh < b)
-}
-
 /// The platform of laps together.
 pub fn platform(laps: &[&LapData]) -> Option<Platform> {
     let mut sums = [[0.0_f64; 3]; 3];
@@ -106,18 +93,17 @@ pub fn platform(laps: &[&LapData]) -> Option<Platform> {
         };
         let ride: Vec<Option<&[f64]>> = WHEELS
             .iter()
-            .map(|w| l.channel(&format!("{w}ride_mm")))
+            .map(|(w, _)| l.channel(&format!("{w}ride_mm")))
             .collect();
         let shock: Vec<Option<&[f64]>> = WHEELS
             .iter()
-            .map(|w| l.channel(&format!("{w}shock_mps")))
+            .map(|(w, _)| l.channel(&format!("{w}shock_mps")))
             .collect();
         for i in 0..l.time.len().saturating_sub(1) {
-            let dt = l.time[i + 1] - l.time[i];
             let v = speed[i];
-            if !(dt.is_finite() && dt > 0.0 && v.is_finite() && v >= MIN_KMH) {
+            let Some(dt) = row_seconds(&l.time, i).filter(|_| v.is_finite() && v >= MIN_KMH) else {
                 continue;
-            }
+            };
             let m = v / 3.6 * dt;
             let at = |k: usize| ride[k].map(|r| r[i]).filter(|x| x.is_finite());
             for k in 0..4 {
@@ -148,7 +134,7 @@ pub fn platform(laps: &[&LapData]) -> Option<Platform> {
                 }
             }
             let axle = |a: usize, b: usize| Some((at(a)? + at(b)?) / 2.0);
-            if let (Some(f), Some(r), Some(b)) = (axle(0, 1), axle(2, 3), band(v)) {
+            if let (Some(f), Some(r), Some(b)) = (axle(0, 1), axle(2, 3), speed_band(v)) {
                 sums[b][0] += f * dt;
                 sums[b][1] += r * dt;
                 sums[b][2] += dt;
@@ -225,7 +211,7 @@ pub fn changes(p: &Platform) -> Vec<Change> {
         let side = d.lopsided();
         if side.abs() >= LOPSIDED {
             out.push(Change {
-                at: NAMES[k],
+                at: WHEELS[k].1,
                 symptom: format!(
                     "ダンパーが{}側に {:.0} % 多く動いている",
                     if side > 0.0 { "縮み" } else { "伸び" },
@@ -258,7 +244,7 @@ mod tests {
         let n = kmh.len();
         let mut channels = BTreeMap::new();
         channels.insert("speed_kmh".to_string(), kmh.to_vec());
-        for (k, w) in WHEELS.iter().enumerate() {
+        for (k, (w, _)) in WHEELS.iter().enumerate() {
             channels.insert(format!("{w}ride_mm"), (0..n).map(|i| ride(k, i)).collect());
             channels.insert(
                 format!("{w}shock_mps"),
@@ -422,11 +408,8 @@ mod tests {
         let mut still = l.clone();
         still.channels.remove("speed_kmh");
         assert_eq!(platform(&[&still]), None);
-        assert_eq!(
-            [0.0, 99.9, 100.0, 160.0, -1.0].map(band),
-            [Some(0), Some(0), Some(1), Some(2), None]
-        );
     }
+
     #[test]
     fn rows_that_stand_for_no_time_are_not_read() {
         // A 2 s row on the floor, then a repeated time, an endless speed

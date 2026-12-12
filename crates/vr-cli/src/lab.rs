@@ -1117,9 +1117,9 @@ fn pace_text(p: &vr_lab::pace::Pace) -> String {
 
 fn platform_text(p: &vr_lab::platform::Platform, changes: &[vr_lab::platform::Change]) -> String {
     use std::fmt::Write;
-    use vr_lab::platform::{BANDS, NAMES};
+    use vr_lab::lap::{SPEED_BANDS, WHEELS};
     let mut out = String::from("ride (front / rear / rake mm)\n");
-    for (b, h) in BANDS.iter().zip(&p.bands) {
+    for (b, h) in SPEED_BANDS.iter().zip(&p.bands) {
         let said = h.map_or("--".to_string(), |h| {
             format!("{:.1} / {:.1} / {:.1}", h.front_mm, h.rear_mm, h.rake_mm())
         });
@@ -1129,7 +1129,7 @@ fn platform_text(p: &vr_lab::platform::Platform, changes: &[vr_lab::platform::Ch
         out,
         "dampers (fast rebound / rebound / bump / fast bump %), floor"
     );
-    for (k, name) in NAMES.iter().enumerate() {
+    for (k, (_, name)) in WHEELS.iter().enumerate() {
         let d = p.dampers[k].map_or("--".to_string(), |d| {
             d.share.map(|s| format!("{:.0}", s * 100.0)).join(" / ")
         });
@@ -1150,7 +1150,7 @@ fn tyres_text(laps: &[vr_lab::tyres::LapTyres], changes: &[vr_lab::tyres::Change
     let mut out = String::new();
     for l in laps {
         let _ = writeln!(out, "lap {} (outer/middle/inner °C, kPa, worn %)", l.lap);
-        for ((_, name), t) in vr_lab::tyres::WHEELS.iter().zip(&l.tyres) {
+        for ((_, name), t) in vr_lab::lap::WHEELS.iter().zip(&l.tyres) {
             let said = t.map_or("--".to_string(), |t| {
                 format!(
                     "{:.1} / {:.1} / {:.1}, {}, {}",
@@ -1226,7 +1226,8 @@ fn balance_text(
     advice: &[Vec<Option<(&'static str, String)>>],
 ) -> String {
     use std::fmt::Write;
-    use vr_lab::balance::{BANDS, PHASES};
+    use vr_lab::balance::PHASES;
+    use vr_lab::lap::SPEED_BANDS as BANDS;
     let mut out = String::new();
     let _ = writeln!(
         out,

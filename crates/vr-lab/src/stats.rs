@@ -69,11 +69,10 @@ pub fn span(time: &[f64], values: &[f64]) -> Option<Span> {
     let max = known.iter().copied().fold(min, f64::max);
     let (mut sum, mut total) = (0.0, 0.0);
     for (i, v) in values.iter().enumerate() {
-        let dt = match (time.get(i), time.get(i + 1)) {
-            (Some(a), Some(b)) => b - a,
-            _ => continue,
+        let Some(dt) = crate::lap::row_seconds(time, i) else {
+            continue;
         };
-        if v.is_finite() && dt.is_finite() && dt > 0.0 {
+        if v.is_finite() {
             sum += v * dt;
             total += dt;
         }
@@ -177,8 +176,10 @@ pub fn pedals(lap: &LapData) -> Option<Pedals> {
     }
     let (mut full, mut braking, mut coasting, mut overlap, mut total) = (0.0, 0.0, 0.0, 0.0, 0.0);
     for i in 0..n - 1 {
-        let dt = lap.time[i + 1] - lap.time[i];
-        if !(dt.is_finite() && dt > 0.0) || t[i].is_nan() || b[i].is_nan() {
+        let Some(dt) = crate::lap::row_seconds(&lap.time, i) else {
+            continue;
+        };
+        if t[i].is_nan() || b[i].is_nan() {
             continue;
         }
         total += dt;

@@ -15,6 +15,7 @@
 //! the balance is the mechanical one, and the rest is read against it. The angle is at the
 //! steering wheel, in degrees.
 
+use crate::lap::SPEED_BANDS;
 use serde::Serialize;
 
 use crate::brake::Zone;
@@ -24,12 +25,6 @@ use crate::stats::PEDAL_ON_PCT;
 /// The parts of a corner: on the brakes, off both pedals or balancing on
 /// the throttle, on the power.
 pub const PHASES: [&str; 3] = ["進入", "旋回", "立ち上がり"];
-/// Speed bands, km/h from and to: aero shows in the fast one.
-pub const BANDS: [(&str, f64, f64); 3] = [
-    ("低速", 0.0, 100.0),
-    ("中速", 100.0, 160.0),
-    ("高速", 160.0, f64::INFINITY),
-];
 /// Throttle from which the car is on the power, and the push forward that
 /// it must give where recorded: flat out through a fast turn the car is in
 /// the middle of it, not leaving it.
@@ -179,11 +174,11 @@ pub fn fit(l: &Aligned) -> Option<Gain> {
             .filter_map(|i| cornering(&r, i, sign, lat_sign))
             .collect()
     };
-    let slow = mid(BANDS[0].2);
+    let slow = mid(SPEED_BANDS[0].2);
     let pts = if slow.len() >= FIT_ROWS {
         slow
     } else {
-        mid(BANDS[1].2)
+        mid(SPEED_BANDS[1].2)
     };
     if pts.len() < FIT_ROWS {
         return None;
@@ -223,11 +218,9 @@ fn part(l: &Aligned, i: usize) -> usize {
     }
 }
 
+/// The speed band of `kmh`; an unknown speed counts as fast.
 fn band(kmh: f64) -> usize {
-    BANDS
-        .iter()
-        .position(|&(_, a, b)| kmh >= a && kmh < b)
-        .unwrap_or(2)
+    crate::lap::speed_band(kmh).unwrap_or(2)
 }
 
 /// Understeer at each row of `l` in steering degrees: NaN off the corners.
@@ -266,12 +259,6 @@ impl Sum {
     }
 }
 
-/// Seconds the row `i` stands for.
-fn dt(time: &[f64], i: usize) -> f64 {
-    let d = time.get(i + 1).map_or(0.0, |t| t - time[i]);
-    if d.is_finite() { d.max(0.0) } else { 0.0 }
-}
-
 fn sums(laps: &[&Aligned], fit: &Gain, range: (usize, usize)) -> ([[Sum; 3]; 3], [Sum; 3]) {
     let mut cells = [[Sum::default(); 3]; 3];
     let mut parts = [Sum::default(); 3];
@@ -284,7 +271,10 @@ fn sums(laps: &[&Aligned], fit: &Gain, range: (usize, usize)) -> ([[Sum; 3]; 3],
             if u[i].is_nan() {
                 continue;
             }
-            let (p, d) = (part(l, i), dt(&l.time, i));
+            let (p, d) = (
+                part(l, i),
+                crate::lap::row_seconds(&l.time, i).unwrap_or(0.0),
+            );
             cells[p][band(v[i])].add(u[i], g[i].abs(), d);
             parts[p].add(u[i], g[i].abs(), d);
         }
@@ -859,11 +849,6 @@ mod tests {
         );
         assert_eq!(sum(4.0, 0.9).cell(1.0), None);
         assert_eq!(sum(0.0, 1.0).cell(0.5), None);
-        assert_eq!(dt(&[0.0, 0.25], 0), 0.25);
-        assert_eq!(dt(&[0.0, 0.25], 1), 0.0);
-        assert_eq!(dt(&[1.0, 0.5], 0), 0.0);
-        assert_eq!(dt(&[0.0, f64::NAN], 0), 0.0);
-        assert_eq!(dt(&[0.0, f64::INFINITY], 0), 0.0);
     }
 
     #[test]

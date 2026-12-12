@@ -2290,9 +2290,9 @@ impl App {
 
 /// Channels of the four wheels drawn on one scale, to be compared.
 fn share(key: &str) -> Option<&'static str> {
-    let rest = ["lf_", "rf_", "lr_", "rr_"]
+    let rest = vr_lab::lap::WHEELS
         .iter()
-        .find_map(|p| key.strip_prefix(p))?;
+        .find_map(|(p, _)| key.strip_prefix(p))?;
     Some(match rest {
         "temp_i_c" | "temp_m_c" | "temp_o_c" | "core_c" | "surface_m_c" => "tyre_temp",
         "pressure_kpa" | "hot_kpa" => "pressure",
