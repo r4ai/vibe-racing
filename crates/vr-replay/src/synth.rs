@@ -708,7 +708,7 @@ impl SynthSource {
             let speed = speed * (1.0 - slip + spin);
             vr_core::Wheel {
                 speed_mps: Some(speed.max(0.0)),
-                pressure_kpa: Some(165.0 + (d.tyres[k] - 70.0) * 0.6),
+                pressure_kpa: Some(178.0 + (d.tyres[k] - 70.0) * 0.6),
                 surface_c: [
                     Some(d.tyres[k] + 3.0),
                     Some(d.tyres[k]),
@@ -782,11 +782,14 @@ impl SynthSource {
         .into_iter()
         .enumerate()
         {
-            t.temp_c = [
-                Some(d.tyres[k] + 3.0),
-                Some(d.tyres[k]),
-                Some(d.tyres[k] + 6.0),
-            ];
+            // Outer, middle, inner: the fronts well set, the rears with a
+            // hot middle (too much pressure) and too little camber.
+            let spread = if k < 2 {
+                [-1.0, 3.0, 7.0]
+            } else {
+                [2.0, 7.0, 3.0]
+            };
+            t.temp_c = spread.map(|s| Some(d.tyres[k] + s));
         }
         car_t.tyres.live = true;
         p

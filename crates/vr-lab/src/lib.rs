@@ -19,6 +19,7 @@ pub mod math;
 pub mod race;
 pub mod sheet;
 pub mod stats;
+pub mod tyres;
 
 pub use channels::{ChannelInfo, Group};
 pub use compare::{Aligned, Overlay, Segment, SegmentLap, SegmentRow};

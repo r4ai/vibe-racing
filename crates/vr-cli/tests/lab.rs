@@ -172,6 +172,20 @@ fn lab_commands_print_the_kept_race() {
     let exits = out(dir, &["exits", &lap1, &lap2]);
     let balance = out(dir, &["balance", &lap1, &lap2]);
     let line = out(dir, &["lines", &lap1, &lap2]);
+    let tyres = out(dir, &["tyres", &lap1, &lap2]);
+    assert!(
+        tyres.starts_with(
+            "lap 1 (outer/middle/inner °C, kPa, worn %)\n  左前 78.9 / 82.9 / 86.9, 183.9, 1.00\n"
+        ),
+        "{tyres}"
+    );
+    assert!(
+        tyres.ends_with(
+            "後輪: 左右とも中央が端より 4.5°C 熱い: 空気圧が高い。今 186 kPa（目安 180〜190） \
+             -> 空気圧を 5.0 kPa 下げる\n"
+        ),
+        "{tyres}"
+    );
     let lines = |t: &str, n: usize| t.lines().take(n).collect::<Vec<_>>().join("\n");
     assert_eq!(
         lines(&brake, 6),

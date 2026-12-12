@@ -946,10 +946,26 @@ impl App {
         let Some(r) = &self.record else {
             return Space::new().into();
         };
+        // The tyres of the laps shown: what the setup is read against.
+        let tyres = |narrow: bool| {
+            self.view.as_ref().map(|v| {
+                column![
+                    text("タイヤ").font(font::semibold()),
+                    tyre_body(&v.tyres, narrow)
+                ]
+                .spacing(8)
+            })
+        };
         let Some(setup) = &r.setup else {
-            return container(text("このセッションにはセットアップが残っていません").style(muted))
-                .center(Fill)
-                .into();
+            return scroll_area(
+                column![text("このセッションにはセットアップが残っていません").style(muted)]
+                    .push(tyres(false))
+                    .spacing(16)
+                    .padding(16)
+                    .max_width(720),
+            )
+            .height(Fill)
+            .into();
         };
         let amber = Color::from_rgb8(0xfb, 0xbf, 0x24);
         let rows = self.setup_rows();
@@ -1031,7 +1047,11 @@ impl App {
             }
             items = items.push(line);
         }
-        let mut side = column![text("走行中の調整").font(font::semibold())].spacing(4);
+        let mut side = column![]
+            .push(tyres(true))
+            .push(Space::new().height(12))
+            .push(text("走行中の調整").font(font::semibold()))
+            .spacing(4);
         if r.adjustments.is_empty() {
             side = side.push(text("なし").size(style::text::SM).style(muted));
         }
@@ -2030,6 +2050,14 @@ impl App {
                     verified("画面で計算".into()),
                 ]
                 .push(missing)
+                .spacing(8)
+                .into()
+            }),
+            Node::TyreWindow { .. } => lap_panel(&|p: &'a LapPanel| {
+                column![
+                    tyre_body(&p.tyres, self.ai == Ai::Side),
+                    verified("画面で計算".into()),
+                ]
                 .spacing(8)
                 .into()
             }),
@@ -3370,6 +3398,131 @@ fn balance_body<'a>(b: Option<&vr_lab::balance::Balance>, narrow: bool) -> Eleme
         } else {
             row![said.width(Fill), why].spacing(10).into()
         });
+    }
+    out.into()
+}
+
+/// The tyres over the laps shown, laid out as on the car seen from
+/// above: each tread outer to inner as it sits on the car, colored by the
+/// window, with pressure and wear; then the changes they ask for.
+fn tyre_body<'a>(laps: &[vr_lab::tyres::LapTyres], narrow: bool) -> Element<'a, Message> {
+    use std::cmp::Ordering;
+    use vr_lab::tyres::{WHEELS, WINDOW_C};
+    let all = vr_lab::tyres::overall(laps);
+    if all.iter().all(Option::is_none) {
+        return text("タイヤの外・中・内の温度が記録されていません")
+            .size(style::text::SM)
+            .style(muted)
+            .into();
+    }
+    let cold = Color::from_rgb8(0x60, 0xa5, 0xfa);
+    let hot = Color::from_rgb8(0xf8, 0x71, 0x71);
+    let temp = |c: f64| {
+        text(format!("{c:.0}"))
+            .size(if narrow {
+                style::text::SM
+            } else {
+                style::text::LG
+            })
+            .font(font::mono())
+            .style(move |theme: &Theme| iced::widget::text::Style {
+                color: Some(match vr_lab::tyres::window(c) {
+                    Ordering::Less => cold,
+                    Ordering::Greater => hot,
+                    Ordering::Equal => shadcn_iced::tokens(theme).palette.foreground,
+                }),
+            })
+            .width(Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+    };
+    let tile = |k: usize| -> Element<'a, Message> {
+        let Some(t) = all[k] else {
+            return container(text(WHEELS[k].1).size(style::text::SM).style(muted))
+                .padding(10)
+                .width(Fill)
+                .into();
+        };
+        // Seen from above: the left wheels' outer edge on the left.
+        let mut edges = [t.outer_c, t.middle_c, t.inner_c];
+        if k % 2 == 1 {
+            edges.reverse();
+        }
+        let labels = if k % 2 == 1 {
+            ["内", "中", "外"]
+        } else {
+            ["外", "中", "内"]
+        };
+        let foot = format!(
+            "{} · 摩耗 {}",
+            t.pressure_kpa
+                .map_or("空気圧 --".into(), |p| format!("{p:.0} kPa")),
+            t.worn_pct.map_or("--".into(), |w| format!("{w:.2} %/周"))
+        );
+        container(
+            column![
+                text(WHEELS[k].1).size(style::text::XS).style(muted),
+                row(edges.map(|c| temp(c).into())).spacing(4),
+                row(labels.map(|l| text(l)
+                    .size(style::text::XS)
+                    .style(muted)
+                    .width(Fill)
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .into())),
+                text(foot).size(style::text::XS).style(muted),
+            ]
+            .spacing(4),
+        )
+        .padding(10)
+        .width(Fill)
+        .style(|theme: &Theme| {
+            let t = shadcn_iced::tokens(theme).palette;
+            container::Style {
+                border: iced::border::rounded(8).color(t.border).width(1),
+                ..Default::default()
+            }
+        })
+        .into()
+    };
+    let car = column![
+        row![tile(0), tile(1)].spacing(8),
+        row![tile(2), tile(3)].spacing(8)
+    ]
+    .spacing(8);
+    let note = text(format!(
+        "表示中の {} 周、コーナー（横 G {:.1} 以上）での平均 °C。窓 {:.0}〜{:.0}°C、熱間 {:.0}〜{:.0} kPa はスリックの目安（青は下、赤は上）",
+        laps.len(),
+        vr_lab::tyres::CORNER_G,
+        WINDOW_C.0,
+        WINDOW_C.1,
+        vr_lab::tyres::TARGET_KPA.0,
+        vr_lab::tyres::TARGET_KPA.1
+    ))
+    .size(style::text::XS)
+    .style(muted)
+    .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
+    let mut out = column![car, note].spacing(8);
+    let changes = vr_lab::tyres::changes(&all);
+    if changes.is_empty() {
+        out = out.push(
+            text("温度の分布に偏りはありません")
+                .size(style::text::SM)
+                .style(muted),
+        );
+    }
+    for c in changes {
+        let said = column![
+            text(c.change).size(style::text::SM).font(font::semibold()),
+            text(c.symptom)
+                .size(style::text::XS)
+                .style(muted)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        ]
+        .spacing(2);
+        out = out.push(
+            row![badge(c.at).variant(badge::Variant::Outline), said]
+                .spacing(10)
+                .align_y(Center),
+        );
     }
     out.into()
 }

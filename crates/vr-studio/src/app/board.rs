@@ -41,6 +41,7 @@ pub struct LapPanel {
     pub exits: Vec<(vr_lab::exit::Exit, BrakePlot)>,
     pub balance: Option<vr_lab::balance::Balance>,
     pub lines: Vec<vr_lab::line::CornerLine>,
+    pub tyres: Vec<vr_lab::tyres::LapTyres>,
 }
 
 impl LapPanel {
@@ -403,6 +404,12 @@ pub fn panel(
     } else {
         super::Corners::default()
     };
+    let tyres = if matches!(node, Node::TyreWindow { .. }) {
+        let all: Vec<&LapData> = keys.iter().map(|k| data[k].as_ref()).collect();
+        vr_lab::tyres::tyres(&all)
+    } else {
+        Vec::new()
+    };
     let names = keys.iter().map(|k| lap_name(k, session)).collect();
     let mut p = LapPanel {
         node: node.clone(),
@@ -420,6 +427,7 @@ pub fn panel(
         exits,
         balance,
         lines,
+        tyres,
     };
     if let Some((a, b)) = window(node) {
         p.set_window(a.min(b), a.max(b));

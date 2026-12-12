@@ -113,6 +113,13 @@ pub enum LabCmd {
         #[arg(required = true)]
         laps: Vec<String>,
     },
+    /// Each tyre of each lap: temperature across the tread, pressure and
+    /// wear, and the pressure, camber and balance changes they ask for.
+    Tyres {
+        /// `SESSION:LAP` each.
+        #[arg(required = true)]
+        laps: Vec<String>,
+    },
     /// The line through each corner against the first lap: where each
     /// turns in, its apex and tightest radius, and how far inside or
     /// outside the first lap's line it runs.
@@ -515,6 +522,31 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             match fmt {
                 Format::Json => crate::out::json(&out)?,
                 Format::Text => print!("{}", exits_text(out.exits, &out.advice)),
+            }
+        }
+        LabCmd::Tyres { laps } => {
+            let data: Vec<lap::LapData> = laps
+                .iter()
+                .map(|s| load(store, s, &lap::Want::default()))
+                .collect::<anyhow::Result<_>>()?;
+            let refs: Vec<&lap::LapData> = data.iter().collect();
+            let each = vr_lab::tyres::tyres(&refs);
+            let all = vr_lab::tyres::overall(&each);
+            #[derive(serde::Serialize)]
+            struct Out {
+                laps: Vec<vr_lab::tyres::LapTyres>,
+                /// Over all the laps, in the order lf, rf, lr, rr.
+                all: [Option<vr_lab::tyres::Tyre>; 4],
+                changes: Vec<vr_lab::tyres::Change>,
+            }
+            let out = Out {
+                changes: vr_lab::tyres::changes(&all),
+                laps: each,
+                all,
+            };
+            match fmt {
+                Format::Json => crate::out::json(&out)?,
+                Format::Text => print!("{}", tyres_text(&out.laps, &out.changes)),
             }
         }
         LabCmd::Lines { laps } => {
@@ -983,6 +1015,34 @@ fn exits_text(
                 .map_or(String::new(), |a| format!(" {}: {}", a.phase, a.said));
             let _ = writeln!(out, "  lap {} {:+.3}s{why}", l.lap, l.total_s);
         }
+    }
+    out
+}
+
+/// The tyre report: each lap's tyres as outer/middle/inner °C, pressure
+/// and wear, then the changes over all the laps.
+fn tyres_text(laps: &[vr_lab::tyres::LapTyres], changes: &[vr_lab::tyres::Change]) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for l in laps {
+        let _ = writeln!(out, "lap {} (outer/middle/inner °C, kPa, worn %)", l.lap);
+        for ((_, name), t) in vr_lab::tyres::WHEELS.iter().zip(&l.tyres) {
+            let said = t.map_or("--".to_string(), |t| {
+                format!(
+                    "{:.1} / {:.1} / {:.1}, {}, {}",
+                    t.outer_c,
+                    t.middle_c,
+                    t.inner_c,
+                    t.pressure_kpa
+                        .map_or("--".to_string(), |p| format!("{p:.1}")),
+                    t.worn_pct.map_or("--".to_string(), |w| format!("{w:.2}"))
+                )
+            });
+            let _ = writeln!(out, "  {name} {said}");
+        }
+    }
+    for c in changes {
+        let _ = writeln!(out, "{}: {} -> {}", c.at, c.symptom, c.change);
     }
     out
 }
