@@ -6,6 +6,7 @@
 //! here, so a person and an agent see the same numbers.
 
 pub mod board;
+pub mod brake;
 pub mod channels;
 pub mod coach;
 pub mod compare;

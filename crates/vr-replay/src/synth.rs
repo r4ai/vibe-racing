@@ -640,16 +640,22 @@ impl SynthSource {
         let c = &d.circuit.car;
         let (lat_g, long_g) = (s.lat_accel_mps2 / 9.806_65, s.long_accel_mps2 / 9.806_65);
         let (lat_g, long_g) = if held { (0.0, 0.0) } else { (lat_g, long_g) };
-        let static_n = c.mass_kg * 9.806_65 / 4.0;
-        let aero_n = c.downforce * v * v / 4.0;
+        // A GT car: 45 % of its weight and 40 % of its downforce on the
+        // front, its centre of gravity at 12 % of the wheelbase high.
+        let static_n = c.mass_kg * 9.806_65 / 2.0;
+        let aero_n = c.downforce * v * v / 2.0;
+        let (front, rear) = (
+            static_n * 0.45 + aero_n * 0.4,
+            static_n * 0.55 + aero_n * 0.6,
+        );
         // Weight moves to the outside in a turn and forward under braking.
         let lat_n = c.mass_kg * 9.806_65 * lat_g * 0.3 / 2.0;
-        let long_n = c.mass_kg * 9.806_65 * long_g * 0.25 / 2.0;
+        let long_n = c.mass_kg * 9.806_65 * long_g * 0.12 / 2.0;
         let load = [
-            static_n + aero_n * 0.9 - lat_n - long_n,
-            static_n + aero_n * 0.9 + lat_n - long_n,
-            static_n + aero_n * 1.1 - lat_n + long_n,
-            static_n + aero_n * 1.1 + lat_n + long_n,
+            front - lat_n - long_n,
+            front + lat_n - long_n,
+            rear - lat_n + long_n,
+            rear + lat_n + long_n,
         ];
         let stiffness = [120_000.0, 120_000.0, 140_000.0, 140_000.0];
         let base_ride = [0.045, 0.045, 0.060, 0.060];
@@ -660,6 +666,16 @@ impl SynthSource {
             let side = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
             let speed = v
                 * (1.0 - side * 0.8 * d.circuit.curvature[i as usize % d.circuit.curvature.len()]);
+            // At the top of the pedal the fronts slip under ABS, more on
+            // some laps than others; the rears a little.
+            let slip = if held || s.brake < 0.95 {
+                0.0
+            } else if k < 2 {
+                0.06 + 0.05 * noise(d.lap_no as u64 + 700, 3).abs()
+            } else {
+                0.02
+            };
+            let speed = speed * (1.0 - slip);
             vr_core::Wheel {
                 speed_mps: Some(speed.max(0.0)),
                 pressure_kpa: Some(165.0 + (d.tyres[k] - 70.0) * 0.6),

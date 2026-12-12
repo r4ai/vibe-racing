@@ -87,6 +87,16 @@ pub enum LabCmd {
         #[arg(required = true, num_args = 2..)]
         laps: Vec<String>,
     },
+    /// How each lap brakes for each corner against the first: the shape of
+    /// the pedal (to the peak, held, let off, turning), the time lost in
+    /// each part and why, wheels locking, and what half a point of brake
+    /// bias would do by a simple model (with its assumptions and how sure
+    /// it is).
+    Brake {
+        /// `SESSION:LAP` each; the first is the reference.
+        #[arg(required = true)]
+        laps: Vec<String>,
+    },
     /// Channels of laps at the same distances, for a graph: every `--step`
     /// metres, with the time behind the first lap.
     Trace {
@@ -453,6 +463,65 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 Format::Text => print!("{}", sheet_text(&sheet)),
             }
         }
+        LabCmd::Brake { laps } => {
+            let data: Vec<lap::LapData> = laps
+                .iter()
+                .map(|s| load(store, s, &lap::Want::default()))
+                .collect::<anyhow::Result<_>>()?;
+            let reference = &data[0];
+            let record = store.find(&reference.session)?;
+            let o = compare::overlay(&data, 1.0);
+            if o.grid.is_empty() {
+                bail!("the laps have no distance in common");
+            }
+            let segs = compare::segments(record.track.as_deref(), reference.length_m);
+            let zones = vr_lab::brake::zones(&o, &segs, 0);
+            let bias = record
+                .setup
+                .as_ref()
+                .and_then(|s| vr_lab::brake::setup_bias(&vr_lab::race::setup_rows(s, None)));
+            #[derive(serde::Serialize)]
+            struct Lap {
+                session: String,
+                lap: i32,
+                advice: Vec<(String, Option<vr_lab::brake::Advice>)>,
+                bias: Option<vr_lab::brake::BiasTrial>,
+            }
+            #[derive(serde::Serialize)]
+            struct Out<'a> {
+                zones: &'a [vr_lab::brake::Zone],
+                laps: Vec<Lap>,
+            }
+            let out = Out {
+                zones: &zones,
+                laps: data
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| Lap {
+                        session: l.session.clone(),
+                        lap: l.lap,
+                        advice: zones
+                            .iter()
+                            .map(|z| (z.corner.clone(), vr_lab::brake::advice(z, i)))
+                            .collect(),
+                        bias: vr_lab::brake::try_bias(&zones, i, bias),
+                    })
+                    .collect(),
+            };
+            match fmt {
+                Format::Json => crate::out::json(&out)?,
+                Format::Text => print!(
+                    "{}",
+                    brake_text(
+                        out.zones,
+                        &out.laps
+                            .iter()
+                            .map(|l| (l.lap, &l.advice, &l.bias))
+                            .collect::<Vec<_>>()
+                    )
+                ),
+            }
+        }
         LabCmd::Compare { laps } => {
             let want = lap::Want::only(&["speed_kmh", "brake_pct", "throttle_pct"]);
             let data: Vec<lap::LapData> = laps
@@ -752,6 +821,50 @@ fn sheet_text(s: &vr_lab::Sheet) -> String {
         s.ideal_s.map_or("--".into(), fmt_lap),
         s.ideal_by_corner_s.map_or("--".into(), fmt_lap)
     ));
+    out
+}
+
+/// The brake report as lines: each stop with each lap's loss and where it
+/// went, then the bias each lap's locking asks for.
+#[allow(clippy::type_complexity)]
+fn brake_text(
+    zones: &[vr_lab::brake::Zone],
+    laps: &[(
+        i32,
+        &Vec<(String, Option<vr_lab::brake::Advice>)>,
+        &Option<vr_lab::brake::BiasTrial>,
+    )],
+) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for (z, zone) in zones.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "{} ({:.0}-{:.0} m)",
+            zone.corner, zone.from_m, zone.to_m
+        );
+        for (i, l) in zone.laps.iter().enumerate().skip(1) {
+            let why = laps
+                .get(i)
+                .and_then(|(_, a, _)| a.get(z)?.1.as_ref())
+                .map_or(String::new(), |a| format!(" {}: {}", a.phase, a.said));
+            let _ = writeln!(out, "  lap {} {:+.3}s{why}", l.lap, l.total_s);
+        }
+    }
+    for (lap, _, bias) in laps {
+        if let Some(b) = bias {
+            let _ = writeln!(
+                out,
+                "lap {lap} bias {:.1}% -> {:.1}% (ideal {:.1}% from {}): {:+.3}s, {:?}",
+                b.now * 100.0,
+                b.suggest * 100.0,
+                b.ideal * 100.0,
+                b.ideal_from,
+                -b.gain_s,
+                b.certainty
+            );
+        }
+    }
     out
 }
 
