@@ -62,9 +62,12 @@ pub fn line(points: &[(f64, f64)]) -> Option<(f64, f64)> {
     let (mx, my) = (sx / n, sy / n);
     let mut sxx = 0.0;
     let mut sxy = 0.0;
+    // The distances from the mean add up to zero, so x times them is
+    // the same sum as (x - mean) times them, written once.
     for (x, y) in points {
-        sxx += (x - mx) * (x - mx);
-        sxy += (x - mx) * (y - my);
+        let dx = x - mx;
+        sxx += dx * dx;
+        sxy += dx * y;
     }
     if sxx == 0.0 {
         return None;
@@ -160,7 +163,8 @@ pub fn notes(p: &Pace) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(f) = p.fade_s {
         if f >= FADE_S {
-            let hidden = if p.raw_slope_s < f - 0.01 {
+            // Hidden when it shows as at least 0.01 s.
+            let hidden = if ((f - p.raw_slope_s) * 100.0).round() >= 1.0 {
                 format!("（燃料が減る分で {:.2} 秒は隠れている）", f - p.raw_slope_s)
             } else {
                 String::new()
@@ -223,6 +227,14 @@ mod tests {
         // Off by +1, -2, +1 around a flat line at 1.
         let s = off_line(&[(1.0, 2.0), (2.0, -1.0), (3.0, 2.0)]).unwrap();
         assert!((s - 6.0_f64.sqrt()).abs() < 1e-12, "{s}");
+        // Five points, three numbers' worth of freedom: 7.2 / 3.
+        let five = [(1.0, 0.0), (2.0, 0.0), (3.0, 3.0), (4.0, 0.0), (5.0, 0.0)];
+        assert_eq!(line(&five), Some((0.0, 0.6)));
+        let s = off_line(&five).unwrap();
+        assert!((s - 2.4_f64.sqrt()).abs() < 1e-12, "{s}");
+        // Mean x not zero: (3, 5), (5, 9) is y = 2x - 1.
+        let (a, b) = line(&[(3.0, 5.0), (5.0, 9.0)]).unwrap();
+        assert!((a - 2.0).abs() < 1e-12 && (b + 1.0).abs() < 1e-12);
     }
 
     #[test]
@@ -262,6 +274,9 @@ mod tests {
         assert_eq!(p.laps[2].fuel_kg, Some(0.0));
         assert_eq!(p.fade_s, None);
         assert!(notes(&p).is_empty());
+        // Four clean laps after the first are enough.
+        let five: Vec<SheetRow> = (1..=5).map(|l| row(l, 60.0, Some(2.0))).collect();
+        assert_eq!(pace(&five).unwrap().laps.len(), 4);
         // Two clean laps after the first are too few.
         rows[3].clean = false;
         assert_eq!(pace(&rows), None);
@@ -285,7 +300,10 @@ mod tests {
                 "周ごとのばらつき 0.30 秒。一番ばらつくのは S3（0.25 秒） -> その区間のブレーキと立ち上がりを周ごとに重ねて見る",
             ]
         );
-        p.raw_slope_s = 0.045;
+        // 0.006 s shows as 0.01, 0.004 s as nothing.
+        p.raw_slope_s = FADE_S - 0.006;
+        assert!(notes(&p)[0].contains("（燃料が減る分で 0.01 秒は隠れている）"));
+        p.raw_slope_s = FADE_S - 0.004;
         assert!(notes(&p)[0].starts_with("タイヤが 1 周 0.05 秒ずつ落ちている ->"));
         p.fade_s = Some(-FADE_S);
         p.spread_s = SPREAD_S - 0.001;
