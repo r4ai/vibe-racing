@@ -29,6 +29,17 @@ pub struct Scatter<'a> {
     pub cache: &'a Cache,
 }
 
+/// Whole numbers across `width` pixels, one at least every 60 px apart.
+fn whole_ticks((lo, hi): (f64, f64), width: f32) -> Vec<f64> {
+    let step = crate::graph::nice_step(hi - lo, f64::from(width / 60.0)).max(1.0);
+    let first = (lo / step).ceil();
+    (0..)
+        .map(|i| (first + f64::from(i)) * step)
+        .take_while(|v| *v <= hi)
+        .take(64)
+        .collect()
+}
+
 const LEFT: f32 = 56.0;
 const RIGHT: f32 = 16.0;
 const TOP: f32 = 12.0;
@@ -146,7 +157,12 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                     11.0,
                 ))));
             };
-            let tx = ticks(b.0);
+            // The laps of a run: each lap where there is room.
+            let tx = if self.joined > 0 {
+                whole_ticks(b.0, a.width)
+            } else {
+                ticks(b.0)
+            };
             for v in &tx {
                 let p = place(a, b, (*v, b.1.0));
                 f.stroke(
@@ -263,6 +279,21 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn laps_are_ticked_whole_where_there_is_room() {
+        assert_eq!(
+            whole_ticks((0.6, 6.4), 1200.0),
+            [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+        );
+        assert_eq!(whole_ticks((0.6, 6.4), 200.0), [2.0, 4.0, 6.0]);
+        assert_eq!(
+            whole_ticks((1.0, 3.0), 60.0),
+            [2.0],
+            "one, at least a lap apart"
+        );
+        assert_eq!(whole_ticks((0.6, 40.4), 1200.0)[..3], [2.0, 4.0, 6.0]);
+    }
 
     #[test]
     fn a_point_just_below_a_full_turn_falls_in_the_last_direction() {

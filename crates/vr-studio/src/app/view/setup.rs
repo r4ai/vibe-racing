@@ -89,16 +89,14 @@ impl App {
             }
             let changed = row_.before.is_some();
             let mut line = row![
-                // In Japanese, with the game's own word below for those who
-                // know the garage by it.
-                column![
+                // In Japanese; the game's own word, for those who know the
+                // garage by it, one hover away.
+                container(tooltip(
                     text(vr_lab::race::label(&row_.name)).size(style::text::SM),
-                    text(vr_lab::race::words(&row_.name))
-                        .size(style::text::XS)
-                        .style(muted),
-                ]
+                    vr_lab::race::words(&row_.name),
+                ))
                 .width(260),
-                text(row_.value)
+                text(degrees(&row_.value))
                     .size(style::text::SM)
                     .font(if changed {
                         font::semibold()
@@ -112,7 +110,7 @@ impl App {
             if let Some(b) = row_.before {
                 let moved = row_.delta.map_or(String::new(), |d| format!("（{d}）"));
                 line = line.push(
-                    text(format!("前回 {b}{moved}"))
+                    text(degrees(&format!("前回 {b}{moved}")))
                         .size(style::text::SM)
                         .style(muted),
                 );
@@ -409,4 +407,9 @@ pub(super) fn tyre_body<'a>(
         );
     }
     out.into()
+}
+
+/// The game's `7 deg` as `7°`, as the rest of the studio writes an angle.
+fn degrees(s: &str) -> String {
+    s.replace(" deg", "°")
 }

@@ -126,16 +126,19 @@ impl App {
         // (amber) and holding off the car behind (blue).
         let log = self.race_log();
         let [ahead, behind] = vr_lab::race::gaps(&log);
+        // As on the run sheet: the laps as tall as they are, the chart
+        // the rest; a long race scrolls its laps.
+        let many = log.len() > 14;
         let gaps = (ahead.len() + behind.len() > 2).then(|| {
             const COLORS: [Color; 2] = [crate::palette::MARK, crate::palette::LAPS[2]];
             column![
                 row![
                     text("差の推移").font(font::semibold()),
-                    text("前の車").size(style::text::XS).color(COLORS[0]),
-                    text("後ろの車").size(style::text::XS).color(COLORS[1]),
+                    swatch(COLORS[0], "前の車"),
+                    swatch(COLORS[1], "後ろの車"),
                 ]
-                .spacing(12)
-                .align_y(iced::Alignment::End),
+                .spacing(16)
+                .align_y(Center),
                 canvas::Canvas::new(Scatter {
                     series: vec![ahead, behind],
                     colors: &COLORS,
@@ -146,7 +149,11 @@ impl App {
                     cache: &self.gaps_cache,
                 })
                 .width(Fill)
-                .height(240),
+                .height(if many {
+                    iced::Length::Fixed(240.0)
+                } else {
+                    Fill
+                }),
             ]
             .spacing(8)
             .padding(16)
@@ -162,7 +169,7 @@ impl App {
             .spacing(8)
             .padding(16)
         )
-        .height(Fill)]
+        .height(if many || gaps.is_none() { Fill } else { iced::Length::Shrink })]
         .width(Fill);
         if let Some(g) = gaps {
             left = left.push(separator()).push(g);
