@@ -807,7 +807,14 @@ impl App {
             .map(|(_, said)| said.clone())
             .unwrap_or_default();
         let tools = row![
-            text(status).size(style::text::XS).style(muted),
+            // While busy the panel to come says so, where it will be.
+            text(if c.busy && !c.board.surfaces.is_empty() {
+                String::new()
+            } else {
+                status.clone()
+            })
+            .size(style::text::XS)
+            .style(muted),
             text(latest)
                 .size(style::text::XS)
                 .width(Fill)
@@ -871,20 +878,17 @@ impl App {
                 let first = std::mem::replace(&mut cols[0], column![]);
                 cols[0] = first.spacing(12).push(
                     container(
-                        row![
-                            text("組み立て中")
-                                .size(style::text::SM)
-                                .font(font::semibold()),
-                            text(
-                                c.tool
-                                    .clone()
-                                    .unwrap_or_else(|| "データを確かめています…".into())
-                            )
-                            .size(style::text::XS)
-                            .style(muted),
-                        ]
-                        .spacing(10)
-                        .align_y(Center),
+                        // Where the panel will come, what is going on; the
+                        // command it runs is one hover away.
+                        tooltip(
+                            row![
+                                spinner(),
+                                text(status.clone()).size(style::text::XS).style(muted)
+                            ]
+                            .spacing(8)
+                            .align_y(Center),
+                            c.tool.as_deref().unwrap_or("パネルを組み立てています"),
+                        ),
                     )
                     .padding(14)
                     .width(Fill)
@@ -933,6 +937,12 @@ impl App {
 
     /// The box questions are typed in, with send (or stop while the AI
     /// answers) at its end.
+    /// Panels too narrow for a row of numbers side by side: beside the
+    /// analysis, or on the board with the log open beside it.
+    fn narrow(&self) -> bool {
+        self.ai == Ai::Side || (self.ai == Ai::Full && self.coach().show_log)
+    }
+
     /// The input's hint: empty, Enter asks about the stretch zoomed on.
     fn ask_hint(&self) -> &'static str {
         if self.selection_question().is_some() {
@@ -1321,11 +1331,12 @@ impl App {
                     _ => words.size(style::text::SM).into(),
                 }
             }
-            // Beside the analysis a row of numbers or charts has no room:
+            // Beside the analysis, or beside the log, a row of numbers or
+            // charts has no room:
             // its parts go one under the other. Buttons stay side by side
             // and wrap.
             Node::Row { children }
-                if self.ai == Ai::Side
+                if self.narrow()
                     && children
                         .iter()
                         .any(|c| !matches!(s.components.get(c), Some(Node::Button { .. }))) =>
@@ -1337,7 +1348,7 @@ impl App {
                     })
                     .into()
             }
-            Node::Row { children } if self.ai == Ai::Side => children
+            Node::Row { children } if self.narrow() => children
                 .iter()
                 .fold(row![].spacing(8), |r, c| r.push(self.part(s, c, depth + 1)))
                 .wrap()
