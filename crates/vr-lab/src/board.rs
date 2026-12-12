@@ -432,7 +432,11 @@ pub fn show(v: &Value) -> String {
             // Whole numbers lose their dot with the zeros.
             Some(f) => {
                 let t = format!("{f:.3}");
-                t.trim_end_matches('0').trim_end_matches('.').to_string()
+                match t.trim_end_matches('0').trim_end_matches('.') {
+                    // A little below zero is still zero.
+                    "-0" => "0".to_string(),
+                    t => t.to_string(),
+                }
             }
             None => n.to_string(),
         },
@@ -735,6 +739,11 @@ pub fn check(answer: &str, known: &[String]) -> Result<Board, Vec<String>> {
                     wrong.push(format!("{}/{id}: no channel {c} (vr lab channels)", s.id));
                 }
             }
+            if let Node::Histogram { bins: Some(n), .. } = node
+                && !(2..=40).contains(n)
+            {
+                wrong.push(format!("{}/{id}: bins {n} is not 2 to 40", s.id));
+            }
             if node.laps().len() > 5 {
                 wrong.push(format!("{}/{id}: at most 5 laps", s.id));
             }
@@ -1005,6 +1014,8 @@ mod tests {
         assert_eq!(show(&json!("P2")), "P2");
         assert_eq!(show(&json!(5)), "5");
         assert_eq!(show(&json!(5.0)), "5");
+        assert_eq!(show(&json!(-0.0004)), "0", "a little below zero");
+        assert_eq!(show(&json!(-0.001)), "-0.001");
         assert_eq!(show(&json!(-0.25)), "-0.25");
         assert_eq!(show(&json!(89.4004)), "89.4");
         assert_eq!(show(&json!(1e16)), "10000000000000000");
@@ -1140,10 +1151,11 @@ mod tests {
             ["l/root: L9: no such lap", "l/root: other:2: no such lap"]
         );
         let measures = r#"{"version":"1.0","createSurface":{"surfaceId":"m"}}
-{"version":"1.0","updateComponents":{"surfaceId":"m","components":[{"id":"root","component":"Column","children":["t","v","w","x","y","z"]},{"id":"t","component":"Measure","label":"T5","laps":["best","L2"],"stat":"time","window":[10,20]},{"id":"v","component":"Measure","label":"v","laps":["best"],"stat":"min","channel":"speed_kmh","window":[10,20]},{"id":"w","component":"Measure","label":"w","laps":["best"],"stat":"min","window":[10,20]},{"id":"x","component":"Measure","label":"x","laps":["best"],"stat":"p50","channel":"q","window":[10,20]},{"id":"y","component":"Measure","label":"y","laps":["best"],"stat":"mean","channel":"gear","window":[20,20]},{"id":"z","component":"Histogram","laps":["best"],"channel":"q"}]}}"#;
+{"version":"1.0","updateComponents":{"surfaceId":"m","components":[{"id":"root","component":"Column","children":["h1","h40","t","v","w","x","y","z"]},{"id":"h1","component":"Histogram","laps":["best"],"channel":"speed_kmh","bins":1},{"id":"h40","component":"Histogram","laps":["best"],"channel":"speed_kmh","bins":40},{"id":"t","component":"Measure","label":"T5","laps":["best","L2"],"stat":"time","window":[10,20]},{"id":"v","component":"Measure","label":"v","laps":["best"],"stat":"min","channel":"speed_kmh","window":[10,20]},{"id":"w","component":"Measure","label":"w","laps":["best"],"stat":"min","window":[10,20]},{"id":"x","component":"Measure","label":"x","laps":["best"],"stat":"p50","channel":"q","window":[10,20]},{"id":"y","component":"Measure","label":"y","laps":["best"],"stat":"mean","channel":"gear","window":[20,20]},{"id":"z","component":"Histogram","laps":["best"],"channel":"q","bins":41}]}}"#;
         assert_eq!(
             check(measures, &known).unwrap_err(),
             [
+                "m/h1: bins 1 is not 2 to 40",
                 "m/w: min needs a channel",
                 "m/x: stat p50 is not time, min, max or mean",
                 "m/x: no channel q (vr lab channels)",
@@ -1151,6 +1163,7 @@ mod tests {
                 "m/y: window runs backwards; split one over the line in two",
                 "m/y: no channel gear (vr lab channels)",
                 "m/z: no channel q (vr lab channels)",
+                "m/z: bins 41 is not 2 to 40",
             ]
         );
         let c = catalog();

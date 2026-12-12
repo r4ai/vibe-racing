@@ -274,8 +274,14 @@ fn shape(grid: &[f64], l: &Aligned, (a, b): (usize, usize), apex: usize) -> Opti
             (a..=b).filter(|&i| g[i].abs() >= TURN_G).count() as f64 * step
         }),
         reapplies: reapplies(&brake[first..=b]),
-        hold_decel_g: long
-            .map(|g| -g[first..=last].iter().sum::<f64>() / (last - first + 1) as f64),
+        hold_decel_g: long.and_then(|g| {
+            let known: Vec<f64> = g[first..=last]
+                .iter()
+                .copied()
+                .filter(|x| x.is_finite())
+                .collect();
+            (!known.is_empty()).then(|| -known.iter().sum::<f64>() / known.len() as f64)
+        }),
         front_slip_m: locked(l, (a, b), ["lf", "rf"], step, LIMIT_SLIP),
         rear_slip_m: locked(l, (a, b), ["lr", "rr"], step, LIMIT_SLIP),
         front_lock_m: locked(l, (a, b), ["lf", "rf"], step, LOCK_SLIP),
@@ -421,7 +427,9 @@ pub fn pedal_by_time(
         (0..n)
             .map(|k| {
                 let t = t0 - before + k as f64 * dt;
-                if t < l.time[0] || t > *l.time.last().unwrap_or(&0.0) {
+                // Outside the lap, or no clock to read: unknown.
+                let last = *l.time.last().unwrap_or(&f64::NAN);
+                if !(t >= l.time[0] && t <= last) {
                     return f64::NAN;
                 }
                 // The last row at `t` or before: the next is after it.
@@ -513,15 +521,18 @@ pub fn try_bias(zones: &[Zone], setup_bias: Option<f64>) -> Option<BiasTrial> {
         })
         .collect();
     let laps = zones.iter().map(|z| z.laps.len()).max().unwrap_or(0).max(1);
-    let (now, now_from) = match median(stops.iter().filter_map(|(_, s)| s.front_pressure).collect())
-    {
+    // A share of the front, strictly between none and all: a pressure
+    // channel that reads zero says nothing of the balance.
+    let share = |p: &f64| *p > 0.0 && *p < 1.0;
+    let pressures = stops.iter().filter_map(|(_, s)| s.front_pressure).collect();
+    let (now, now_from) = match median(pressures).filter(share) {
         Some(p) => (p, "ブレーキ圧"),
-        None => (setup_bias?, "セットアップ"),
+        None => (setup_bias.filter(share)?, "セットアップ"),
     };
     let load = median(stops.iter().filter_map(|(_, s)| s.front_load).collect());
-    let alone = |mine: Option<f64>, other: Option<f64>| {
-        mine.unwrap_or(0.0) > 0.0 && other.unwrap_or(0.0) == 0.0
-    };
+    // At its limit while the other end, read too, is not.
+    let alone =
+        |mine: Option<f64>, other: Option<f64>| mine.is_some_and(|m| m > 0.0) && other == Some(0.0);
     let front: Vec<&(usize, &Shape)> = stops
         .iter()
         .filter(|(_, s)| alone(s.front_slip_m, s.rear_slip_m))
@@ -866,6 +877,12 @@ mod tests {
         // Held from 114 to 130: 100 % for 16 rows, then 91 %.
         let held = (16.0 * 100.0 + 91.0) / 17.0 / 50.0;
         assert!((s.hold_decel_g.unwrap() - held).abs() < 1e-12);
+        // A row of G lost in the hold is left out, not the whole mean.
+        let mut gap = o.clone();
+        gap.laps[0].channels.get_mut("long_g").unwrap()[120] = f64::NAN;
+        let z2 = zones(&gap, &segs, 0);
+        let g = z2[0].laps[0].shape.as_ref().unwrap().hold_decel_g.unwrap();
+        assert!(g.is_finite() && (g - held).abs() < 0.1, "{g}");
         assert_eq!((s.front_slip_m, s.rear_slip_m), (Some(0.0), Some(0.0)));
         assert_eq!((s.front_lock_m, s.rear_lock_m), (Some(0.0), Some(0.0)));
         assert_eq!(s.min_kmh, Some(26.0));
@@ -946,6 +963,12 @@ mod tests {
         assert!(pedal_by_time(&l, 110.0, &grid, "nope", (0.1, 0.1, 0.1)).is_none());
         let early = pedal_by_time(&l, 0.0, &grid, "brake_pct", (1.0, 0.0, 0.5)).unwrap();
         assert!(early[0].is_nan() && early[2] == 0.0);
+        // A lap with no clock (a trace kept without times): unknown, not a
+        // crash.
+        let mut lost = l.clone();
+        lost.time = vec![f64::NAN; lost.time.len()];
+        let v = pedal_by_time(&lost, 110.0, &grid, "brake_pct", (0.08, 0.2, 0.04)).unwrap();
+        assert!(v.iter().all(|x| x.is_nan()));
     }
 
     fn shaped(f: impl Fn(&mut Shape)) -> Shape {
@@ -1268,6 +1291,33 @@ mod tests {
         assert_eq!(t.suggest, None, "nothing at the limit");
         assert_eq!(t.assumptions.len(), 1);
         assert_eq!(try_bias(&[], Some(0.5)).unwrap().stops, 0);
+        // A share of none or all is no balance: the setup's, if sound.
+        for p in [0.0, 1.0] {
+            let z = vec![zone(vec![(
+                vec![0.0; 5],
+                shaped(|s| s.front_pressure = Some(p)),
+            )])];
+            assert_eq!(try_bias(&z, Some(0.7)).unwrap().now_from, "セットアップ");
+            assert_eq!(try_bias(&z, Some(1.0)), None);
+            assert_eq!(try_bias(&z, Some(0.0)), None);
+        }
+    }
+
+    #[test]
+    fn an_end_not_read_is_not_the_other_at_its_limit() {
+        let laps = |a: Shape, b: Shape| zone(vec![(vec![0.0; 5], a), (vec![0.0; 5], b)]);
+        let front_only = |f: f64| {
+            shaped(|s| {
+                s.front_slip_m = Some(f);
+                s.rear_slip_m = None;
+            })
+        };
+        let z = vec![
+            laps(front_only(5.0), front_only(3.0)),
+            laps(front_only(4.0), front_only(2.0)),
+        ];
+        let t = try_bias(&z, None).unwrap();
+        assert_eq!((t.front_first, t.rear_first, t.suggest), (0, 0, None));
     }
 
     #[test]

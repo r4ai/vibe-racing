@@ -245,8 +245,13 @@ pub fn by_segment(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Segmen
                             lap: l.lap,
                             time_s: spent(l),
                             delta_s: reference.map_or(0.0, |r| spent(l) - r),
-                            min_kmh: speed
-                                .map(|v| v[a..=b].iter().cloned().fold(f64::INFINITY, f64::min)),
+                            min_kmh: speed.and_then(|v| {
+                                v[a..=b]
+                                    .iter()
+                                    .copied()
+                                    .filter(|x| x.is_finite())
+                                    .reduce(f64::min)
+                            }),
                             exit_kmh: speed.map(|v| v[b]),
                             brake_m: first("brake_pct", a, |x| x >= stats::PEDAL_ON_PCT),
                             throttle_m: slowest.and_then(|m| {
@@ -562,6 +567,11 @@ mod tests {
             slow.laps[1]
         );
         assert_eq!(slow.laps[1].min_kmh, Some(36.0));
+        // No speed read in the stretch: none, not +inf.
+        let mut blind = o.clone();
+        let v = blind.laps[1].channels.get_mut("speed_kmh").unwrap();
+        v.iter_mut().for_each(|x| *x = f64::NAN);
+        assert_eq!(by_segment(&blind, &segs, 0)[8].laps[1].min_kmh, None);
         assert_eq!(
             (slow.laps[1].brake_m, slow.laps[1].throttle_m),
             (None, None)

@@ -541,7 +541,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             let reference = &data[0];
             let record = store.find(&reference.session)?;
             let o = compare::overlay(&data, 1.0);
-            if o.grid.is_empty() {
+            if o.grid.len() < 2 {
                 bail!("the laps have no distance in common");
             }
             let segs = compare::segments(record.track.as_deref(), reference.length_m);
@@ -619,7 +619,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             let reference = &data[0];
             let record = store.find(&reference.session)?;
             let o = compare::overlay(&data, 1.0);
-            if o.grid.is_empty() {
+            if o.grid.len() < 2 {
                 bail!("the laps have no distance in common");
             }
             let segs = compare::segments(record.track.as_deref(), reference.length_m);
@@ -649,7 +649,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             let reference = &data[0];
             let record = store.find(&reference.session)?;
             let o = compare::overlay(&data, 1.0);
-            if o.grid.is_empty() {
+            if o.grid.len() < 2 {
                 bail!("the laps have no distance in common");
             }
             let segs = compare::segments(record.track.as_deref(), reference.length_m);
@@ -695,7 +695,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             let reference = &data[0];
             let record = store.find(&reference.session)?;
             let o = compare::overlay(&data, 1.0);
-            if o.grid.is_empty() {
+            if o.grid.len() < 2 {
                 bail!("the laps have no distance in common");
             }
             let segs = compare::segments(record.track.as_deref(), reference.length_m);
@@ -753,7 +753,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             let reference = &data[0];
             let track = store.find(&reference.session)?.track;
             let o = compare::overlay(&data, 1.0);
-            if o.grid.is_empty() {
+            if o.grid.len() < 2 {
                 bail!("the laps have no distance in common");
             }
             let segs = compare::segments(track.as_deref(), reference.length_m);
