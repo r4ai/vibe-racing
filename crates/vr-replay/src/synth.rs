@@ -239,6 +239,8 @@ struct Demo {
     /// The brake pedal, 0 to 1: it takes the driver a moment to press it
     /// to what the lap asks.
     pedal: f64,
+    /// The throttle, 0 to 1, the same way: squeezed on out of a corner.
+    throttle: f64,
 }
 
 /// Pit lane speed limit, m/s (80 km/h).
@@ -259,6 +261,7 @@ impl Demo {
             brakes: [300.0; 4],
             tyres: [80.0; 4],
             pedal: 0.0,
+            throttle: 0.0,
         }
     }
 
@@ -289,8 +292,8 @@ impl Demo {
     }
 
     /// Heats the brakes and the tyres for `dt` seconds, and moves the
-    /// pedal toward what the lap asks: up at 5 to 10 a second (quicker on
-    /// some laps), off at once.
+    /// pedals toward what the lap asks: the brake up at 5 to 10 a second,
+    /// the throttle at 2 to 5 (quicker on some laps); off at once.
     fn heat(&mut self, pct: f64, dt: f64) {
         let s = self.circuit.sample(&self.lap, pct);
         let rate = 5.0 + 5.0 * noise(self.lap_no as u64 + 800, 5).abs();
@@ -298,6 +301,12 @@ impl Demo {
             s.brake
         } else {
             (self.pedal + rate * dt).min(s.brake)
+        };
+        let squeeze = 2.0 + 3.0 * noise(self.lap_no as u64 + 810, 5).abs();
+        self.throttle = if s.throttle <= self.throttle {
+            s.throttle
+        } else {
+            (self.throttle + squeeze * dt).min(s.throttle)
         };
         let v = s.speed_mps;
         let bias = [0.58, 0.58, 0.42, 0.42];
@@ -687,7 +696,16 @@ impl SynthSource {
             } else {
                 0.02
             };
-            let speed = speed * (1.0 - slip);
+            // Out of a slow corner on the throttle the rears spin a little,
+            // more on some laps than others.
+            let spin = if held || k < 2 || d.throttle < 0.5 {
+                0.0
+            } else {
+                (0.05 + 0.08 * noise(d.lap_no as u64 + 900, 7).abs())
+                    * d.throttle
+                    * (1.0 - v / 60.0).max(0.0)
+            };
+            let speed = speed * (1.0 - slip + spin);
             vr_core::Wheel {
                 speed_mps: Some(speed.max(0.0)),
                 pressure_kpa: Some(165.0 + (d.tyres[k] - 70.0) * 0.6),
@@ -706,7 +724,7 @@ impl SynthSource {
             }
         };
         p.speed_mps = Some(v + jitter(1, 0.02));
-        p.throttle = Some(if held { 0.0 } else { s.throttle });
+        p.throttle = Some(if held { 0.0 } else { d.throttle });
         p.brake = Some(if held { 0.0 } else { d.pedal });
         p.gear = Some(if v < 0.5 { 1 } else { s.gear });
         p.rpm = Some(

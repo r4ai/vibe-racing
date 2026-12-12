@@ -97,6 +97,14 @@ pub enum LabCmd {
         #[arg(required = true)]
         laps: Vec<String>,
     },
+    /// How each lap leaves each corner against the first: where the
+    /// throttle goes back on, how long to full, lifts, rear wheels
+    /// spinning, the exit speed, and the time lost in each part and why.
+    Exits {
+        /// `SESSION:LAP` each; the first is the reference.
+        #[arg(required = true)]
+        laps: Vec<String>,
+    },
     /// Channels of laps at the same distances, for a graph: every `--step`
     /// metres, with the time behind the first lap.
     Trace {
@@ -463,6 +471,36 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 Format::Text => print!("{}", sheet_text(&sheet)),
             }
         }
+        LabCmd::Exits { laps } => {
+            let data: Vec<lap::LapData> = laps
+                .iter()
+                .map(|s| load(store, s, &lap::Want::default()))
+                .collect::<anyhow::Result<_>>()?;
+            let reference = &data[0];
+            let record = store.find(&reference.session)?;
+            let o = compare::overlay(&data, 1.0);
+            if o.grid.is_empty() {
+                bail!("the laps have no distance in common");
+            }
+            let segs = compare::segments(record.track.as_deref(), reference.length_m);
+            let exits = vr_lab::exit::exits(&o, &vr_lab::brake::zones(&o, &segs, 0), 0);
+            #[derive(serde::Serialize)]
+            struct Out<'a> {
+                exits: &'a [vr_lab::exit::Exit],
+                /// Per lap, per exit: the part lost most in and what to do.
+                advice: Vec<Vec<Option<vr_lab::brake::Advice>>>,
+            }
+            let out = Out {
+                exits: &exits,
+                advice: (0..data.len())
+                    .map(|i| exits.iter().map(|e| vr_lab::exit::advice(e, i)).collect())
+                    .collect(),
+            };
+            match fmt {
+                Format::Json => crate::out::json(&out)?,
+                Format::Text => print!("{}", exits_text(out.exits, &out.advice)),
+            }
+        }
         LabCmd::Brake { laps } => {
             let data: Vec<lap::LapData> = laps
                 .iter()
@@ -819,6 +857,41 @@ fn sheet_text(s: &vr_lab::Sheet) -> String {
         s.ideal_s.map_or("--".into(), fmt_lap),
         s.ideal_by_corner_s.map_or("--".into(), fmt_lap)
     ));
+    out
+}
+
+/// The exit report as lines: each exit with each lap's loss and where it
+/// went, and the reference's throttle.
+fn exits_text(
+    exits: &[vr_lab::exit::Exit],
+    advice: &[Vec<Option<vr_lab::brake::Advice>>],
+) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for (k, e) in exits.iter().enumerate() {
+        let full =
+            e.laps[0]
+                .shape
+                .as_ref()
+                .map_or(String::new(), |s| match (s.full_m, s.to_full_s) {
+                    (Some(m), Some(t)) => {
+                        format!(": on {:.0} m, full {m:.0} m in {t:.2}s", s.pickup_m)
+                    }
+                    _ => format!(": on {:.0} m, never full", s.pickup_m),
+                });
+        let _ = writeln!(
+            out,
+            "{} exit ({:.0}-{:.0} m){full}",
+            e.corner, e.from_m, e.to_m
+        );
+        for (i, l) in e.laps.iter().enumerate().skip(1) {
+            let why = advice
+                .get(i)
+                .and_then(|a| a.get(k)?.as_ref())
+                .map_or(String::new(), |a| format!(" {}: {}", a.phase, a.said));
+            let _ = writeln!(out, "  lap {} {:+.3}s{why}", l.lap, l.total_s);
+        }
+    }
     out
 }
 

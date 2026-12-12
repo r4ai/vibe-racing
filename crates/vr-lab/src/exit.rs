@@ -1,0 +1,564 @@
+//! How each lap leaves each corner: where the throttle goes back on, how
+//! long it takes to full, whether it is lifted on the way or the rear
+//! wheels spin, and what the speed out of the corner is worth down the
+//! straight after it, against a reference lap.
+//!
+//! An exit runs from where a stop of [`crate::brake`] ends (the slowest
+//! point, or the pedal off where that is later) to the next brake point, so
+//! the brake parts and the exit parts never share metres. Its parts are cut
+//! where the reference's throttle changes: back on, full. The time each lap
+//! loses in a part is read off the distance grid, as for the brakes.
+
+use serde::Serialize;
+
+use crate::brake::{Advice, MIN_LOSS_S, SAME_PEDAL, Zone, reapplies};
+use crate::compare::{Aligned, Overlay};
+use crate::stats::{FULL_THROTTLE_PCT, PEDAL_ON_PCT};
+
+/// The parts of an exit.
+pub const PHASES: [&str; 3] = ["踏み始めまで", "全開まで", "直線"];
+
+/// How far before an exit starts a lap may have its throttle back on, and
+/// still be the same exit.
+pub const EARLY_M: f64 = 80.0;
+/// A rear wheel this much faster than the car, on the throttle, spins.
+pub const SPIN_SLIP: f64 = 0.05;
+/// Metres past the reference's full throttle where the exit speed is read.
+pub const EXIT_M: f64 = 50.0;
+/// Differences under these are the same: metres, seconds, km/h.
+pub const SAME_M: f64 = 3.0;
+pub const SAME_S: f64 = 0.05;
+pub const SAME_KMH: f64 = 1.0;
+
+/// One part of an exit, from and to metres.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Phase {
+    pub name: &'static str,
+    pub from_m: f64,
+    pub to_m: f64,
+}
+
+/// The throttle of one lap out of one corner.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Shape {
+    /// Where the throttle goes back on for good ([`PEDAL_ON_PCT`]).
+    pub pickup_m: f64,
+    /// Where it reaches [`FULL_THROTTLE_PCT`]; none where it never does
+    /// before the next brake point.
+    pub full_m: Option<f64>,
+    /// Seconds from back on to full.
+    pub to_full_s: Option<f64>,
+    /// Lifts on the way to full and back on.
+    pub lifts: usize,
+    /// Metres with a rear wheel spinning ([`SPIN_SLIP`]) on the throttle,
+    /// from back on to [`EXIT_M`] past full. None where the rear wheel
+    /// speeds are not recorded.
+    pub spin_m: Option<f64>,
+    pub min_kmh: Option<f64>,
+    /// Speed [`EXIT_M`] past the reference's full throttle.
+    pub exit_kmh: Option<f64>,
+    /// Speed at the next brake point.
+    pub end_kmh: Option<f64>,
+}
+
+/// One lap out of one corner.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LapExit {
+    pub lap: i32,
+    /// Seconds lost in each of [`PHASES`] against the reference: + slower.
+    pub losses: Vec<f64>,
+    pub total_s: f64,
+    pub shape: Option<Shape>,
+}
+
+/// The exit of a corner: its parts and each lap.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Exit {
+    /// The corner of the stop before it.
+    pub corner: String,
+    pub from_m: f64,
+    pub to_m: f64,
+    pub phases: Vec<Phase>,
+    /// The reference first.
+    pub laps: Vec<LapExit>,
+}
+
+/// The exit after each stop of `zones` (made from `o` with the same
+/// reference), to the next stop's brake point or the end of the lap.
+pub fn exits(o: &Overlay, zones: &[Zone], reference: usize) -> Vec<Exit> {
+    let (Some(r), Some(last)) = (o.laps.get(reference), o.grid.len().checked_sub(1)) else {
+        return Vec::new();
+    };
+    let step = o.grid.get(1).map_or(1.0, |s| s - o.grid[0]);
+    let row = |m: f64| (((m - o.grid[0]) / step).round().max(0.0) as usize).min(last);
+    zones
+        .iter()
+        .enumerate()
+        .filter_map(|(k, z)| {
+            let start = row(z.to_m);
+            let end = zones
+                .get(k + 1)
+                .and_then(|n| n.phases.get(1))
+                .map_or(last, |p| row(p.from_m))
+                .max(start);
+            let early = (EARLY_M / step).round() as usize;
+            let rs = shape(&o.grid, r, (start, end), early, None)?;
+            let at = |m: Option<f64>| m.map_or(end, row).clamp(start, end);
+            let pickup = at(Some(rs.pickup_m));
+            let full = at(rs.full_m).max(pickup);
+            let cuts = [start, pickup, full, end];
+            let phases = PHASES
+                .iter()
+                .zip(cuts.windows(2))
+                .map(|(name, c)| Phase {
+                    name,
+                    from_m: o.grid[c[0]],
+                    to_m: o.grid[c[1]],
+                })
+                .collect();
+            let exit_row = rs.full_m.map(|m| row(m + EXIT_M).min(end));
+            let laps = o
+                .laps
+                .iter()
+                .map(|l| {
+                    let losses: Vec<f64> = cuts
+                        .windows(2)
+                        .map(|c| (l.time[c[1]] - l.time[c[0]]) - (r.time[c[1]] - r.time[c[0]]))
+                        .collect();
+                    LapExit {
+                        lap: l.lap,
+                        total_s: losses.iter().sum(),
+                        losses,
+                        shape: shape(&o.grid, l, (start, end), early, exit_row),
+                    }
+                })
+                .collect();
+            Some(Exit {
+                corner: z.corner.clone(),
+                from_m: o.grid[start],
+                to_m: o.grid[end],
+                phases,
+                laps,
+            })
+        })
+        .collect()
+}
+
+/// The throttle of lap `l` between rows `start` and `end` of `grid`: back
+/// on up to `early` rows before `start`. The exit speed is read at row
+/// `exit`, where given.
+fn shape(
+    grid: &[f64],
+    l: &Aligned,
+    (start, end): (usize, usize),
+    early: usize,
+    exit: Option<usize>,
+) -> Option<Shape> {
+    let throttle = l.channels.get("throttle_pct")?;
+    let speed = l.channels.get("speed_kmh");
+    let from = start.saturating_sub(early);
+    let full = (start..=end).find(|&i| throttle[i] >= FULL_THROTTLE_PCT);
+    // Back on for good: after the last row off before full (or the end).
+    let until = full.unwrap_or(end);
+    let pickup = (from..=until)
+        .rev()
+        .find(|&i| throttle[i] < PEDAL_ON_PCT)
+        .map_or(from, |i| (i + 1).min(until));
+    let time = |i: usize| l.time[i];
+    let step = grid.get(1).map_or(1.0, |s| s - grid[0]);
+    let spin_to = full.map_or(end, |f| (f + (EXIT_M / step).round() as usize).min(end));
+    let rears: Vec<&Vec<f64>> = ["lr", "rr"]
+        .iter()
+        .filter_map(|w| l.channels.get(&format!("{w}_speed_kmh")))
+        .collect();
+    let spin_m = (!rears.is_empty()).then(|| {
+        speed.map_or(0.0, |v| {
+            (pickup..=spin_to)
+                .filter(|&i| {
+                    throttle[i] >= PEDAL_ON_PCT
+                        && v[i] > 10.0
+                        && rears
+                            .iter()
+                            .any(|w| w[i].is_finite() && w[i] > v[i] * (1.0 + SPIN_SLIP))
+                })
+                .count() as f64
+                * step
+        })
+    });
+    Some(Shape {
+        pickup_m: grid[pickup],
+        full_m: full.map(|f| grid[f]),
+        to_full_s: full.map(|f| time(f) - time(pickup)),
+        lifts: reapplies(&throttle[pickup..=until]),
+        spin_m,
+        min_kmh: speed.and_then(|v| {
+            v[from..=until]
+                .iter()
+                .copied()
+                .filter(|x| x.is_finite())
+                .min_by(f64::total_cmp)
+        }),
+        exit_kmh: speed.zip(exit).map(|(v, i)| v[i]),
+        end_kmh: speed.map(|v| v[end]),
+    })
+}
+
+/// The part of an exit lap `lap` loses most in against the reference, and
+/// what to do with the throttle there, as a target. None where it loses
+/// under [`MIN_LOSS_S`] in every part, or has no throttle.
+pub fn advice(e: &Exit, lap: usize) -> Option<Advice> {
+    let l = e.laps.get(lap)?;
+    let (r, s) = (e.laps.first()?.shape.as_ref()?, l.shape.as_ref()?);
+    let (i, loss) = l
+        .losses
+        .iter()
+        .copied()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    if loss < MIN_LOSS_S {
+        return None;
+    }
+    let slower = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (Some(a), Some(b)) if a <= b - SAME_KMH => Some((a, b)),
+        _ => None,
+    };
+    let late = s.pickup_m - r.pickup_m;
+    let full_late = s.full_m.zip(r.full_m).map(|(a, b)| a - b);
+    let spin = s.spin_m.unwrap_or(0.0) - r.spin_m.unwrap_or(0.0);
+    let said = match PHASES[i] {
+        "踏み始めまで" if late >= SAME_M => format!(
+            "踏み始めが {late:.0} m 遅い。基準の {:.0} m で踏み始める",
+            r.pickup_m
+        ),
+        "踏み始めまで" => match slower(s.min_kmh, r.min_kmh) {
+            Some((a, b)) => format!("最低速度 {a:.0} km/h（基準 {b:.0} km/h）。旋回で速度を残す"),
+            None => SAME_PEDAL.to_string(),
+        },
+        "全開まで" if s.lifts > 0 => {
+            format!("全開までに {} 回戻している。一度で全開まで踏む", s.lifts)
+        }
+        "全開まで" if spin >= SAME_M => format!(
+            "後輪が {:.0} m 空転（基準 {:.0} m）。踏み込みをゆるやかに",
+            s.spin_m.unwrap_or(0.0),
+            r.spin_m.unwrap_or(0.0)
+        ),
+        "全開まで" => match (s.to_full_s, r.to_full_s, full_late) {
+            (Some(a), Some(b), _) if a - b >= SAME_S => {
+                format!("全開まで {a:.2} s（基準 {b:.2} s）。{b:.2} s で全開に")
+            }
+            (_, _, Some(d)) if d >= SAME_M => format!(
+                "全開が {d:.0} m 遅い。基準の {:.0} m で全開に",
+                r.full_m.unwrap_or_default()
+            ),
+            (None, Some(_), _) => "全開にしていない。直線の前に全開まで踏む".to_string(),
+            _ => SAME_PEDAL.to_string(),
+        },
+        _ => match slower(s.exit_kmh, r.exit_kmh) {
+            Some((a, b)) => format!(
+                "立ち上がりの速度 {a:.0} km/h（基準 {b:.0} km/h）。直線の終わりまで響いている"
+            ),
+            None => SAME_PEDAL.to_string(),
+        },
+    };
+    Some(Advice {
+        phase: PHASES[i],
+        loss_s: loss,
+        said,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::brake::{LapBrake, Phase as BrakePhase};
+
+    fn aligned(lap: i32, f: impl Fn(usize) -> [(&'static str, f64); 4], extra: &[f64]) -> Aligned {
+        let mut channels: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+        for i in 0..300 {
+            for (k, v) in f(i) {
+                channels.entry(k.to_string()).or_default().push(v);
+            }
+        }
+        Aligned {
+            session: "s".into(),
+            lap,
+            time_s: None,
+            time: (0..300).map(|i| i as f64 * 0.04 + extra[i]).collect(),
+            channels,
+        }
+    }
+
+    fn speed(i: usize) -> f64 {
+        if i == 110 {
+            60.0
+        } else {
+            90.0 + i as f64 / 10.0
+        }
+    }
+
+    fn zone(to_m: f64, onset_m: f64) -> Zone {
+        Zone {
+            corner: "T1".into(),
+            from_m: 0.0,
+            to_m,
+            apex_m: to_m,
+            min_kmh: None,
+            phases: ["ブレーキ前", "踏み込み"]
+                .into_iter()
+                .map(|name| BrakePhase {
+                    name,
+                    from_m: onset_m,
+                    to_m: onset_m,
+                })
+                .collect(),
+            laps: Vec::<LapBrake>::new(),
+        }
+    }
+
+    fn overlay() -> Overlay {
+        let reference = aligned(
+            1,
+            |i| {
+                let t = if i < 120 {
+                    0.0
+                } else {
+                    (10.0 * (i - 119) as f64).min(100.0)
+                };
+                [
+                    ("throttle_pct", t),
+                    ("speed_kmh", speed(i)),
+                    ("lr_speed_kmh", speed(i)),
+                    ("rr_speed_kmh", speed(i)),
+                ]
+            },
+            &[0.0; 300],
+        );
+        // Back on at 125, lifted at 131, full at 135; the rear spins from
+        // 125 to 135. A hundredth of a second slower a row from 121 to 130.
+        let extra: Vec<f64> = (0..300)
+            .map(|i| 0.01 * (i.clamp(120, 130) - 120) as f64)
+            .collect();
+        let other = aligned(
+            2,
+            |i| {
+                let t = match i {
+                    0..125 => 0.0,
+                    125..=130 => 10.0 * (i - 124) as f64,
+                    131 => 40.0,
+                    132..=135 => 40.0 + 15.0 * (i - 131) as f64,
+                    _ => 100.0,
+                };
+                let rear = if (125..=135).contains(&i) {
+                    speed(i) * 1.06
+                } else {
+                    speed(i)
+                };
+                [
+                    ("throttle_pct", t),
+                    ("speed_kmh", speed(i) - 1.0),
+                    ("lr_speed_kmh", rear),
+                    ("rr_speed_kmh", speed(i)),
+                ]
+            },
+            &extra,
+        );
+        Overlay {
+            grid: (0..300).map(|i| i as f64).collect(),
+            laps: vec![reference, other],
+        }
+    }
+
+    #[test]
+    fn an_exit_is_cut_where_the_reference_throttle_changes() {
+        let o = overlay();
+        let e = exits(&o, &[zone(110.0, 0.0), zone(290.0, 250.0)], 0);
+        assert_eq!(e.len(), 2);
+        let x = &e[0];
+        assert_eq!((x.corner.as_str(), x.from_m, x.to_m), ("T1", 110.0, 250.0));
+        let cuts: Vec<(f64, f64)> = x.phases.iter().map(|p| (p.from_m, p.to_m)).collect();
+        assert_eq!(cuts, [(110.0, 120.0), (120.0, 129.0), (129.0, 250.0)]);
+        assert_eq!(x.laps[0].losses, [0.0; 3]);
+        let l = &x.laps[1];
+        assert_eq!(l.lap, 2);
+        assert!((l.losses[0]).abs() < 1e-12);
+        assert!((l.losses[1] - 0.09).abs() < 1e-12, "{:?}", l.losses);
+        assert!((l.losses[2] - 0.01).abs() < 1e-12);
+        assert!((l.total_s - 0.10).abs() < 1e-12);
+        let r = x.laps[0].shape.as_ref().unwrap();
+        assert_eq!((r.pickup_m, r.full_m), (120.0, Some(129.0)));
+        assert!((r.to_full_s.unwrap() - 0.36).abs() < 1e-12);
+        assert_eq!((r.lifts, r.spin_m), (0, Some(0.0)));
+        assert_eq!(r.min_kmh, Some(60.0));
+        assert_eq!(r.exit_kmh, Some(speed(179)));
+        assert_eq!(r.end_kmh, Some(speed(250)));
+        let s = l.shape.as_ref().unwrap();
+        assert_eq!((s.pickup_m, s.full_m, s.lifts), (125.0, Some(135.0), 1));
+        assert_eq!(s.spin_m, Some(11.0), "125 to 135");
+        assert_eq!(
+            s.exit_kmh,
+            Some(speed(179) - 1.0),
+            "where the reference's is read"
+        );
+        // The last exit runs to the end of the lap; it never gets full
+        // before then in neither lap here, so none.
+        let last = &e[1];
+        assert_eq!((last.from_m, last.to_m), (290.0, 299.0));
+        // Without the throttle there is nothing to cut by.
+        let mut bare = overlay();
+        bare.laps[0].channels.remove("throttle_pct");
+        assert!(exits(&bare, &[zone(110.0, 0.0)], 0).is_empty());
+        assert!(exits(&o, &[zone(110.0, 0.0)], 2).is_empty());
+        // Without the rears no spin is known.
+        let mut dry = overlay();
+        for l in &mut dry.laps {
+            l.channels.remove("lr_speed_kmh");
+            l.channels.remove("rr_speed_kmh");
+        }
+        let d = exits(&dry, &[zone(110.0, 0.0)], 0);
+        assert_eq!(d[0].laps[1].shape.as_ref().unwrap().spin_m, None);
+        assert_eq!(
+            advice(&e[0], 1).map(|a| (a.phase, a.said)),
+            Some((
+                "全開まで",
+                "全開までに 1 回戻している。一度で全開まで踏む".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_lap_never_full_has_no_time_to_full() {
+        let mut o = overlay();
+        for v in o.laps[1].channels.get_mut("throttle_pct").unwrap() {
+            *v = v.min(90.0);
+        }
+        let e = exits(&o, &[zone(110.0, 0.0), zone(290.0, 250.0)], 0);
+        let s = e[0].laps[1].shape.as_ref().unwrap();
+        assert_eq!((s.full_m, s.to_full_s), (None, None));
+        assert_eq!(s.pickup_m, 125.0);
+        assert_eq!(s.spin_m, Some(11.0), "to the end, the full not reached");
+    }
+
+    fn shaped(f: impl Fn(&mut Shape)) -> Shape {
+        let mut s = Shape {
+            pickup_m: 100.0,
+            full_m: Some(120.0),
+            to_full_s: Some(0.5),
+            lifts: 0,
+            spin_m: Some(2.0),
+            min_kmh: Some(80.0),
+            exit_kmh: Some(150.0),
+            end_kmh: Some(250.0),
+        };
+        f(&mut s);
+        s
+    }
+
+    #[test]
+    fn advice_names_the_part_lost_most_in_as_a_target() {
+        let said = |part: usize, s: Shape| {
+            let mut losses = vec![0.0; 3];
+            losses[part] = 0.03;
+            let e = Exit {
+                corner: "T1".into(),
+                from_m: 0.0,
+                to_m: 300.0,
+                phases: Vec::new(),
+                laps: vec![
+                    LapExit {
+                        lap: 1,
+                        losses: vec![0.0; 3],
+                        total_s: 0.0,
+                        shape: Some(shaped(|_| {})),
+                    },
+                    LapExit {
+                        lap: 2,
+                        total_s: 0.03,
+                        losses,
+                        shape: Some(s),
+                    },
+                ],
+            };
+            advice(&e, 1).map(|a| a.said).unwrap_or_default()
+        };
+        assert_eq!(
+            said(0, shaped(|s| s.pickup_m = 103.0)),
+            "踏み始めが 3 m 遅い。基準の 100 m で踏み始める"
+        );
+        assert_eq!(
+            said(0, shaped(|s| s.pickup_m = 102.9)),
+            SAME_PEDAL,
+            "under 3 m, and the speed the same"
+        );
+        assert_eq!(
+            said(0, shaped(|s| s.min_kmh = Some(79.0))),
+            "最低速度 79 km/h（基準 80 km/h）。旋回で速度を残す"
+        );
+        assert_eq!(said(0, shaped(|s| s.min_kmh = Some(79.1))), SAME_PEDAL);
+        assert_eq!(said(0, shaped(|s| s.min_kmh = None)), SAME_PEDAL);
+        assert_eq!(
+            said(1, shaped(|s| s.lifts = 2)),
+            "全開までに 2 回戻している。一度で全開まで踏む"
+        );
+        assert_eq!(
+            said(1, shaped(|s| s.spin_m = Some(5.0))),
+            "後輪が 5 m 空転（基準 2 m）。踏み込みをゆるやかに"
+        );
+        assert_eq!(
+            said(1, shaped(|s| s.to_full_s = Some(0.55))),
+            "全開まで 0.55 s（基準 0.50 s）。0.50 s で全開に"
+        );
+        assert_eq!(
+            said(
+                1,
+                shaped(|s| {
+                    s.spin_m = Some(4.9);
+                    s.to_full_s = Some(0.549);
+                    s.full_m = Some(123.0);
+                })
+            ),
+            "全開が 3 m 遅い。基準の 120 m で全開に"
+        );
+        assert_eq!(said(1, shaped(|s| s.full_m = Some(122.9))), SAME_PEDAL);
+        assert_eq!(
+            said(
+                1,
+                shaped(|s| {
+                    s.full_m = None;
+                    s.to_full_s = None;
+                })
+            ),
+            "全開にしていない。直線の前に全開まで踏む"
+        );
+        assert_eq!(said(1, shaped(|s| s.spin_m = None)), SAME_PEDAL);
+        assert_eq!(
+            said(2, shaped(|s| s.exit_kmh = Some(149.0))),
+            "立ち上がりの速度 149 km/h（基準 150 km/h）。直線の終わりまで響いている"
+        );
+        assert_eq!(said(2, shaped(|s| s.exit_kmh = Some(149.1))), SAME_PEDAL);
+        // Under a hundredth everywhere: nothing to say.
+        let quiet = Exit {
+            corner: "T1".into(),
+            from_m: 0.0,
+            to_m: 1.0,
+            phases: Vec::new(),
+            laps: vec![
+                LapExit {
+                    lap: 1,
+                    losses: vec![0.0; 3],
+                    total_s: 0.0,
+                    shape: Some(shaped(|_| {})),
+                },
+                LapExit {
+                    lap: 2,
+                    losses: vec![0.0099, 0.0, 0.0],
+                    total_s: 0.0099,
+                    shape: Some(shaped(|s| s.lifts = 3)),
+                },
+            ],
+        };
+        assert_eq!(advice(&quiet, 1), None);
+        assert_eq!(advice(&quiet, 2), None);
+    }
+}

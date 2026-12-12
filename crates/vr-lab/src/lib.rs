@@ -10,6 +10,7 @@ pub mod brake;
 pub mod channels;
 pub mod coach;
 pub mod compare;
+pub mod exit;
 pub mod lap;
 pub mod library;
 pub mod math;
