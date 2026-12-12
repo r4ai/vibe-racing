@@ -12,6 +12,7 @@ name = "vr-radio"
 path = "src/main.rs"
 
 [dependencies]
+vr-agent.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 dirs.workspace = true
@@ -48,6 +49,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+vr-agent = { workspace = true, features = ["fake"] }
 iced_test = "0.14.0"
 tempfile.workspace = true
 

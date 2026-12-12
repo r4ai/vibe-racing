@@ -11,6 +11,20 @@
 # vr-forza/src/fake.rs: the same for Forza.
 # vr-dirt/src/fake.rs: the same for DiRT.
 # vr-lfs/src/fake.rs: the same for Live for Speed's packets.
+# vr-studio/src/app/view/ and main.rs: layout, styling and window options,
+# like vr-radio's. What the studio shows is worked out and tested in
+# app/mod.rs; the look is reviewed with `cargo run -p vr-studio --example screens`.
+# vr-studio/src/paint.rs: how the canvases write and color (text size,
+# alignment, opacity, dashes). Only the look depends on it; it is reviewed
+# with the screens example. It holds the canvases' struct expressions
+# because cargo-mutants 27 deletes their fields whatever `exclude_re` says.
+# vr-studio/src/corner_line.rs: draws a corner's lines and offsets; what
+# it draws (the lines laid on the reference, turn-in, apex, offsets) is
+# worked out and tested in vr-lab's line.rs.
+# vr-replay/src/circuit.rs: the demo circuit's car model, a generator of
+# demo data like synth. What analysis relies on (lap times in a band, the
+# corners where tracks.rs names them, braking before and full throttle
+# after each) is pinned by vr-lab/tests/demo.rs; the physics is free to change.
 exclude_globs = [
     "crates/vr-radio/src/app/view.rs",
     "crates/vr-radio/src/main.rs",
@@ -18,9 +32,18 @@ exclude_globs = [
     "crates/vr-forza/src/fake.rs",
     "crates/vr-dirt/src/fake.rs",
     "crates/vr-lfs/src/fake.rs",
+    "crates/vr-studio/src/app/view/*.rs",
+    "crates/vr-studio/src/main.rs",
+    "crates/vr-studio/src/paint.rs",
+    "crates/vr-studio/src/corner_line.rs",
+    "crates/vr-replay/src/circuit.rs",
 ]
 
 exclude_re = [
+    # Caught, but as a hang: stepping back over a token the parser just
+    # matched reads it again forever, so the tests time out instead of
+    # failing, and a timeout fails the gate.
+    'replace \+= with -= in Parser::eat',
     # vr-iracing/src/shm.rs `imp`: the live Win32 mapping and its non-Windows
     # stub. Only testable against a running iRacing; the parsing it feeds is
     # covered through `MemoryImage`.
@@ -69,6 +92,10 @@ exclude_re = [
     # pinned by tests/replay.rs `synthetic_race_story` and the engine tests;
     # exact pace formulas and PRNG bits are deliberately free to change.
     'SynthCar::',
+    # The demo car on the circuit (see circuit.rs above): heat, wear and the
+    # pit stop of the player's car in `--game demo`.
+    'in Demo::',
+    'in SynthSource::on_circuit',
     ' noise',
     'in SynthSource::(step|frame)',
     # Pacing offset by one step: the synthetic race starts one tick earlier.
@@ -214,4 +241,12 @@ exclude_re = [
     # vr-r3e: equivalent. Every header field the session key reads is in
     # every version this crate accepts, so its `unwrap_or(-1)` never runs.
     'vr-r3e/src/convert\.rs:.*delete - in key$',
+    # vr-studio: drawing on the canvas (strokes, colors, text placement) and
+    # the mouse pointer's shape. The values drawn (ticks, ranges, decimation,
+    # the value under the cursor) are tested; the look is reviewed with the
+    # screens example.
+    'vr-studio/src/(graph|map|scatter)\.rs:.*(in|replace) <impl canvas::Program<Message> for (Graph|Map|Scatter)<._(, Message)?>>::(draw|mouse_interaction)',
+    # Equality boundary on a wall-clock wait: a second click exactly 350 ms
+    # after the first, to the nanosecond.
+    'vr-studio/src/graph\.rs:.*replace < with <= in <impl canvas::Program<Message> for Graph<._, Message>>::update',
 ]

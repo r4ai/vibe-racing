@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -66,7 +66,6 @@ type R<T> = Result<Json<T>, AppError>;
 
 pub fn router(app: AppState) -> Router {
     Router::new()
-        .route("/", get(|| async { Html(include_str!("sessions.html")) }))
         .route("/v1/sessions", get(sessions))
         .route("/v1/sessions/{id}", get(session))
         .route("/v1/sessions/{id}/analysis", get(analysis))
@@ -397,6 +396,8 @@ pub struct SessionLine {
     pub laps_completed: usize,
     pub best_lap_s: Option<f64>,
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// Reads files: off the threads that answer the radio.
@@ -424,6 +425,7 @@ async fn sessions(State(a): State<AppState>) -> R<Vec<SessionLine>> {
             player: r.player,
             laps_completed: r.laps_completed,
             note: r.note,
+            tags: r.tags,
         };
         Ok(store.list().into_iter().map(line).collect())
     })

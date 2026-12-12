@@ -1,0 +1,1649 @@
+//! The studio: the kept sessions on the left, the laps of one in the middle
+//! drawn on one distance, the track and the corners on the right.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use iced::widget::canvas::{self, Cache};
+use iced::widget::{Space, container, row, text};
+use iced::{Center, Color, Element, Fill, Task, Theme};
+use shadcn_iced::button::{self, Variant};
+use shadcn_iced::prelude::*;
+use shadcn_iced::{badge, font, style};
+use tokio::sync::mpsc::UnboundedSender;
+use vr_agent::agent::{AgentCmd, AgentEvent, ToolState, Turn};
+use vr_engine::SessionRecord;
+use vr_engine::render::fmt_lap;
+use vr_lab::coach::how;
+use vr_lab::compare::{self, Ideal, Overlay, SegmentRow};
+use vr_lab::lap::{LapData, Want};
+use vr_lab::library::{Entry, Filter};
+use vr_lab::math::Definition;
+use vr_lab::sheet::Sheet;
+use vr_lab::stats::Span;
+use vr_server::SessionStore;
+
+use crate::coach;
+use crate::graph::{Graph, Interaction, Strip};
+use crate::map::{self, Map};
+
+mod ai;
+mod board;
+mod corners;
+mod view;
+
+pub use corners::*;
+
+pub use board::{LapPanel, PanelId};
+
+/// A lap of a session.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub session: String,
+    pub lap: i32,
+}
+
+/// A lap in the list of the open session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LapRow {
+    pub lap: i32,
+    pub time_s: Option<f64>,
+    pub pit: bool,
+    pub invalid: bool,
+}
+
+/// Channels shown together, the way an engineer looks at one thing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preset {
+    Driver,
+    Tyres,
+    Suspension,
+    Engine,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 4] = [
+        Preset::Driver,
+        Preset::Tyres,
+        Preset::Suspension,
+        Preset::Engine,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Preset::Driver => "ドライビング",
+            Preset::Tyres => "タイヤ",
+            Preset::Suspension => "サスペンション",
+            Preset::Engine => "エンジン",
+        }
+    }
+
+    pub fn channels(self) -> &'static [&'static str] {
+        match self {
+            Preset::Driver => &vr_lab::channels::DEFAULT,
+            Preset::Tyres => &[
+                "speed_kmh",
+                "lf_temp_m_c",
+                "rf_temp_m_c",
+                "lr_temp_m_c",
+                "rr_temp_m_c",
+            ],
+            Preset::Suspension => &[
+                "speed_kmh",
+                "lf_ride_mm",
+                "rr_ride_mm",
+                "lf_shock_mps",
+                "rr_shock_mps",
+            ],
+            Preset::Engine => &["speed_kmh", "rpm", "gear", "throttle_pct", "water_temp_c"],
+        }
+    }
+}
+
+/// The two screens: the sessions kept, and one session's analysis, which
+/// has the whole window to itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Library,
+    Analysis,
+}
+
+/// How the sessions are listed: newest first, or by track and car with the
+/// fastest first, to find the record to beat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    Newest,
+    Track,
+}
+
+/// The panels either side of the analysis, which can give their room to
+/// the graphs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    Laps,
+    Side,
+}
+
+/// What the middle of the studio shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Channels against the distance.
+    Graphs,
+    /// Every lap on one line.
+    Sheet,
+    /// One channel against another.
+    Scatter,
+    /// How each lap brakes for each corner.
+    Brakes,
+    /// The session as it went: each lap, its place and what happened.
+    Race,
+    /// The garage setup, against the last run of the car on the track.
+    Setup,
+}
+
+/// Where the AI is: put away, beside the analysis, or with the whole
+/// window for its board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Ai {
+    #[default]
+    Closed,
+    /// A column on the right, beside whatever tab is open: questions and
+    /// answers as a conversation, the analysis still in view.
+    Side,
+    /// The answers' board over the middle, laid out in two columns.
+    Full,
+}
+
+/// The id of the box the questions are typed in, focused when the AI
+/// opens.
+pub const AI_INPUT: &str = "ai-input";
+
+impl Mode {
+    /// The modes about the laps compared, with the lap list and the map
+    /// beside them; the others are tables of the whole session.
+    pub fn beside(self) -> bool {
+        matches!(self, Mode::Graphs | Mode::Scatter | Mode::Brakes)
+    }
+
+    /// Drawn along the distance, so a zoomed stretch is part of it.
+    pub fn on_distance(self) -> bool {
+        matches!(self, Mode::Graphs | Mode::Scatter)
+    }
+
+    pub const ALL: [Mode; 6] = [
+        Mode::Graphs,
+        Mode::Sheet,
+        Mode::Scatter,
+        Mode::Brakes,
+        Mode::Race,
+        Mode::Setup,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Graphs => "グラフ",
+            Mode::Sheet => "ランシート",
+            Mode::Scatter => "散布図",
+            Mode::Brakes => "コーナー",
+            Mode::Race => "レース",
+            Mode::Setup => "セットアップ",
+        }
+    }
+}
+
+/// Pairs of channels drawn one against the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pair {
+    /// Lateral against longitudinal G: how much of the grip is used.
+    Grip,
+    /// Steering against speed: understeer shows as more lock for the speed.
+    Steering,
+    /// Deceleration against brake pressure, braking only: how much of the
+    /// pedal turns into slowing down, and where the tyres stop giving more.
+    Braking,
+}
+
+impl Pair {
+    pub const ALL: [Pair; 3] = [Pair::Grip, Pair::Steering, Pair::Braking];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Pair::Grip => "G-G",
+            Pair::Steering => "速度と舵角",
+            Pair::Braking => "ブレーキと減速G",
+        }
+    }
+
+    /// The channels across and up.
+    pub fn keys(self) -> (&'static str, &'static str) {
+        match self {
+            Pair::Grip => ("lat_g", "long_g"),
+            Pair::Steering => ("speed_kmh", "steer_deg"),
+            Pair::Braking => ("brake_pct", "long_g"),
+        }
+    }
+
+    /// Both axes on one scale: a circle of grip stays a circle.
+    pub fn same_scale(self) -> bool {
+        self == Pair::Grip
+    }
+
+    /// Whether a point belongs: braking points only for the brake.
+    pub fn keeps(self, x: f64) -> bool {
+        self != Pair::Braking || x >= vr_lab::stats::PEDAL_ON_PCT
+    }
+}
+
+/// What is drawn: the laps on one distance and what follows from them.
+#[derive(Debug, Clone)]
+pub struct View {
+    pub keys: Vec<Key>,
+    pub overlay: Overlay,
+    /// Each lap behind the reference at each distance.
+    pub delta: Vec<Vec<f64>>,
+    pub rows: Vec<SegmentRow>,
+    pub ideal: Option<Ideal>,
+    pub line: map::Line,
+    pub length: f64,
+    pub names: Vec<String>,
+    /// Where each named corner begins, for the graphs.
+    pub marks: Vec<(String, f64)>,
+    /// The middle of each named corner, for the map.
+    pub labels: Vec<(String, f64)>,
+    /// What the driver changed in the car on the laps shown, and where.
+    pub adjustments: Vec<(f64, String)>,
+    /// Each stretch in the color of what the first lap compared lost or
+    /// gained there.
+    pub stretches: Vec<(f64, f64, Color)>,
+    /// Each stop of the reference and every lap through it, with each
+    /// lap's pedal against the time since its brake point.
+    pub brakes: Vec<(vr_lab::brake::Zone, BrakePlot)>,
+    /// The exit after each stop, with each lap's throttle and speed
+    /// against the time since it went back on.
+    pub exits: Vec<(vr_lab::exit::Exit, BrakePlot)>,
+    /// How the car turns for its steering, by part of the corner and
+    /// speed, and in each corner.
+    pub balance: Option<vr_lab::balance::Balance>,
+    /// The line of each lap through each corner against the reference's.
+    pub lines: Vec<vr_lab::line::CornerLine>,
+    /// Each tyre of each lap shown.
+    pub tyres: Vec<vr_lab::tyres::LapTyres>,
+    /// Ride heights, the floor and the dampers over the laps shown.
+    pub platform: Option<vr_lab::platform::Platform>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Library(Result<Vec<Entry>, String>),
+    Screen(Screen),
+    Order(Order),
+    /// Shows or hides a panel beside the analysis.
+    Panel(Panel),
+    Filter(String),
+    Refresh,
+    Open(String),
+    Opened(Result<Box<SessionRecord>, String>),
+    Toggle(i32),
+    Reference(Key),
+    /// Opens a lap of the race log in the graphs, against the reference.
+    Inspect(i32),
+    Loaded(Key, Result<Arc<LapData>, String>),
+    Graph(Interaction),
+    Pick(f64),
+    Segment(usize),
+    Preset(Preset),
+    Mode(Mode),
+    Pair(Pair),
+    /// Shows this stop in the brake tab.
+    BrakeZone(usize),
+    /// Pointing on the brake plot: seconds from the brake point.
+    BrakeGraph(Interaction),
+    Sheet(String, Result<Box<Sheet>, String>),
+    MathInput(String),
+    AddMath,
+    RemoveMath(String),
+    AddChannel(String),
+    RemoveChannel(String),
+    TagInput(String),
+    AddTag,
+    RemoveTag(String),
+    Tagged(Result<Box<SessionRecord>, String>),
+    /// Keeps the reference lap when another session of the track opens,
+    /// or lets it go.
+    Pin(bool),
+    /// Lists the stretches by time lost, or round the lap.
+    ByLoss(bool),
+    /// Graphs against the reference lap's time, not distance.
+    TimeAxis(bool),
+    Nav(Nav),
+    /// The last run of the same car on the same track, for the setup.
+    Previous(String, Option<Box<SessionRecord>>),
+    CoachInput(String),
+    /// Opens the AI beside the analysis or over it, or puts it away.
+    Ai(Ai),
+    /// Shows an answer's laps and stretch in the graphs.
+    OpenInGraphs(String),
+    /// Shows these laps through this stretch in the graphs, with some of
+    /// the way in and out: a corner of an answer's table.
+    ShowStretch(Vec<Key>, (f64, f64)),
+    /// Shows these laps in the brake tab, at the stop for this corner.
+    ShowStop(Vec<Key>, Option<String>),
+    /// Opens or folds an earlier answer beside the analysis.
+    Unfold(String),
+    /// Opens the AI if it is put away and asks this: the question about
+    /// what is selected.
+    AskAbout(String),
+    /// Pointing and zooming on a lap panel of the board.
+    BoardGraph(PanelId, Interaction),
+    /// A button of a surface: sent to the agent with its context.
+    BoardAction(String, String),
+    /// Takes a surface off the board.
+    ClosePanel(String),
+    /// Puts a surface first on the board.
+    RaisePanel(String),
+    /// Puts the board back as it was before the last change.
+    UndoBoard,
+    ShowLog(bool),
+    /// Asks this question (an example on the empty board).
+    AskThis(String),
+    /// The board kept for a session, read when it opens.
+    BoardKept(String, vr_lab::board::Board),
+    /// Shows or hides what the coach is told with each question.
+    ShowBrief(bool),
+    /// Asks the coach what is typed, or the usual question.
+    Ask,
+    StopCoach,
+    Coach(coach::Event),
+}
+
+/// What the keyboard does, away from the text boxes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Nav {
+    /// Moves the cursor along the lap, metres; the window follows it.
+    Step(f64),
+    /// Narrows (below 1) or widens the window around the cursor.
+    Zoom(f64),
+    /// The whole lap.
+    Reset,
+    /// The stretch before (-1) or after (1) the one at the cursor.
+    Stretch(i32),
+    Mode(Mode),
+    /// Opens the AI beside the analysis, ready to type.
+    Ai,
+}
+
+/// Metres the cursor moves on an arrow, and with Shift.
+pub const STEP_M: f64 = 10.0;
+pub const LEAP_M: f64 = 100.0;
+
+impl Nav {
+    /// The key pressed, as a move: arrows step the cursor (Shift for
+    /// further), up and down zoom, Escape shows the whole lap, `[` and `]`
+    /// go from stretch to stretch, 1 to 5 open the tabs, `/` opens the AI.
+    pub fn of(key: &iced::keyboard::Key, shift: bool) -> Option<Nav> {
+        use iced::keyboard::Key;
+        use iced::keyboard::key::Named;
+        let step = if shift { LEAP_M } else { STEP_M };
+        Some(match key {
+            Key::Named(Named::ArrowLeft) => Nav::Step(-step),
+            Key::Named(Named::ArrowRight) => Nav::Step(step),
+            Key::Named(Named::ArrowUp) => Nav::Zoom(0.8),
+            Key::Named(Named::ArrowDown) => Nav::Zoom(1.25),
+            Key::Named(Named::Escape) => Nav::Reset,
+            Key::Character(c) => match c.as_str() {
+                "[" => Nav::Stretch(-1),
+                "]" => Nav::Stretch(1),
+                "/" => Nav::Ai,
+                d => {
+                    let n: usize = d.parse().ok()?;
+                    Nav::Mode(*Mode::ALL.get(n.checked_sub(1)?)?)
+                }
+            },
+            _ => return None,
+        })
+    }
+}
+
+fn key_pressed(e: iced::keyboard::Event) -> Option<Message> {
+    match e {
+        iced::keyboard::Event::KeyPressed { key, modifiers, .. } => {
+            Nav::of(&key, modifiers.shift()).map(Message::Nav)
+        }
+        _ => None,
+    }
+}
+
+/// Who said a line of the coach's conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Who {
+    User,
+    Coach,
+    /// What happened: a tool the agent ran, a refusal, an error.
+    Note,
+}
+
+/// The conversation with the coach.
+#[derive(Default)]
+pub struct Coach {
+    connect: Option<coach::Connect>,
+    tx: Option<UnboundedSender<AgentCmd>>,
+    /// The session is starting or running.
+    started: bool,
+    /// The prompt waiting for the session to start.
+    waiting: Option<String>,
+    pub agent: Option<String>,
+    turn: Turn,
+    pub busy: bool,
+    /// The tool the agent is running.
+    pub tool: Option<String>,
+    pub log: Vec<(Who, String)>,
+    pub input: String,
+    /// What the coach would be told now is shown above the conversation.
+    pub show_brief: bool,
+    /// The conversation is shown beside the board.
+    pub show_log: bool,
+    /// The dashboard the answers build.
+    pub board: vr_lab::board::Board,
+    /// The answer coming in, as written, and how many of its messages are
+    /// on the board already.
+    answer: String,
+    applied: usize,
+    question: String,
+    /// What each question was asked about, in a line: the laps and the
+    /// stretch, as they were then.
+    pub asked_with: HashMap<String, String>,
+    /// Earlier answers opened again beside the analysis; the others are
+    /// folded to a line.
+    pub unfolded: HashSet<String>,
+    /// The lap panels drawn, and why the others are not.
+    pub panels: HashMap<PanelId, LapPanel>,
+    pub problems: HashMap<PanelId, String>,
+    /// The canvases of the lap-time panels.
+    pub trends: HashMap<PanelId, Cache>,
+    /// Laps that could not be read, not asked for again.
+    failed: HashSet<Key>,
+    /// The boards before the last changes, the latest last: what undo
+    /// goes back to.
+    pub before: Vec<vr_lab::board::Board>,
+}
+
+/// How many boards back undo reaches.
+const UNDO_DEPTH: usize = 20;
+
+pub struct App {
+    store: SessionStore,
+    library: Option<Vec<Entry>>,
+    filter: String,
+    record: Option<SessionRecord>,
+    opening: Option<String>,
+    laps: Vec<LapRow>,
+    /// The laps compared; the first is the reference.
+    picked: Vec<Key>,
+    data: HashMap<Key, Arc<LapData>>,
+    loading: HashSet<Key>,
+    tracks: HashMap<String, Option<String>>,
+    channels: Vec<String>,
+    preset: Option<Preset>,
+    view: Option<View>,
+    window: (f64, f64),
+    cursor: Option<f64>,
+    graph_cache: Cache,
+    map_cache: Cache,
+    scatter_cache: Cache,
+    brake_cache: Cache,
+    exit_cache: Cache,
+    /// The stop picked in the brake tab, an index of the view's brakes;
+    /// none shows the one the first lap compared loses most in.
+    brake_zone: Option<usize>,
+    /// The stop to show by its corner, where none is picked: one an answer
+    /// opened.
+    brake_corner: Option<String>,
+    pub brake_cursor: Option<f64>,
+    trend_cache: Cache,
+    gaps_cache: Cache,
+    error: Option<String>,
+    tag_input: String,
+    mode: Mode,
+    pair: Pair,
+    /// The run sheet of the open session, once read.
+    sheet: Option<Sheet>,
+    math: Vec<Definition>,
+    math_input: String,
+    coach: Coach,
+    /// The last run of the open session's car on its track.
+    previous: Option<SessionRecord>,
+    /// A reference lap kept across sessions of its track.
+    pinned: Option<Key>,
+    /// The stretches by time lost instead of round the lap.
+    pub by_loss: bool,
+    pub time_axis: bool,
+    /// Where the AI is shown.
+    pub ai: Ai,
+    pub screen: Screen,
+    pub order: Order,
+    /// The lap list and the side panel (map, stretches) shown.
+    pub panels: (bool, bool),
+}
+
+/// The colors of the laps, the reference first: white, then colors that
+/// stay apart on a dark background.
+pub const LAP_COLORS: [Color; 5] = [
+    Color::from_rgb8(0xf4, 0xf4, 0xf5),
+    Color::from_rgb8(0xf9, 0x73, 0x16),
+    Color::from_rgb8(0x38, 0xbd, 0xf8),
+    Color::from_rgb8(0xa3, 0xe6, 0x35),
+    Color::from_rgb8(0xe8, 0x79, 0xf9),
+];
+
+const MAX_LAPS: usize = 5;
+
+/// Laps within a metre of each other are of the same track: the window
+/// stays where it was when the laps compared change.
+fn same_length(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1.0
+}
+
+/// The laps and the stretch the AI is told about, in a line.
+pub fn context_line(names: &[String], window: Option<(f64, f64)>, name: Option<&str>) -> String {
+    let laps = if names.is_empty() {
+        "周を選んでいません".to_string()
+    } else {
+        names.join("・")
+    };
+    match window {
+        Some((a, b)) => match name {
+            Some(n) => format!("{laps} · {n} {a:.0}–{b:.0} m"),
+            None => format!("{laps} · {a:.0}–{b:.0} m"),
+        },
+        None => format!("{laps} · 1 周全体"),
+    }
+}
+
+/// Metres shown either side of a stretch picked: some of the way in and
+/// out of it.
+fn margin(length: f64) -> f64 {
+    (length * 0.15).max(20.0)
+}
+
+/// The stretch a window is on: the one under its middle, when the window
+/// is no wider than that stretch picked with its margins.
+pub fn stretch_named<'a>(
+    spans: impl IntoIterator<Item = (&'a str, f64, f64)>,
+    (a, b): (f64, f64),
+) -> Option<&'a str> {
+    let mid = (a + b) / 2.0;
+    let (name, from, to) = spans
+        .into_iter()
+        .find(|(_, from, to)| mid >= *from && mid < *to)?;
+    let widest = to - from + 2.0 * margin(to - from) + 1.0;
+    (b - a <= widest).then_some(name)
+}
+
+/// The question about a stretch: where the difference comes from, and
+/// what to try.
+pub fn about_window(name: Option<&str>, (a, b): (f64, f64)) -> String {
+    let at = match name {
+        Some(n) => format!("{n}（{a:.0}–{b:.0} m）"),
+        None => format!("{a:.0}–{b:.0} m の区間"),
+    };
+    format!("{at}で、基準の周との差はどこから来ている？次の走行で試すことは？")
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// The kept sessions, newest first.
+pub fn load_library(store: &SessionStore) -> Result<Vec<Entry>, String> {
+    Ok(vr_lab::library::list(store, &Filter::default()))
+}
+
+pub fn open_session(store: &SessionStore, id: &str) -> Result<Box<SessionRecord>, String> {
+    store.find(id).map(Box::new).map_err(err)
+}
+
+pub fn load_lap(store: &SessionStore, key: &Key) -> Result<Arc<LapData>, String> {
+    vr_lab::lap::load(store, &key.session, key.lap, &Want::default())
+        .map(Arc::new)
+        .map_err(err)
+}
+
+pub fn previous(store: &SessionStore, r: &SessionRecord) -> Option<Box<SessionRecord>> {
+    vr_lab::race::previous(store, r).map(Box::new)
+}
+
+pub fn load_sheet(store: &SessionStore, id: &str) -> Result<Box<Sheet>, String> {
+    vr_lab::sheet::sheet(store, id).map(Box::new).map_err(err)
+}
+
+/// Runs blocking work off the interface's thread.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(f)
+        .await
+        .expect("the work does not panic")
+}
+
+impl App {
+    pub fn new(store: SessionStore) -> Self {
+        // The expressions kept from before, drawn as they were left.
+        let (math, error) = match vr_lab::math::load(store.dir()) {
+            Ok(m) => (m, None),
+            Err(e) => (Vec::new(), Some(format!("数式: {e}"))),
+        };
+        let channels = vr_lab::channels::DEFAULT
+            .iter()
+            .map(|s| s.to_string())
+            .chain(math.iter().map(|d| d.name.clone()))
+            .collect();
+        let preset = math.is_empty().then_some(Preset::Driver);
+        Self {
+            store,
+            library: None,
+            filter: String::new(),
+            record: None,
+            opening: None,
+            laps: Vec::new(),
+            picked: Vec::new(),
+            data: HashMap::new(),
+            loading: HashSet::new(),
+            tracks: HashMap::new(),
+            channels,
+            preset,
+            view: None,
+            window: (0.0, 1.0),
+            cursor: None,
+            graph_cache: Cache::new(),
+            map_cache: Cache::new(),
+            scatter_cache: Cache::new(),
+            brake_cache: Cache::new(),
+            exit_cache: Cache::new(),
+            brake_zone: None,
+            brake_corner: None,
+            brake_cursor: None,
+            trend_cache: Cache::new(),
+            gaps_cache: Cache::new(),
+            error,
+            tag_input: String::new(),
+            mode: Mode::Graphs,
+            pair: Pair::Grip,
+            sheet: None,
+            math,
+            math_input: String::new(),
+            coach: Coach::default(),
+            previous: None,
+            pinned: None,
+            by_loss: true,
+            time_axis: false,
+            ai: Ai::Closed,
+            screen: Screen::Library,
+            order: Order::Newest,
+            panels: (true, true),
+        }
+    }
+
+    /// The agent the coach asks.
+    pub fn with_coach(mut self, connect: coach::Connect) -> Self {
+        self.coach.connect = Some(connect);
+        self
+    }
+
+    pub fn boot(store: SessionStore) -> (Self, Task<Message>) {
+        let app = Self::new(store);
+        let task = app.refresh();
+        (app, task)
+    }
+
+    fn refresh(&self) -> Task<Message> {
+        let store = self.store.clone();
+        Task::perform(blocking(move || load_library(&store)), Message::Library)
+    }
+
+    /// The sessions the filter lets through (its words in the id, the
+    /// track, the car or a tag), newest first as kept.
+    pub fn shown_sessions(&self) -> Vec<&Entry> {
+        let f = self.filter.to_lowercase();
+        let mut shown: Vec<&Entry> = self
+            .library
+            .iter()
+            .flatten()
+            .filter(|e| {
+                f.is_empty()
+                    || [Some(&e.id), e.track.as_ref(), e.car.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .chain(&e.tags)
+                        .any(|s| s.to_lowercase().contains(&f))
+            })
+            .collect();
+        if self.order == Order::Track {
+            // Stable: equal times stay newest first.
+            shown.sort_by(|a, b| {
+                (&a.track, &a.car).cmp(&(&b.track, &b.car)).then_with(|| {
+                    match (a.best_lap_s, b.best_lap_s) {
+                        (Some(x), Some(y)) => x.total_cmp(&y),
+                        (x, y) => y.is_some().cmp(&x.is_some()),
+                    }
+                })
+            });
+        }
+        shown
+    }
+
+    /// Laps waiting to be read.
+    pub fn pending(&self) -> Vec<Key> {
+        self.loading.iter().cloned().collect()
+    }
+
+    fn load(&mut self, key: Key) -> Task<Message> {
+        if self.data.contains_key(&key) || !self.loading.insert(key.clone()) {
+            return Task::none();
+        }
+        let store = self.store.clone();
+        Task::perform(
+            blocking(move || {
+                let r = load_lap(&store, &key);
+                (key, r)
+            }),
+            |(k, r)| Message::Loaded(k, r),
+        )
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Library(Ok(entries)) => {
+                let first = entries.first().map(|e| e.id.clone());
+                for e in &entries {
+                    self.tracks.insert(e.id.clone(), e.track.clone());
+                }
+                self.library = Some(entries);
+                if self.record.is_none()
+                    && self.opening.is_none()
+                    && let Some(id) = first
+                {
+                    return self.update(Message::Open(id));
+                }
+            }
+            Message::Library(Err(e)) => self.error = Some(e),
+            // Nothing to analyse before a session is opened.
+            Message::Screen(Screen::Analysis)
+                if self.record.is_none() && self.opening.is_none() => {}
+            Message::Screen(screen) => self.screen = screen,
+            Message::Order(order) => self.order = order,
+            Message::Panel(Panel::Laps) => self.panels.0 = !self.panels.0,
+            Message::Panel(Panel::Side) => self.panels.1 = !self.panels.1,
+            Message::Filter(f) => self.filter = f,
+            Message::Refresh => return self.refresh(),
+            Message::Open(id) => {
+                self.screen = Screen::Analysis;
+                self.opening = Some(id.clone());
+                let store = self.store.clone();
+                return Task::perform(blocking(move || open_session(&store, &id)), Message::Opened);
+            }
+            Message::Opened(Ok(r)) => {
+                self.opening = None;
+                self.error = None;
+                self.laps = r
+                    .laps
+                    .iter()
+                    .map(|l| LapRow {
+                        lap: l.lap,
+                        time_s: l.time_s,
+                        pit: l.pit,
+                        invalid: l.invalid,
+                    })
+                    .collect();
+                self.tracks.insert(r.id.clone(), r.track.clone());
+                // The best lap against the next best: where the time is.
+                let mut clean: Vec<&vr_engine::LapRecord> =
+                    r.laps.iter().filter(|l| l.is_clean()).collect();
+                clean.sort_by(|a, b| {
+                    a.time_s
+                        .unwrap_or(f64::MAX)
+                        .total_cmp(&b.time_s.unwrap_or(f64::MAX))
+                });
+                self.picked = clean
+                    .iter()
+                    .take(2)
+                    .map(|l| Key {
+                        session: r.id.clone(),
+                        lap: l.lap,
+                    })
+                    .collect();
+                // The pinned lap of another run of the track against this
+                // run's best.
+                if let Some(p) = &self.pinned
+                    && p.session != r.id
+                    && self.tracks.get(&p.session) == Some(&r.track)
+                {
+                    self.picked.truncate(1);
+                    self.picked.insert(0, p.clone());
+                }
+                let id = r.id.clone();
+                self.record = Some(*r);
+                self.gaps_cache.clear();
+                // Each session has its own board.
+                self.coach.board = vr_lab::board::Board::default();
+                self.coach.before.clear();
+                self.coach.panels.clear();
+                self.coach.problems.clear();
+                self.view = None;
+                self.cursor = None;
+                self.sheet = None;
+                self.previous = None;
+                let mut tasks: Vec<Task<Message>> = self
+                    .picked
+                    .clone()
+                    .into_iter()
+                    .map(|k| self.load(k))
+                    .collect();
+                let store = self.store.clone();
+                let kept = vr_lab::board::path(store.dir(), &id);
+                let board_of = id.clone();
+                tasks.push(Task::perform(
+                    blocking(move || {
+                        let text = std::fs::read_to_string(kept).unwrap_or_default();
+                        (board_of, vr_lab::board::Board::from_lines(&text))
+                    }),
+                    |(id, b)| Message::BoardKept(id, b),
+                ));
+                tasks.push(Task::perform(
+                    blocking(move || {
+                        let s = load_sheet(&store, &id);
+                        (id, s)
+                    }),
+                    |(id, s)| Message::Sheet(id, s),
+                ));
+                if let Some(r) = self.record.clone() {
+                    let store = self.store.clone();
+                    tasks.push(Task::perform(
+                        blocking(move || (r.id.clone(), previous(&store, &r))),
+                        |(id, p)| Message::Previous(id, p),
+                    ));
+                }
+                self.rebuild();
+                return Task::batch(tasks);
+            }
+            Message::Opened(Err(e)) => {
+                self.opening = None;
+                self.error = Some(e);
+            }
+            Message::Toggle(lap) => {
+                let Some(r) = &self.record else {
+                    return Task::none();
+                };
+                let key = Key {
+                    session: r.id.clone(),
+                    lap,
+                };
+                if let Some(i) = self.picked.iter().position(|k| *k == key) {
+                    self.picked.remove(i);
+                    self.rebuild();
+                } else if self.picked.len() < MAX_LAPS {
+                    self.picked.push(key.clone());
+                    let task = self.load(key);
+                    self.rebuild();
+                    return task;
+                }
+            }
+            Message::Reference(key) => {
+                if let Some(i) = self.picked.iter().position(|k| *k == key) {
+                    let k = self.picked.remove(i);
+                    self.picked.insert(0, k);
+                    self.rebuild();
+                }
+            }
+            Message::Inspect(lap) => {
+                let Some(r) = &self.record else {
+                    return Task::none();
+                };
+                let key = Key {
+                    session: r.id.clone(),
+                    lap,
+                };
+                self.mode = Mode::Graphs;
+                self.picked.truncate(1);
+                let task = if self.picked.first() == Some(&key) {
+                    Task::none()
+                } else {
+                    self.picked.push(key.clone());
+                    self.load(key)
+                };
+                self.rebuild();
+                return task;
+            }
+            Message::Loaded(key, result) => {
+                self.loading.remove(&key);
+                match result {
+                    Ok(d) => {
+                        self.data.insert(key, d);
+                    }
+                    Err(e) => {
+                        self.picked.retain(|k| *k != key);
+                        self.coach.failed.insert(key);
+                        self.error = Some(e);
+                    }
+                }
+                self.rebuild();
+                return self.refresh_panels();
+            }
+            Message::Graph(i) => match i {
+                Interaction::Hover(m) => {
+                    self.cursor = m;
+                    // The answers beside the graphs point at the same place.
+                    if let (Some(m), Ai::Side) = (m, self.ai) {
+                        for p in self.coach.panels.values_mut() {
+                            if m >= p.window.0 && m <= p.window.1 {
+                                p.cursor = Some(m);
+                            }
+                        }
+                    }
+                }
+                Interaction::Zoom { at, factor } => self.zoom(at, factor),
+                Interaction::Pan(dm) => self.pan(dm),
+                Interaction::Reset => self.reset(),
+            },
+            Message::Pick(m) => {
+                self.cursor = Some(m);
+                if self.zoomed() {
+                    let half = (self.window.1 - self.window.0) / 2.0;
+                    self.set_window(m - half, m + half);
+                }
+            }
+            Message::BrakeZone(i) => {
+                self.brake_zone = Some(i);
+                self.brake_corner = None;
+                self.brake_cursor = None;
+                self.brake_cache.clear();
+                self.exit_cache.clear();
+            }
+            // The plot shows the whole stop: only the pointer moves.
+            Message::BrakeGraph(Interaction::Hover(at)) => self.brake_cursor = at,
+            Message::BrakeGraph(_) => {}
+            Message::Segment(i) => {
+                if let Some(r) = self.view.as_ref().and_then(|v| v.rows.get(i)) {
+                    let (a, b) = (r.segment.from_m, r.segment.to_m);
+                    let pad = margin(b - a);
+                    self.set_window(a - pad, b + pad);
+                }
+            }
+            Message::Preset(p) => {
+                self.preset = Some(p);
+                self.channels = p.channels().iter().map(|s| s.to_string()).collect();
+                self.rebuild();
+            }
+            Message::AddChannel(key) => {
+                if !self.channels.contains(&key) {
+                    self.channels.push(key);
+                    self.preset = None;
+                    self.rebuild();
+                }
+            }
+            Message::RemoveChannel(key) => {
+                self.channels.retain(|k| *k != key);
+                self.preset = None;
+                self.rebuild();
+            }
+            Message::TagInput(t) => self.tag_input = t,
+            Message::AddTag => {
+                let tag = std::mem::take(&mut self.tag_input);
+                return self.tag(vec![tag], Vec::new());
+            }
+            Message::RemoveTag(tag) => return self.tag(Vec::new(), vec![tag]),
+            Message::Tagged(Ok(r)) => {
+                if let Some(lib) = &mut self.library
+                    && let Some(e) = lib.iter_mut().find(|e| e.id == r.id)
+                {
+                    e.tags.clone_from(&r.tags);
+                }
+                if self.record.as_ref().is_some_and(|o| o.id == r.id) {
+                    self.record = Some(*r);
+                    self.gaps_cache.clear();
+                }
+            }
+            Message::Tagged(Err(e)) => self.error = Some(e),
+            Message::Mode(m) => {
+                self.mode = m;
+                // A tab is a look at the analysis: the board steps aside
+                // for it and stays at hand.
+                if self.ai == Ai::Full {
+                    self.ai = Ai::Side;
+                }
+            }
+            Message::Ai(a) => {
+                self.ai = a;
+                if a != Ai::Closed {
+                    return iced::widget::operation::focus(AI_INPUT);
+                }
+            }
+            Message::OpenInGraphs(surface) => return self.open_in_graphs(&surface),
+            Message::ShowStretch(keys, (a, b)) => {
+                let pad = margin(b - a);
+                return self.show_in_graphs(keys, (a - pad, b + pad));
+            }
+            Message::ShowStop(keys, corner) => {
+                if keys.is_empty() {
+                    return Task::none();
+                }
+                self.brake_zone = None;
+                self.brake_corner = corner;
+                self.brake_cursor = None;
+                let task = self.show_in_graphs(keys, (0.0, 1e9));
+                self.mode = Mode::Brakes;
+                return task;
+            }
+            Message::Unfold(surface) => {
+                if !self.coach.unfolded.remove(&surface) {
+                    self.coach.unfolded.insert(surface);
+                }
+            }
+            Message::AskAbout(q) => {
+                if self.ai == Ai::Closed {
+                    self.ai = Ai::Side;
+                }
+                self.coach.input = q;
+                return self.ask();
+            }
+            Message::Pair(p) => {
+                self.pair = p;
+                self.rebuild();
+            }
+            Message::Sheet(id, result) => {
+                if self.record.as_ref().is_some_and(|r| r.id == id) {
+                    match result {
+                        Ok(s) => {
+                            self.sheet = Some(*s);
+                            self.trend_cache.clear();
+                        }
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+            }
+            Message::MathInput(t) => self.math_input = t,
+            Message::AddMath => match vr_lab::math::definition(&self.math_input) {
+                Ok(d) => {
+                    self.math.retain(|m| m.name != d.name);
+                    if !self.channels.contains(&d.name) {
+                        self.channels.push(d.name.clone());
+                    }
+                    self.math.push(d);
+                    self.math_input.clear();
+                    self.preset = None;
+                    self.error = None;
+                    self.keep_math();
+                    self.rebuild();
+                }
+                Err(e) => self.error = Some(format!("数式: {e}")),
+            },
+            Message::RemoveMath(name) => {
+                self.math.retain(|m| m.name != name);
+                self.channels.retain(|k| *k != name);
+                self.keep_math();
+                self.rebuild();
+            }
+            Message::ByLoss(on) => self.by_loss = on,
+            Message::TimeAxis(on) => {
+                self.time_axis = on;
+                self.graph_cache.clear();
+            }
+            Message::ShowBrief(on) => self.coach.show_brief = on,
+            Message::Nav(nav) => return self.nav(nav),
+            Message::Pin(on) => {
+                self.pinned = if on {
+                    self.picked.first().cloned()
+                } else {
+                    None
+                };
+                // Let go of a lap of another session: it was only there
+                // as the pin.
+                let mine = |k: &Key| self.record.as_ref().is_some_and(|r| r.id == k.session);
+                if !on && self.picked.first().is_some_and(|k| !mine(k)) {
+                    self.picked.remove(0);
+                    self.rebuild();
+                }
+            }
+            Message::Previous(id, p) => {
+                if self.record.as_ref().is_some_and(|r| r.id == id) {
+                    self.previous = p.map(|b| *b);
+                }
+            }
+            Message::CoachInput(t) => self.coach.input = t,
+            Message::Ask => return self.ask(),
+            Message::StopCoach => {
+                if let Some(tx) = &self.coach.tx {
+                    let _ = tx.send(AgentCmd::Cancel);
+                }
+            }
+            Message::Coach(e) => return self.coached(e),
+            Message::BoardGraph(id, i) => {
+                // The panels of one answer look at the same place.
+                for (_, p) in self.coach.panels.iter_mut().filter(|(k, _)| k.0 == id.0) {
+                    p.interact(i);
+                }
+                // Beside the graphs, the graphs follow the answer's cursor.
+                if let (Interaction::Hover(Some(m)), Ai::Side, Some(_)) = (i, self.ai, &self.view) {
+                    self.cursor = Some(m.clamp(0.0, self.length()));
+                }
+            }
+            Message::BoardAction(surface, id) => return self.board_action(&surface, &id),
+            Message::ClosePanel(surface) => {
+                if !self.coach.board.surfaces.iter().any(|s| s.id == surface) {
+                    return Task::none();
+                }
+                self.remember();
+                self.coach.board.surfaces.retain(|s| s.id != surface);
+                self.keep_board();
+                return self.refresh_panels();
+            }
+            Message::RaisePanel(surface) => {
+                let b = &self.coach.board.surfaces;
+                if let Some(i) = b.iter().position(|s| s.id == surface).filter(|i| *i > 0) {
+                    self.remember();
+                    let s = self.coach.board.surfaces.remove(i);
+                    self.coach.board.surfaces.insert(0, s);
+                    self.keep_board();
+                }
+            }
+            Message::UndoBoard => {
+                if self.coach.busy {
+                    return Task::none();
+                }
+                if let Some(b) = self.coach.before.pop() {
+                    self.coach.board = b;
+                    self.keep_board();
+                    return self.refresh_panels();
+                }
+            }
+            Message::ShowLog(on) => self.coach.show_log = on,
+            Message::BoardKept(id, board) => {
+                if self.record.as_ref().is_some_and(|r| r.id == id) {
+                    self.coach.board = board;
+                    self.coach.panels.clear();
+                    return self.refresh_panels();
+                }
+            }
+            Message::AskThis(q) => {
+                self.coach.input = q;
+                return self.ask();
+            }
+        }
+        Task::none()
+    }
+
+    fn tag(&self, add: Vec<String>, remove: Vec<String>) -> Task<Message> {
+        let Some(id) = self.record.as_ref().map(|r| r.id.clone()) else {
+            return Task::none();
+        };
+        let store = self.store.clone();
+        Task::perform(
+            blocking(move || {
+                let add: Vec<&str> = add.iter().map(String::as_str).collect();
+                let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
+                store.tag(&id, &add, &remove).map(Box::new).map_err(err)
+            }),
+            Message::Tagged,
+        )
+    }
+
+    /// The open session lap by lap.
+    pub fn race_log(&self) -> Vec<vr_lab::race::LapLog> {
+        self.record
+            .as_ref()
+            .map_or_else(Vec::new, vr_lab::race::log)
+    }
+
+    /// The setup of the open session against the last run's.
+    pub fn setup_rows(&self) -> Vec<vr_lab::race::SetupRow> {
+        let Some(now) = self.record.as_ref().and_then(|r| r.setup.as_ref()) else {
+            return Vec::new();
+        };
+        vr_lab::race::setup_rows(now, self.previous.as_ref().and_then(|p| p.setup.as_ref()))
+    }
+
+    /// The stretches in the order listed: round the lap, or by what the
+    /// first lap compared lost against the reference, most first (gains
+    /// last, stretches with nothing to compare at the end).
+    pub fn stretch_order(&self) -> Vec<usize> {
+        let Some(v) = &self.view else {
+            return Vec::new();
+        };
+        let mut order: Vec<usize> = (0..v.rows.len()).collect();
+        if self.by_loss {
+            let loss = |i: usize| {
+                v.rows[i]
+                    .laps
+                    .get(1)
+                    .map_or(f64::NEG_INFINITY, |l| l.delta_s)
+            };
+            order.sort_by(|a, b| loss(*b).total_cmp(&loss(*a)));
+        }
+        order
+    }
+
+    /// The reference lap kept across sessions.
+    pub fn pinned(&self) -> Option<&Key> {
+        self.pinned.as_ref()
+    }
+
+    fn length(&self) -> f64 {
+        self.view.as_ref().map_or(1.0, |v| v.length.max(1.0))
+    }
+
+    /// What the analysis shows, by name: the tab, or the AI's board.
+    pub fn screen_name(&self) -> &'static str {
+        if self.ai == Ai::Full {
+            "AI のボード"
+        } else {
+            self.mode.label()
+        }
+    }
+
+    /// Whether the window shows less than the whole lap. A window within 2 %
+    /// of the lap is the lap: the edges are rounding, not a choice.
+    /// Zoomed on a tab that draws along the lap: a stretch to ask about.
+    /// The tables (run sheet, race, setup) hold every lap whatever the
+    /// zoom.
+    pub fn on_stretch(&self) -> bool {
+        self.mode.on_distance() && self.zoomed()
+    }
+
+    pub fn zoomed(&self) -> bool {
+        self.window.1 - self.window.0 < self.length() * 0.98
+    }
+
+    fn set_window(&mut self, a: f64, b: f64) {
+        let len = self.length();
+        let span = (b - a).clamp(20.0, len);
+        let a = a.clamp(0.0, (len - span).max(0.0));
+        self.window = (a, a + span);
+        self.graph_cache.clear();
+        self.scatter_cache.clear();
+    }
+
+    /// Keeps the expressions for the next start and for `vr lab`.
+    fn keep_math(&mut self) {
+        if let Err(e) = vr_lab::math::save(self.store.dir(), &self.math) {
+            self.error = Some(format!("数式を保存できません: {e}"));
+        }
+    }
+
+    fn nav(&mut self, nav: Nav) -> Task<Message> {
+        let (a, b) = self.window;
+        let at = self.cursor.unwrap_or((a + b) / 2.0);
+        match nav {
+            Nav::Step(dm) => {
+                let m = (at + dm).clamp(0.0, self.length());
+                self.cursor = Some(m);
+                // Out past either edge, the window follows by as much.
+                self.pan((m - a).min(0.0) + (m - b).max(0.0));
+                self.graph_cache.clear();
+            }
+            Nav::Zoom(f) => self.zoom(at, f),
+            Nav::Reset => self.reset(),
+            Nav::Mode(m) => return self.update(Message::Mode(m)),
+            Nav::Ai => {
+                let to = if self.ai == Ai::Closed {
+                    Ai::Side
+                } else {
+                    self.ai
+                };
+                return self.update(Message::Ai(to));
+            }
+            Nav::Stretch(d) => {
+                let Some(v) = &self.view else {
+                    return Task::none();
+                };
+                let now = v
+                    .rows
+                    .iter()
+                    .position(|r| at < r.segment.to_m)
+                    .unwrap_or(v.rows.len().saturating_sub(1));
+                let Some(i) = now.checked_add_signed(d as isize) else {
+                    return Task::none();
+                };
+                if let Some(r) = v.rows.get(i) {
+                    self.cursor = Some((r.segment.from_m + r.segment.to_m) / 2.0);
+                    return self.update(Message::Segment(i));
+                }
+            }
+        }
+        Task::none()
+    }
+
+    fn zoom(&mut self, at: f64, factor: f64) {
+        let (a, b) = self.window;
+        self.set_window(at - (at - a) * factor, at + (b - at) * factor);
+    }
+
+    fn pan(&mut self, dm: f64) {
+        let (a, b) = self.window;
+        self.set_window(a + dm, b + dm);
+    }
+
+    fn reset(&mut self) {
+        let len = self.length();
+        self.window = (0.0, len);
+        self.graph_cache.clear();
+        self.scatter_cache.clear();
+    }
+
+    /// The grid rows in the window.
+    fn window_rows(&self, v: &View) -> std::ops::Range<usize> {
+        let g = &v.overlay.grid;
+        let lo = g.partition_point(|m| *m < self.window.0);
+        let hi = g.partition_point(|m| *m <= self.window.1);
+        lo..hi.max(lo)
+    }
+
+    /// Each channel's spread over the window, lap by lap, the mean weighted
+    /// by time: what the engineer reads off a stretch zoomed in on.
+    pub fn window_stats(&self) -> Vec<(String, Vec<Option<Span>>)> {
+        let Some(v) = &self.view else {
+            return Vec::new();
+        };
+        let rows = self.window_rows(v);
+        self.channels
+            .iter()
+            .map(|k| {
+                let per_lap = v
+                    .overlay
+                    .laps
+                    .iter()
+                    .map(|l| {
+                        let c = l.channels.get(k)?.get(rows.clone())?;
+                        vr_lab::stats::span(l.time.get(rows.clone())?, c)
+                    })
+                    .collect();
+                (k.clone(), per_lap)
+            })
+            .collect()
+    }
+
+    /// Each lap's time through the window.
+    pub fn window_times(&self) -> Vec<Option<f64>> {
+        let Some(v) = &self.view else {
+            return Vec::new();
+        };
+        let rows = self.window_rows(v);
+        v.overlay
+            .laps
+            .iter()
+            .map(|l| {
+                let (a, b) = (rows.start, rows.end.checked_sub(1)?);
+                (b > a).then(|| l.time[b] - l.time[a])
+            })
+            .collect()
+    }
+
+    /// The points of the pair in the window, a series per lap, at most
+    /// `max` each.
+    pub fn scatter_points(&self, max: usize) -> Vec<Vec<(f64, f64)>> {
+        let Some(v) = &self.view else {
+            return Vec::new();
+        };
+        let rows = self.window_rows(v);
+        let (kx, ky) = self.pair.keys();
+        v.overlay
+            .laps
+            .iter()
+            .map(|l| {
+                let (Some(xs), Some(ys)) = (l.channels.get(kx), l.channels.get(ky)) else {
+                    return Vec::new();
+                };
+                let all: Vec<(f64, f64)> = rows
+                    .clone()
+                    .filter_map(|i| {
+                        let (x, y) = (*xs.get(i)?, *ys.get(i)?);
+                        (x.is_finite() && y.is_finite() && self.pair.keeps(x)).then_some((x, y))
+                    })
+                    .collect();
+                if all.len() <= max || max == 0 {
+                    return all;
+                }
+                (0..max).map(|i| all[i * all.len() / max]).collect()
+            })
+            .collect()
+    }
+
+    /// The stop shown in the brake tab: the one picked, else the one the
+    /// first lap compared loses most in (the reference's first alone).
+    pub fn stop(&self) -> Option<usize> {
+        let v = self.view.as_ref()?;
+        if v.brakes.is_empty() {
+            return None;
+        }
+        self.brake_zone
+            .or_else(|| pick_stop(&v.brakes, &v.exits, self.brake_corner.as_deref()))
+    }
+
+    /// Puts the loaded laps on one distance again.
+    fn rebuild(&mut self) {
+        self.brake_cache.clear();
+        self.exit_cache.clear();
+        self.graph_cache.clear();
+        self.map_cache.clear();
+        self.scatter_cache.clear();
+        let keys: Vec<Key> = self
+            .picked
+            .iter()
+            .filter(|k| self.data.contains_key(*k))
+            .cloned()
+            .collect();
+        if keys.is_empty() {
+            self.view = None;
+            return;
+        }
+        let mut need: Vec<&str> = self.channels.iter().map(String::as_str).collect();
+        let (px, py) = self.pair.keys();
+        need.extend(["speed_kmh", "brake_pct", "throttle_pct", px, py]);
+        let raw = vr_lab::math::needs(&need, &self.math);
+        let mut failed = None;
+        let laps: Vec<LapData> = keys
+            .iter()
+            .map(|k| {
+                let d = &self.data[k];
+                let mut l = d.clone_without_channels();
+                for c in &raw {
+                    if let Some(v) = d.channels.get(c) {
+                        l.channels.insert(c.clone(), v.clone());
+                    }
+                }
+                if let Err(e) = vr_lab::math::apply(&mut l, &self.math) {
+                    failed = Some(format!("数式: {e}"));
+                }
+                l
+            })
+            .collect();
+        if let Some(e) = failed {
+            self.error = Some(e);
+        }
+        let overlay = compare::overlay(&laps, 1.0);
+        let delta = overlay
+            .laps
+            .iter()
+            .map(|l| compare::delta(&overlay.laps[0], l))
+            .collect();
+        let reference = &self.data[&keys[0]];
+        let track = self.tracks.get(&keys[0].session).cloned().flatten();
+        let segments = compare::segments(track.as_deref(), reference.length_m);
+        let rows = compare::by_segment(&overlay, &segments, 0);
+        let ideal = compare::ideal(&rows);
+        let Corners {
+            stops: brakes,
+            exits,
+            balance,
+            lines,
+        } = {
+            let laps: Vec<&LapData> = keys.iter().map(|k| self.data[k].as_ref()).collect();
+            corners(&laps, &segments)
+        };
+        let shown: Vec<&LapData> = keys.iter().map(|k| self.data[k].as_ref()).collect();
+        let tyres = vr_lab::tyres::tyres(&shown);
+        let platform = vr_lab::platform::platform(&shown);
+        let named = |r: &&SegmentRow| {
+            !r.segment.name.ends_with("手前") && r.segment.name != vr_server::lake::START_STRAIGHT
+        };
+        let marks = rows
+            .iter()
+            .filter(named)
+            .map(|r| (r.segment.name.clone(), r.segment.from_m))
+            .collect();
+        let labels = rows
+            .iter()
+            .filter(named)
+            .map(|r| {
+                (
+                    r.segment.name.clone(),
+                    (r.segment.from_m + r.segment.to_m) / 2.0,
+                )
+            })
+            .collect();
+        let stretches = rows
+            .iter()
+            .filter_map(|r| {
+                let d = r.laps.get(1)?.delta_s;
+                let strength = (d.abs() / 0.05).clamp(0.25, 1.0) as f32;
+                let c = gain_color(d);
+                Some((r.segment.from_m, r.segment.to_m, Color { a: strength, ..c }))
+            })
+            .collect();
+        let names = keys
+            .iter()
+            .map(|k| {
+                let mine = self.record.as_ref().is_some_and(|r| r.id == k.session);
+                if mine {
+                    format!("L{}", k.lap)
+                } else {
+                    format!("{} L{}", &k.session[..8.min(k.session.len())], k.lap)
+                }
+            })
+            .collect();
+        let adjustments = match &self.record {
+            Some(r) => keys
+                .iter()
+                .filter(|k| k.session == r.id)
+                .flat_map(|k| {
+                    vr_lab::race::adjustments_on(r, &self.data[k])
+                        .into_iter()
+                        .map(move |(m, what)| (m, format!("L{} {what}", k.lap)))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let length = overlay.grid.last().copied().unwrap_or(1.0).max(1.0);
+        let same = self
+            .view
+            .as_ref()
+            .is_some_and(|v| same_length(v.length, length));
+        self.view = Some(View {
+            keys,
+            line: map::Line {
+                distance: reference.distance.clone(),
+                x: reference.x.clone(),
+                y: reference.y.clone(),
+            },
+            overlay,
+            delta,
+            rows,
+            ideal,
+            length,
+            names,
+            marks,
+            labels,
+            adjustments,
+            stretches,
+            brakes,
+            exits,
+            balance,
+            lines,
+            tyres,
+            platform,
+        });
+        if self
+            .view
+            .as_ref()
+            .is_some_and(|v| self.brake_zone.is_some_and(|i| i >= v.brakes.len()))
+        {
+            self.brake_zone = None;
+        }
+        if !same {
+            self.window = (0.0, length);
+        }
+    }
+
+    /// The keys pressed outside the text boxes, as moves.
+    pub fn subscription(&self) -> iced::Subscription<Message> {
+        iced::keyboard::listen().filter_map(key_pressed)
+    }
+
+    pub fn title(&self) -> String {
+        match &self.record {
+            Some(r) => format!(
+                "vr studio — {}",
+                r.track.as_deref().unwrap_or(r.id.as_str())
+            ),
+            None => "vr studio".into(),
+        }
+    }
+}
+
+/// Channels of the four wheels drawn on one scale, to be compared.
+fn share(key: &str) -> Option<&'static str> {
+    let rest = vr_lab::lap::WHEELS
+        .iter()
+        .find_map(|(p, _)| key.strip_prefix(p))?;
+    Some(match rest {
+        "temp_i_c" | "temp_m_c" | "temp_o_c" | "core_c" | "surface_m_c" => "tyre_temp",
+        "pressure_kpa" | "hot_kpa" => "pressure",
+        "ride_mm" => "ride",
+        "shock_mps" => "shock",
+        "travel_mm" => "travel",
+        "load_n" => "load",
+        "brake_temp_c" => "brake_temp",
+        "speed_kmh" => "wheel_speed",
+        _ => return None,
+    })
+}
+
+/// `+0.042`, `-0.010`, and `0.000` for what rounds to nothing.
+pub fn signed(d: f64) -> String {
+    if d.abs() < 0.0005 {
+        "0.000".into()
+    } else {
+        format!("{d:+.3}")
+    }
+}
+
+/// Red for time lost, green for time gained, grey within 5 ms.
+fn gain_color(d: f64) -> Color {
+    if d > 0.005 {
+        Color::from_rgb8(0xf8, 0x71, 0x71)
+    } else if d < -0.005 {
+        Color::from_rgb8(0x4a, 0xde, 0x80)
+    } else {
+        Color::from_rgb8(0xa1, 0xa1, 0xaa)
+    }
+}
+
+trait CloneWithout {
+    fn clone_without_channels(&self) -> LapData;
+}
+
+impl CloneWithout for LapData {
+    fn clone_without_channels(&self) -> LapData {
+        LapData {
+            session: self.session.clone(),
+            lap: self.lap,
+            time_s: self.time_s,
+            length_m: self.length_m,
+            source: self.source,
+            distance: self.distance.clone(),
+            time: self.time.clone(),
+            channels: Default::default(),
+            x: Vec::new(),
+            y: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

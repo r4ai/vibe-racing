@@ -1,0 +1,11 @@
+//! The studio: kept sessions analysed on screen, the way a race engineer
+//! reads data. Every number comes from `vr-lab`, the same as `vr lab`.
+
+pub mod app;
+pub mod coach;
+pub mod corner_line;
+pub mod fonts;
+pub mod graph;
+pub mod map;
+mod paint;
+pub mod scatter;

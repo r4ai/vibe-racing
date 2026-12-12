@@ -5,6 +5,7 @@ mod control;
 mod doctor;
 mod inbox;
 mod keys;
+mod lab;
 mod logging;
 mod mcp;
 mod out;
@@ -87,6 +88,10 @@ enum Cmd {
         /// Do not keep sessions (`vr sessions`).
         #[arg(long)]
         no_sessions: bool,
+        /// Keep the sessions of a replay or the demo race too, e.g. to try
+        /// the analyzer (`vr-studio`) without a game.
+        #[arg(long, conflicts_with = "no_sessions")]
+        keep_sessions: bool,
         /// Do not read the telemetry files the game leaves behind.
         #[arg(long)]
         no_import: bool,
@@ -231,6 +236,12 @@ enum Cmd {
     Sessions {
         #[command(subcommand)]
         cmd: sessions::SessionsCmd,
+    },
+    /// Analysis of kept sessions: the library, laps side by side corner by
+    /// corner, channel statistics and histograms (what the studio shows).
+    Lab {
+        #[command(subcommand)]
+        cmd: lab::LabCmd,
     },
     /// Ask the kept sessions anything in SQL (DuckDB): every frame driven,
     /// every car, every corner of every lap. `--schema` tells the tables.
@@ -428,6 +439,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             record_hz,
             if_needed,
             no_sessions,
+            keep_sessions,
             no_import,
             control_bypass,
         } => {
@@ -436,7 +448,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             // Demo races are not the driver's.
-            let keep = cli.src.keeps_sessions(no_sessions);
+            let keep = cli.src.keeps(keep_sessions, no_sessions);
             let record = record.map(|p| (p, record_hz));
             serve(&cli.src, port, record, keep, !no_import, control_bypass)
         }
@@ -476,6 +488,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Cmd::Skill { cmd } => skill::run(cmd),
         Cmd::Sessions { cmd } => sessions::run(cmd, fmt),
+        Cmd::Lab { cmd } => lab::run(cmd, fmt),
         Cmd::Query { sql, schema } => query(sql, schema, server, fmt),
         cmd => {
             let backend = client::resolve(&cli.src, server)?;

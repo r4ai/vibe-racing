@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use crate::config::resolve_program;
+use vr_agent::command::resolve_program;
 
 /// The words of a command line; quotes keep one with spaces together.
 fn words(line: &str) -> Vec<String> {

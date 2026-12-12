@@ -1,0 +1,1023 @@
+//! A session as it went: each lap with its position and what happened on
+//! it (flags, places won and lost, the pits, incidents), and the garage
+//! setup next to the one run before with the same car and track. What the
+//! browser page showed before the studio, now for the studio and `vr lab`.
+
+use serde::Serialize;
+use vr_core::{Flag, Setup};
+use vr_engine::SessionRecord;
+use vr_engine::render::fmt_lap;
+use vr_engine::{Event, EventKind};
+use vr_server::SessionStore;
+
+/// One lap of the player and what happened on it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LapLog {
+    pub lap: i32,
+    /// None for the lap still running when the session ended.
+    pub time_s: Option<f64>,
+    pub position: Option<u32>,
+    pub pit: bool,
+    pub invalid: bool,
+    pub caution: bool,
+    pub fuel_used_l: Option<f64>,
+    /// Seconds behind the car one place ahead as the lap ended, and the
+    /// car one place behind behind the player: whether a gap closed or
+    /// grew. From when each crossed the line on the same lap.
+    pub ahead_s: Option<f64>,
+    pub behind_s: Option<f64>,
+    /// The player had an incident or went off on the lap.
+    pub incident: bool,
+    pub events: Vec<String>,
+}
+
+impl LapLog {
+    /// The lap says nothing about pace: the pits, a flag, an incident or
+    /// a time that does not count.
+    pub fn compromised(&self) -> bool {
+        self.pit || self.invalid || self.caution || self.incident
+    }
+}
+
+/// The gap to the leader on the final standings: laps down for a car
+/// lapped, as timing screens show it, else the time.
+pub fn gap_text(laps: Option<i32>, leader_laps: Option<i32>, gap_s: Option<f64>) -> String {
+    if let (Some(n), Some(lead)) = (laps, leader_laps)
+        && n < lead
+    {
+        return format!("+{} 周", lead - n);
+    }
+    match gap_s {
+        None => "--".into(),
+        Some(g) if g.abs() < 0.0005 => "トップ".into(),
+        Some(g) => format!("+{g:.3}"),
+    }
+}
+
+/// The best lap of a session that counts.
+pub fn best_lap(r: &SessionRecord) -> Option<f64> {
+    r.laps
+        .iter()
+        .filter(|l| !l.invalid)
+        .filter_map(|l| l.time_s)
+        .min_by(f64::total_cmp)
+}
+
+/// The lap the dashboard's `best` names: the fastest outside the pits and
+/// not taken away.
+pub fn best_clean(r: &SessionRecord) -> Option<i32> {
+    crate::board::best(
+        r.laps
+            .iter()
+            .map(|l| (l.lap, l.time_s, !l.pit && !l.invalid)),
+    )
+}
+
+/// A flag by its name on a Japanese timing screen.
+pub fn flag_name(f: Flag) -> String {
+    match f {
+        Flag::Green => "緑旗".into(),
+        Flag::Yellow => "黄旗".into(),
+        Flag::YellowWaving => "黄旗（振動）".into(),
+        Flag::Caution => "セーフティカー".into(),
+        Flag::Red => "赤旗".into(),
+        Flag::Blue => "青旗".into(),
+        Flag::White => "白旗".into(),
+        Flag::Checkered => "チェッカー".into(),
+        Flag::Black => "黒旗".into(),
+        Flag::Repair => "オレンジボール".into(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// What an event says to the driver, in Japanese; none for what does not
+/// belong in the log (laps, phases, other cars' stops).
+pub fn say(e: &Event) -> Option<String> {
+    Some(match &e.kind {
+        EventKind::FlagRaised { flag } => flag_name(*flag),
+        EventKind::PositionChanged { from, to } => format!("P{from} → P{to}"),
+        EventKind::PersonalBest { time_s, .. } => format!("自己ベスト {}", fmt_lap(*time_s)),
+        EventKind::PitEntry { is_player, .. } if *is_player => "ピットイン".into(),
+        EventKind::PitExit { is_player, .. } if *is_player => "ピットアウト".into(),
+        EventKind::Incident { added, total, .. } => {
+            format!("インシデント +{added}（計 {total}）")
+        }
+        EventKind::FuelLow { laps } => format!("燃料 あと {laps:.1} 周"),
+        EventKind::OffTrack { .. } => "コースアウト".into(),
+        EventKind::Adjustment { control, from, to } => format!("{control} {from} → {to}"),
+        EventKind::PartDamage { part, pct, .. } => format!("損傷 {part} {pct:.0}%"),
+        EventKind::RaceStart { from, to } if from == to => format!("スタート P{from} を守る"),
+        EventKind::RaceStart { from, to } => format!("スタート P{from} → P{to}"),
+        // What decides a result, in the engine's own words.
+        EventKind::Penalty { .. }
+        | EventKind::PenaltyToServe { .. }
+        | EventKind::LapInvalidated { .. }
+        | EventKind::WeatherChanged { .. }
+        | EventKind::TyreChange { .. }
+        | EventKind::PitStopDone { .. }
+        | EventKind::PitSpeeding { .. }
+        | EventKind::Retired { .. }
+        | EventKind::DriverChanged { .. }
+        | EventKind::EngineStalled => e.text.clone(),
+        // Laps, phases, flags cleared, other cars' stops and the radio's
+        // running commentary (gaps, traffic, temperatures, pace): told
+        // live, noise afterwards.
+        _ => return None,
+    })
+}
+
+/// Seconds between the player and the car `by` places away (-1 ahead, 1
+/// behind) at the end of `lap`, positive either way.
+fn gap(r: &SessionRecord, lap: &vr_engine::LapRecord, by: i64) -> Option<f64> {
+    let place = i64::from(lap.position?) + by;
+    let other = r
+        .others
+        .iter()
+        .flat_map(|c| &c.laps)
+        .find(|o| o.lap == lap.lap && o.position.map(i64::from) == Some(place))?;
+    Some((lap.session_time_s - other.session_time_s).abs())
+}
+
+/// The player's laps with the events of each: an event belongs to the lap
+/// that ends at or after it. Events after the last lap make a lap of their
+/// own, still running.
+pub fn log(r: &SessionRecord) -> Vec<LapLog> {
+    let mut laps: Vec<LapLog> = r
+        .laps
+        .iter()
+        .map(|l| LapLog {
+            lap: l.lap,
+            time_s: l.time_s,
+            position: l.position,
+            pit: l.pit,
+            invalid: l.invalid,
+            caution: l.caution,
+            fuel_used_l: l.fuel_used_l,
+            ahead_s: gap(r, l, -1),
+            behind_s: gap(r, l, 1),
+            incident: false,
+            events: Vec::new(),
+        })
+        .collect();
+    let ends: Vec<f64> = r.laps.iter().map(|l| l.session_time_s).collect();
+    let mut running = Vec::new();
+    // Places swapped back and forth in a fight say less than where the lap
+    // ended: one line per lap, from the first place to the last.
+    let mut moved: Vec<Option<(usize, u32, u32)>> = vec![None; laps.len() + 1];
+    for e in &r.events {
+        let i = ends
+            .iter()
+            .position(|end| e.session_time_s <= *end)
+            .unwrap_or(laps.len());
+        if i < laps.len()
+            && matches!(
+                e.kind,
+                EventKind::Incident { .. } | EventKind::OffTrack { .. }
+            )
+        {
+            laps[i].incident = true;
+        }
+        let into = if i < laps.len() {
+            &mut laps[i].events
+        } else {
+            &mut running
+        };
+        if let EventKind::PositionChanged { from, to } = e.kind {
+            match &mut moved[i] {
+                Some((_, _, last)) => *last = to,
+                none => {
+                    *none = Some((into.len(), from, to));
+                    into.push(String::new());
+                }
+            }
+            continue;
+        }
+        if let Some(text) = say(e) {
+            into.push(text);
+        }
+    }
+    for (i, m) in moved.into_iter().enumerate() {
+        let Some((at, from, to)) = m else { continue };
+        let into = if i < laps.len() {
+            &mut laps[i].events
+        } else {
+            &mut running
+        };
+        if from == to {
+            into.remove(at);
+        } else {
+            into[at] = format!("P{from} → P{to}");
+        }
+    }
+    if !running.is_empty() {
+        laps.push(LapLog {
+            lap: r.laps.last().map_or(1, |l| l.lap + 1),
+            time_s: None,
+            position: None,
+            pit: false,
+            invalid: false,
+            caution: false,
+            fuel_used_l: None,
+            ahead_s: None,
+            behind_s: None,
+            incident: false,
+            events: running,
+        });
+    }
+    laps
+}
+
+/// Where on `lap` the driver changed something in the car (brake bias,
+/// traction control): the distance and what changed, for the graphs. Only
+/// changes made while the lap ran, placed by the time into the lap.
+pub fn adjustments_on(r: &SessionRecord, lap: &crate::lap::LapData) -> Vec<(f64, String)> {
+    let Some(end) = r.laps.iter().find(|l| l.lap == lap.lap) else {
+        return Vec::new();
+    };
+    let start = r
+        .laps
+        .iter()
+        .filter(|l| l.session_time_s < end.session_time_s)
+        .map(|l| l.session_time_s)
+        .fold(f64::NAN, f64::max);
+    let start = if start.is_nan() {
+        end.session_time_s - lap.time.last().copied().unwrap_or(0.0)
+    } else {
+        start
+    };
+    r.adjustments
+        .iter()
+        .filter(|a| a.session_time_s > start && a.session_time_s <= end.session_time_s)
+        .filter_map(|a| {
+            let into = a.session_time_s - start;
+            let i = lap.time.partition_point(|t| *t < into);
+            let m = *lap.distance.get(i).or(lap.distance.last())?;
+            Some((m, format!("{} {} → {}", a.control, a.from, a.to)))
+        })
+        .collect()
+}
+
+/// One item of the garage setup.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SetupRow {
+    /// `Chassis/Front` of `Chassis/Front/ArbBlades`.
+    pub group: String,
+    pub name: String,
+    pub value: String,
+    /// The value in the setup compared with, when it differs (`--` where
+    /// it had none).
+    pub before: Option<String>,
+    /// How far the value moved, with its unit, where both are numbers:
+    /// `+1 deg`, `-0.5 %`.
+    pub delta: Option<String>,
+}
+
+/// A setup key as words: `ColdPressure` → `Cold Pressure`,
+/// `LeftFront` → `Left Front`, `ARBSetting` → `ARB Setting`. The keys
+/// stay as the game wrote them (agents look them up); this is only for
+/// reading.
+pub fn words(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    let mut out = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if i > 0 && c.is_uppercase() {
+            let prev = chars[i - 1];
+            let next_lower = chars.get(i + 1).is_some_and(|n| n.is_lowercase());
+            if prev.is_lowercase() || prev.is_ascii_digit() || (prev.is_uppercase() && next_lower) {
+                out.push(' ');
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Setup words in Japanese, longest first: the words of [`words`], lower
+/// case. A word not here stays as the game wrote it.
+const JAPANESE: [(&str, &str); 44] = [
+    ("brake pressure bias", "ブレーキバランス"),
+    ("anti roll bar", "スタビライザー"),
+    ("traction control", "トラクションコントロール"),
+    ("starting pressure", "冷間空気圧"),
+    ("cold pressure", "冷間空気圧"),
+    ("ride height", "車高"),
+    ("wing angle", "ウイング角"),
+    ("wing setting", "ウイング"),
+    ("spring rate", "スプリングレート"),
+    ("bump stiff", "バンプ"),
+    ("rebound stiff", "リバウンド"),
+    ("ls bump", "低速バンプ"),
+    ("hs bump", "高速バンプ"),
+    ("ls rebound", "低速リバウンド"),
+    ("hs rebound", "高速リバウンド"),
+    ("brake bias", "ブレーキバランス"),
+    ("fuel level", "燃料"),
+    ("diff preload", "デフプリロード"),
+    ("toe in", "トー"),
+    ("left front", "左フロント"),
+    ("right front", "右フロント"),
+    ("left rear", "左リア"),
+    ("right rear", "右リア"),
+    ("in car dials", "車内調整"),
+    ("arb", "スタビライザー"),
+    ("blades", "ブレード"),
+    ("camber", "キャンバー"),
+    ("caster", "キャスター"),
+    ("toe", "トー"),
+    ("front", "フロント"),
+    ("rear", "リア"),
+    ("tyres", "タイヤ"),
+    ("tires", "タイヤ"),
+    ("chassis", "シャシー"),
+    ("brakes", "ブレーキ"),
+    ("dampers", "ダンパー"),
+    ("damper", "ダンパー"),
+    ("aero", "エアロ"),
+    ("drivetrain", "駆動系"),
+    ("gear", "ギア"),
+    ("preload", "プリロード"),
+    ("bump", "バンプ"),
+    ("rebound", "リバウンド"),
+    ("spring", "スプリング"),
+];
+
+/// A setup key read in Japanese where its words are known: `ColdPressure`
+/// → `冷間空気圧`, `LeftFront` → `左フロント`, `ArbBlades` →
+/// `スタビライザーブレード`. Unknown words stay in English, spaced by
+/// [`words`]. For reading only; the key is what agents look up.
+pub fn label(key: &str) -> String {
+    let spaced = words(key);
+    let given: Vec<&str> = spaced.split(' ').filter(|w| !w.is_empty()).collect();
+    let lower: Vec<String> = given.iter().map(|w| w.to_lowercase()).collect();
+    let mut pieces: Vec<String> = Vec::new();
+    // What is left to read: each piece takes its words off the front, so
+    // the reading always moves on.
+    let (mut rest, mut rest_given) = (&lower[..], &given[..]);
+    while let Some(first) = rest_given.first() {
+        let found = JAPANESE.iter().find_map(|(en, ja)| {
+            let n = en.split(' ').count();
+            (rest.get(..n)?.join(" ") == *en).then_some((n, ja))
+        });
+        let (n, piece) = match found {
+            Some((n, ja)) => (n, ja.to_string()),
+            None => (1, first.to_string()),
+        };
+        pieces.push(piece);
+        (rest, rest_given) = (&rest[n..], &rest_given[n..]);
+    }
+    // Japanese runs on without spaces; a space sets English apart.
+    let mut out = String::new();
+    for p in pieces {
+        let english = p.is_ascii();
+        if out.chars().last().is_some_and(|c| c.is_ascii()) || (english && !out.is_empty()) {
+            out.push(' ');
+        }
+        out.push_str(&p);
+    }
+    out
+}
+
+/// `now - before` where both start with a number and share a unit.
+pub fn delta(before: &str, now: &str) -> Option<String> {
+    fn split(v: &str) -> Option<(f64, &str, usize)> {
+        let v = v.trim();
+        let end = v
+            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
+            .unwrap_or(v.len());
+        let num = &v[..end];
+        let decimals = num.split_once('.').map_or(0, |(_, d)| d.len());
+        Some((num.parse().ok()?, v[end..].trim(), decimals))
+    }
+    let (b, unit_b, db) = split(before)?;
+    let (n, unit, dn) = split(now)?;
+    if unit != unit_b {
+        return None;
+    }
+    let d = n - b;
+    let places = db.max(dn);
+    let mut out = format!("{d:+.places$}");
+    if !unit.is_empty() {
+        out.push(' ');
+        out.push_str(unit);
+    }
+    Some(out)
+}
+
+/// The items of `now`, each with what `before` had where it differs.
+pub fn setup_rows(now: &Setup, before: Option<&Setup>) -> Vec<SetupRow> {
+    now.items
+        .iter()
+        .map(|i| {
+            let (group, name) = i.path.rsplit_once('/').unwrap_or(("", &i.path));
+            let was = before.map(|b| b.items.iter().find(|o| o.path == i.path));
+            let before = match was {
+                Some(Some(o)) if o.value != i.value => Some(o.value.clone()),
+                Some(None) => Some("--".into()),
+                _ => None,
+            };
+            SetupRow {
+                group: group.to_string(),
+                name: name.to_string(),
+                value: i.value.clone(),
+                delta: before.as_deref().and_then(|b| delta(b, &i.value)),
+                before,
+            }
+        })
+        .collect()
+}
+
+/// The newest session before `r` with the same car and track and a setup.
+pub fn previous(store: &SessionStore, r: &SessionRecord) -> Option<SessionRecord> {
+    store.list().into_iter().find(|o| {
+        o.started_ms < r.started_ms
+            && o.setup.is_some()
+            && o.car.is_some()
+            && o.car == r.car
+            && o.track == r.track
+    })
+}
+
+/// The gaps to the car ahead and the car behind over the race, as
+/// (lap, seconds): whether the player closed on the one and pulled away
+/// from the other.
+pub fn gaps(log: &[LapLog]) -> [Vec<(f64, f64)>; 2] {
+    let along = |gap: fn(&LapLog) -> Option<f64>| {
+        log.iter()
+            .filter_map(|l| Some((f64::from(l.lap), gap(l)?)))
+            .collect()
+    };
+    [along(|l| l.ahead_s), along(|l| l.behind_s)]
+}
+
+#[cfg(test)]
+mod tests {
+    use vr_core::SetupItem;
+    use vr_engine::LapRecord;
+
+    use super::*;
+
+    fn record() -> SessionRecord {
+        SessionRecord {
+            id: "s".into(),
+            game: "synthetic".into(),
+            started_ms: 0,
+            updated_ms: 0,
+            duration_s: 0.0,
+            kind: vr_core::SessionKind::Race,
+            track: None,
+            sectors: vec![],
+            uid: None,
+            car: None,
+            player: None,
+            laps_completed: 0,
+            laps: vec![],
+            standings: vec![],
+            others: vec![],
+            events: vec![],
+            fuel: None,
+            weather: None,
+            setup: None,
+            adjustments: vec![],
+            handling: vec![],
+            chassis: None,
+            note: None,
+            tags: vec![],
+        }
+    }
+
+    fn event(t: f64, kind: EventKind) -> Event {
+        Event {
+            seq: 0,
+            session_time_s: t,
+            timestamp_ms: 0,
+            kind,
+            text: "raw".into(),
+        }
+    }
+
+    fn lap(n: i32, end: f64) -> LapRecord {
+        LapRecord {
+            lap: n,
+            time_s: Some(90.0),
+            fuel_used_l: None,
+            pit: n == 2,
+            caution: n == 3,
+            position: Some(n as u32),
+            session_time_s: end,
+            invalid: n == 3,
+        }
+    }
+
+    #[test]
+    fn events_are_told_in_japanese_or_left_out() {
+        let pit = |is_player| EventKind::PitEntry {
+            car_idx: 1,
+            number: "7".into(),
+            driver: "x".into(),
+            is_player,
+            is_leader: false,
+        };
+        let cases = [
+            (EventKind::FlagRaised { flag: Flag::Yellow }, Some("黄旗")),
+            (EventKind::FlagCleared { flag: Flag::Yellow }, None),
+            (
+                EventKind::PositionChanged { from: 5, to: 4 },
+                Some("P5 → P4"),
+            ),
+            (
+                EventKind::PersonalBest {
+                    lap: 3,
+                    time_s: 89.4,
+                },
+                Some("自己ベスト 1:29.400"),
+            ),
+            (pit(true), Some("ピットイン")),
+            (pit(false), None),
+            (
+                EventKind::PitExit {
+                    car_idx: 0,
+                    number: "1".into(),
+                    driver: "me".into(),
+                    is_player: true,
+                },
+                Some("ピットアウト"),
+            ),
+            (
+                EventKind::PitExit {
+                    car_idx: 1,
+                    number: "7".into(),
+                    driver: "x".into(),
+                    is_player: false,
+                },
+                None,
+            ),
+            (
+                EventKind::Incident {
+                    added: 2,
+                    total: 4,
+                    limit: None,
+                },
+                Some("インシデント +2（計 4）"),
+            ),
+            (EventKind::FuelLow { laps: 2.46 }, Some("燃料 あと 2.5 周")),
+            (EventKind::OffTrack { lap: Some(2) }, Some("コースアウト")),
+            (
+                EventKind::Adjustment {
+                    control: "brake_bias".into(),
+                    from: 56.0,
+                    to: 55.5,
+                },
+                Some("brake_bias 56 → 55.5"),
+            ),
+            (
+                EventKind::PartDamage {
+                    part: "front".into(),
+                    level: "minor".into(),
+                    pct: 17.6,
+                    also: vec![],
+                },
+                Some("損傷 front 18%"),
+            ),
+            (
+                EventKind::LapCompleted {
+                    lap: 1,
+                    time_s: None,
+                    position: None,
+                },
+                None,
+            ),
+            (
+                EventKind::WeatherChanged {
+                    from: "dry".into(),
+                    to: "damp".into(),
+                },
+                Some("raw"),
+            ),
+            (EventKind::EngineStalled, Some("raw")),
+            (
+                EventKind::RaceStart { from: 4, to: 4 },
+                Some("スタート P4 を守る"),
+            ),
+            (
+                EventKind::RaceStart { from: 4, to: 2 },
+                Some("スタート P4 → P2"),
+            ),
+            (EventKind::DrsAvailable, None),
+        ];
+        for (kind, want) in cases {
+            assert_eq!(say(&event(0.0, kind.clone())).as_deref(), want, "{kind:?}");
+        }
+        let names: Vec<String> = [
+            Flag::Green,
+            Flag::YellowWaving,
+            Flag::Caution,
+            Flag::Red,
+            Flag::Blue,
+            Flag::White,
+            Flag::Checkered,
+            Flag::Black,
+            Flag::Repair,
+            Flag::Debris,
+        ]
+        .into_iter()
+        .map(flag_name)
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "緑旗",
+                "黄旗（振動）",
+                "セーフティカー",
+                "赤旗",
+                "青旗",
+                "白旗",
+                "チェッカー",
+                "黒旗",
+                "オレンジボール",
+                "Debris"
+            ]
+        );
+    }
+
+    #[test]
+    fn each_lap_tells_the_gaps_to_the_cars_either_side() {
+        let mut r = record();
+        r.laps = vec![lap(1, 100.0), lap(2, 190.0)];
+        let other = |n: &str, laps: Vec<(i32, u32, f64)>| vr_engine::CarLaps {
+            car: vr_engine::CarRef {
+                idx: 1,
+                number: n.into(),
+                driver: n.into(),
+                class_name: None,
+                position: None,
+                class_position: None,
+            },
+            laps: laps
+                .into_iter()
+                .map(|(lap_n, p, end)| vr_engine::LapRecord {
+                    position: Some(p),
+                    ..lap(lap_n, end)
+                })
+                .collect(),
+        };
+        r.others = vec![
+            other("a", vec![(1, 2, 101.0), (2, 1, 188.5)]),
+            other("b", vec![(1, 3, 103.0), (2, 3, 192.25)]),
+        ];
+        let l = log(&r);
+        // Lap 1 in the lead (P1): nobody ahead; P2 a second behind.
+        assert_eq!((l[0].ahead_s, l[0].behind_s), (None, Some(1.0)));
+        // Lap 2 in P2: 1.5 s behind P1, 2.25 s ahead of P3.
+        assert_eq!((l[1].ahead_s, l[1].behind_s), (Some(1.5), Some(2.25)));
+        r.laps[1].position = None;
+        assert_eq!(log(&r)[1].ahead_s, None);
+    }
+
+    #[test]
+    fn each_event_goes_to_the_lap_it_happened_on() {
+        let mut r = record();
+        r.laps = vec![lap(1, 100.0), lap(2, 190.0), lap(3, 280.0)];
+        r.laps[0].fuel_used_l = Some(2.5);
+        r.events = vec![
+            event(50.0, EventKind::FlagRaised { flag: Flag::Green }),
+            // A fight: two places gained, one lost back, on the lap.
+            event(60.0, EventKind::PositionChanged { from: 4, to: 3 }),
+            event(70.0, EventKind::PositionChanged { from: 3, to: 2 }),
+            // On the line: still the lap that ends there.
+            event(100.0, EventKind::PositionChanged { from: 2, to: 3 }),
+            // Lost and won back: nothing to tell.
+            event(120.0, EventKind::PositionChanged { from: 3, to: 4 }),
+            event(130.0, EventKind::PositionChanged { from: 4, to: 3 }),
+            event(
+                150.0,
+                EventKind::LapCompleted {
+                    lap: 1,
+                    time_s: None,
+                    position: None,
+                },
+            ),
+            event(279.0, EventKind::OffTrack { lap: None }),
+            // Off after the last lap: told, on no lap of the table.
+            event(285.0, EventKind::OffTrack { lap: None }),
+            event(
+                300.0,
+                EventKind::FlagRaised {
+                    flag: Flag::Checkered,
+                },
+            ),
+            event(301.0, EventKind::PositionChanged { from: 3, to: 2 }),
+        ];
+        let l = log(&r);
+        assert_eq!(l.len(), 4);
+        assert_eq!(l[0].events, ["緑旗", "P4 → P3"]);
+        assert!(l[1].events.is_empty() && l[1].pit && !l[1].caution);
+        assert_eq!(l[2].events, ["コースアウト"]);
+        assert!(l[2].invalid && l[2].caution && l[2].incident);
+        assert!(!l[0].incident && !l[0].compromised());
+        assert!(l[1].compromised() && !l[1].incident);
+        // Any one of them is enough.
+        let clean = LapLog {
+            pit: false,
+            invalid: false,
+            caution: false,
+            incident: false,
+            ..l[0].clone()
+        };
+        assert!(!clean.compromised());
+        for one in [
+            LapLog {
+                pit: true,
+                ..clean.clone()
+            },
+            LapLog {
+                invalid: true,
+                ..clean.clone()
+            },
+            LapLog {
+                caution: true,
+                ..clean.clone()
+            },
+            LapLog {
+                incident: true,
+                ..clean.clone()
+            },
+        ] {
+            assert!(one.compromised(), "{one:?}");
+        }
+        assert_eq!((l[2].position, l[2].time_s), (Some(3), Some(90.0)));
+        assert_eq!(l[0].fuel_used_l, Some(2.5));
+        assert_eq!(
+            l[3],
+            LapLog {
+                lap: 4,
+                time_s: None,
+                position: None,
+                pit: false,
+                invalid: false,
+                caution: false,
+                fuel_used_l: None,
+                ahead_s: None,
+                behind_s: None,
+                incident: false,
+                events: vec!["コースアウト".into(), "チェッカー".into(), "P3 → P2".into()],
+            }
+        );
+        // No laps at all: what happened is on the first.
+        r.laps.clear();
+        r.events.truncate(1);
+        let l = log(&r);
+        assert_eq!((l.len(), l[0].lap), (1, 1));
+        r.events.clear();
+        assert!(log(&r).is_empty());
+    }
+
+    #[test]
+    fn gaps_follow_the_laps_that_have_them() {
+        let lap = |n, ahead, behind| LapLog {
+            lap: n,
+            time_s: Some(90.0),
+            position: Some(2),
+            pit: false,
+            invalid: false,
+            caution: false,
+            fuel_used_l: None,
+            ahead_s: ahead,
+            behind_s: behind,
+            incident: false,
+            events: Vec::new(),
+        };
+        let log = [
+            lap(1, Some(1.5), None),
+            lap(2, Some(1.25), Some(0.5)),
+            lap(3, None, Some(0.75)),
+        ];
+        assert_eq!(
+            gaps(&log),
+            [vec![(1.0, 1.5), (2.0, 1.25)], vec![(2.0, 0.5), (3.0, 0.75)]]
+        );
+    }
+
+    #[test]
+    fn a_setup_shows_what_changed_since_the_last_run() {
+        let setup = |items: &[(&str, &str)]| Setup {
+            name: None,
+            modified: None,
+            passed_tech: None,
+            items: items
+                .iter()
+                .map(|(p, v)| SetupItem {
+                    path: p.to_string(),
+                    value: v.to_string(),
+                })
+                .collect(),
+            unavailable: vec![],
+        };
+        let now = setup(&[
+            ("Chassis/Front/ArbBlades", "3"),
+            ("Chassis/Rear/WingAngle", "8 deg"),
+            ("Brake bias", "56%"),
+        ]);
+        let was = setup(&[
+            ("Chassis/Front/ArbBlades", "3"),
+            ("Chassis/Rear/WingAngle", "7 deg"),
+        ]);
+        let rows = setup_rows(&now, Some(&was));
+        assert_eq!(
+            rows.iter()
+                .map(|r| (
+                    r.group.as_str(),
+                    r.name.as_str(),
+                    r.value.as_str(),
+                    r.before.as_deref()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("Chassis/Front", "ArbBlades", "3", None),
+                ("Chassis/Rear", "WingAngle", "8 deg", Some("7 deg")),
+                ("", "Brake bias", "56%", Some("--")),
+            ]
+        );
+        assert!(setup_rows(&now, None).iter().all(|r| r.before.is_none()));
+        assert_eq!(rows[1].delta.as_deref(), Some("+1 deg"));
+        assert_eq!(rows[2].delta, None);
+    }
+
+    #[test]
+    fn setup_keys_read_as_words() {
+        assert_eq!(words("ColdPressure"), "Cold Pressure");
+        assert_eq!(words("LeftFront"), "Left Front");
+        assert_eq!(words("ARBSetting"), "ARB Setting");
+        assert_eq!(words("ARB"), "ARB");
+        assert_eq!(words("Brake bias"), "Brake bias");
+        assert_eq!(words("Rear2Wing"), "Rear2 Wing");
+        assert_eq!(words("aB"), "a B");
+        assert_eq!(words(""), "");
+    }
+
+    #[test]
+    fn setup_keys_read_in_japanese_where_known() {
+        assert_eq!(label("ColdPressure"), "冷間空気圧");
+        assert_eq!(label("LeftFront"), "左フロント");
+        assert_eq!(label("ArbBlades"), "スタビライザーブレード");
+        assert_eq!(label("BrakePressureBias"), "ブレーキバランス");
+        assert_eq!(label("Brake bias"), "ブレーキバランス");
+        assert_eq!(label("LsBump"), "低速バンプ");
+        // Unknown words stay, spaced, and sit beside known ones.
+        assert_eq!(label("TopSpeedGear"), "Top Speed ギア");
+        assert_eq!(label("FrontMasterCylinder"), "フロント Master Cylinder");
+        assert_eq!(label("Rear2Wing"), "Rear2 Wing");
+        assert_eq!(label(""), "");
+    }
+
+    #[test]
+    fn a_change_is_told_by_how_far_it_moved() {
+        assert_eq!(delta("7 deg", "8 deg").as_deref(), Some("+1 deg"));
+        assert_eq!(delta("56.5%", "56.0%").as_deref(), Some("-0.5 %"));
+        assert_eq!(delta("1.65 bar", "1.7 bar").as_deref(), Some("+0.05 bar"));
+        assert_eq!(delta("3", "5").as_deref(), Some("+2"));
+        assert_eq!(delta("-2", "-2.5").as_deref(), Some("-0.5"));
+        assert_eq!(delta("3", "3").as_deref(), Some("+0"));
+        assert_eq!(delta("7 deg", "8 mm"), None);
+        assert_eq!(delta("--", "8 mm"), None);
+        assert_eq!(delta("Soft", "Hard"), None);
+        assert_eq!(delta("7", "x"), None);
+    }
+
+    #[test]
+    fn a_lapped_car_is_laps_down_not_seconds() {
+        assert_eq!(gap_text(Some(5), Some(6), Some(1.04)), "+1 周");
+        assert_eq!(gap_text(Some(4), Some(6), Some(1.04)), "+2 周");
+        assert_eq!(gap_text(Some(6), Some(6), Some(1.04)), "+1.040");
+        assert_eq!(gap_text(Some(6), Some(6), Some(0.0004)), "トップ");
+        assert_eq!(gap_text(Some(6), Some(6), Some(0.0005)), "+0.001");
+        assert_eq!(gap_text(None, Some(6), Some(2.0)), "+2.000");
+        assert_eq!(gap_text(Some(5), None, None), "--");
+    }
+
+    #[test]
+    fn an_adjustment_is_placed_where_on_the_lap_it_was_made() {
+        use crate::lap::{LapData, Source};
+        let mut r = record();
+        r.laps = vec![lap(1, 100.0), lap(2, 190.0)];
+        let adj = |t: f64, to: f64| vr_engine::Adjustment {
+            session_time_s: t,
+            lap: None,
+            control: "BB".into(),
+            from: 56.5,
+            to,
+        };
+        r.adjustments = vec![
+            adj(95.0, 1.0),
+            adj(100.0, 2.0),
+            adj(130.0, 56.0),
+            adj(190.0, 3.0),
+            adj(191.0, 4.0),
+        ];
+        let data = |n: i32| LapData {
+            session: "s".into(),
+            lap: n,
+            time_s: Some(90.0),
+            length_m: 900.0,
+            source: Source::Lake,
+            distance: vec![0.0, 300.0, 600.0, 900.0],
+            time: vec![0.0, 30.0, 60.0, 90.0],
+            channels: Default::default(),
+            x: vec![],
+            y: vec![],
+        };
+        // Lap 2 runs from 100 s to 190 s: 30 s in is 300 m, the line is
+        // its end.
+        assert_eq!(
+            adjustments_on(&r, &data(2)),
+            [
+                (300.0, "BB 56.5 → 56".to_string()),
+                (900.0, "BB 56.5 → 3".to_string())
+            ]
+        );
+        // Lap 1 began 90 s before it ended: 95 s is 85 s in, the end.
+        assert_eq!(
+            adjustments_on(&r, &data(1)),
+            [
+                (900.0, "BB 56.5 → 1".to_string()),
+                (900.0, "BB 56.5 → 2".to_string())
+            ]
+        );
+        // Lap 1 from 10 s: before it is not on it.
+        r.adjustments = vec![adj(5.0, 8.0), adj(20.0, 9.0)];
+        assert_eq!(
+            adjustments_on(&r, &data(1)),
+            [(300.0, "BB 56.5 → 9".to_string())]
+        );
+        assert!(adjustments_on(&r, &data(3)).is_empty());
+        let mut empty = data(1);
+        empty.distance.clear();
+        empty.time.clear();
+        assert!(
+            adjustments_on(&r, &empty).is_empty(),
+            "no time into the lap: lap from 100 s"
+        );
+    }
+
+    #[test]
+    fn the_best_lap_is_the_fastest_that_counts() {
+        let mut r = record();
+        assert_eq!(best_lap(&r), None);
+        r.laps = vec![lap(1, 100.0), lap(2, 190.0), lap(3, 280.0)];
+        r.laps[0].time_s = Some(95.0);
+        r.laps[1].time_s = None;
+        // Lap 3 is invalid.
+        r.laps[2].time_s = Some(80.0);
+        assert_eq!(best_lap(&r), Some(95.0));
+        assert_eq!(best_clean(&r), Some(1));
+        // A lap in the pits does not count either.
+        r.laps[0].pit = true;
+        r.laps[2].invalid = false;
+        assert_eq!(best_clean(&r), Some(3));
+        r.laps[2].pit = true;
+        assert_eq!(best_clean(&r), None);
+    }
+
+    #[test]
+    fn the_previous_run_is_the_same_car_on_the_same_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+        let run = |id: &str, ms: i64, car: Option<&str>, track: &str, setup: bool| {
+            let mut r = record();
+            r.id = id.into();
+            r.started_ms = ms;
+            r.car = car.map(str::to_string);
+            r.track = Some(track.into());
+            r.setup = setup.then(|| Setup {
+                name: Some(id.into()),
+                modified: None,
+                passed_tech: None,
+                items: vec![],
+                unavailable: vec![],
+            });
+            r
+        };
+        for r in [
+            run("20260101-000000-a", 1, Some("GT3"), "Spa", true),
+            run("20260102-000000-b", 2, Some("GT3"), "Spa", true),
+            run("20260103-000000-c", 3, Some("GT4"), "Spa", true),
+            run("20260104-000000-d", 4, Some("GT3"), "Monza", true),
+            run("20260105-000000-e", 5, Some("GT3"), "Spa", false),
+            run("20260108-000000-h", 8, None, "Spa", true),
+        ] {
+            store.save(r).unwrap();
+        }
+        let now = run("20260106-000000-f", 6, Some("GT3"), "Spa", true);
+        assert_eq!(
+            previous(&store, &now).map(|r| r.id),
+            Some("20260102-000000-b".into())
+        );
+        let first = run("20260101-000000-a", 1, Some("GT3"), "Spa", true);
+        assert_eq!(previous(&store, &first), None, "nothing before");
+        let nameless = run("20260109-000000-i", 9, None, "Spa", true);
+        assert_eq!(
+            previous(&store, &nameless),
+            None,
+            "an unknown car matches nothing"
+        );
+    }
+}

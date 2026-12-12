@@ -1,7 +1,7 @@
 //! Voice radio to an ACP agent: push-to-talk → speech-to-text → agent →
 //! sentence-by-sentence VOICEVOX read-back.
 
-pub mod agent;
+pub use vr_agent::agent;
 pub mod aloud;
 pub mod app;
 pub mod audio;
@@ -21,7 +21,7 @@ pub mod hotkey;
 pub mod http;
 pub mod inbox;
 pub mod live;
-pub mod policy;
+pub use vr_agent::policy;
 pub mod resident;
 pub mod rules;
 pub mod sapi;

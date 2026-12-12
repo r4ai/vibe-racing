@@ -1,0 +1,373 @@
+//! The answers of `vr lab` as compact text, tuned for agents answering
+//! on the radio; `-f json` gives the same as one object.
+
+use super::*;
+
+pub(super) fn opt(v: Option<f64>, places: usize) -> String {
+    v.map_or("--".into(), |v| num(v, places))
+}
+
+/// The run sheet as text: a line per lap, then the best and the ideal.
+pub(super) fn sheet_text(s: &vr_lab::Sheet) -> String {
+    let mut out = format!(
+        "{}{}\n",
+        s.session,
+        if s.game_sectors {
+            " | game sectors"
+        } else {
+            ""
+        }
+    );
+    for r in &s.rows {
+        let sectors: Vec<String> = r.sectors.iter().map(|v| opt(*v, 3)).collect();
+        let mut flags = Vec::new();
+        if r.first {
+            flags.push("first");
+        }
+        if r.pit {
+            flags.push("pit");
+        }
+        if r.invalid {
+            flags.push("invalid");
+        }
+        if r.caution {
+            flags.push("caution");
+        }
+        let share = |v: Option<f64>| v.map_or("--".into(), |v| format!("{:.1}%", v * 100.0));
+        out.push_str(&format!(
+            "lap {} {} {} | S {} | top {} min {} | full {} brake {} coast {} | fuel {} | tyres {}{}\n",
+            r.lap,
+            r.time_s.map_or("--".into(), fmt_lap),
+            r.gap_s.map_or("--".into(), |g| format!("{g:+.3}")),
+            sectors.join(" "),
+            opt(r.top_kmh, 0),
+            opt(r.min_kmh, 0),
+            share(r.full_throttle),
+            share(r.braking),
+            share(r.coasting),
+            opt(r.fuel_l, 2),
+            r.tyres_c.map_or("--".into(), |t| t
+                .iter()
+                .map(|v| num(*v, 0))
+                .collect::<Vec<_>>()
+                .join("/")),
+            if flags.is_empty() {
+                String::new()
+            } else {
+                format!(" | {}", flags.join(" "))
+            }
+        ));
+    }
+    let best: Vec<String> = s.best_sectors.iter().map(|v| opt(*v, 3)).collect();
+    out.push_str(&format!(
+        "best {} | best sectors {} | ideal {} | ideal by corner {}\n",
+        s.best_s.map_or("--".into(), fmt_lap),
+        best.join(" "),
+        s.ideal_s.map_or("--".into(), fmt_lap),
+        s.ideal_by_corner_s.map_or("--".into(), fmt_lap)
+    ));
+    out
+}
+
+/// The exit report as lines: each exit with each lap's loss and where it
+/// went, and the reference's throttle.
+pub(super) fn exits_text(
+    exits: &[vr_lab::exit::Exit],
+    advice: &[Vec<Option<vr_lab::brake::Advice>>],
+) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for (k, e) in exits.iter().enumerate() {
+        let full =
+            e.laps[0]
+                .shape
+                .as_ref()
+                .map_or(String::new(), |s| match (s.full_m, s.to_full_s) {
+                    (Some(m), Some(t)) => {
+                        format!(": on {:.0} m, full {m:.0} m in {t:.2}s", s.pickup_m)
+                    }
+                    _ => format!(": on {:.0} m, never full", s.pickup_m),
+                });
+        let _ = writeln!(
+            out,
+            "{} exit ({:.0}-{:.0} m){full}",
+            e.corner, e.from_m, e.to_m
+        );
+        for (i, l) in e.laps.iter().enumerate().skip(1) {
+            let why = advice
+                .get(i)
+                .and_then(|a| a.get(k)?.as_ref())
+                .map_or(String::new(), |a| format!(" {}: {}", a.phase, a.said));
+            let _ = writeln!(out, "  lap {} {:+.3}s{why}", l.lap, l.total_s);
+        }
+    }
+    out
+}
+
+/// The platform report: ride heights and rake by speed band, the floor,
+/// the dampers, then the changes.
+pub(super) fn pace_text(p: &vr_lab::pace::Pace) -> String {
+    use std::fmt::Write;
+    let mut out = format!(
+        "lap time / fuel over the last (kg) / at the last lap's fuel ({:.3} s a kg)\n",
+        p.sec_per_kg
+    );
+    for l in &p.laps {
+        let _ = writeln!(
+            out,
+            "  lap {} {} / {} / {}",
+            l.lap,
+            fmt_lap(l.time_s),
+            l.fuel_kg.map_or("--".into(), |k| format!("{k:.1}")),
+            l.corrected_s.map_or("--".into(), fmt_lap)
+        );
+    }
+    let spread: Vec<String> = p
+        .sector_spread_s
+        .iter()
+        .map(|s| s.map_or("--".into(), |s| format!("{s:.3}")))
+        .collect();
+    let _ = writeln!(
+        out,
+        "a lap: raw {:+.3} s, fuel out {} | spread {:.3} s, sectors {}",
+        p.raw_slope_s,
+        p.fade_s.map_or("--".into(), |f| format!("{f:+.3} s")),
+        p.spread_s,
+        spread.join(" / ")
+    );
+    for n in vr_lab::pace::notes(p) {
+        let _ = writeln!(out, "{n}");
+    }
+    out
+}
+
+pub(super) fn platform_text(
+    p: &vr_lab::platform::Platform,
+    changes: &[vr_lab::platform::Change],
+) -> String {
+    use std::fmt::Write;
+    use vr_lab::lap::{SPEED_BANDS, WHEELS};
+    let mut out = String::from("ride (front / rear / rake mm)\n");
+    for (b, h) in SPEED_BANDS.iter().zip(&p.bands) {
+        let said = h.map_or("--".to_string(), |h| {
+            format!("{:.1} / {:.1} / {:.1}", h.front_mm, h.rear_mm, h.rake_mm())
+        });
+        let _ = writeln!(out, "  {} {said}", b.0);
+    }
+    let _ = writeln!(
+        out,
+        "dampers (fast rebound / rebound / bump / fast bump %), floor"
+    );
+    for (k, (_, name)) in WHEELS.iter().enumerate() {
+        let d = p.dampers[k].map_or("--".to_string(), |d| {
+            d.share.map(|s| format!("{:.0}", s * 100.0)).join(" / ")
+        });
+        let floor = p.bottom_m[k].map_or("--".to_string(), |m| format!("{m:.0} m"));
+        let low = p.lowest_mm[k].map_or("--".to_string(), |m| format!("{m:.1} mm"));
+        let _ = writeln!(out, "  {name} {d}, on the ground {floor}, lowest {low}");
+    }
+    for c in changes {
+        let _ = writeln!(out, "{}: {} -> {}", c.at, c.symptom, c.change);
+    }
+    out
+}
+
+/// The tyre report: each lap's tyres as outer/middle/inner °C, pressure
+/// and wear, then the changes over all the laps.
+pub(super) fn tyres_text(
+    laps: &[vr_lab::tyres::LapTyres],
+    changes: &[vr_lab::tyres::Change],
+) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for l in laps {
+        let _ = writeln!(out, "lap {} (outer/middle/inner °C, kPa, worn %)", l.lap);
+        for ((_, name), t) in vr_lab::lap::WHEELS.iter().zip(&l.tyres) {
+            let said = t.map_or("--".to_string(), |t| {
+                format!(
+                    "{:.1} / {:.1} / {:.1}, {}, {}",
+                    t.outer_c,
+                    t.middle_c,
+                    t.inner_c,
+                    t.pressure_kpa
+                        .map_or("--".to_string(), |p| format!("{p:.1}")),
+                    t.worn_pct.map_or("--".to_string(), |w| format!("{w:.2}"))
+                )
+            });
+            let _ = writeln!(out, "  {name} {said}");
+        }
+    }
+    for c in changes {
+        let _ = writeln!(out, "{}: {} -> {}", c.at, c.symptom, c.change);
+    }
+    out
+}
+
+/// The line report: each corner with the reference's turn-in, apex and
+/// radius, then each lap against it and what to do.
+pub(super) fn lines_text(
+    lines: &[vr_lab::line::CornerLine],
+    advice: &[Vec<Option<String>>],
+) -> String {
+    use std::fmt::Write;
+    let m = |v: Option<f64>| v.map_or("--".to_string(), |v| format!("{v:.0} m"));
+    let by = |a: Option<f64>, b: Option<f64>| {
+        a.zip(b)
+            .map_or("--".to_string(), |(a, b)| format!("{:+.0}", a - b))
+    };
+    let mut out = String::new();
+    for (k, c) in lines.iter().enumerate() {
+        let r = &c.laps[0];
+        let _ = writeln!(
+            out,
+            "{} ({:.0}-{:.0} m, {}): turn-in {}, apex {}, radius {}",
+            c.corner,
+            c.from_m,
+            c.to_m,
+            if c.turn > 0.0 { "left" } else { "right" },
+            m(r.turn_in_m),
+            m(r.apex_m),
+            m(r.radius_m)
+        );
+        for (i, l) in c.laps.iter().enumerate().skip(1) {
+            let inside = l
+                .inside_m
+                .iter()
+                .map(|v| v.map_or("--".to_string(), |v| format!("{v:+.1}")))
+                .collect::<Vec<_>>()
+                .join(" / ");
+            let why = advice
+                .get(i)
+                .and_then(|a| a.get(k)?.as_ref())
+                .map_or(String::new(), |a| format!(": {a}"));
+            let _ = writeln!(
+                out,
+                "  lap {} turn-in {}, apex {}, radius {}, inside {inside} m{why}",
+                l.lap,
+                by(l.turn_in_m, r.turn_in_m),
+                by(l.apex_m, r.apex_m),
+                m(l.radius_m)
+            );
+        }
+    }
+    out
+}
+
+/// The balance report as lines: the fit, each lap's table of understeer
+/// by part and speed, the setup, then each corner's differences.
+pub(super) fn balance_text(
+    b: &vr_lab::balance::Balance,
+    shifts: &[Vec<(usize, bool)>],
+    advice: &[Vec<Option<(&'static str, String)>>],
+) -> String {
+    use std::fmt::Write;
+    use vr_lab::balance::PHASES;
+    use vr_lab::lap::SPEED_BANDS as BANDS;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "steering gain {:.1}, understeer gradient {:.1} deg/G",
+        b.fit.gain, b.fit.gradient
+    );
+    let cell = |c: &Option<vr_lab::balance::Cell>| {
+        c.map_or("      -".to_string(), |c| format!("{:>7.1}", c.per_g))
+    };
+    for l in b.laps.iter().chain([&b.all]) {
+        let name = if l.lap == 0 {
+            "all laps".to_string()
+        } else {
+            format!("lap {}", l.lap)
+        };
+        let _ = writeln!(
+            out,
+            "{name} (deg/G){}",
+            BANDS
+                .iter()
+                .map(|b| format!(" {:>5}", b.0))
+                .collect::<String>()
+        );
+        for (p, row) in l.cells.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "  {:<6}{}",
+                PHASES[p],
+                row.iter().map(cell).collect::<String>()
+            );
+        }
+    }
+    for s in &b.setup {
+        let _ = writeln!(out, "setup: {} -> {} ({})", s.symptom, s.change, s.why);
+    }
+    for (i, each) in shifts.iter().enumerate() {
+        for &(p, more) in each {
+            let said = vr_lab::balance::shift_text(p, more);
+            let _ = writeln!(out, "lap {}: {said}", b.laps[i].lap);
+        }
+    }
+    for (k, c) in b.corners.iter().enumerate() {
+        let deg = |v: &Option<f64>| v.map_or("-".to_string(), |v| format!("{v:.1}"));
+        let r = &c.laps[0];
+        let _ = writeln!(
+            out,
+            "{} ({:.0}-{:.0} m): {} / {} / {}",
+            c.corner,
+            c.from_m,
+            c.to_m,
+            deg(&r[0]),
+            deg(&r[1]),
+            deg(&r[2])
+        );
+        for (i, said) in advice.iter().enumerate().skip(1) {
+            if let Some((part, said)) = said.get(k).and_then(Option::as_ref) {
+                let _ = writeln!(out, "  lap {} {part}: {said}", b.laps[i].lap);
+            }
+        }
+    }
+    out
+}
+
+/// The brake report as lines: each stop with each lap's loss and where it
+/// went, then the bias the session's stops ask for.
+pub(super) fn brake_text(
+    zones: &[vr_lab::brake::Zone],
+    advice: &[&Vec<(String, Option<vr_lab::brake::Advice>)>],
+    bias: Option<&vr_lab::brake::BiasTrial>,
+) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for (z, zone) in zones.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "{} ({:.0}-{:.0} m)",
+            zone.corner, zone.from_m, zone.to_m
+        );
+        for (i, l) in zone.laps.iter().enumerate().skip(1) {
+            let why = advice
+                .get(i)
+                .and_then(|a| a.get(z)?.1.as_ref())
+                .map_or(String::new(), |a| format!(" {}: {}", a.phase, a.said));
+            let _ = writeln!(out, "  lap {} {:+.3}s{why}", l.lap, l.total_s);
+        }
+    }
+    if let Some(b) = bias {
+        let to = b
+            .suggest
+            .map_or("no change".to_string(), |s| format!("-> {:.1}%", s * 100.0));
+        let gain = b
+            .gain_s
+            .map_or(String::new(), |g| format!(", up to {:+.3}s a lap", -g));
+        let _ = writeln!(
+            out,
+            "bias {:.1}% ({}) {to}: front first in {}, rear first in {} of {} stops; locked {:.0}/{:.0} m{gain}, {:?}",
+            b.now * 100.0,
+            b.now_from,
+            b.front_first,
+            b.rear_first,
+            b.stops,
+            b.front_lock_m,
+            b.rear_lock_m,
+            b.certainty
+        );
+    }
+    out
+}

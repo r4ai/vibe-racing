@@ -1,0 +1,187 @@
+//! Laps of the demo race, kept the way `vr serve` keeps them, read back and
+//! compared.
+
+use vr_core::Capabilities;
+use vr_engine::{RaceState, SessionRecord, SourceKind};
+use vr_lab::{compare, lap, library, stats};
+use vr_replay::{SynthConfig, synth_frames};
+use vr_server::SessionStore;
+use vr_server::lake::Writer;
+
+/// Three laps of the demo race kept in `dir`; the session's id.
+fn keep(dir: &std::path::Path) -> (SessionStore, String) {
+    let store = SessionStore::new(dir);
+    let cfg = SynthConfig {
+        laps: 4,
+        cars: 2,
+        player_pit_lap: None,
+        ..SynthConfig::demo()
+    };
+    let mut state = RaceState::new("synthetic", SourceKind::Synthetic, Capabilities::ALL);
+    let mut lake = Writer::new().unwrap();
+    let id = "20260101-000000-race-demo-raceway";
+    for (i, f) in synth_frames(cfg, Some(3.0 * 92.0)).into_iter().enumerate() {
+        lake.push(&f);
+        state.ingest(f);
+        if i % 3000 == 2999 {
+            lake.flush(dir, id).unwrap();
+        }
+    }
+    lake.flush(dir, id).unwrap();
+    let mut r = SessionRecord::of(&state).unwrap();
+    r.id = id.into();
+    store.save(r).unwrap();
+    (store, id.into())
+}
+
+#[test]
+fn demo_laps_are_read_from_the_lake_and_compared_corner_by_corner() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = keep(dir.path());
+    let laps = lap::laps(&store, &id).unwrap();
+    assert!(laps.contains(&2) && laps.contains(&3), "{laps:?}");
+
+    let a = lap::load(&store, &id, 2, &lap::Want::default()).unwrap();
+    assert_eq!(a.source, lap::Source::Lake);
+    assert!((a.length_m - 4602.0).abs() < 5.0, "{}", a.length_m);
+    let t = a.time_s.unwrap();
+    assert!((86.0..94.0).contains(&t), "lap time {t}");
+    let record = store.find(&id).unwrap();
+    let timed = |n: i32| record.laps.iter().find(|l| l.lap == n).unwrap().time_s;
+    assert_eq!(a.time_s, timed(2), "the time the game timed for that lap");
+    assert_ne!(timed(2), timed(3));
+    assert_eq!(*a.time.last().unwrap(), t);
+    assert!(*a.distance.last().unwrap() > a.length_m - 20.0);
+    assert!(a.distance.windows(2).all(|w| w[1] > w[0]));
+    assert!(
+        a.channel("rr_load_n").is_some(),
+        "every channel of the lake"
+    );
+    assert_eq!(a.x.len(), a.len(), "the line is worked out");
+    let s = stats::stats(a.channel("speed_kmh").unwrap()).unwrap();
+    assert!(s.max > 220.0 && s.min < 140.0, "{s:?}");
+    let p = stats::pedals(&a).unwrap();
+    assert!(p.full_throttle > 0.3 && p.braking > 0.05, "{p:?}");
+
+    let b = lap::load(&store, "last", 3, &lap::Want::only(&["speed_kmh", "gear"])).unwrap();
+    assert_eq!(b.channels.len(), 2);
+    let o = compare::overlay(&[a.clone(), b.clone()], 5.0);
+    let d = compare::delta(&o.laps[0], &o.laps[1]);
+    let end = *d.last().unwrap();
+    let told = b.time_s.unwrap() - a.time_s.unwrap();
+    assert!(
+        (end - told).abs() < 0.005,
+        "delta at the end {end} vs {told}"
+    );
+
+    let record = store.find(&id).unwrap();
+    let segs = compare::segments(record.track.as_deref(), a.length_m);
+    assert_eq!(segs[1].name, "T1", "{segs:?}");
+    let rows = compare::by_segment(&o, &segs, 0);
+    let sum: f64 = rows.iter().map(|r| r.laps[1].delta_s).sum();
+    assert!((sum - end).abs() < 1e-6, "corners add up: {sum} vs {end}");
+    let t1 = rows.iter().find(|r| r.segment.name == "T1").unwrap();
+    let apex = t1.laps[0].min_kmh.unwrap();
+    assert!((70.0..140.0).contains(&apex), "T1 apex {apex}");
+    // A corner begins where the braking for it does: the brake, then the
+    // slowest point, then the throttle back, all inside T1.
+    let brake = t1.laps[0].brake_m.expect("brakes for T1");
+    let throttle = t1.laps[0].throttle_m.expect("throttle out of T1");
+    assert!(
+        brake >= t1.segment.from_m && brake < t1.segment.from_m + 100.0,
+        "{brake}"
+    );
+    assert!(
+        throttle > brake + 50.0 && throttle <= t1.segment.to_m,
+        "{throttle}"
+    );
+
+    let entries = library::list(&store, &library::Filter::default());
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].has_lake && entries[0].bytes > 10_000);
+    assert_eq!(entries[0].track.as_deref(), Some("Demo Raceway - GP"));
+}
+
+#[test]
+fn the_engine_names_the_turns_where_the_demo_circuit_has_them() {
+    let c = vr_replay::circuit::Circuit::demo();
+    let named = vr_engine::tracks::bends("Demo Raceway", c.length_m).expect("known");
+    let have: Vec<String> = c
+        .bends
+        .iter()
+        .map(|b| format!("{} {:.3} {:.3}", b.name, b.from, b.to))
+        .collect();
+    assert_eq!(named.len(), c.bends.len(), "{have:?}");
+    let mut before = 0.0_f64;
+    for (n, b) in named.iter().zip(&c.bends) {
+        assert_eq!(n.name, b.name);
+        let from = b.from.max(before);
+        before = b.to;
+        assert!(
+            (n.from - from).abs() < 0.002 && (n.to - b.to).abs() < 0.002,
+            "{} named {:.3}-{:.3}; circuit {have:?}",
+            n.name,
+            n.from,
+            n.to
+        );
+    }
+}
+
+#[test]
+fn the_run_sheet_adds_the_sectors_up_to_each_lap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = keep(dir.path());
+    let s = vr_lab::sheet::sheet(&store, &id).unwrap();
+    let timed: Vec<&vr_lab::SheetRow> = s
+        .rows
+        .iter()
+        .filter(|r| r.clean && r.sectors.iter().all(Option::is_some))
+        .collect();
+    assert!(timed.len() >= 2, "{:?}", s.rows);
+    for r in &timed {
+        let sum: f64 = r.sectors.iter().flatten().sum();
+        assert!(
+            (sum - r.time_s.unwrap()).abs() < 0.005,
+            "lap {}: {sum} against {:?}",
+            r.lap,
+            r.time_s
+        );
+        assert!(r.top_kmh.unwrap() > 220.0, "{r:?}");
+        assert!(
+            r.tyres_c.is_some_and(|t| t.iter().all(|c| *c > 50.0)),
+            "{r:?}"
+        );
+        assert!(r.full_throttle.unwrap() > 0.3, "{r:?}");
+    }
+    let (best, ideal) = (s.best_s.unwrap(), s.ideal_s.unwrap());
+    assert!(ideal <= best + 1e-9 && ideal > best - 2.0, "{ideal} {best}");
+    // Finer stretches find at least as much as the sectors.
+    let corners = s.ideal_by_corner_s.unwrap();
+    assert!(
+        corners <= ideal + 0.005 && corners > best - 2.0,
+        "{corners} {ideal}"
+    );
+    assert!(s.rows[0].first && !s.rows[1].first);
+    let math = vr_lab::math::definitions(&["mps = speed_kmh / 3.6".into()]).unwrap();
+    let mut l = lap::load(&store, &id, timed[0].lap, &lap::Want::only(&["speed_kmh"])).unwrap();
+    vr_lab::math::apply(&mut l, &math).unwrap();
+    let top = stats::stats(l.channel("mps").unwrap()).unwrap().max;
+    assert!((top * 3.6 - timed[0].top_kmh.unwrap()).abs() < 1e-9);
+    // The demo tells its sector lines, as the games that do.
+    let told = store.find(&id).unwrap().sectors;
+    assert!(told.len() >= 2, "{told:?}");
+    assert!(s.game_sectors);
+    assert_eq!(s.sector_starts, told);
+
+    // Where the game tells its sector lines, the sheet cuts there.
+    let mut r = store.find(&id).unwrap();
+    r.sectors = vec![0.0, 0.25];
+    store.save(r).unwrap();
+    let g = vr_lab::sheet::sheet(&store, &id).unwrap();
+    assert!(g.game_sectors);
+    assert_eq!(g.sector_starts, [0.0, 0.25]);
+    assert_eq!(g.best_sectors.len(), 2);
+    let row = g.rows.iter().find(|r| r.lap == timed[0].lap).unwrap();
+    let sum: f64 = row.sectors.iter().flatten().sum();
+    assert!((sum - row.time_s.unwrap()).abs() < 0.005, "{row:?}");
+}

@@ -1,0 +1,1292 @@
+//! The AI: the dock beside the analysis, the full-width board, and the panels an answer is made of.
+
+use super::*;
+use iced::widget::column;
+
+impl App {
+    /// The AI dashboard: one question bar over a board of panels the
+    /// agent builds. The conversation is there only when asked for.
+    pub(super) fn coach_view(&self) -> Element<'_, Message> {
+        let c = self.coach();
+        // What the AI is doing, while it does it; which agent it is
+        // matters to no one between runs.
+        let status = match (&c.tool, c.busy) {
+            (Some(_), _) => "データを確かめています…".into(),
+            (None, true) => "パネルを組み立てています…".into(),
+            (None, false) => String::new(),
+        };
+        let ask = row![
+            container(self.ai_input(self.ask_hint())).width(Fill),
+            button("サイドに戻す")
+                .icon(lucide::MINIMIZE_2)
+                .variant(Variant::Ghost)
+                .size(button::Size::Sm)
+                .on_press(Message::Ai(Ai::Side)),
+            icon_button(lucide::X)
+                .variant(Variant::Ghost)
+                .size(button::Size::IconSm)
+                .on_press(Message::Ai(Ai::Closed)),
+        ]
+        .spacing(10)
+        .align_y(Center);
+        let latest = c
+            .log
+            .iter()
+            .rev()
+            .find(|(w, said)| *w != Who::User && !said.is_empty())
+            .map(|(_, said)| said.clone())
+            .unwrap_or_default();
+        let tools = row![
+            // While busy the panel to come says so, where it will be.
+            text(if c.busy && !c.board.surfaces.is_empty() {
+                String::new()
+            } else {
+                status.clone()
+            })
+            .size(style::text::XS)
+            .style(muted),
+            text(latest)
+                .size(style::text::XS)
+                .width(Fill)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            button("元に戻す")
+                .icon(lucide::UNDO_2)
+                .variant(Variant::Ghost)
+                .size(button::Size::Sm)
+                .on_press_maybe((!c.busy && !c.before.is_empty()).then_some(Message::UndoBoard)),
+            button(if c.show_brief {
+                "要約を隠す"
+            } else {
+                "送る要約"
+            })
+            .variant(Variant::Ghost)
+            .size(button::Size::Sm)
+            .on_press(Message::ShowBrief(!c.show_brief)),
+            button(if c.show_log {
+                "やりとりを隠す"
+            } else {
+                "やりとり"
+            })
+            .variant(Variant::Ghost)
+            .size(button::Size::Sm)
+            .on_press(Message::ShowLog(!c.show_log)),
+        ]
+        .spacing(12)
+        .align_y(Center);
+        let mut page = column![
+            container(column![ask, tools].spacing(6)).padding([10, 16]),
+            separator()
+        ];
+        if c.show_brief && self.record.is_some() {
+            page = page.push(
+                container(scroll_area(
+                    text(self.brief(if c.input.is_empty() {
+                        vr_lab::coach::DEFAULT_QUESTION
+                    } else {
+                        &c.input
+                    }))
+                    .size(style::text::XS)
+                    .font(font::mono())
+                    .width(Fill),
+                ))
+                .padding([8, 16])
+                .max_height(220)
+                .style(|theme: &Theme| container::Style {
+                    background: Some(shadcn_iced::tokens(theme).palette.muted.into()),
+                    ..Default::default()
+                }),
+            );
+        }
+        let board: Element<'_, Message> = if c.board.surfaces.is_empty() {
+            self.board_empty()
+        } else {
+            // Two columns, each panel under the one before it in its
+            // column; a single panel has the whole width.
+            let mut cols = [column![].spacing(12), column![].spacing(12)];
+            let two = c.board.surfaces.len() > 1;
+            if c.busy {
+                let first = std::mem::replace(&mut cols[0], column![]);
+                cols[0] = first.spacing(12).push(
+                    container(
+                        // Where the panel will come, what is going on; the
+                        // command it runs is one hover away.
+                        tooltip(
+                            row![
+                                spinner(),
+                                text(status.clone()).size(style::text::XS).style(muted)
+                            ]
+                            .spacing(8)
+                            .align_y(Center),
+                            c.tool.as_deref().unwrap_or("パネルを組み立てています"),
+                        ),
+                    )
+                    .padding(14)
+                    .width(Fill)
+                    .style(|theme: &Theme| {
+                        let t = shadcn_iced::tokens(theme).palette;
+                        container::Style {
+                            border: iced::border::rounded(10).color(t.border).width(1),
+                            ..Default::default()
+                        }
+                    }),
+                );
+            }
+            for (i, surface) in c.board.surfaces.iter().enumerate() {
+                let k = if two { i % 2 } else { 0 };
+                let col = std::mem::replace(&mut cols[k], column![]);
+                cols[k] = col.push(self.surface_card(surface)).spacing(12);
+            }
+            let [left, right] = cols;
+            let grid = if two {
+                row![left.width(Fill), right.width(Fill)].spacing(12)
+            } else {
+                row![left.width(Fill)]
+            };
+            scroll_area(container(grid).padding(16)).height(Fill).into()
+        };
+        let mut body = row![container(board).width(Fill).height(Fill)];
+        if c.show_log {
+            body = body
+                .push(vertical_separator())
+                .push(container(self.coach_log()).width(360).height(Fill));
+        }
+        page.push(body).into()
+    }
+
+    /// The board before the first answer: what it does, and questions to
+    /// start from.
+    pub(super) fn board_empty(&self) -> Element<'_, Message> {
+        let list = self
+            .suggestions()
+            .into_iter()
+            .fold(column![].spacing(8).max_width(560), |l, q| {
+                l.push(suggestion(q))
+            });
+        container(list).center(Fill).into()
+    }
+
+    /// The input's hint: empty, Enter asks about the stretch zoomed on.
+    pub(super) fn ask_hint(&self) -> &'static str {
+        if self.selection_question().is_some() {
+            "この区間について聞く…"
+        } else {
+            "この画面について聞く…"
+        }
+    }
+
+    pub(super) fn ai_input<'a>(&'a self, hint: &'a str) -> Element<'a, Message> {
+        let c = self.coach();
+        let end = if c.busy {
+            group_icon_button(lucide::SQUARE).on_press(Message::StopCoach)
+        } else {
+            group_icon_button(lucide::ARROW_UP).on_press(Message::Ask)
+        };
+        input_group(
+            input(hint, &c.input)
+                .id(AI_INPUT)
+                .on_input(Message::CoachInput)
+                .on_submit(Message::Ask),
+        )
+        .trailing_button(end)
+        .into()
+    }
+
+    /// The AI beside the analysis: what it is told, the answers as a
+    /// conversation, newest at the bottom by the box to ask in.
+    pub(super) fn dock(&self) -> Element<'_, Message> {
+        let c = self.coach();
+        // Each says what it does on hover; undo stays away from close.
+        let ghost = |icon: Icon, tip: &'static str, on: Option<Message>| {
+            tooltip(
+                icon_button(icon)
+                    .variant(Variant::Ghost)
+                    .size(button::Size::IconSm)
+                    .on_press_maybe(on),
+                tip,
+            )
+        };
+        let head = row![
+            lucide::SPARKLES.sized(16),
+            text("AI").font(font::semibold()),
+            ghost(
+                lucide::UNDO_2,
+                "パネルを前の状態に戻す",
+                (!c.busy && !c.before.is_empty()).then_some(Message::UndoBoard)
+            ),
+            Space::new().width(Fill),
+            ghost(
+                if c.show_brief {
+                    lucide::EYE_OFF
+                } else {
+                    lucide::EYE
+                },
+                "AI に送る内容を見る",
+                Some(Message::ShowBrief(!c.show_brief))
+            ),
+            ghost(
+                lucide::MAXIMIZE_2,
+                "答えを全画面で並べる",
+                Some(Message::Ai(Ai::Full))
+            ),
+            ghost(
+                lucide::X,
+                "閉じる（答えは残る）",
+                Some(Message::Ai(Ai::Closed))
+            ),
+        ]
+        .spacing(4)
+        .align_y(Center);
+        // What goes with a question, always in view: no guessing what the
+        // AI is looking at.
+        let told = self
+            .ai_context()
+            .split(" · ")
+            .fold(row![].spacing(4), |r, part| {
+                r.push(badge(part.to_string()).variant(shadcn_iced::badge::Variant::Secondary))
+            })
+            .wrap();
+        let mut top = column![head, told].spacing(8);
+        // The one thing to try next run stays in view, however far the
+        // answers scroll.
+        if let Some(todo) = super::board::next_run(&c.board) {
+            top = top.push(next_run(&todo));
+        }
+        let mut page = column![container(top).padding([8, 12]), separator()];
+        if c.show_brief && self.record.is_some() {
+            page = page.push(
+                container(scroll_area(
+                    text(self.brief(if c.input.is_empty() {
+                        vr_lab::coach::DEFAULT_QUESTION
+                    } else {
+                        &c.input
+                    }))
+                    .size(style::text::XS)
+                    .font(font::mono())
+                    .width(Fill),
+                ))
+                .padding([8, 12])
+                .max_height(200)
+                .style(|theme: &Theme| container::Style {
+                    background: Some(shadcn_iced::tokens(theme).palette.muted.into()),
+                    ..Default::default()
+                }),
+            );
+        }
+        let thread: Element<'_, Message> = if c.board.surfaces.is_empty() && c.log.is_empty() {
+            self.dock_empty()
+        } else {
+            // Earlier answers fold to a line each; the last question's
+            // answer follows it in full, its words before its panels, as
+            // in a conversation.
+            let last = |s: &&vr_lab::board::Surface| {
+                s.question.as_deref() == Some(c.question.as_str()) && !c.question.is_empty()
+            };
+            let mut items: Vec<Element<'_, Message>> = Vec::new();
+            for s in c.board.surfaces.iter().filter(|s| !last(s)) {
+                if c.unfolded.contains(&s.id) {
+                    items.push(self.surface_card(s));
+                } else {
+                    items.push(folded(s));
+                }
+            }
+            if !c.question.is_empty() {
+                items.push(
+                    column![asked(&c.question)]
+                        // Only when the view has moved since: the header
+                        // already says what is on screen now.
+                        .push(
+                            c.asked_with
+                                .get(&c.question)
+                                .filter(|w| **w != self.ai_context())
+                                .map(|w| {
+                                    container(text(w.clone()).size(style::text::XS).style(muted))
+                                        .width(Fill)
+                                        .align_x(iced::Alignment::End)
+                                }),
+                        )
+                        .spacing(4)
+                        .into(),
+                );
+            }
+            // Only what was said since the last question: an older answer
+            // under the new question would read as its answer.
+            let latest = c
+                .log
+                .iter()
+                .rev()
+                .take_while(|(w, _)| *w != Who::User)
+                .find(|(_, said)| !said.is_empty());
+            if let Some((who, said)) = latest {
+                let words = text(said.clone())
+                    .size(style::text::SM)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
+                items.push(if *who == Who::Note {
+                    words.style(muted).into()
+                } else {
+                    words.into()
+                });
+            }
+            for s in c.board.surfaces.iter().filter(last) {
+                items.push(self.surface_card(s));
+            }
+            if c.busy {
+                // Plain words; the command it runs is one hover away.
+                let busy = row![
+                    spinner(),
+                    text(match c.tool {
+                        Some(_) => "データを確かめています…",
+                        None => "パネルを組み立てています…",
+                    })
+                    .size(style::text::XS)
+                    .style(muted)
+                ]
+                .spacing(8)
+                .align_y(Center);
+                items.push(match &c.tool {
+                    Some(t) => tooltip(busy, t.as_str()).into(),
+                    None => busy.into(),
+                });
+            }
+            // From the top: earlier answers are a line each, so the last
+            // question and its conclusion are what shows first.
+            scroll_area(
+                iced::widget::Column::with_children(items)
+                    .spacing(16)
+                    .padding(12),
+            )
+            .height(Fill)
+            .into()
+        };
+        page.push(container(thread).height(Fill))
+            .push(separator())
+            .push(
+                // Empty, Enter asks about the stretch: the hint says so.
+                container(self.ai_input(self.ask_hint())).padding(12),
+            )
+            .into()
+    }
+
+    /// The AI beside the analysis before the first question: what it does,
+    /// and questions to start from, the selection's first.
+    pub(super) fn dock_empty(&self) -> Element<'_, Message> {
+        // Few, so they are read: the stretch first, then what the tab is for.
+        let list = self
+            .suggestions()
+            .into_iter()
+            .fold(column![].spacing(8), |l, q| l.push(suggestion(q)));
+        scroll_area(container(list).padding(12)).height(Fill).into()
+    }
+
+    /// The conversation behind the board.
+    pub(super) fn coach_log(&self) -> Element<'_, Message> {
+        let mut log = column![].spacing(10);
+        for (who, said) in &self.coach().log {
+            let line = match who {
+                Who::User => container(text(said.clone()).size(style::text::SM))
+                    .padding([6, 10])
+                    .style(|theme: &Theme| container::Style {
+                        background: Some(shadcn_iced::tokens(theme).palette.accent.into()),
+                        border: iced::border::rounded(6),
+                        ..Default::default()
+                    }),
+                Who::Coach => container(
+                    text(if said.is_empty() {
+                        "…"
+                    } else {
+                        said.as_str()
+                    })
+                    .size(style::text::SM),
+                )
+                .padding([0, 10]),
+                Who::Note => container(text(said.clone()).size(style::text::XS).style(muted))
+                    .padding([0, 10]),
+            };
+            log = log.push(line.width(Fill));
+        }
+        scroll_area(log.padding(12)).height(Fill).into()
+    }
+
+    /// One answer on the board: its title, the question, and its parts.
+    pub(super) fn surface_card<'a>(
+        &'a self,
+        s: &'a vr_lab::board::Surface,
+    ) -> Element<'a, Message> {
+        let asked = s.question.as_ref();
+        let mut head = column![].spacing(2).width(Fill);
+        if let Some(t) = &s.title {
+            head = head.push(text(t.clone()).font(font::semibold()));
+        }
+        // Which laps and stretch it is about: an answer may be on another
+        // corner than the one on screen now.
+        if let Some(scope) = self.card_scope(s) {
+            let mut r = row![].spacing(4);
+            for part in scope.split(" · ") {
+                r = r.push(badge(part.to_string()).variant(shadcn_iced::badge::Variant::Outline));
+            }
+            head = head.push(r.wrap());
+        }
+        // Beside the analysis the question is the bubble above.
+        if let Some(q) = asked.filter(|_| self.ai == Ai::Full) {
+            head = head.push(text(q.clone()).size(style::text::XS).style(muted));
+        }
+        let first = self
+            .coach()
+            .board
+            .surfaces
+            .first()
+            .is_some_and(|f| f.id == s.id);
+        // Beside the analysis the answers run in the order asked: only
+        // the whole board has a top to raise a panel to.
+        let raise = (self.ai == Ai::Full).then(|| {
+            icon_button(lucide::ARROW_UP_TO_LINE)
+                .variant(Variant::Ghost)
+                .size(button::Size::IconSm)
+                .on_press_maybe((!first).then(|| Message::RaisePanel(s.id.clone())))
+        });
+        let open = super::board::focus_of(s).map(|_| {
+            tooltip(
+                icon_button(lucide::CHART_LINE)
+                    .variant(Variant::Ghost)
+                    .size(button::Size::IconSm)
+                    .on_press(Message::OpenInGraphs(s.id.clone())),
+                "グラフで開く（この周と区間）",
+            )
+        });
+        let fold = (self.ai == Ai::Side && self.coach().unfolded.contains(&s.id)).then(|| {
+            icon_button(lucide::CHEVRON_DOWN)
+                .variant(Variant::Ghost)
+                .size(button::Size::IconSm)
+                .on_press(Message::Unfold(s.id.clone()))
+        });
+        let top = row![
+            fold,
+            head,
+            open,
+            raise,
+            icon_button(lucide::X)
+                .variant(Variant::Ghost)
+                .size(button::Size::IconSm)
+                .on_press(Message::ClosePanel(s.id.clone())),
+        ]
+        .align_y(iced::Alignment::Start);
+        let body: Element<'a, Message> = if s.components.contains_key("root") {
+            self.part(s, "root", 0)
+        } else {
+            text("組み立て中…")
+                .size(style::text::SM)
+                .style(muted)
+                .into()
+        };
+        container(column![top, body].spacing(10))
+            .padding(14)
+            .width(Fill)
+            .style(|theme: &Theme| {
+                let t = shadcn_iced::tokens(theme).palette;
+                container::Style {
+                    background: Some(t.card.into()),
+                    border: iced::border::rounded(10).color(t.border).width(1),
+                    ..Default::default()
+                }
+            })
+            .into()
+    }
+
+    /// A component of a surface and the ones inside it.
+    pub(super) fn part<'a>(
+        &'a self,
+        s: &'a vr_lab::board::Surface,
+        id: &str,
+        depth: usize,
+    ) -> Element<'a, Message> {
+        use vr_lab::board::Node;
+        let Some(node) = s.components.get(id).filter(|_| depth < 16) else {
+            return Space::new().into();
+        };
+        let pid = (s.id.clone(), id.to_string());
+        let lap_panel =
+            |draw: &dyn Fn(&'a LapPanel) -> Element<'a, Message>| -> Element<'a, Message> {
+                match (
+                    self.coach().panels.get(&pid),
+                    self.coach().problems.get(&pid),
+                ) {
+                    (Some(p), _) => draw(p),
+                    (None, Some(e)) => text(format!("描けません: {e}"))
+                        .size(style::text::XS)
+                        .style(muted)
+                        .into(),
+                    (None, None) => {
+                        container(text("周を読み込み中…").size(style::text::XS).style(muted))
+                            .height(120)
+                            .center_y(120)
+                            .into()
+                    }
+                }
+            };
+        match node {
+            // A guess reads apart from what the data says: muted, under
+            // the mark of a number with no source.
+            Node::Text { text: t, variant }
+                if variant.as_deref() != Some("h2")
+                    && super::board::split_guess(&s.text(t)).1.is_some() =>
+            {
+                let (fact, guess) = super::board::split_guess(&s.text(t));
+                column![]
+                    .push((!fact.is_empty()).then(|| text(fact).size(style::text::SM)))
+                    .push(guess.map(|g| {
+                        tooltip(
+                            row![
+                                lucide::CIRCLE_HELP.sized(12).style(muted),
+                                text(g)
+                                    .size(style::text::SM)
+                                    .style(muted)
+                                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                            ]
+                            .spacing(6),
+                            "AI の推測。データでは確かめていません",
+                        )
+                    }))
+                    .spacing(4)
+                    .into()
+            }
+            Node::Text { text: t, variant } => {
+                let words = text(s.text(t));
+                match variant.as_deref() {
+                    Some("h2") => words.size(style::text::LG).font(font::semibold()).into(),
+                    Some("caption") => words.size(style::text::XS).style(muted).into(),
+                    _ => words.size(style::text::SM).into(),
+                }
+            }
+            // Beside the analysis, or beside the log, a row of numbers or
+            // charts has no room:
+            // its parts go one under the other. Buttons stay side by side
+            // and wrap.
+            Node::Row { children }
+                if self.narrow()
+                    && children
+                        .iter()
+                        .any(|c| !matches!(s.components.get(c), Some(Node::Button { .. }))) =>
+            {
+                children
+                    .iter()
+                    .fold(column![].spacing(10), |col, c| {
+                        col.push(self.part(s, c, depth + 1))
+                    })
+                    .into()
+            }
+            Node::Row { children } if self.narrow() => children
+                .iter()
+                .fold(row![].spacing(8), |r, c| r.push(self.part(s, c, depth + 1)))
+                .wrap()
+                .into(),
+            Node::Row { children } => children
+                .iter()
+                .fold(row![].spacing(12), |r, c| {
+                    r.push(container(self.part(s, c, depth + 1)).width(Fill))
+                })
+                .into(),
+            Node::Column { children } => children
+                .iter()
+                .fold(column![].spacing(10), |col, c| {
+                    col.push(self.part(s, c, depth + 1))
+                })
+                .into(),
+            Node::Card { child } => container(self.part(s, child, depth + 1))
+                .padding(10)
+                .width(Fill)
+                .style(|theme: &Theme| container::Style {
+                    background: Some(shadcn_iced::tokens(theme).palette.muted.into()),
+                    border: iced::border::rounded(8),
+                    ..Default::default()
+                })
+                .into(),
+            Node::Divider {} => separator().into(),
+            Node::Button { child, .. } => {
+                let label = match s.components.get(child) {
+                    Some(Node::Text { text: t, .. }) => s.text(t),
+                    _ => child.clone(),
+                };
+                button(label)
+                    .variant(Variant::Outline)
+                    .size(button::Size::Sm)
+                    .on_press_maybe(
+                        (!self.coach().busy)
+                            .then(|| Message::BoardAction(s.id.clone(), id.to_string())),
+                    )
+                    .into()
+            }
+            Node::Callout { text: t, tone } => {
+                let said = s.text(t);
+                // Beside the analysis the newest one is pinned at the top.
+                let pinned = super::board::next_run(&self.coach().board);
+                if self.ai == Ai::Side && pinned.as_deref() == Some(said.as_str()) {
+                    return Space::new().into();
+                }
+                if tone.as_deref() == Some("warning") {
+                    alert(said).icon(lucide::TRIANGLE_ALERT).into()
+                } else {
+                    next_run(&said)
+                }
+            }
+            Node::Stat {
+                label,
+                value,
+                delta,
+                tone,
+                source,
+            } => {
+                // A number typed into the answer with nowhere to check it
+                // is shown quieter than one with its source.
+                let value = text(s.text(value))
+                    .size(style::text::XL)
+                    .font(font::semibold());
+                let mut col = column![
+                    text(s.text(label)).size(style::text::XS).style(muted),
+                    if source.is_some() {
+                        value
+                    } else {
+                        value.style(muted)
+                    }
+                ]
+                .spacing(2);
+                if let Some(d) = delta {
+                    let color = match tone.as_deref() {
+                        Some("good") => Some(gain_color(-1.0)),
+                        Some("bad") => Some(gain_color(1.0)),
+                        _ => None,
+                    };
+                    col = col.push(text(s.text(d)).size(style::text::SM).color_maybe(color));
+                }
+                col = col.push(match source {
+                    Some(src) => provenance(src),
+                    None => unsourced(),
+                });
+                col.into()
+            }
+            Node::Table {
+                columns,
+                rows,
+                source,
+            } => {
+                let head = columns.iter().fold(row![].spacing(10), |r, c| {
+                    r.push(
+                        text(c.clone())
+                            .size(style::text::XS)
+                            .style(muted)
+                            .width(Fill),
+                    )
+                });
+                let mut t = column![head].spacing(4);
+                for cells in s.cells(rows) {
+                    t = t.push(cells.into_iter().fold(row![].spacing(10), |r, c| {
+                        r.push(text(c).size(style::text::SM).font(font::mono()).width(Fill))
+                    }));
+                }
+                if let Some(src) = source {
+                    t = t.push(provenance(src));
+                }
+                t.into()
+            }
+            Node::LapGraph { channels, .. } => lap_panel(&|p: &'a LapPanel| {
+                let strips = lap_strips(&p.overlay, &p.delta, channels);
+                let n = strips.len().max(1) as f32;
+                let pid = pid.clone();
+                let graph = Graph {
+                    grid: &p.overlay.grid,
+                    colors: &LAP_COLORS[..p.keys.len().min(LAP_COLORS.len())],
+                    names: &p.names,
+                    strips,
+                    window: p.window,
+                    cursor: p.cursor,
+                    marks: &[],
+                    events: &[],
+                    cache: &p.cache,
+                    on: Box::new(move |i| Message::BoardGraph(pid.clone(), i)),
+                    time: None,
+                };
+                column![
+                    lap_legend(&p.names),
+                    canvas::Canvas::new(graph)
+                        .width(Fill)
+                        .height(60.0 + 110.0 * n),
+                ]
+                .spacing(4)
+                .into()
+            }),
+            Node::Scatter { x, y, .. } => lap_panel(&|p: &'a LapPanel| {
+                let (ix, iy) = (vr_lab::channels::info(x), vr_lab::channels::info(y));
+                let same = matches!((x.as_str(), y.as_str()), ("lat_g", "long_g"));
+                column![
+                    lap_legend(&p.names),
+                    canvas::Canvas::new(Scatter {
+                        series: p.points(x, y),
+                        colors: &LAP_COLORS[..p.keys.len().min(LAP_COLORS.len())],
+                        x: (ix.label, ix.unit),
+                        y: (iy.label, iy.unit),
+                        same_scale: same,
+                        joined: 0,
+                        cache: &p.cache,
+                    })
+                    .width(Fill)
+                    .height(if self.ai == Ai::Side { 240 } else { 320 }),
+                ]
+                .spacing(4)
+                .into()
+            }),
+            Node::TrackMap { .. } => lap_panel(&|p: &'a LapPanel| {
+                let pid = pid.clone();
+                canvas::Canvas::new(Map {
+                    line: &p.line,
+                    window: p.window,
+                    cursor: p.cursor,
+                    color: LAP_COLORS[1],
+                    labels: &[],
+                    stretches: &[],
+                    cache: &p.cache,
+                    on_pick: Box::new(move |m| {
+                        Message::BoardGraph(pid.clone(), Interaction::Hover(Some(m)))
+                    }),
+                })
+                .width(Fill)
+                // Beside the analysis the main map is a click away: a
+                // small one is enough to say where.
+                .height(if self.ai == Ai::Side { 180 } else { 260 })
+                .into()
+            }),
+            Node::CornerTable { .. } => lap_panel(&|p: &'a LapPanel| {
+                let mut head = row![
+                    text("コーナー")
+                        .size(style::text::XS)
+                        .style(muted)
+                        .width(90)
+                ]
+                .spacing(10);
+                for n in p.names.iter().skip(1) {
+                    head = head.push(
+                        text(format!("{n}（+ 遅い）"))
+                            .size(style::text::XS)
+                            .style(muted)
+                            .width(Fill),
+                    );
+                }
+                let mut rows: Vec<&vr_lab::compare::SegmentRow> = p.rows.iter().collect();
+                let loss = |r: &vr_lab::compare::SegmentRow| {
+                    r.laps.iter().skip(1).map(|l| l.delta_s).fold(0.0, f64::max)
+                };
+                rows.sort_by(|a, b| loss(b).total_cmp(&loss(a)));
+                let mut t = column![head].spacing(3);
+                for r in rows.into_iter().take(8) {
+                    let mut line =
+                        row![text(r.segment.name.clone()).size(style::text::SM).width(90)]
+                            .spacing(10);
+                    for l in r.laps.iter().skip(1) {
+                        line = line.push(
+                            text(format!("{:+.3}", l.delta_s))
+                                .size(style::text::SM)
+                                .font(font::mono())
+                                .color(gain_color(l.delta_s))
+                                .width(Fill),
+                        );
+                    }
+                    // A corner pressed opens in the graphs.
+                    let at = (r.segment.from_m, r.segment.to_m);
+                    t = t.push(
+                        iced::widget::mouse_area(line)
+                            .interaction(iced::mouse::Interaction::Pointer)
+                            .on_press(Message::ShowStretch(p.keys.clone(), at)),
+                    );
+                }
+                column![t, verified("損の大きい 8 区間".into())]
+                    .spacing(6)
+                    .into()
+            }),
+            Node::BrakeStop { corner, .. } => lap_panel(&|p: &'a LapPanel| {
+                let Some(i) = super::pick_stop(&p.brakes, &p.exits, corner.as_deref()) else {
+                    return text("ブレーキを踏んだ所がありません")
+                        .size(style::text::XS)
+                        .style(muted)
+                        .into();
+                };
+                let (z, plot) = &p.brakes[i];
+                // Asked for a corner it cannot find: says so, shows the worst.
+                let missing = corner.as_deref().filter(|c| *c != z.corner).map(|c| {
+                    text(format!(
+                        "{c} のブレーキは見つかりません。損の大きい所を出しています"
+                    ))
+                    .size(style::text::XS)
+                    .style(muted)
+                });
+                let head = row![
+                    text(z.corner.clone()).font(font::semibold()),
+                    text(format!(
+                        "{:.0}–{:.0} m · 最低 {}",
+                        z.from_m,
+                        z.to_m,
+                        z.min_kmh.map_or("--".into(), |k| format!("{k:.0} km/h"))
+                    ))
+                    .size(style::text::XS)
+                    .style(muted),
+                    Space::new().width(Fill),
+                    tooltip(
+                        icon_button(lucide::CHART_LINE)
+                            .variant(Variant::Ghost)
+                            .size(button::Size::IconSm)
+                            .on_press(Message::ShowStop(p.keys.clone(), Some(z.corner.clone()))),
+                        "コーナーのタブで開く",
+                    ),
+                ]
+                .spacing(10)
+                .align_y(Center);
+                column![
+                    head,
+                    lap_legend(&p.names),
+                    // The plot is of the stop alone: the pointer does not
+                    // move the board's, which is on distance.
+                    stop_graph(
+                        plot,
+                        &p.names,
+                        None,
+                        &p.cache,
+                        Box::new(|_| Message::BrakeGraph(Interaction::Reset)),
+                        if self.ai == Ai::Side { 180.0 } else { 240.0 },
+                        BRAKE_STRIPS,
+                    ),
+                    stop_losses(z, &p.names),
+                    stop_advice(z, &p.names),
+                    verified("画面で計算".into()),
+                ]
+                .push(missing)
+                .spacing(8)
+                .into()
+            }),
+            Node::CornerExit { corner, .. } => lap_panel(&|p: &'a LapPanel| {
+                let at = corner
+                    .as_deref()
+                    .and_then(|c| p.exits.iter().position(|(e, _)| e.corner == c));
+                let worst = || {
+                    let loss = |i: usize| p.exits[i].0.laps.get(1).map_or(0.0, |l| l.total_s);
+                    (0..p.exits.len()).max_by(|&a, &b| loss(a).total_cmp(&loss(b)).then(b.cmp(&a)))
+                };
+                let Some(i) = at.or_else(worst) else {
+                    return text("立ち上がりが見つかりません")
+                        .size(style::text::XS)
+                        .style(muted)
+                        .into();
+                };
+                let (e, plot) = &p.exits[i];
+                let missing = corner.as_deref().filter(|c| *c != e.corner).map(|c| {
+                    text(format!(
+                        "{c} の立ち上がりは見つかりません。損の大きい所を出しています"
+                    ))
+                    .size(style::text::XS)
+                    .style(muted)
+                });
+                let head = row![
+                    text(format!("{} 立ち上がり", e.corner)).font(font::semibold()),
+                    text(format!("{:.0}–{:.0} m", e.from_m, e.to_m))
+                        .size(style::text::XS)
+                        .style(muted),
+                    Space::new().width(Fill),
+                    tooltip(
+                        icon_button(lucide::CHART_LINE)
+                            .variant(Variant::Ghost)
+                            .size(button::Size::IconSm)
+                            .on_press(Message::ShowStop(p.keys.clone(), Some(e.corner.clone()))),
+                        "コーナーのタブで開く",
+                    ),
+                ]
+                .spacing(10)
+                .align_y(Center);
+                column![
+                    head,
+                    lap_legend(&p.names),
+                    stop_graph(
+                        plot,
+                        &p.names,
+                        None,
+                        &p.cache,
+                        Box::new(|_| Message::BrakeGraph(Interaction::Reset)),
+                        if self.ai == Ai::Side { 180.0 } else { 240.0 },
+                        EXIT_STRIPS,
+                    ),
+                    exit_losses(e, &p.names),
+                    exit_advice(e, &p.names),
+                    verified("画面で計算".into()),
+                ]
+                .push(missing)
+                .spacing(8)
+                .into()
+            }),
+            Node::CornerLine { corner, .. } => lap_panel(&|p: &'a LapPanel| {
+                let Some(i) = super::pick_stop(&p.brakes, &p.exits, corner.as_deref()) else {
+                    return text("コーナーが見つかりません")
+                        .size(style::text::XS)
+                        .style(muted)
+                        .into();
+                };
+                let z = &p.brakes[i].0;
+                let Some(c) = super::line_of(z, &p.lines) else {
+                    return text("ヨーレートと速度がそろわず、ラインはわかりません")
+                        .size(style::text::XS)
+                        .style(muted)
+                        .into();
+                };
+                let missing = corner.as_deref().filter(|c| *c != z.corner).map(|c| {
+                    text(format!(
+                        "{c} は見つかりません。損の大きいコーナーを出しています"
+                    ))
+                    .size(style::text::XS)
+                    .style(muted)
+                });
+                let head = row![
+                    text(format!("{} ライン", c.corner)).font(font::semibold()),
+                    text(format!("{:.0}–{:.0} m", c.from_m, c.to_m))
+                        .size(style::text::XS)
+                        .style(muted),
+                    Space::new().width(Fill),
+                    tooltip(
+                        icon_button(lucide::CHART_LINE)
+                            .variant(Variant::Ghost)
+                            .size(button::Size::IconSm)
+                            .on_press(Message::ShowStop(p.keys.clone(), Some(z.corner.clone()))),
+                        "コーナーのタブで開く",
+                    ),
+                ]
+                .spacing(10)
+                .align_y(Center);
+                let side = self.ai == Ai::Side;
+                let pictures: Element<'a, Message> = if side {
+                    column![line_map(c, 180.0), line_offsets(c, 110.0)]
+                        .spacing(8)
+                        .into()
+                } else {
+                    row![
+                        container(line_map(c, 220.0)).width(iced::Length::FillPortion(2)),
+                        container(line_offsets(c, 220.0)).width(iced::Length::FillPortion(3)),
+                    ]
+                    .spacing(12)
+                    .into()
+                };
+                column![
+                    head,
+                    lap_legend(&p.names),
+                    pictures,
+                    line_table(c, &p.names),
+                    verified("画面で計算".into()),
+                ]
+                .push(missing)
+                .spacing(8)
+                .into()
+            }),
+            Node::Platform { .. } => lap_panel(&|p: &'a LapPanel| {
+                column![
+                    platform_body(p.platform.as_ref(), self.ai == Ai::Side),
+                    verified("画面で計算".into()),
+                ]
+                .spacing(8)
+                .into()
+            }),
+            Node::TyreWindow { .. } => lap_panel(&|p: &'a LapPanel| {
+                column![
+                    tyre_body(&p.tyres, self.ai == Ai::Side),
+                    verified("画面で計算".into()),
+                ]
+                .spacing(8)
+                .into()
+            }),
+            Node::Understeer { .. } => lap_panel(&|p: &'a LapPanel| {
+                column![
+                    balance_body(p.balance.as_ref(), self.ai == Ai::Side),
+                    verified("画面で計算".into()),
+                ]
+                .spacing(8)
+                .into()
+            }),
+            Node::BrakeBalance { .. } => lap_panel(&|p: &'a LapPanel| {
+                let zones: Vec<vr_lab::brake::Zone> =
+                    p.brakes.iter().map(|(z, _)| z.clone()).collect();
+                let bias = vr_lab::brake::setup_bias(&self.setup_rows());
+                column![
+                    bias_body(vr_lab::brake::try_bias(&zones, bias), self.ai == Ai::Side),
+                    verified("画面で計算".into()),
+                ]
+                .spacing(8)
+                .into()
+            }),
+            Node::Measure {
+                label,
+                window: (a, b),
+                ..
+            } => lap_panel(&|p: &'a LapPanel| {
+                let mut col =
+                    column![text(s.text(label)).size(style::text::XS).style(muted)].spacing(3);
+                for (i, m) in super::board::measured(node, p).into_iter().enumerate() {
+                    let swatch = LAP_COLORS[i.min(LAP_COLORS.len() - 1)];
+                    let mut line = row![
+                        text(m.name).size(style::text::SM).color(swatch).width(30),
+                        text(m.value)
+                            .size(style::text::BASE)
+                            .font(font::mono())
+                            .wrapping(iced::widget::text::Wrapping::None),
+                    ]
+                    .spacing(8)
+                    .align_y(Center);
+                    if let Some((d, gain)) = m.against {
+                        line = line.push(
+                            text(d)
+                                .size(style::text::XS)
+                                .font(font::mono())
+                                .color_maybe(gain.map(gain_color))
+                                .wrapping(iced::widget::text::Wrapping::None),
+                        );
+                    }
+                    col = col.push(line);
+                }
+                // The stretch only when it is not the card's own, which
+                // its badge already says.
+                let w = (a.min(*b), a.max(*b));
+                let own = super::board::focus_of(s).is_some_and(|(_, f)| f == w);
+                col.push(verified(if own {
+                    "画面で計算".into()
+                } else {
+                    format!("{:.0}–{:.0} m", w.0, w.1)
+                }))
+                .into()
+            }),
+            Node::Histogram { channel, .. } => lap_panel(&|p: &'a LapPanel| {
+                let Some((labels, shares)) = super::board::bands(node, p) else {
+                    return text(format!("{channel} がありません"))
+                        .size(style::text::XS)
+                        .style(muted)
+                        .into();
+                };
+                let info = vr_lab::channels::info(channel);
+                // Laps alike: one set of bars, and that they are alike.
+                let same = super::board::alike(&shares);
+                let shares = if same { shares[..1].to_vec() } else { shares };
+                let mut t = column![
+                    lap_legend(&p.names),
+                    text(format!("{}（{}）ごとの時間の割合", info.label, info.unit))
+                        .size(style::text::XS)
+                        .style(muted),
+                ]
+                .spacing(3);
+                for (k, label) in labels.into_iter().enumerate() {
+                    let mut bars = column![].spacing(1).width(Fill);
+                    for (i, lap) in shares.iter().enumerate() {
+                        let share = lap.get(k).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                        let color = LAP_COLORS[i.min(LAP_COLORS.len() - 1)];
+                        let filled = (share * 1000.0).round() as u16;
+                        bars = bars.push(
+                            row![
+                                container(Space::new())
+                                    .width(iced::Length::FillPortion(filled.max(1)))
+                                    .height(7)
+                                    .style(move |_: &Theme| container::Style {
+                                        background: Some(
+                                            if filled == 0 {
+                                                Color::TRANSPARENT
+                                            } else {
+                                                color
+                                            }
+                                            .into(),
+                                        ),
+                                        border: iced::border::rounded(2),
+                                        ..Default::default()
+                                    }),
+                                Space::new()
+                                    .width(iced::Length::FillPortion(1000 - filled.min(999))),
+                                text(format!("{:.0}%", share * 100.0))
+                                    .size(style::text::XS)
+                                    .font(font::mono())
+                                    .width(40)
+                                    .align_x(iced::alignment::Horizontal::Right),
+                            ]
+                            .spacing(6)
+                            .align_y(Center),
+                        );
+                    }
+                    t = t.push(
+                        row![
+                            text(label)
+                                .size(style::text::XS)
+                                .font(font::mono())
+                                .width(80),
+                            bars
+                        ]
+                        .spacing(8)
+                        .align_y(Center),
+                    );
+                }
+                t.push(same.then(|| {
+                    text(format!("{} 周とも差は 1 % 未満", p.names.len()))
+                        .size(style::text::XS)
+                        .style(muted)
+                }))
+                .push(verified("画面で計算".into()))
+                .into()
+            }),
+            Node::SetupDiff { .. } => {
+                let rows = super::board::setup_shown(node, self.setup_rows());
+                if rows.is_empty() {
+                    return text(if self.previous.is_none() {
+                        "比べる前回の走行（同じ車・コース）がありません"
+                    } else {
+                        "前回からセットアップは変わっていません"
+                    })
+                    .size(style::text::SM)
+                    .style(muted)
+                    .into();
+                }
+                let mut t = column![].spacing(3);
+                for r in rows {
+                    let mut line = row![
+                        text(format!(
+                            "{} / {}",
+                            r.group
+                                .split('/')
+                                .map(vr_lab::race::label)
+                                .collect::<Vec<_>>()
+                                .join(" / "),
+                            vr_lab::race::label(&r.name)
+                        ))
+                        .size(style::text::SM)
+                        .width(Fill),
+                    ]
+                    .spacing(10)
+                    .align_y(Center);
+                    if let Some(b) = r.before {
+                        line = line.push(
+                            text(b)
+                                .size(style::text::SM)
+                                .font(font::mono())
+                                .style(muted),
+                        );
+                        line = line.push(text("→").size(style::text::SM).style(muted));
+                    }
+                    line = line.push(text(r.value).size(style::text::SM).font(font::mono()));
+                    if let Some(d) = r.delta {
+                        line = line.push(
+                            text(d)
+                                .size(style::text::XS)
+                                .font(font::mono())
+                                .color(Color::from_rgb8(0xfb, 0xbf, 0x24))
+                                .width(70)
+                                .align_x(iced::alignment::Horizontal::Right),
+                        );
+                    }
+                    t = t.push(line);
+                }
+                t.push(verified("前回の記録と比較".into())).into()
+            }
+            Node::LapTimes {} => match (&self.sheet, self.coach().trends.get(&pid)) {
+                (Some(sheet), Some(cache)) => lap_times_chart(sheet, cache, 240.0)
+                    .map_or_else(|| Space::new().into(), Element::from),
+                _ => text("ランシートを作成中…")
+                    .size(style::text::XS)
+                    .style(muted)
+                    .into(),
+            },
+        }
+    }
+}
+
+/// An earlier answer beside the analysis, folded to its title.
+pub(super) fn folded(s: &vr_lab::board::Surface) -> Element<'_, Message> {
+    let title = s.title.clone().unwrap_or_else(|| s.id.clone());
+    shadcn_iced::item::item(title)
+        .icon(lucide::CHEVRON_RIGHT)
+        .variant(shadcn_iced::item::Variant::Outline)
+        .size(shadcn_iced::item::Size::Sm)
+        .on_press(Message::Unfold(s.id.clone()))
+        .into()
+}
+
+/// What to try next run: a label, then the sentence as written (the
+/// alert's own balancing splits Japanese mid-word).
+pub(super) fn next_run<'a>(said: &str) -> Element<'a, Message> {
+    alert("次の走行")
+        .icon(lucide::FLAG)
+        .description_element(
+            text(super::board::todo_text(said))
+                .size(style::text::SM)
+                .width(Fill)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        )
+        .into()
+}
+
+/// A question to start from: pressed, it is asked.
+pub(super) fn suggestion<'a>(q: String) -> Element<'a, Message> {
+    shadcn_iced::item::item(q.clone())
+        .variant(shadcn_iced::item::Variant::Outline)
+        .size(shadcn_iced::item::Size::Sm)
+        .on_press(Message::AskAbout(q))
+        .into()
+}
+
+/// A question asked, on the right as in a conversation.
+pub(super) fn asked(q: &str) -> Element<'_, Message> {
+    column![
+        container(
+            text(q)
+                .size(style::text::SM)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+        )
+        .padding([8, 12])
+        .max_width(300)
+        .style(|theme: &Theme| container::Style {
+            background: Some(shadcn_iced::tokens(theme).palette.secondary.into()),
+            border: iced::border::rounded(12),
+            ..Default::default()
+        })
+    ]
+    .width(Fill)
+    .align_x(iced::Alignment::End)
+    .into()
+}
+
+/// How wide the AI is beside the analysis.
+pub(super) const DOCK_WIDTH: f32 = 400.0;
+
+/// Where the numbers come from, under them.
+pub(super) fn provenance(source: &str) -> Element<'_, Message> {
+    tooltip(
+        row![
+            lucide::TERMINAL.sized(12).style(muted),
+            text("出典").size(style::text::XS).style(muted),
+        ]
+        .spacing(4)
+        .align_y(Center),
+        source,
+    )
+    .into()
+}
+
+/// A number the answer wrote with nowhere to check it.
+pub(super) fn unsourced<'a>() -> Element<'a, Message> {
+    tooltip(
+        row![
+            lucide::CIRCLE_HELP.sized(12).style(muted),
+            text("未確認").size(style::text::XS).style(muted),
+        ]
+        .spacing(4)
+        .align_y(Center),
+        "AI が書いた数。出典がありません",
+    )
+    .into()
+}
+
+/// A mark that the studio worked the numbers out itself from the laps,
+/// not copied them from the answer.
+pub(super) fn verified<'a>(what: String) -> Element<'a, Message> {
+    tooltip(
+        row![
+            lucide::BADGE_CHECK.sized(12).style(muted),
+            text(what).size(style::text::XS).style(muted),
+        ]
+        .spacing(4)
+        .align_y(Center),
+        "画面がデータから計算した値",
+    )
+    .into()
+}

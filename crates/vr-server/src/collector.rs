@@ -152,6 +152,7 @@ pub fn spawn_collector(
                                     // What was collected belongs to the session that ended.
                                     if let (Some(l), Some(id)) = (lake.as_mut(), id.as_deref()) {
                                         l.flush(store, id);
+                                        l.seal(store, id);
                                     }
                                     session_id = None;
                                 }
@@ -197,6 +198,8 @@ pub fn spawn_collector(
                     let id = keep_current(store, &state).or(session_id.take());
                     if let (Some(l), Some(id)) = (lake.as_mut(), id.as_deref()) {
                         l.flush(store, id);
+                        // Connected again, the same session goes on in new files.
+                        l.seal(store, id);
                     }
                 }
                 // All written before connecting again.
@@ -254,6 +257,7 @@ enum LakeJob {
     Frame(Box<vr_core::Frame>),
     Channels(f64, Vec<vr_core::Channel>),
     Flush(PathBuf, String),
+    Seal(PathBuf, String),
     Lap(PathBuf, String, Box<LapTrace>, Option<String>),
 }
 
@@ -270,6 +274,11 @@ impl LakeWorker {
                         LakeJob::Flush(dir, id) => {
                             if let Err(e) = w.flush(&dir, &id) {
                                 tracing::warn!("telemetry not kept: {e:#}");
+                            }
+                        }
+                        LakeJob::Seal(dir, id) => {
+                            if let Err(e) = w.seal(&dir, &id) {
+                                tracing::warn!("telemetry not sealed: {e:#}");
                             }
                         }
                         LakeJob::Lap(dir, id, lap, track) => {
@@ -317,6 +326,11 @@ impl LakeWorker {
         self.pending = false;
         self.last_flush = Instant::now();
         self.send(LakeJob::Flush(store.dir().to_path_buf(), id.to_string()));
+    }
+
+    /// The session's files written once more, as small as they go.
+    fn seal(&mut self, store: &SessionStore, id: &str) {
+        self.send(LakeJob::Seal(store.dir().to_path_buf(), id.to_string()));
     }
 
     fn lap(&mut self, store: &SessionStore, id: &str, lap: LapTrace, track: Option<String>) {
@@ -387,6 +401,7 @@ mod tests {
         l.push(frame());
         assert!(l.due());
         l.flush(&store, "s1");
+        l.seal(&store, "s1");
         assert!(!l.due(), "just written");
         l.push(frame());
         l.every = Duration::from_secs(3600);
@@ -417,7 +432,12 @@ mod tests {
         // Let go, it has written what it was given.
         drop(l);
         let parts = crate::lake::folder(store.dir(), "s1").join("telemetry");
-        assert_eq!(std::fs::read_dir(&parts).unwrap().count(), 1, "{parts:?}");
+        let names: Vec<String> = std::fs::read_dir(&parts)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names.len(), 1, "{parts:?}");
+        assert!(names[0].starts_with("run-"), "sealed: {names:?}");
         let corners = crate::lake::folder(store.dir(), "s1").join("corners");
         assert_eq!(
             std::fs::read_dir(&corners).unwrap().count(),

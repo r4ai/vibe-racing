@@ -1,0 +1,637 @@
+//! The graphs: the laps list, the strips of channels, the scatter and the window panel.
+
+use super::*;
+use iced::widget::column;
+
+impl App {
+    pub(super) fn lap_list(&self) -> Element<'_, Message> {
+        let colors = LAP_COLORS;
+        let best = self
+            .laps
+            .iter()
+            .filter(|l| !l.pit && !l.invalid)
+            .filter_map(|l| l.time_s)
+            .min_by(f64::total_cmp);
+        let session = self
+            .record
+            .as_ref()
+            .map(|r| r.id.clone())
+            .unwrap_or_default();
+        let pinned = self.pinned().is_some() && self.pinned() == self.picked.first();
+        let mut list = column![
+            row![
+                text("周").size(style::text::SM).font(font::medium()),
+                text(format!("{} / {} を比較", self.picked.len(), MAX_LAPS))
+                    .size(style::text::XS)
+                    .style(muted),
+                Space::new().width(Fill),
+                // Keeps the reference for the next session of the track.
+                icon_button(lucide::ANCHOR)
+                    .variant(if pinned {
+                        Variant::Secondary
+                    } else {
+                        Variant::Ghost
+                    })
+                    .size(button::Size::IconSm)
+                    .on_press_maybe((!self.picked.is_empty()).then_some(Message::Pin(!pinned))),
+            ]
+            .spacing(6)
+            .align_y(Center)
+            .padding([0, 4])
+        ]
+        .spacing(2);
+        if let Some(p) = self.pinned().filter(|p| p.session != session) {
+            let time = self.data.get(p).and_then(|d| d.time_s);
+            list = list.push(
+                container(
+                    row![
+                        text(format!(
+                            "固定した基準: {} L{} {}",
+                            &p.session[..8.min(p.session.len())],
+                            p.lap,
+                            time.map_or("--".into(), fmt_lap)
+                        ))
+                        .size(style::text::XS)
+                        .width(Fill),
+                        button("解除")
+                            .variant(Variant::Ghost)
+                            .size(button::Size::Sm)
+                            .on_press(Message::Pin(false)),
+                    ]
+                    .align_y(Center),
+                )
+                .padding([4, 6]),
+            );
+        }
+        for l in &self.laps {
+            let key = Key {
+                session: session.clone(),
+                lap: l.lap,
+            };
+            let at = self.picked.iter().position(|k| *k == key);
+            let swatch: Element<'_, Message> = match at {
+                Some(i) => container(Space::new().width(10).height(10))
+                    .style(move |_: &Theme| container::Style {
+                        background: Some(colors[i % colors.len()].into()),
+                        border: iced::border::rounded(2),
+                        ..Default::default()
+                    })
+                    .into(),
+                None => Space::new().width(10).height(10).into(),
+            };
+            let delta = match (l.time_s, best) {
+                (Some(t), Some(b)) if (t - b).abs() < 1e-6 => "最速".to_string(),
+                (Some(t), Some(b)) => format!("{:+.3}", t - b),
+                _ => String::new(),
+            };
+            // Pit and invalid laps say so in place of the gap to the best.
+            let note = if l.pit {
+                "PIT".to_string()
+            } else if l.invalid {
+                "無効".to_string()
+            } else {
+                delta
+            };
+            let mut line = row![
+                checkbox(at.is_some()).on_toggle({
+                    let lap = l.lap;
+                    move |_| Message::Toggle(lap)
+                }),
+                swatch,
+                text(format!("L{}", l.lap))
+                    .size(style::text::SM)
+                    .font(font::medium())
+                    .width(30),
+                text(l.time_s.map_or("--".into(), fmt_lap))
+                    .size(style::text::SM)
+                    .font(font::mono())
+                    .width(64),
+                text(note)
+                    .size(style::text::XS)
+                    .style(muted)
+                    .width(Fill)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            ]
+            .spacing(6)
+            .align_y(Center);
+            if let Some(i) = at {
+                line = line.push(if i == 0 {
+                    Element::from(badge("基準"))
+                } else {
+                    // The lap compared becomes the one the others are against.
+                    icon_button(lucide::ARROW_UP_TO_LINE)
+                        .variant(Variant::Ghost)
+                        .size(button::Size::IconXs)
+                        .on_press(Message::Reference(key.clone()))
+                        .into()
+                });
+            }
+            if self.loading.contains(&key) {
+                line = line.push(spinner());
+            }
+            list = list.push(container(line).padding([3, 4]));
+        }
+        scroll_area(list.padding(8)).into()
+    }
+
+    pub(super) fn scatter_view(&self) -> Element<'_, Message> {
+        let pairs = toggle_group(&[self.pair], Message::Pair).size(shadcn_iced::toggle::Size::Sm);
+        let pairs = Pair::ALL
+            .into_iter()
+            .fold(pairs, |g, p| g.label(p, p.label()));
+        let note = if self.zoomed() {
+            format!(
+                "{:.0}–{:.0} m（グラフの表示範囲）",
+                self.window.0, self.window.1
+            )
+        } else {
+            "1 周全体".into()
+        };
+        let bar = row![
+            pairs,
+            Space::new().width(Fill),
+            text(note).size(style::text::XS).style(muted)
+        ]
+        .spacing(8)
+        .align_y(Center)
+        .padding([10, 12]);
+        let Some(v) = &self.view else {
+            return column![
+                bar,
+                container(text("左の周の表から周を選んでください").style(muted)).center(Fill)
+            ]
+            .into();
+        };
+        let (kx, ky) = self.pair.keys();
+        let (ix, iy) = (vr_lab::channels::info(kx), vr_lab::channels::info(ky));
+        let points = self.scatter_points(6000);
+        if points.iter().all(Vec::is_empty) {
+            return column![
+                bar,
+                container(text("このセッションにはこの組のチャンネルがありません").style(muted))
+                    .center(Fill)
+            ]
+            .into();
+        }
+        let scatter = Scatter {
+            series: points,
+            colors: &LAP_COLORS[..v.keys.len().min(LAP_COLORS.len())],
+            x: (ix.label, ix.unit),
+            y: (iy.label, iy.unit),
+            same_scale: self.pair.same_scale(),
+            joined: 0,
+            cache: &self.scatter_cache,
+        };
+        let mut legend = row![].spacing(12);
+        for (i, name) in v.names.iter().enumerate() {
+            legend = legend.push(
+                text(name.clone())
+                    .size(style::text::XS)
+                    .color(LAP_COLORS[i % LAP_COLORS.len()]),
+            );
+        }
+        column![
+            bar,
+            container(legend).padding([0, 12]),
+            container(canvas::Canvas::new(scatter).width(Fill).height(Fill)).padding([4, 8]),
+        ]
+        .into()
+    }
+
+    pub(super) fn graphs(&self) -> Element<'_, Message> {
+        let picker = {
+            let mut s = select(None::<String>, Message::AddChannel).placeholder("チャンネルを追加");
+            for c in vr_lab::channels::all() {
+                if !self.channels.contains(&c.key) {
+                    s = s.option(c.key.clone(), format!("{} · {}", c.group.label(), c.label));
+                }
+            }
+            s.width(170)
+        };
+        let mut chips: Vec<Element<'_, Message>> = Vec::new();
+        for key in &self.channels {
+            let math = self.math.iter().any(|m| m.name == *key);
+            let label = if math {
+                format!("ƒ {key}")
+            } else {
+                vr_lab::channels::info(key).label
+            };
+            chips.push(
+                badge(label)
+                    .variant(if math {
+                        badge::Variant::Secondary
+                    } else {
+                        badge::Variant::Outline
+                    })
+                    .on_press(if math {
+                        Message::RemoveMath(key.clone())
+                    } else {
+                        Message::RemoveChannel(key.clone())
+                    })
+                    .into(),
+            );
+        }
+        let formula = container(
+            input("ƒ 数式 名前 = 式", &self.math_input)
+                .on_input(Message::MathInput)
+                .on_submit(Message::AddMath),
+        )
+        .width(160);
+        let presets = Preset::ALL.into_iter().fold(
+            select(self.preset, Message::Preset).placeholder("自分の組み合わせ"),
+            |s, p| s.option(p, p.label()),
+        );
+        // Always one line: the set on the left, how to draw more on the
+        // right, and what is drawn (a click takes it off) scrolling between.
+        let mut drawn = row![].spacing(6).align_y(Center).padding([6, 0]);
+        for chip in chips {
+            drawn = drawn.push(chip);
+        }
+        let drawn = iced::widget::scrollable(drawn)
+            .direction(iced::widget::scrollable::Direction::Horizontal(
+                iced::widget::scrollable::Scrollbar::new()
+                    .width(3)
+                    .scroller_width(3),
+            ))
+            .width(Fill);
+        let bar = container(
+            row![
+                container(presets).width(150),
+                drawn,
+                // Distance, or the reference lap's time: a slow corner
+                // as wide as the time it takes.
+                button(if self.time_axis {
+                    "時間軸"
+                } else {
+                    "距離軸"
+                })
+                .variant(Variant::Outline)
+                .size(button::Size::Sm)
+                .on_press(Message::TimeAxis(!self.time_axis)),
+            ]
+            .push(self.selection_question().map(|q| {
+                // The stretch zoomed on is the selection: ask about it.
+                button("この区間を聞く")
+                    .icon(lucide::SPARKLES)
+                    .variant(Variant::Secondary)
+                    .size(button::Size::Sm)
+                    .on_press(Message::AskAbout(q))
+            }))
+            .push(formula)
+            .push(picker)
+            .spacing(8)
+            .align_y(Center),
+        )
+        .padding([6, 10]);
+
+        let Some(v) = &self.view else {
+            let note = if self.loading.is_empty() {
+                "左の周の表から周を選んでください"
+            } else {
+                "周を読み込み中…"
+            };
+            return column![bar, container(text(note).style(muted)).center(Fill)].into();
+        };
+        let strips = lap_strips(&v.overlay, &v.delta, &self.channels);
+        let graph = Graph {
+            grid: &v.overlay.grid,
+            colors: &LAP_COLORS[..v.keys.len().min(LAP_COLORS.len())],
+            names: &v.names,
+            strips,
+            window: self.window,
+            cursor: self.cursor,
+            marks: &v.marks,
+            events: &v.adjustments,
+            cache: &self.graph_cache,
+            on: Box::new(Message::Graph),
+            time: self
+                .time_axis
+                .then(|| v.overlay.laps.first().map(|l| l.time.as_slice()))
+                .flatten(),
+        };
+        column![
+            bar,
+            container(canvas::Canvas::new(graph).width(Fill).height(Fill)).padding([4, 8]),
+        ]
+        .into()
+    }
+
+    /// The panels about the laps compared: the stretches and their totals
+    /// (under the lap list), and the map with the zoomed window (right).
+    pub(super) fn side(&self) -> (Element<'_, Message>, Element<'_, Message>) {
+        let Some(v) = &self.view else {
+            return (Space::new().into(), Space::new().into());
+        };
+        let colors = LAP_COLORS;
+        let map = Map {
+            line: &v.line,
+            window: self.window,
+            cursor: self.cursor,
+            color: colors[1],
+            labels: &v.labels,
+            stretches: &v.stretches,
+            cache: &self.map_cache,
+            on_pick: Box::new(Message::Pick),
+        };
+        let mut head = row![
+            text("区間").size(style::text::XS).style(muted),
+            button(if self.by_loss {
+                "損の順"
+            } else {
+                "周の順"
+            })
+            .variant(Variant::Ghost)
+            .size(button::Size::Sm)
+            .on_press(Message::ByLoss(!self.by_loss)),
+            Space::new().width(Fill)
+        ]
+        .spacing(6)
+        .align_y(Center);
+        for (k, name) in v.names.iter().enumerate().skip(1).take(3) {
+            head = head.push(
+                text(name.clone())
+                    .size(style::text::XS)
+                    .color(colors[k])
+                    .width(62),
+            );
+        }
+        let mut table = column![head].spacing(2);
+        // The three stretches the first lap compared lost most in.
+        let mut worst: Vec<(usize, f64)> = v
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| r.laps.get(1).map(|l| (i, l.delta_s)))
+            .filter(|(_, d)| *d > 0.005)
+            .collect();
+        worst.sort_by(|a, b| b.1.total_cmp(&a.1));
+        worst.truncate(3);
+        for i in self.stretch_order() {
+            let r = &v.rows[i];
+            let mut line = row![
+                iced::widget::mouse_area(
+                    text(r.segment.name.clone())
+                        .size(style::text::SM)
+                        .width(Fill)
+                )
+                .interaction(iced::mouse::Interaction::Pointer)
+                .on_press(Message::Segment(i))
+            ]
+            .spacing(6)
+            .align_y(Center);
+            for l in r.laps.iter().skip(1).take(3) {
+                line = line.push(
+                    text(signed(l.delta_s))
+                        .size(style::text::SM)
+                        .font(font::mono())
+                        .color(gain_color(l.delta_s))
+                        .width(62),
+                );
+            }
+            let hot = worst.iter().any(|(w, _)| *w == i);
+            // Why, only where the most is lost: one line a stretch else.
+            let mut cell = column![line].spacing(1);
+            if hot && let (Some(base), Some(first)) = (r.laps.first(), r.laps.get(1)) {
+                let note = how(first, base);
+                if !note.is_empty() {
+                    cell = cell.push(text(note).size(style::text::XS).style(muted));
+                }
+            }
+            table = table.push(container(cell).padding([2, 6]).width(Fill).style(
+                move |_: &Theme| container::Style {
+                    background: hot.then(|| Color::from_rgba8(0xf8, 0x71, 0x71, 0.12).into()),
+                    border: iced::border::rounded(4),
+                    ..Default::default()
+                },
+            ));
+        }
+        let total = v.delta.iter().skip(1).take(3).enumerate().fold(
+            row![
+                text("合計")
+                    .size(style::text::SM)
+                    .font(font::medium())
+                    .width(Fill)
+            ]
+            .spacing(6),
+            |row, (k, d)| {
+                let end = d.last().copied().unwrap_or(f64::NAN);
+                row.push(
+                    text(signed(end))
+                        .size(style::text::SM)
+                        .font(font::mono())
+                        .color(colors[k + 1])
+                        .width(62),
+                )
+            },
+        );
+        let readout = self.cursor.map(|m| {
+            let name = v
+                .rows
+                .iter()
+                .find(|r| m >= r.segment.from_m && m < r.segment.to_m)
+                .map_or(String::new(), |r| r.segment.name.clone());
+            text(format!("{m:.0} m · {name}"))
+                .size(style::text::XS)
+                .style(muted)
+        });
+        let mut col = column![
+            container(canvas::Canvas::new(map).width(Fill).height(Fill))
+                .height(280)
+                .padding(8),
+        ];
+        if let Some(r) = readout {
+            col = col.push(container(r).padding([0, 12]));
+        }
+        let mut summary = column![total, separator(), table].spacing(6).padding(8);
+        if let Some(i) = &v.ideal {
+            let mut count: Vec<(i32, usize)> = Vec::new();
+            for (_, lap) in &i.from {
+                match count.iter_mut().find(|(l, _)| l == lap) {
+                    Some((_, n)) => *n += 1,
+                    None => count.push((*lap, 1)),
+                }
+            }
+            let parts: Vec<String> = count.iter().map(|(l, n)| format!("L{l} {n}区間")).collect();
+            summary = summary.push(
+                text(format!(
+                    "選択周の理論ベスト {}（{}）",
+                    fmt_lap(i.time_s),
+                    parts.join("、")
+                ))
+                .size(style::text::XS)
+                .style(muted),
+            );
+        }
+        // The whole lap, or the stretch zoomed on.
+        let window: Element<'_, Message> = scroll_area(container(self.window_panel(v)).padding(12))
+            .height(Fill)
+            .into();
+        let col = col.push(separator()).push(window);
+        (scroll_area(summary).height(Fill).into(), col.into())
+    }
+
+    /// The zoomed stretch, lap by lap: the time through it first, then
+    /// each channel's mean (by time), lowest and highest.
+    pub(super) fn window_panel<'a>(&'a self, v: &'a View) -> Element<'a, Message> {
+        let colors = LAP_COLORS;
+        // A column a lap, the reference first: the laps side by side.
+        let cell = |t: String, k: usize| {
+            text(t)
+                .size(style::text::XS)
+                .font(font::mono())
+                .width(56)
+                .align_x(iced::alignment::Horizontal::Right)
+                .wrapping(iced::widget::text::Wrapping::None)
+                .color(colors[k % colors.len()])
+        };
+        let laps = v.names.len();
+        let heading = |t: String| text(t).size(style::text::XS).style(muted);
+        let mut names = row![].spacing(0);
+        for (k, n) in v.names.iter().enumerate() {
+            names = names.push(cell(n.clone(), k));
+        }
+        let scope = if self.zoomed() {
+            format!("表示範囲 {:.0}–{:.0} m", self.window.0, self.window.1)
+        } else {
+            "1 周全体".to_string()
+        };
+        let mut panel = column![row![heading(scope).width(Fill), names]].spacing(2);
+        let times = self.window_times();
+        let base = times.first().copied().flatten();
+        let mut through = row![heading("通過タイム".into()).width(Fill)];
+        for (k, t) in times.iter().enumerate() {
+            through = through.push(cell(
+                match (k, t, base) {
+                    (0, Some(t), _) => format!("{t:.3}"),
+                    (_, Some(t), Some(b)) => signed(t - b),
+                    _ => "--".into(),
+                },
+                k,
+            ));
+        }
+        panel = panel.push(through).push(separator());
+        for (key, stats) in self.window_stats() {
+            let label = if self.math.iter().any(|m| m.name == key) {
+                key.clone()
+            } else {
+                let i = vr_lab::channels::info(&key);
+                if i.unit.is_empty() {
+                    i.label
+                } else {
+                    format!("{} ({})", i.label, i.unit)
+                }
+            };
+            // A gear is a step, not a level: its mean says nothing.
+            let step = key == "gear";
+            let mut mean = row![heading(label).width(Fill)];
+            let mut range = row![heading("最小/最大".into()).width(Fill)];
+            for (k, st) in stats.iter().enumerate().take(laps) {
+                let (m, r) = match st {
+                    Some(s) if step => (format!("{:.0}–{:.0}", s.min, s.max), String::new()),
+                    Some(s) => (
+                        graph::short(s.mean),
+                        format!("{}/{}", short0(s.min), short0(s.max)),
+                    ),
+                    None => ("--".into(), String::new()),
+                };
+                mean = mean.push(cell(m, k));
+                range = range.push(
+                    text(r)
+                        .size(10)
+                        .font(font::mono())
+                        .width(56)
+                        .align_x(iced::alignment::Horizontal::Right)
+                        .wrapping(iced::widget::text::Wrapping::None)
+                        .style(muted),
+                );
+            }
+            panel = panel.push(mean);
+            if !step {
+                panel = panel.push(range);
+            }
+        }
+        panel.into()
+    }
+}
+
+/// The strips of laps on one distance: the time behind the first (when
+/// there are two laps or more), then each channel that has values.
+pub(super) fn lap_strips<'a>(
+    overlay: &'a vr_lab::compare::Overlay,
+    delta: &'a [Vec<f64>],
+    channels: &[String],
+) -> Vec<Strip<'a>> {
+    let mut strips = Vec::new();
+    if overlay.laps.len() > 1 {
+        strips.push(Strip {
+            label: "タイム差".into(),
+            unit: "s（+ 遅い）",
+            series: delta[1..].iter().map(Vec::as_slice).collect::<Vec<_>>(),
+            range: None,
+            stepped: false,
+            zero: true,
+            first_color: 1,
+            against_first: false,
+            share: None,
+            weight: 1.5,
+            onset: None,
+        });
+    }
+    for key in channels {
+        let info = vr_lab::channels::info(key);
+        let series: Vec<&[f64]> = overlay
+            .laps
+            .iter()
+            .map(|l| l.channels.get(key).map_or(&[][..], Vec::as_slice))
+            .collect();
+        if series.iter().all(|s| s.is_empty()) {
+            continue;
+        }
+        strips.push(Strip {
+            label: info.label,
+            unit: info.unit,
+            series,
+            range: matches!(key.as_str(), "throttle_pct" | "brake_pct" | "clutch_pct")
+                .then_some((-4.0, 104.0)),
+            stepped: key == "gear",
+            zero: matches!(key.as_str(), "steer_deg" | "lat_g" | "long_g" | "yaw_dps")
+                || key.ends_with("_shock_mps"),
+            first_color: 0,
+            against_first: true,
+            share: share(key),
+            weight: match key.as_str() {
+                "speed_kmh" => 1.6,
+                "gear" => 0.6,
+                _ => 1.0,
+            },
+            // Where the brake goes on and the throttle full: the points the
+            // stretch table tells in metres.
+            onset: match key.as_str() {
+                "brake_pct" => Some(vr_lab::stats::PEDAL_ON_PCT),
+                "throttle_pct" => Some(vr_lab::stats::FULL_THROTTLE_PCT),
+                _ => None,
+            },
+        });
+    }
+    strips
+}
+
+/// The laps of a panel in their colors, the reference marked.
+pub(super) fn lap_legend(names: &[String]) -> Element<'_, Message> {
+    names
+        .iter()
+        .enumerate()
+        .fold(row![].spacing(12), |r, (i, n)| {
+            r.push(
+                text(if i == 0 {
+                    format!("{n}（基準）")
+                } else {
+                    n.clone()
+                })
+                .size(style::text::XS)
+                .font(font::mono())
+                .color(LAP_COLORS[i % LAP_COLORS.len()]),
+            )
+        })
+        .into()
+}

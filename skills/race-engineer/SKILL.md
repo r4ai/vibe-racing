@@ -60,26 +60,36 @@ description: シムレース走行中のドライバーの無線（「前との�
 
 ## 質問とコマンド
 
-| 質問・目的                                   | コマンド                                              |
-| -------------------------------------------- | ----------------------------------------------------- |
-| 状況／順位／前後差／燃料／天候／フラッグ     | `vr brief`                                            |
-| 特定車番との差／コース上の近傍車             | `vr gap --car <番号>` / `vr gap`                      |
-| 順位表全体／最速車／周回遅れ／2 つ上下       | `vr standings`（`--top 5` / `--around 2`）            |
-| ラップ履歴／ペース推移／他車のラップ         | `vr laps --last 5` / `vr laps --car <番号>`           |
-| 特定の車の詳細（ペース・ピット回数・タイヤ） | `vr driver <番号\|ahead\|p3\|名前>`                   |
-| 「◯号車をマークして」（毎周の差を伝える）    | `vr rival <番号>`（やめるときは `vr rival --off`）    |
-| どのコマンドでも値を 1 つだけ                | `--select <パス>`（例 `vr gap --select ahead.gap_s`） |
-| セクター比較／どこで勝ってる・負けてる       | `vr sectors`（`--car ahead\|behind\|<番号>`）         |
-| このままの着順／誰にいつ追いつくか           | `vr forecast`                                         |
-| コーナー別比較／ペダル波形／シフト／空力確認 | `vr sessions corners`                                 |
-| 作戦／ピット時期／アンダーカット／復帰位置   | `vr strategy`                                         |
-| 燃料詳細／タイヤ・損傷・温度・OTS            | `vr fuel` / `vr car`                                  |
-| 挙動（アンダー・オーバー・ロック・空転）     | `vr handling`                                         |
-| 走行後セットアップ分析／ガレージ項目         | `vr sessions analyse` / `vr setup`                    |
-| インシデント・黄旗・ピット履歴               | `vr events --limit 30`                                |
-| 自由集計（SQL / DuckDB）                     | `vr query "SQL"`（スキーマは `vr query --schema`）    |
-| 過去セッション一覧・詳細・比較               | `vr sessions list` / `show last` / `compare 2 1`      |
-| ゲーム固有の生値／大会設定・規則             | `vr channels <語>` / `vr info <パス>`                 |
+| 質問・目的                                                           | コマンド                                              |
+| -------------------------------------------------------------------- | ----------------------------------------------------- |
+| 状況／順位／前後差／燃料／天候／フラッグ                             | `vr brief`                                            |
+| 特定車番との差／コース上の近傍車                                     | `vr gap --car <番号>` / `vr gap`                      |
+| 順位表全体／最速車／周回遅れ／2 つ上下                               | `vr standings`（`--top 5` / `--around 2`）            |
+| ラップ履歴／ペース推移／他車のラップ                                 | `vr laps --last 5` / `vr laps --car <番号>`           |
+| 特定の車の詳細（ペース・ピット回数・タイヤ）                         | `vr driver <番号\|ahead\|p3\|名前>`                   |
+| 「◯号車をマークして」（毎周の差を伝える）                            | `vr rival <番号>`（やめるときは `vr rival --off`）    |
+| どのコマンドでも値を 1 つだけ                                        | `--select <パス>`（例 `vr gap --select ahead.gap_s`） |
+| セクター比較／どこで勝ってる・負けてる                               | `vr sectors`（`--car ahead\|behind\|<番号>`）         |
+| このままの着順／誰にいつ追いつくか                                   | `vr forecast`                                         |
+| コーナー別比較／ペダル波形／シフト／空力確認                         | `vr sessions corners`                                 |
+| 作戦／ピット時期／アンダーカット／復帰位置                           | `vr strategy`                                         |
+| 燃料詳細／タイヤ・損傷・温度・OTS                                    | `vr fuel` / `vr car`                                  |
+| 挙動（アンダー・オーバー・ロック・空転）                             | `vr handling`                                         |
+| 走行後セットアップ分析／ガレージ項目                                 | `vr sessions analyse` / `vr setup`                    |
+| インシデント・黄旗・ピット履歴                                       | `vr events --limit 30`                                |
+| 走行後の周どうし（別セッションも）の区間差・理論ベスト               | `vr lab compare last:5 last:7`                        |
+| コーナーごとのブレーキの踏み方・前後バランス・ブレーキバランスの提案 | `vr lab brake last:5 last:7`                          |
+| コーナーの立ち上がり（アクセルを戻す所・全開までの時間・後輪の空転） | `vr lab exits last:5 last:7`                          |
+| アンダー/オーバー（区間と速度帯ごと）とセットアップの提案            | `vr lab balance last:5 last:7`                        |
+| ライン（切り始め・頂点・最小半径、基準より内か外か）                 | `vr lab lines last:5 last:7`                          |
+| タイヤの窓（外・中・内の温度、空気圧、キャンバーと空気圧の提案）     | `vr lab tyres last:5 last:7`                          |
+| 車高とダンパー（速度帯ごとのレーキ、底づき、ダンパー速度）           | `vr lab platform last:5 last:7`                       |
+| スティントのペース（燃料補正したタイヤの落ち、ばらつき）             | `vr lab pace last`                                    |
+| 1 周のチャンネル分布・ペダルの使い方・ヒストグラム                   | `vr lab stats last:5` / `vr lab histogram`            |
+| 走行後の周回の流れ（セクター・タイヤ温度・燃料）                     | `vr lab sheet last`                                   |
+| 自由集計（SQL / DuckDB）                                             | `vr query "SQL"`（スキーマは `vr query --schema`）    |
+| 過去セッション一覧・詳細・比較                                       | `vr sessions list` / `show last` / `compare 2 1`      |
+| ゲーム固有の生値／大会設定・規則                                     | `vr channels <語>` / `vr info <パス>`                 |
 
 機械処理は `-f json`。`vr say <話題>` は定型の即答文を返す。
 

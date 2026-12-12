@@ -31,6 +31,26 @@ cargo run -q -p vr-cli -- brief --game synthetic --until 600
 cargo run -q -p vr-cli -- serve --game synthetic --speed 10
 ```
 
+解析用のデータを作る（自車が架空のコースを 60 Hz で走るデモレースを、セッションとして残す）:
+
+```powershell
+cargo run -q -p vr-cli -- serve --game demo --speed 20 --keep-sessions
+```
+
+自車の車の動きは [`circuit`](../crates/vr-replay/src/circuit.rs) の簡易モデル（グリップ・ダウンフォース・出力・空気抵抗）。周ごとにブレーキの強さとコーナーのグリップが少し変わる。
+
+保存したセッションを解析アプリで開く（既定の保存先、`--sessions` で別の場所）:
+
+```powershell
+cargo run -q -p vr-studio
+```
+
+解析アプリの画面を場面ごとに PNG へ描画する（デモレースを 2 回残して開く。`target/snapshots/vr-studio-*.png`）:
+
+```powershell
+$env:ICED_TEST_BACKEND = "tiny-skia"; cargo run -q -p vr-studio --example screens
+```
+
 音声無線を画面無しで 1 問だけ通す（VOICEVOX とエージェントが必要、マイクと文字起こしは不要）:
 
 ```powershell

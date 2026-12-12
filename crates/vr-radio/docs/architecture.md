@@ -109,43 +109,43 @@ flowchart LR
 
 ## コードマップ
 
-| パス                                      | 責務                                           |
-| ----------------------------------------- | ---------------------------------------------- |
-| [`src/engine.rs`](../src/engine.rs)       | パイプライン、ターン・世代、遅延計測           |
-| [`src/agent.rs`](../src/agent.rs)         | ACP クライアント、実行中ターンの取消と次の送信 |
-| [`src/policy.rs`](../src/policy.rs)       | 権限要求の自動応答                             |
-| [`src/text.rs`](../src/text.rs)           | 文分割、Markdown 除去                          |
-| [`src/stt.rs`](../src/stt.rs)             | 文字起こし API、キーの選択、任意の LLM 校正    |
-| [`src/early.rs`](../src/early.rs)         | 録音中の文字起こし（区切りと推測）             |
-| [`src/vad.rs`](../src/vad.rs)             | 録音中の間（ま）の検出                         |
-| [`src/context.rs`](../src/context.rs)     | 質問に添付するデータの取得（`vr brief` 等）    |
-| [`src/topic.rs`](../src/topic.rs)         | 質問の語から話題と追加のコマンドを決定         |
-| [`src/calls.rs`](../src/calls.rs)         | 出来事を伝える文（モデル無し）                 |
-| [`src/spotter.rs`](../src/spotter.rs)     | 横の車の判定                                   |
-| [`src/decide.rs`](../src/decide.rs)       | 判定モデルへの問い合わせ                       |
-| [`src/directive.rs`](../src/directive.rs) | 返答の中の設定指示の抽出                       |
-| [`src/watch.rs`](../src/watch.rs)         | 出来事の受信、連絡の種類・間隔                 |
-| [`src/live.rs`](../src/live.rs)           | ライブ値の受信                                 |
-| [`src/expr.rs`](../src/expr.rs)           | 条件式の解析と評価                             |
-| [`src/rules.rs`](../src/rules.rs)         | ルール、見張りの成立判定                       |
-| [`src/gate.rs`](../src/gate.rs)           | 再生を待つ判断、次に空く区間の予測             |
-| [`src/aloud.rs`](../src/aloud.rs)         | 数字の読み（コンマ 1、1 分 55 秒ロクイチイチ） |
-| [`src/child.rs`](../src/child.rs)         | 補助プロセスの起動と監視                       |
-| [`src/sapi.rs`](../src/sapi.rs)           | Windows 標準の文字起こし（常駐 PowerShell）    |
-| [`src/voicevox.rs`](../src/voicevox.rs)   | 話者一覧、音声合成                             |
-| [`src/audio.rs`](../src/audio.rs)         | マイク（cpal）・スピーカー（rodio）            |
-| [`src/wav.rs`](../src/wav.rs)             | ダウンミックス、リサンプル、WAV 符号化         |
-| [`src/app.rs`](../src/app.rs)             | 画面の状態、デバイスとエンジンの結線           |
-| [`src/app/view.rs`](../src/app/view.rs)   | 画面のレイアウト                               |
-| [`src/app/paced.rs`](../src/app/paced.rs) | 回転表示の再描画を 30 fps に抑える             |
-| [`src/inbox.rs`](../src/inbox.rs)         | ネイティブのコールバックから画面へのイベント   |
-| [`src/fonts.rs`](../src/fonts.rs)         | 同梱フォント（`assets/fonts/`）                |
-| [`src/chrome.rs`](../src/chrome.rs)       | ウィンドウ枠（Windows のヒットテスト）         |
-| [`src/config.rs`](../src/config.rs)       | 引数・環境変数、Windows の `npx.cmd` 解決      |
-| [`src/settings.rs`](../src/settings.rs)   | 設定画面の選択の保存                           |
-| [`src/hotkey.rs`](../src/hotkey.rs)       | グローバルキーの登録と割り当て                 |
-| [`src/wheel.rs`](../src/wheel.rs)         | ハンドルのボタン（Raw Input）                  |
-| [`src/resident.rs`](../src/resident.rs)   | トレイ、自動起動、二重起動の防止               |
+| パス                                                     | 責務                                           |
+| -------------------------------------------------------- | ---------------------------------------------- |
+| [`src/engine.rs`](../src/engine.rs)                      | パイプライン、ターン・世代、遅延計測           |
+| [`vr-agent/src/agent.rs`](../../vr-agent/src/agent.rs)   | ACP クライアント、実行中ターンの取消と次の送信 |
+| [`vr-agent/src/policy.rs`](../../vr-agent/src/policy.rs) | 権限要求の自動応答                             |
+| [`src/text.rs`](../src/text.rs)                          | 文分割、Markdown 除去                          |
+| [`src/stt.rs`](../src/stt.rs)                            | 文字起こし API、キーの選択、任意の LLM 校正    |
+| [`src/early.rs`](../src/early.rs)                        | 録音中の文字起こし（区切りと推測）             |
+| [`src/vad.rs`](../src/vad.rs)                            | 録音中の間（ま）の検出                         |
+| [`src/context.rs`](../src/context.rs)                    | 質問に添付するデータの取得（`vr brief` 等）    |
+| [`src/topic.rs`](../src/topic.rs)                        | 質問の語から話題と追加のコマンドを決定         |
+| [`src/calls.rs`](../src/calls.rs)                        | 出来事を伝える文（モデル無し）                 |
+| [`src/spotter.rs`](../src/spotter.rs)                    | 横の車の判定                                   |
+| [`src/decide.rs`](../src/decide.rs)                      | 判定モデルへの問い合わせ                       |
+| [`src/directive.rs`](../src/directive.rs)                | 返答の中の設定指示の抽出                       |
+| [`src/watch.rs`](../src/watch.rs)                        | 出来事の受信、連絡の種類・間隔                 |
+| [`src/live.rs`](../src/live.rs)                          | ライブ値の受信                                 |
+| [`src/expr.rs`](../src/expr.rs)                          | 条件式の解析と評価                             |
+| [`src/rules.rs`](../src/rules.rs)                        | ルール、見張りの成立判定                       |
+| [`src/gate.rs`](../src/gate.rs)                          | 再生を待つ判断、次に空く区間の予測             |
+| [`src/aloud.rs`](../src/aloud.rs)                        | 数字の読み（コンマ 1、1 分 55 秒ロクイチイチ） |
+| [`src/child.rs`](../src/child.rs)                        | 補助プロセスの起動と監視                       |
+| [`src/sapi.rs`](../src/sapi.rs)                          | Windows 標準の文字起こし（常駐 PowerShell）    |
+| [`src/voicevox.rs`](../src/voicevox.rs)                  | 話者一覧、音声合成                             |
+| [`src/audio.rs`](../src/audio.rs)                        | マイク（cpal）・スピーカー（rodio）            |
+| [`src/wav.rs`](../src/wav.rs)                            | ダウンミックス、リサンプル、WAV 符号化         |
+| [`src/app.rs`](../src/app.rs)                            | 画面の状態、デバイスとエンジンの結線           |
+| [`src/app/view.rs`](../src/app/view.rs)                  | 画面のレイアウト                               |
+| [`src/app/paced.rs`](../src/app/paced.rs)                | 回転表示の再描画を 30 fps に抑える             |
+| [`src/inbox.rs`](../src/inbox.rs)                        | ネイティブのコールバックから画面へのイベント   |
+| [`src/fonts.rs`](../src/fonts.rs)                        | 同梱フォント（`assets/fonts/`）                |
+| [`src/chrome.rs`](../src/chrome.rs)                      | ウィンドウ枠（Windows のヒットテスト）         |
+| [`src/config.rs`](../src/config.rs)                      | 引数・環境変数、Windows の `npx.cmd` 解決      |
+| [`src/settings.rs`](../src/settings.rs)                  | 設定画面の選択の保存                           |
+| [`src/hotkey.rs`](../src/hotkey.rs)                      | グローバルキーの登録と割り当て                 |
+| [`src/wheel.rs`](../src/wheel.rs)                        | ハンドルのボタン（Raw Input）                  |
+| [`src/resident.rs`](../src/resident.rs)                  | トレイ、自動起動、二重起動の防止               |
 
 ## 設計上の不変条件
 

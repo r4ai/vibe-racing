@@ -1,0 +1,373 @@
+//! One channel against another, every lap in its color: the G-G diagram
+//! (how much of the grip a lap uses), steering against speed, brake
+//! against speed. Only the stretch in the graphs' window is drawn, so a
+//! corner zoomed on in the graphs is the corner seen here.
+
+use crate::paint;
+use iced::mouse;
+use iced::widget::canvas::{self, Cache, Frame, Geometry, Path, Stroke, Text};
+use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
+
+use crate::graph::{lap_text, tick_text, ticks};
+
+/// The unit of lap times up the side: ticks read `1:29.6`.
+pub const LAP: &str = "lap";
+
+/// The scatter of a pair of channels.
+pub struct Scatter<'a> {
+    /// A series per lap, the reference first; same order as `colors`.
+    pub series: Vec<Vec<(f64, f64)>>,
+    pub colors: &'a [Color],
+    /// Name and unit across and up.
+    pub x: (String, &'static str),
+    pub y: (String, &'static str),
+    /// Both axes on one scale, centred on zero (G-G).
+    pub same_scale: bool,
+    /// Few points in order (laps of a run): larger, and this many of the
+    /// first series joined by lines to read the trend.
+    pub joined: usize,
+    pub cache: &'a Cache,
+}
+
+const LEFT: f32 = 56.0;
+const RIGHT: f32 = 16.0;
+const TOP: f32 = 12.0;
+const BOTTOM: f32 = 36.0;
+
+/// Directions the grip envelope is taken in: every 10 degrees.
+pub const ENVELOPE_BINS: usize = 36;
+
+/// The edge of the grip a lap used: in each direction around zero, the
+/// point furthest out, in order of angle. Directions never reached are
+/// left out, so a lap that only brakes and turns left is drawn open where
+/// it never went.
+pub fn envelope(points: &[(f64, f64)], bins: usize) -> Vec<(f64, f64)> {
+    let mut best: Vec<Option<(f64, (f64, f64))>> = vec![None; bins];
+    for &(x, y) in points {
+        if !(x.is_finite() && y.is_finite()) || bins == 0 {
+            continue;
+        }
+        let r = x.hypot(y);
+        let turn = y.atan2(x).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU;
+        let i = ((turn * bins as f64) as usize).min(bins - 1);
+        if best[i].is_none_or(|(b, _)| r > b) {
+            best[i] = Some((r, (x, y)));
+        }
+    }
+    best.into_iter().flatten().map(|(_, p)| p).collect()
+}
+
+/// The values shown across and up, a little wider than the points.
+pub fn bounds(series: &[Vec<(f64, f64)>], same_scale: bool) -> ((f64, f64), (f64, f64)) {
+    let points = || series.iter().flatten();
+    let (mut x0, mut x1, mut y0, mut y1) = (
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for (x, y) in points() {
+        x0 = x0.min(*x);
+        x1 = x1.max(*x);
+        y0 = y0.min(*y);
+        y1 = y1.max(*y);
+    }
+    if !x0.is_finite() {
+        return ((0.0, 1.0), (0.0, 1.0));
+    }
+    if same_scale {
+        let r = x0.abs().max(x1.abs()).max(y0.abs()).max(y1.abs()).max(0.1) * 1.1;
+        return ((-r, r), (-r, r));
+    }
+    let pad = |a: f64, b: f64| {
+        if b > a {
+            let p = (b - a) * 0.05;
+            (a - p, b + p)
+        } else {
+            (a - 1.0, b + 1.0)
+        }
+    };
+    (pad(x0, x1), pad(y0, y1))
+}
+
+/// Where the points go: inside the room for the labels, and square when
+/// both axes share a scale.
+pub fn area(size: Size, same_scale: bool) -> Rectangle {
+    let w = (size.width - LEFT - RIGHT).max(1.0);
+    let h = (size.height - TOP - BOTTOM).max(1.0);
+    if same_scale {
+        let side = w.min(h);
+        return Rectangle {
+            x: LEFT + (w - side) / 2.0,
+            y: TOP + (h - side) / 2.0,
+            width: side,
+            height: side,
+        };
+    }
+    Rectangle {
+        x: LEFT,
+        y: TOP,
+        width: w,
+        height: h,
+    }
+}
+
+/// The pixel of a value in `area` for the bounds `(bx, by)`.
+pub fn place(area: Rectangle, (bx, by): ((f64, f64), (f64, f64)), (x, y): (f64, f64)) -> Point {
+    let fx = (x - bx.0) / (bx.1 - bx.0);
+    let fy = (y - by.0) / (by.1 - by.0);
+    Point::new(
+        area.x + fx as f32 * area.width,
+        area.y + area.height - fy as f32 * area.height,
+    )
+}
+
+impl<Message> canvas::Program<Message> for Scatter<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let t = shadcn_iced::tokens(theme).palette;
+        let geometry = self.cache.draw(renderer, bounds.size(), |f: &mut Frame| {
+            let a = area(bounds.size(), self.same_scale);
+            let b = self::bounds(&self.series, self.same_scale);
+            let faint = paint::fade(t.foreground, 0.12);
+            let label = |f: &mut Frame, s: String, p: Point, x: fn(Text) -> Text| {
+                f.fill_text(paint::middle(x(paint::text(
+                    s,
+                    p,
+                    t.muted_foreground,
+                    11.0,
+                ))));
+            };
+            let tx = ticks(b.0);
+            for v in &tx {
+                let p = place(a, b, (*v, b.1.0));
+                f.stroke(
+                    &Path::line(Point::new(p.x, a.y), Point::new(p.x, a.y + a.height)),
+                    Stroke::default().with_color(faint).with_width(1.0),
+                );
+                label(
+                    f,
+                    tick_text(*v, &tx),
+                    Point::new(p.x, a.y + a.height + 10.0),
+                    paint::centred,
+                );
+            }
+            let ty = ticks(b.1);
+            for v in &ty {
+                let p = place(a, b, (b.0.0, *v));
+                f.stroke(
+                    &Path::line(Point::new(a.x, p.y), Point::new(a.x + a.width, p.y)),
+                    Stroke::default().with_color(faint).with_width(1.0),
+                );
+                label(
+                    f,
+                    if self.y.1 == LAP {
+                        lap_text(*v, &ty)
+                    } else {
+                        tick_text(*v, &ty)
+                    },
+                    Point::new(a.x - 6.0, p.y),
+                    paint::right,
+                );
+            }
+            let unit = |(n, u): &(String, &str)| {
+                if u.is_empty() || *u == LAP {
+                    n.clone()
+                } else {
+                    format!("{n} ({u})")
+                }
+            };
+            label(
+                f,
+                unit(&self.x),
+                Point::new(a.x + a.width / 2.0, a.y + a.height + 26.0),
+                paint::centred,
+            );
+            f.fill_text(paint::text(
+                unit(&self.y),
+                Point::new(a.x + 6.0, a.y + 8.0),
+                t.muted_foreground,
+                11.0,
+            ));
+            if self.same_scale {
+                // Rings of 1 G and 2 G where they fit.
+                let c = place(a, b, (0.0, 0.0));
+                for g in [1.0, 2.0, 3.0] {
+                    let r = place(a, b, (g, 0.0)).x - c.x;
+                    if g < b.0.1 {
+                        f.stroke(
+                            &Path::circle(c, r),
+                            Stroke::default().with_color(faint).with_width(1.0),
+                        );
+                    }
+                }
+            }
+            // The reference under the others.
+            for (i, s) in self.series.iter().enumerate() {
+                let color = paint::fade(
+                    self.colors.get(i).copied().unwrap_or(t.foreground),
+                    match (self.joined > 0, i < self.joined, i) {
+                        (true, true, _) => 1.0,
+                        (true, false, _) => 0.6,
+                        (false, _, 0) => 0.35,
+                        (false, _, _) => 0.55,
+                    },
+                );
+                if i < self.joined && s.len() > 1 {
+                    let line = Path::new(|p| {
+                        p.move_to(place(a, b, s[0]));
+                        for v in &s[1..] {
+                            p.line_to(place(a, b, *v));
+                        }
+                    });
+                    f.stroke(&line, Stroke::default().with_color(color).with_width(1.5));
+                }
+                let dots = Path::new(|p| {
+                    for v in s {
+                        p.circle(place(a, b, *v), if self.joined > 0 { 3.0 } else { 1.6 });
+                    }
+                });
+                f.fill(&dots, color);
+                if self.same_scale {
+                    let edge = envelope(s, ENVELOPE_BINS);
+                    if edge.len() > 2 {
+                        let line = Path::new(|p| {
+                            p.move_to(place(a, b, edge[0]));
+                            for v in &edge[1..] {
+                                p.line_to(place(a, b, *v));
+                            }
+                            p.close();
+                        });
+                        f.stroke(
+                            &line,
+                            Stroke::default()
+                                .with_color(paint::fade(color, 0.9))
+                                .with_width(1.5),
+                        );
+                    }
+                }
+            }
+        });
+        vec![geometry]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_point_just_below_a_full_turn_falls_in_the_last_direction() {
+        // -1e-300 radians rounds up to a whole turn.
+        assert_eq!(envelope(&[(1.0, -1e-300)], 8), vec![(1.0, -1e-300)]);
+        assert_eq!(envelope(&[(1.0, -1e-300)], 1), vec![(1.0, -1e-300)]);
+        assert!(envelope(&[(1.0, 0.0)], 0).is_empty());
+    }
+
+    #[test]
+    fn points_get_a_little_room_and_a_flat_series_some() {
+        let s = vec![vec![(0.0, 10.0), (100.0, 30.0)], vec![(50.0, 20.0)]];
+        assert_eq!(bounds(&s, false), ((-5.0, 105.0), (9.0, 31.0)));
+        let flat = vec![vec![(5.0, 2.0), (5.0, 2.0)]];
+        assert_eq!(bounds(&flat, false), ((4.0, 6.0), (1.0, 3.0)));
+        assert_eq!(bounds(&[], false), ((0.0, 1.0), (0.0, 1.0)));
+        assert_eq!(bounds(&[Vec::new()], true), ((0.0, 1.0), (0.0, 1.0)));
+    }
+
+    #[test]
+    fn grip_is_drawn_round_on_one_scale() {
+        let s = vec![vec![(-1.5, 0.5), (0.2, -1.0)], vec![(1.0, 0.8)]];
+        let ((x0, x1), (y0, y1)) = bounds(&s, true);
+        assert!((x1 - 1.65).abs() < 1e-12 && x0 == -x1 && (y0, y1) == (x0, x1));
+        let tiny = vec![vec![(0.01, 0.0)]];
+        let ((_, r), _) = bounds(&tiny, true);
+        assert!((r - 0.11).abs() < 1e-12, "{r}");
+        let up = vec![vec![(0.0, -2.0)]];
+        assert!((bounds(&up, true).0.1 - 2.2).abs() < 1e-12);
+        let right = vec![vec![(0.0, 0.0), (3.0, 0.0)]];
+        assert!((bounds(&right, true).0.1 - 3.3).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_area_leaves_room_for_labels_and_is_square_on_one_scale() {
+        let a = area(Size::new(472.0, 248.0), false);
+        assert_eq!(
+            a,
+            Rectangle::new(Point::new(56.0, 12.0), Size::new(400.0, 200.0))
+        );
+        let sq = area(Size::new(472.0, 248.0), true);
+        assert_eq!(
+            sq,
+            Rectangle::new(Point::new(156.0, 12.0), Size::new(200.0, 200.0))
+        );
+        let tall = area(Size::new(272.0, 448.0), true);
+        assert_eq!(
+            tall,
+            Rectangle::new(Point::new(56.0, 112.0), Size::new(200.0, 200.0))
+        );
+        let none = area(Size::new(10.0, 10.0), false);
+        assert_eq!((none.width, none.height), (1.0, 1.0));
+    }
+
+    #[test]
+    fn a_value_lands_on_its_pixel() {
+        let a = Rectangle::new(Point::new(10.0, 20.0), Size::new(100.0, 50.0));
+        let b = ((2.0, 6.0), (1.0, 3.0));
+        assert_eq!(place(a, b, (3.0, 2.0)), Point::new(35.0, 45.0));
+        assert_eq!(place(a, b, (2.0, 1.0)), Point::new(10.0, 70.0));
+        assert_eq!(place(a, b, (6.0, 3.0)), Point::new(110.0, 20.0));
+    }
+
+    #[test]
+    fn the_envelope_is_the_furthest_point_in_each_direction() {
+        let pts = [
+            (1.0, 0.0),
+            (2.0, 0.1),
+            (0.0, 1.5),
+            (0.1, 0.5),
+            (-1.0, 0.0),
+            (0.0, -2.0),
+            (f64::NAN, 3.0),
+            (0.0, f64::INFINITY),
+        ];
+        // East, north, west and south, in order of angle.
+        assert_eq!(
+            envelope(&pts, 4),
+            [(2.0, 0.1), (0.0, 1.5), (-1.0, 0.0), (0.0, -2.0)]
+        );
+        // Finer: the two points to the east fall apart.
+        let e = envelope(&pts, 360);
+        assert_eq!(e.first(), Some(&(1.0, 0.0)));
+        assert_eq!(e.len(), 6);
+        // Just below east comes last.
+        assert_eq!(
+            envelope(&[(1.0, 0.0), (1.0, -0.01)], 4),
+            [(1.0, 0.0), (1.0, -0.01)]
+        );
+        assert_eq!(envelope(&[(1.0, -0.01)], 4), [(1.0, -0.01)]);
+        assert!(envelope(&pts, 0).is_empty());
+        assert!(envelope(&[], 4).is_empty());
+        // A tie keeps the first.
+        assert_eq!(
+            envelope(&[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)], 1),
+            [(1.0, 0.0)]
+        );
+    }
+
+    #[test]
+    fn values_are_placed_up_and_across() {
+        let a = Rectangle::new(Point::new(10.0, 20.0), Size::new(100.0, 50.0));
+        let b = ((0.0, 10.0), (-1.0, 1.0));
+        assert_eq!(place(a, b, (0.0, -1.0)), Point::new(10.0, 70.0));
+        assert_eq!(place(a, b, (10.0, 1.0)), Point::new(110.0, 20.0));
+        assert_eq!(place(a, b, (2.5, 0.5)), Point::new(35.0, 32.5));
+    }
+}

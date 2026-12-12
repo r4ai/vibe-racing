@@ -1,0 +1,69 @@
+//! How the studio looks: layout and styling only. What it shows is worked
+//! out in the parent module and tested there; the look is reviewed with
+//! `cargo run -p vr-studio --example screens`.
+
+use super::*;
+use crate::graph;
+use crate::scatter::Scatter;
+use shadcn_iced::input_group::{group_icon_button, input_group};
+
+mod ai;
+mod corner;
+mod graphs;
+mod library;
+mod race;
+mod setup;
+mod sheet;
+
+use self::{ai::*, corner::*, graphs::*, setup::*, sheet::*};
+
+impl App {
+    pub fn view(&self) -> Element<'_, Message> {
+        match (&self.library, &self.record, self.screen) {
+            (None, _, _) => container(text("読み込み中…").style(muted))
+                .center(Fill)
+                .into(),
+            (_, Some(r), Screen::Analysis) => self.session(r),
+            (_, None, Screen::Analysis) if self.opening.is_some() => {
+                container(row![spinner(), text("開いています…").style(muted)].spacing(8))
+                    .center(Fill)
+                    .into()
+            }
+            _ => self.library_view(),
+        }
+    }
+
+    fn middle(&self) -> Element<'_, Message> {
+        match self.mode {
+            Mode::Graphs => self.graphs(),
+            Mode::Sheet => self.sheet_view(),
+            Mode::Scatter => self.scatter_view(),
+            Mode::Brakes => self.brakes_view(),
+            Mode::Race => self.race_view(),
+            Mode::Setup => self.setup_view(),
+        }
+    }
+
+    /// The box questions are typed in, with send (or stop while the AI
+    /// answers) at its end.
+    /// Panels too narrow for a row of numbers side by side: beside the
+    /// analysis, or on the board with the log open beside it.
+    fn narrow(&self) -> bool {
+        self.ai == Ai::Side || (self.ai == Ai::Full && self.coach().show_log)
+    }
+}
+
+/// A number in as few characters as tell it: `273`, `89`, `-0.1`.
+fn short0(v: f64) -> String {
+    if v.abs() >= 10.0 {
+        format!("{v:.0}")
+    } else {
+        format!("{v:.1}")
+    }
+}
+
+fn muted(theme: &Theme) -> text::Style {
+    text::Style {
+        color: Some(shadcn_iced::tokens(theme).palette.muted_foreground),
+    }
+}

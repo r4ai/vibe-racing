@@ -1,0 +1,265 @@
+//! `vr lab` over a kept demo race: what each command prints.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+use vr_core::Capabilities;
+use vr_engine::{RaceState, SessionRecord, SourceKind};
+use vr_replay::{SynthConfig, synth_frames};
+use vr_server::SessionStore;
+use vr_server::lake::Writer;
+
+const VR: &str = env!("CARGO_BIN_EXE_vr");
+const ID: &str = "20260101-000000-race-demo-raceway";
+const OLD: &str = "20250101-000000-race-demo-raceway";
+
+fn lab(sessions: &Path, args: &[&str]) -> Output {
+    Command::new(VR)
+        .env("VR_SESSIONS", sessions)
+        .env("VR_DISCOVERY", sessions.join("server.json"))
+        .env_remove("VR_SERVER")
+        .env("VR_LOG", "warn")
+        .arg("lab")
+        .args(args)
+        .output()
+        .expect("run vr")
+}
+
+fn out(sessions: &Path, args: &[&str]) -> String {
+    let o = lab(sessions, args);
+    assert!(
+        o.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+/// Three laps of the demo race kept in `dir` the way `vr serve` keeps
+/// them, with the laps' traces.
+fn keep(dir: &Path) -> SessionStore {
+    let store = SessionStore::new(dir);
+    let cfg = SynthConfig {
+        laps: 4,
+        cars: 2,
+        player_pit_lap: None,
+        ..SynthConfig::demo()
+    };
+    let mut state = RaceState::new("synthetic", SourceKind::Synthetic, Capabilities::ALL);
+    let mut lake = Writer::new().unwrap();
+    for (i, f) in synth_frames(cfg, Some(3.0 * 92.0)).into_iter().enumerate() {
+        lake.push(&f);
+        state.ingest(f);
+        if i % 3000 == 2999 {
+            lake.flush(dir, ID).unwrap();
+        }
+    }
+    lake.flush(dir, ID).unwrap();
+    let traces = state.take_traces();
+    let mut r = SessionRecord::of(&state).unwrap();
+    r.id = ID.into();
+    store.save(r).unwrap();
+    for t in &traces {
+        store.save_trace(ID, t).unwrap();
+    }
+    // The same race kept by an older vr: the laps' traces, no lake.
+    let mut old = store.find(ID).unwrap();
+    old.id = OLD.into();
+    store.save(old).unwrap();
+    for t in &traces {
+        store.save_trace(OLD, t).unwrap();
+    }
+    store
+}
+
+#[test]
+fn lab_commands_print_the_kept_race() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    assert_eq!(out(dir, &["library"]), "no sessions\n");
+    let store = keep(dir);
+    assert!(!store.traces(ID).is_empty());
+
+    let library = out(dir, &["library"]);
+    assert!(
+        library.starts_with(&format!(
+            "1. {ID} | Demo Raceway - GP | GT3 Demo | laps 3 | best 1:29.383 | "
+        )),
+        "{library}"
+    );
+    assert!(library.contains(" (laps only)\n2 sessions, "), "{library}");
+
+    // By name or by key; only the groups that have one.
+    assert_eq!(
+        out(dir, &["channels", "速度"]),
+        "車の動き: speed_kmh (速度, km/h); vel_x_mps (前後速度, m/s); vel_y_mps (横滑り速度, m/s)\n\
+         サスペンション: lf_shock_mps (左前 ダンパー速度, m/s); rf_shock_mps (右前 ダンパー速度, m/s); lr_shock_mps (左後 ダンパー速度, m/s); rr_shock_mps (右後 ダンパー速度, m/s)\n"
+    );
+    assert_eq!(
+        out(dir, &["channels", "LAT_G"]),
+        "車の動き: lat_g (横 G, G)\n"
+    );
+
+    // Each lap with the time of its record; from the traces where there
+    // is no lake.
+    assert_eq!(
+        out(dir, &["laps", ID]),
+        format!(
+            "{ID} | Demo Raceway - GP\nlap 1 1:29.383\nlap 2 1:29.567\nlap 3 1:29.750\nlap 4 --\n"
+        )
+    );
+    assert_eq!(
+        out(dir, &["laps", OLD]),
+        format!(
+            "{OLD} | Demo Raceway - GP\nlap 1 1:29.383 (trace)\nlap 2 1:29.567 (trace)\nlap 3 1:29.750 (trace)\n"
+        )
+    );
+
+    // The bands asked for, and the rest from the values.
+    let lap2 = format!("{ID}:2");
+    let h = |more: &[&str]| {
+        let mut a = vec!["histogram", lap2.as_str(), "--channel", "gear"];
+        a.extend(more);
+        out(dir, &a)
+    };
+    assert_eq!(
+        h(&["--bins", "3", "--from", "0", "--to", "6"]),
+        format!(
+            "ギア (gear) lap 2\n    0.000 .. 2.000       3.0% {}\n    2.000 .. 4.000      18.2% {}\n    4.000 .. 6.000      78.8% {}\n",
+            "#".repeat(3),
+            "#".repeat(18),
+            "#".repeat(79)
+        )
+    );
+    assert_eq!(
+        h(&["--bins", "2", "--from", "2"]),
+        format!(
+            "ギア (gear) lap 2\n    2.000 .. 4.000      18.8% {}\n    4.000 .. 6.000      81.2% {}\n",
+            "#".repeat(19),
+            "#".repeat(81)
+        )
+    );
+
+    // Corner by corner, with where the brakes and the throttle moved.
+    assert_eq!(
+        out(dir, &["compare", &format!("{ID}:1"), &lap2]),
+        "reference lap 1 1:29.383 | lap 2 1:29.567\n\
+         T1 手前 0-851 m: 13.432s min 151 | +0.010s min 150 throttle -1m\n\
+         T1 851-1077 m: 5.783s min 89 | -0.018s min 90 brake -1m\n\
+         T2 手前 1077-1275 m: 4.492s min 108 | -0.008s min 109\n\
+         T2 1275-1537 m: 4.494s min 197 | +0.019s min 197 brake -1m\n\
+         T3 手前 1537-1583 m: 0.768s min 212 | +0.006s min 210\n\
+         T3 1583-1827 m: 5.097s min 132 | +0.002s min 132 throttle -1m\n\
+         T4 1827-1956 m: 3.061s min 141 | +0.016s min 141 brake -1m\n\
+         T5 手前 1956-2554 m: 9.839s min 158 | +0.025s min 157\n\
+         T5 2554-2780 m: 6.249s min 78 | +0.040s min 78 brake -4m\n\
+         T6 手前 2780-3079 m: 6.400s min 98 | +0.006s min 98\n\
+         T6 3079-3350 m: 4.958s min 173 | -0.000s min 174 brake -1m throttle -2m\n\
+         T7 3350-3507 m: 3.290s min 166 | +0.027s min 165 brake -3m throttle -2m\n\
+         T8 3507-3640 m: 2.646s min 174 | +0.001s min 172 brake +2m\n\
+         T9 手前 3640-3741 m: 1.818s min 188 | -0.003s min 189\n\
+         T9 3741-3981 m: 5.369s min 120 | +0.033s min 119 brake -3m throttle -2m\n\
+         T10 手前 3981-4381 m: 7.466s min 131 | +0.014s min 131\n\
+         T10 4381-4597 m: 4.126s min 141 | +0.014s min 140 brake -2m throttle -2m\n\
+         ホームストレート 4597-4602 m: 0.097s min 148 | +0.000s min 148\n\
+         total: +0.183s\n\
+         ideal (best of each part): 1:29.354\n"
+    );
+
+    // The brakes, the exits and the balance of each corner, as lines.
+    let lap1 = format!("{ID}:1");
+    let brake = out(dir, &["brake", &lap1, &lap2]);
+    let exits = out(dir, &["exits", &lap1, &lap2]);
+    let balance = out(dir, &["balance", &lap1, &lap2]);
+    let line = out(dir, &["lines", &lap1, &lap2]);
+    let tyres = out(dir, &["tyres", &lap1, &lap2]);
+    assert!(
+        tyres.starts_with(
+            "lap 1 (outer/middle/inner °C, kPa, worn %)\n  左前 78.9 / 82.9 / 86.9, 183.9, 1.00\n"
+        ),
+        "{tyres}"
+    );
+    assert!(
+        tyres.ends_with(
+            "後輪: 左右とも中央が端より 4.5°C 熱い: 空気圧が高い。今 186 kPa（目安 180〜190） \
+             -> 空気圧を 5.0 kPa 下げる\n"
+        ),
+        "{tyres}"
+    );
+    // Two clean laps after the first: too few for a line.
+    let pace = lab(dir, &["pace", ID]);
+    assert!(!pace.status.success());
+    assert!(
+        String::from_utf8_lossy(&pace.stderr).contains("fewer than 3 clean laps after the first"),
+        "{}",
+        String::from_utf8_lossy(&pace.stderr)
+    );
+    let platform = out(dir, &["platform", &lap1, &lap2]);
+    assert_eq!(
+        platform,
+        "ride (front / rear / rake mm)\n  低速 46.9 / 62.6 / 15.7\n  中速 43.9 / 59.6 / 15.6\n  \
+         高速 38.3 / 52.4 / 14.1\ndampers (fast rebound / rebound / bump / fast bump %), floor\n  \
+         左前 0 / 51 / 49 / 0, on the ground 6 m, lowest 4.8 mm\n  \
+         右前 0 / 50 / 50 / 0, on the ground 0 m, lowest 12.6 mm\n  \
+         左後 0 / 50 / 50 / 0, on the ground 0 m, lowest 25.2 mm\n  \
+         右後 0 / 50 / 50 / 0, on the ground 0 m, lowest 32.7 mm\n\
+         前: 床が路面に当たっている（6 m、車高 5 mm 以下） -> 車高を 1〜2 mm 上げるか、バネかバンプストップを硬く\n"
+    );
+    let lines = |t: &str, n: usize| t.lines().take(n).collect::<Vec<_>>().join("\n");
+    assert_eq!(
+        lines(&brake, 6),
+        "T1 (771-1029 m)\n  lap 2 -0.006s\nT2 (1324-1478 m)\n  lap 2 +0.009s\nT3 (1568-1762 m)\n  \
+         lap 2 +0.010s ブレーキ前: ブレーキまでの速度が低い: 前のコーナーの立ち上がりで失っている"
+    );
+    assert!(
+        brake.ends_with(
+            "bias 58.1% (ブレーキ圧) -> 57.6%: front first in 12, rear first in 0 of 20 stops; \
+             locked 0/0 m, up to -0.067s a lap, Medium\n"
+        ),
+        "{brake}"
+    );
+    assert_eq!(
+        lines(&exits, 4),
+        "T1 exit (1029-1424 m): on 1022 m, full 1073 m in 2.01s\n  lap 2 -0.020s\n\
+         T2 exit (1478-1668 m): on 1518 m, full 1537 m in 0.33s\n  \
+         lap 2 +0.025s 直線: 踏み方は基準と同じ。差は速度かライン"
+    );
+    assert_eq!(
+        lines(&balance, 5),
+        "steering gain 37.8, understeer gradient 6.9 deg/G\n\
+         lap 1 (deg/G)    低速    中速    高速\n  \
+         進入        2.1    2.1    2.4\n  \
+         旋回        6.9   10.0   13.5\n  \
+         立ち上がり    12.5   12.5   12.5"
+    );
+    assert!(
+        balance.contains(
+            "\nsetup: 高速コーナーほどアンダー -> 空力バランスを前へ（前の車高を下げる、またはリアウイングを 1 段寝かせる）。\
+             リアが落ち着いている時だけ、1 段ずつ。全体のダウンフォースは減る (旋回中 高速 13.5°/G、低速 6.9°/G)\n\
+             lap 2: ほとんどのコーナーの進入でオーバー。運転より車かタイヤの違い\n\
+             T1 (771-1324 m): 2.1 / 6.9 / 12.5\n"
+        ),
+        "{balance}"
+    );
+    assert!(
+        line.starts_with(
+            "T1 (871-1424 m, left): turn-in 996 m, apex 1041 m, radius 45 m\n  \
+             lap 2 turn-in +0, apex -2, radius 45 m, inside -0.0 / +1.1 / +2.5 m: \
+             頂点が基準より 1.1 m 内。基準に合わせるなら 1.1 m 外へ\n\
+             T2 (1424-1668 m, right): turn-in --, apex 1479 m, radius 180 m\n  \
+             lap 2 turn-in --, apex +2, radius 180 m, inside -- / +0.0 / -0.1 m\n"
+        ),
+        "{line}"
+    );
+    assert!(
+        line.ends_with(
+            "T10 (4462-4602 m, left): turn-in 4524 m, apex 4566 m, radius 100 m\n  \
+             lap 2 turn-in -2, apex -2, radius 100 m, inside +0.0 / +0.6 / -- m\n"
+        ),
+        "{line}"
+    );
+    assert!(
+        balance.ends_with("T10 (4362-4602 m): 2.2 / 10.5 / 12.5\n"),
+        "{balance}"
+    );
+}

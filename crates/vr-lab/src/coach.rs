@@ -1,0 +1,402 @@
+//! What the studio tells the AI coach: the laps compared, where the time
+//! went corner by corner and why, and the run sheet, as short text. The
+//! agent reads it like an engineer's notes and can dig further with
+//! `vr lab` itself, so the brief names the commands that show the same
+//! numbers.
+
+use vr_engine::render::fmt_lap;
+
+use crate::compare::{SegmentLap, SegmentRow};
+use crate::sheet::Sheet;
+
+/// The rules of the coach, sent with the first question of a session.
+pub const PRIMER: &str = "\
+あなたはシムレーサーのレースエンジニアです。テレメトリ解析アプリ vr-studio から、\
+ドライバーかエンジニアが相談してきます。日本語で、結論を先に、短く答えてください。\
+数字は相談に書かれたものか、`vr lab` で確かめたものだけを使い、推測は推測と書いてください。\
+助言は「どこで・何を・どれだけ」変えるかの形にし、多くても 3 つにしてください。";
+
+/// What is asked when the user asks nothing in particular.
+pub const DEFAULT_QUESTION: &str =
+    "基準との差が大きい所から、次の周で試すことを 3 つまで、理由と一緒に教えてください。";
+
+/// How many stretches the brief lists, the most time lost first.
+pub const STRETCHES: usize = 5;
+
+/// How many laps of the run sheet the brief lists, the last ones.
+pub const SHEET_LAPS: usize = 20;
+
+/// The open session and what is compared in it.
+#[derive(Debug, Clone, Default)]
+pub struct Context<'a> {
+    pub session: &'a str,
+    pub track: Option<&'a str>,
+    pub car: Option<&'a str>,
+    /// The laps compared, the reference first: their `vr lab` spec
+    /// (`session:lap`), their name on screen and their time.
+    pub laps: Vec<(String, String, Option<f64>)>,
+    /// Each stretch, as the studio's corner table has it.
+    pub rows: &'a [SegmentRow],
+    pub sheet: Option<&'a Sheet>,
+    /// The stretch zoomed in on, metres, when not the whole lap.
+    pub window: Option<(f64, f64)>,
+    /// What changed in the garage since the last run of the car on the
+    /// track: `WingAngle 6 deg → 7 deg（+1 deg）`.
+    pub setup_changes: Vec<String>,
+    /// What the driver changed in the car on the laps compared:
+    /// `L2 1234 m BB 56.5 → 56`.
+    pub adjustments: Vec<String>,
+    /// The view open when asked (`ランシート`): what "this" means.
+    pub screen: Option<&'a str>,
+}
+
+/// `8 m 遅い` for metres further on, `5 m 早い` for metres sooner.
+pub fn later(dm: f64) -> String {
+    format!(
+        "{:.0} m {}",
+        dm.abs(),
+        if dm > 0.0 { "遅い" } else { "早い" }
+    )
+}
+
+/// `ブレーキ 8 m 遅い · 最低 -3.0 km/h · 全開 5 m 早い`: how the lap drove a
+/// stretch against the reference; only what differs.
+pub fn how(lap: &SegmentLap, reference: &SegmentLap) -> String {
+    let mut out = Vec::new();
+    if let (Some(a), Some(b)) = (lap.brake_m, reference.brake_m)
+        && (a - b).abs() >= 2.0
+    {
+        out.push(format!("ブレーキ {}", later(a - b)));
+    }
+    if let (Some(a), Some(b)) = (lap.min_kmh, reference.min_kmh)
+        && (a - b).abs() >= 0.5
+    {
+        out.push(format!("最低 {:+.1} km/h", a - b));
+    }
+    if let (Some(a), Some(b)) = (lap.throttle_m, reference.throttle_m)
+        && (a - b).abs() >= 2.0
+    {
+        out.push(format!("全開 {}", later(a - b)));
+    }
+    out.join(" · ")
+}
+
+/// The brief and the question, one message to the agent.
+pub fn brief(c: &Context, question: &str) -> String {
+    let mut out = String::from("vr-studio からの相談です。\n");
+    let about: Vec<&str> = [c.track, c.car].into_iter().flatten().collect();
+    if about.is_empty() {
+        out.push_str(&format!("セッション {}\n", c.session));
+    } else {
+        out.push_str(&format!(
+            "セッション {}（{}）\n",
+            c.session,
+            about.join("、")
+        ));
+    }
+    if let Some(s) = c.screen {
+        out.push_str(&format!("画面は「{s}」を見ています。\n"));
+    }
+    if !c.laps.is_empty() {
+        let laps: Vec<String> = c
+            .laps
+            .iter()
+            .enumerate()
+            .map(|(i, (_, name, t))| {
+                let t = t.map_or("--".into(), fmt_lap);
+                if i == 0 {
+                    format!("{name} {t}（基準）")
+                } else {
+                    format!("{name} {t}")
+                }
+            })
+            .collect();
+        let specs: Vec<&str> = c.laps.iter().map(|(s, _, _)| s.as_str()).collect();
+        out.push_str(&format!("比べている周: {}\n", laps.join("、")));
+        out.push_str(&format!(
+            "同じ表は `vr lab compare {}`、波形は `vr lab trace {}` で出せます。\n",
+            specs.join(" "),
+            specs.join(" ")
+        ));
+    }
+    if let Some((a, b)) = c.window {
+        out.push_str(&format!("いま {a:.0}–{b:.0} m を拡大して見ています。\n"));
+    }
+    stretches(&mut out, c);
+    if !c.setup_changes.is_empty() {
+        out.push_str("\n前回（同じ車・同じコース）からのセットアップ変更:\n");
+        for l in &c.setup_changes {
+            out.push_str(&format!("- {l}\n"));
+        }
+    }
+    if !c.adjustments.is_empty() {
+        out.push_str("\n走行中の調整:\n");
+        for l in &c.adjustments {
+            out.push_str(&format!("- {l}\n"));
+        }
+    }
+    if let Some(s) = c.sheet {
+        sheet(&mut out, s);
+    }
+    out.push_str(&format!("\n質問: {}\n", question.trim()));
+    out
+}
+
+/// The stretches the second lap lost most in against the reference.
+fn stretches(out: &mut String, c: &Context) {
+    let mut lost: Vec<(&SegmentRow, &SegmentLap, &SegmentLap)> = c
+        .rows
+        .iter()
+        .filter_map(|r| Some((r, r.laps.first()?, r.laps.get(1)?)))
+        .collect();
+    if lost.is_empty() {
+        return;
+    }
+    let total: f64 = lost.iter().map(|(_, _, l)| l.delta_s).sum();
+    lost.sort_by(|a, b| b.2.delta_s.total_cmp(&a.2.delta_s));
+    let name = c.laps.get(1).map_or("2 周目", |(_, n, _)| n.as_str());
+    out.push_str(&format!(
+        "\n区間ごとの差（{name} − 基準、+ が遅い、損の大きい順）:\n"
+    ));
+    for (r, base, lap) in lost.iter().take(STRETCHES) {
+        let note = how(lap, base);
+        let note = if note.is_empty() {
+            String::new()
+        } else {
+            format!("（{note}）")
+        };
+        out.push_str(&format!(
+            "- {} {:.0}–{:.0} m: {:+.3} s{note}\n",
+            r.segment.name, r.segment.from_m, r.segment.to_m, lap.delta_s
+        ));
+    }
+    out.push_str(&format!("合計 {total:+.3} s\n"));
+}
+
+/// The last laps of the run sheet, a line each.
+fn sheet(out: &mut String, s: &Sheet) {
+    let lap = |t: Option<f64>| t.map_or("--".into(), fmt_lap);
+    out.push_str(&format!(
+        "\nランシート（クリーンな周から）: ベスト {} · 理論ベスト コーナー {} / セクター {}\n",
+        lap(s.best_s),
+        lap(s.ideal_by_corner_s),
+        lap(s.ideal_s)
+    ));
+    let skip = s.rows.len().saturating_sub(SHEET_LAPS);
+    for r in s.rows.iter().skip(skip) {
+        let sectors: Vec<String> = r
+            .sectors
+            .iter()
+            .map(|v| v.map_or("--".into(), |v| format!("{v:.3}")))
+            .collect();
+        let mut line = format!("- L{} {} S {}", r.lap, lap(r.time_s), sectors.join("/"));
+        if let Some(f) = r.full_throttle {
+            line.push_str(&format!(" 全開 {:.1}%", f * 100.0));
+        }
+        if let Some(t) = r.tyres_c {
+            let t: Vec<String> = t.iter().map(|c| format!("{c:.0}")).collect();
+            line.push_str(&format!(" タイヤ {} °C", t.join("/")));
+        }
+        if let Some(f) = r.fuel_l {
+            line.push_str(&format!(" 燃料 {f:.2} L"));
+        }
+        for (on, mark) in [
+            (r.first, "1周目"),
+            (r.pit, "ピット"),
+            (r.caution, "黄旗"),
+            (r.invalid, "無効"),
+        ] {
+            if on {
+                line.push(' ');
+                line.push_str(mark);
+            }
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compare::Segment;
+    use crate::sheet::SheetRow;
+
+    fn lap(n: i32, delta: f64, brake: f64, min: f64, throttle: f64) -> SegmentLap {
+        SegmentLap {
+            lap: n,
+            time_s: 10.0 + delta,
+            delta_s: delta,
+            min_kmh: Some(min),
+            exit_kmh: None,
+            brake_m: Some(brake),
+            throttle_m: Some(throttle),
+        }
+    }
+
+    fn row(name: &str, from: f64, delta: f64, brake: f64) -> SegmentRow {
+        SegmentRow {
+            segment: Segment {
+                name: name.into(),
+                from_m: from,
+                to_m: from + 100.0,
+            },
+            laps: vec![
+                lap(1, 0.0, 100.0, 80.0, 200.0),
+                lap(2, delta, brake, 80.0, 200.0),
+            ],
+        }
+    }
+
+    #[test]
+    fn deltas_say_how_and_which_way() {
+        let r = lap(1, 0.0, 100.0, 80.0, 200.0);
+        assert_eq!(
+            how(&lap(2, 0.0, 108.0, 77.0, 205.0), &r),
+            "ブレーキ 8 m 遅い · 最低 -3.0 km/h · 全開 5 m 遅い"
+        );
+        assert_eq!(
+            how(&lap(2, 0.0, 102.0, 80.5, 198.0), &r),
+            "ブレーキ 2 m 遅い · 最低 +0.5 km/h · 全開 2 m 早い"
+        );
+        assert_eq!(how(&lap(2, 0.0, 101.9, 80.4, 201.9), &r), "");
+        let mut none = r.clone();
+        none.brake_m = None;
+        none.min_kmh = None;
+        none.throttle_m = None;
+        assert_eq!(how(&lap(2, 0.0, 150.0, 50.0, 250.0), &none), "");
+        assert_eq!(later(-0.4), "0 m 早い");
+        assert_eq!(later(0.0), "0 m 早い");
+    }
+
+    #[test]
+    fn the_brief_lists_the_biggest_losses_first_and_the_last_laps() {
+        let rows: Vec<SegmentRow> = (0..7)
+            .map(|i| row(&format!("T{i}"), i as f64 * 100.0, i as f64 * 0.01, 100.0))
+            .chain([row("T9", 900.0, -0.05, 110.0)])
+            .collect();
+        let mut sheet_rows: Vec<SheetRow> = (1..=22)
+            .map(|n| SheetRow {
+                lap: n,
+                time_s: Some(90.0 + n as f64 / 10.0),
+                gap_s: None,
+                sectors: vec![Some(30.0), Some(30.0), None],
+                top_kmh: None,
+                min_kmh: None,
+                full_throttle: Some(0.6543),
+                braking: None,
+                coasting: None,
+                fuel_l: Some(2.5),
+                tyres_c: Some([80.4, 81.0, 79.6, 79.0]),
+                pit: false,
+                invalid: false,
+                caution: false,
+                first: false,
+                clean: true,
+            })
+            .collect();
+        sheet_rows[21].pit = true;
+        sheet_rows[21].caution = true;
+        sheet_rows[21].invalid = true;
+        sheet_rows[21].full_throttle = None;
+        sheet_rows[21].tyres_c = None;
+        sheet_rows[21].fuel_l = None;
+        sheet_rows[3].first = true;
+        let sheet = Sheet {
+            session: "s".into(),
+            rows: sheet_rows,
+            best_s: Some(90.1),
+            sector_starts: vec![],
+            game_sectors: false,
+            best_sectors: vec![],
+            ideal_s: Some(89.9),
+            ideal_by_corner_s: None,
+        };
+        let c = Context {
+            session: "s",
+            track: Some("Spa"),
+            car: Some("GT3"),
+            laps: vec![
+                ("s:1".into(), "L1".into(), Some(90.1)),
+                ("s:2".into(), "L2".into(), None),
+            ],
+            rows: &rows,
+            sheet: Some(&sheet),
+            window: Some((818.4, 1111.6)),
+            setup_changes: vec!["WingAngle 6 deg → 7 deg（+1 deg）".into()],
+            adjustments: vec!["L5 1234 m BB 56.5 → 56".into(), "L5 2000 m TC 3 → 4".into()],
+            screen: Some("グラフ"),
+        };
+        let b = brief(&c, "  T1 は？ ");
+        let want = "vr-studio からの相談です。\n\
+            セッション s（Spa、GT3）\n\
+            画面は「グラフ」を見ています。\n\
+            比べている周: L1 1:30.100（基準）、L2 --\n\
+            同じ表は `vr lab compare s:1 s:2`、波形は `vr lab trace s:1 s:2` で出せます。\n\
+            いま 818–1112 m を拡大して見ています。\n\
+            \n\
+            区間ごとの差（L2 − 基準、+ が遅い、損の大きい順）:\n\
+            - T6 600–700 m: +0.060 s\n\
+            - T5 500–600 m: +0.050 s\n\
+            - T4 400–500 m: +0.040 s\n\
+            - T3 300–400 m: +0.030 s\n\
+            - T2 200–300 m: +0.020 s\n\
+            合計 +0.160 s\n\
+            \n\
+            前回（同じ車・同じコース）からのセットアップ変更:\n\
+            - WingAngle 6 deg → 7 deg（+1 deg）\n\
+            \n\
+            走行中の調整:\n\
+            - L5 1234 m BB 56.5 → 56\n\
+            - L5 2000 m TC 3 → 4\n\
+            \n\
+            ランシート（クリーンな周から）: ベスト 1:30.100 · 理論ベスト コーナー -- / セクター 1:29.900\n\
+            - L3 1:30.300 S 30.000/30.000/-- 全開 65.4% タイヤ 80/81/80/79 °C 燃料 2.50 L\n\
+            - L4 1:30.400 S 30.000/30.000/-- 全開 65.4% タイヤ 80/81/80/79 °C 燃料 2.50 L 1周目\n";
+        assert!(b.starts_with(want), "{b}");
+        assert!(b.contains("- L21 "), "{b}");
+        assert!(!b.contains("- L2 "), "only the last 20 laps: {b}");
+        assert!(
+            b.ends_with("- L22 1:32.200 S 30.000/30.000/-- ピット 黄旗 無効\n\n質問: T1 は？\n"),
+            "{b}"
+        );
+        // The reason shows when the lap drove it differently.
+        let rows = [row("T1", 0.0, 0.1, 110.0)];
+        let one = Context {
+            session: "s",
+            rows: &rows,
+            ..Default::default()
+        };
+        let b = brief(&one, DEFAULT_QUESTION);
+        assert_eq!(
+            b,
+            format!(
+                "vr-studio からの相談です。\n\
+                 セッション s\n\
+                 \n\
+                 区間ごとの差（2 周目 − 基準、+ が遅い、損の大きい順）:\n\
+                 - T1 0–100 m: +0.100 s（ブレーキ 10 m 遅い）\n\
+                 合計 +0.100 s\n\
+                 \n\
+                 質問: {DEFAULT_QUESTION}\n"
+            )
+        );
+        // A lap alone: nothing to compare.
+        let alone = Context {
+            session: "s",
+            track: Some("Spa"),
+            laps: vec![("s:1".into(), "L1".into(), Some(90.1))],
+            rows: &[],
+            ..Default::default()
+        };
+        assert_eq!(
+            brief(&alone, "?"),
+            "vr-studio からの相談です。\n\
+             セッション s（Spa）\n\
+             比べている周: L1 1:30.100（基準）\n\
+             同じ表は `vr lab compare s:1`、波形は `vr lab trace s:1` で出せます。\n\
+             \n\
+             質問: ?\n"
+        );
+    }
+}

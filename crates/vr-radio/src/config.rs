@@ -12,7 +12,8 @@ use crate::policy::Permissions;
 use crate::stt::{self, SttBackend, SttConfig};
 
 /// Default agent: Claude Code over ACP, pinned to a release older than 7 days.
-pub const DEFAULT_AGENT: &str = "npx -y @agentclientprotocol/claude-agent-acp@0.107.0";
+pub use vr_agent::DEFAULT_AGENT;
+pub use vr_agent::command::resolve_program;
 
 /// Codex over ACP, pinned likewise.
 pub const CODEX_AGENT: &str = "npx -y @agentclientprotocol/codex-acp@2.6.0";
@@ -455,34 +456,6 @@ fn parse_option(s: &str) -> Result<(String, String), String> {
     }
 }
 
-/// On Windows, `npx` is `npx.cmd`, which `CreateProcess` does not find by
-/// itself: resolves a bare program name through `PATH` and `PATHEXT`.
-pub fn resolve_program(
-    program: &str,
-    path: Option<&str>,
-    pathext: Option<&str>,
-) -> Option<PathBuf> {
-    let p = Path::new(program);
-    if p.components().count() > 1 || p.extension().is_some() {
-        return None;
-    }
-    let exts: Vec<String> = pathext
-        .unwrap_or(".COM;.EXE;.BAT;.CMD")
-        .split(';')
-        .filter(|e| !e.is_empty())
-        .map(|e| e.to_ascii_lowercase())
-        .collect();
-    for dir in std::env::split_paths(path?) {
-        for ext in &exts {
-            let candidate = dir.join(format!("{program}{ext}"));
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
 /// What Codex is told instead of how to write programs. The rules of the radio
 /// come with the first prompt.
 const CODEX_INSTRUCTIONS: &str = "\
@@ -563,31 +536,16 @@ fn with_codex_config(command: String, own: bool, instructions: Option<&Path>) ->
 pub fn agent_command(command: &str) -> String {
     let path = std::env::var("PATH").ok();
     let pathext = std::env::var("PATHEXT").ok();
-    let resolved = agent_command_with(command, cfg!(windows), path.as_deref(), pathext.as_deref());
+    let resolved = vr_agent::command::for_platform(
+        command,
+        cfg!(windows),
+        path.as_deref(),
+        pathext.as_deref(),
+    );
     let own = command.contains("CODEX_CONFIG") || std::env::var_os("CODEX_CONFIG").is_some();
     let codex = resolved.contains("codex-acp") && !own;
     let instructions = codex.then(codex_instructions).flatten();
     with_codex_config(resolved, own, instructions.as_deref())
-}
-
-fn agent_command_with(
-    command: &str,
-    windows: bool,
-    path: Option<&str>,
-    pathext: Option<&str>,
-) -> String {
-    let trimmed = command.trim_start();
-    if !windows || trimmed.starts_with('{') {
-        return command.to_string();
-    }
-    let (program, rest) = trimmed.split_once(' ').unwrap_or((trimmed, ""));
-    match resolve_program(program, path, pathext) {
-        Some(resolved) => {
-            let resolved = resolved.to_string_lossy().replace('\\', "/");
-            format!("\"{resolved}\" {rest}").trim_end().to_string()
-        }
-        None => command.to_string(),
-    }
 }
 
 #[cfg(test)]
@@ -751,25 +709,9 @@ mod tests {
     }
 
     #[test]
-    fn resolves_through_pathext() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("npx.cmd"), "").unwrap();
-        let path = dir.path().to_string_lossy().to_string();
-        assert_eq!(
-            resolve_program("npx", Some(&path), Some(".EXE;.CMD")),
-            Some(dir.path().join("npx.cmd"))
-        );
-        assert_eq!(resolve_program("npx", Some(&path), Some(".EXE")), None);
-        assert_eq!(resolve_program("npx.cmd", Some(&path), None), None);
-        assert_eq!(resolve_program("bin/npx", Some(&path), None), None);
-        // Paths and names with an extension are used as given, even when a
-        // PATHEXT match would exist.
-        std::fs::create_dir(dir.path().join("bin")).unwrap();
-        std::fs::write(dir.path().join("bin").join("npx.cmd"), "").unwrap();
-        std::fs::write(dir.path().join("npx.cmd.cmd"), "").unwrap();
-        assert_eq!(resolve_program("bin/npx", Some(&path), Some(".CMD")), None);
-        assert_eq!(resolve_program("npx.cmd", Some(&path), Some(".CMD")), None);
-        assert_eq!(resolve_program("npx", None, None), None);
+    fn a_json_agent_is_left_alone() {
+        let json = r#"{ "command": "npx" }"#;
+        assert_eq!(agent_command(json), json);
     }
 
     #[test]
@@ -803,36 +745,6 @@ mod tests {
         ] {
             assert_eq!(with_codex_config(command.into(), own, Some(file)), command);
         }
-    }
-
-    #[test]
-    fn agent_command_resolves_only_plain_commands_on_windows() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("npx.cmd"), "").unwrap();
-        // A program token "{" would resolve too: JSON must be left alone.
-        std::fs::write(dir.path().join("{.cmd"), "").unwrap();
-        let path = dir.path().to_string_lossy().to_string();
-        let resolved = agent_command_with("npx -y pkg", true, Some(&path), Some(".CMD"));
-        let expected = dir
-            .path()
-            .join("npx.cmd")
-            .to_string_lossy()
-            .replace('\\', "/");
-        assert_eq!(resolved, format!("\"{expected}\" -y pkg"));
-        assert_eq!(
-            agent_command_with("npx -y pkg", false, Some(&path), Some(".CMD")),
-            "npx -y pkg"
-        );
-        let json = r#"{ "command": "npx" }"#;
-        assert_eq!(
-            agent_command_with(json, true, Some(&path), Some(".CMD")),
-            json
-        );
-        assert_eq!(
-            agent_command_with("missing x", true, Some(&path), Some(".CMD")),
-            "missing x"
-        );
-        assert_eq!(agent_command(json), json);
     }
 
     #[test]

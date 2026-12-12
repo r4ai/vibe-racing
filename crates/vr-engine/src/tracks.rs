@@ -50,6 +50,22 @@ const SPA: &[Bend] = &[
     bend("バスストップ", 0.940, 0.990),
 ];
 
+/// Demo Raceway, the made-up 4.60 km circuit of `--game demo`
+/// (`vr-replay`'s `circuit`): its turns are numbered. A turn that
+/// follows close on another begins where the one before ends.
+const DEMO_RACEWAY: &[Bend] = &[
+    bend("T1", 0.185, 0.234),
+    bend("T2", 0.277, 0.334),
+    bend("T3", 0.344, 0.397),
+    bend("T4", 0.397, 0.425),
+    bend("T5", 0.555, 0.604),
+    bend("T6", 0.669, 0.728),
+    bend("T7", 0.728, 0.762),
+    bend("T8", 0.762, 0.791),
+    bend("T9", 0.813, 0.865),
+    bend("T10", 0.952, 0.999),
+];
+
 /// The named places of a track, if it is known. `track` is the name the game
 /// gives with its layout; the length tells layouts of the same place apart.
 pub fn bends(track: &str, length_m: f64) -> Option<&'static [Bend]> {
@@ -59,6 +75,10 @@ pub fn bends(track: &str, length_m: f64) -> Option<&'static [Bend]> {
         Some(SUZUKA)
     } else if t.contains("spa") && t.contains("francorchamps") && near(6.95) {
         Some(SPA)
+    } else if t.contains("demo raceway") && (length_m - 4602.0).abs() < 20.0 {
+        // Only the circuit of `--game demo`: the plain synthetic race has
+        // the same name on a track of 4.5 km without corners.
+        Some(DEMO_RACEWAY)
     } else {
         None
     }
@@ -169,6 +189,16 @@ mod tests {
         assert!(bends("Suzuka", 5900.0).is_none());
         assert!(bends("Monza", 5793.0).is_none());
         assert!(bends("Spa", 6950.0).is_none());
+        assert_eq!(
+            bends("Demo Raceway GP", 4602.0).map(|b| b[0].name),
+            Some("T1")
+        );
+        assert!(bends("Demo Raceway GP", 4582.0).is_none(), "20 m off");
+        assert!(bends("Demo Raceway GP", 4582.5).is_some());
+        assert!(
+            bends("Demo Raceway GP", 4500.0).is_none(),
+            "the plain synthetic race"
+        );
     }
 
     #[test]

@@ -1,0 +1,331 @@
+//! The session screen: the kept sessions, newest or by track, and what each holds.
+
+use super::*;
+use iced::widget::column;
+
+impl App {
+    /// The sessions kept, one line each, on a screen of their own.
+    pub(super) fn library_view(&self) -> Element<'_, Message> {
+        let entries = self.library.as_deref().unwrap_or_default();
+        let total: u64 = entries.iter().map(|e| e.bytes).sum();
+        let back = self.record.as_ref().map(|r| {
+            button(format!("{} に戻る", r.track.as_deref().unwrap_or("解析")))
+                .variant(Variant::Outline)
+                .size(button::Size::Sm)
+                .on_press(Message::Screen(Screen::Analysis))
+        });
+        let mut bar = row![
+            lucide::CHART_SPLINE.sized(18),
+            text("vr studio")
+                .size(style::text::BASE)
+                .font(font::semibold()),
+            text(format!(
+                "{} セッション · {}",
+                entries.len(),
+                vr_server::lake::size_text(total)
+            ))
+            .size(style::text::XS)
+            .style(muted),
+            Space::new().width(Fill),
+            toggle_group(&[self.order], Message::Order)
+                .size(shadcn_iced::toggle::Size::Sm)
+                .label(Order::Newest, "新しい順")
+                .label(Order::Track, "コース・車ごと"),
+            container(
+                input("コース・車・タグ・日付で絞り込む", &self.filter).on_input(Message::Filter)
+            )
+            .width(320),
+            icon_button(lucide::REFRESH_CW)
+                .variant(Variant::Ghost)
+                .size(button::Size::Icon)
+                .on_press(Message::Refresh),
+        ]
+        .spacing(12)
+        .align_y(Center);
+        if let Some(b) = back {
+            bar = bar.push(b);
+        }
+        let bar = container(bar).padding([10, 20]);
+
+        if entries.is_empty() {
+            return column![
+                bar,
+                separator(),
+                container(
+                    empty("保存したセッションがありません")
+                        .icon(lucide::FOLDER_OPEN)
+                        .description(
+                            "走行を残すと、ここに並びます。ゲームなしで試すには vr serve --game demo --keep-sessions",
+                        ),
+                )
+                .center(Fill)
+            ]
+            .into();
+        }
+        const W: [f32; 7] = [150.0, 200.0, 60.0, 44.0, 84.0, 84.0, 70.0];
+        let cell = |t: String, w: f32| text(t).size(style::text::SM).width(w);
+        let num = |t: String, w: f32| {
+            text(t)
+                .size(style::text::SM)
+                .font(font::mono())
+                .width(w)
+                .align_x(iced::alignment::Horizontal::Right)
+        };
+        let head = |t: &'static str, w: f32| text(t).size(style::text::XS).style(muted).width(w);
+        let header = row![
+            head("日時", W[0]),
+            head("コース", 0.0).width(Fill),
+            head("車", W[1]),
+            head("種類", W[2]),
+            head("周", W[3]).align_x(iced::alignment::Horizontal::Right),
+            head("ベスト", W[4]).align_x(iced::alignment::Horizontal::Right),
+            head("平均", W[5]).align_x(iced::alignment::Horizontal::Right),
+            head("タグ", 260.0),
+            head("容量", W[6]).align_x(iced::alignment::Horizontal::Right),
+        ]
+        .spacing(16)
+        .padding([6, 20]);
+        let open = self.record.as_ref().map(|r| r.id.as_str());
+        let mut list = column![].spacing(0);
+        let shown = self.shown_sessions();
+        // The best lap of each track and car, in the color of a best.
+        let bests = vr_lab::library::personal_bests(entries);
+        let purple = Color::from_rgb8(0xc0, 0x84, 0xfc);
+        for e in &shown {
+            let this_track = e.track.as_deref().unwrap_or("--");
+            let is_open = open == Some(e.id.as_str());
+            let when = vr_engine::fmt_utc(e.started_ms);
+            let mut tags = row![].spacing(4).align_y(Center);
+            for t in &e.tags {
+                let b = badge(t.as_str()).variant(badge::Variant::Secondary);
+                tags = tags.push(if is_open {
+                    b.on_press(Message::RemoveTag(t.clone()))
+                } else {
+                    b
+                });
+            }
+            if is_open {
+                tags = tags.push(
+                    container(
+                        input("＋タグ", &self.tag_input)
+                            .on_input(Message::TagInput)
+                            .on_submit(Message::AddTag),
+                    )
+                    .width(90),
+                );
+            }
+            let line = row![
+                cell(when.get(..16).unwrap_or(&when).to_string(), W[0])
+                    .font(font::mono())
+                    .wrapping(iced::widget::text::Wrapping::None),
+                text(this_track)
+                    .size(style::text::SM)
+                    .font(font::medium())
+                    .width(Fill),
+                cell(e.car.clone().unwrap_or_else(|| "--".into()), W[1]).style(muted),
+                cell(vr_lab::library::kind_label(e.kind).into(), W[2]).style(muted),
+                num(e.laps.to_string(), W[3]),
+                num(e.best_lap_s.map_or("--".into(), fmt_lap), W[4])
+                    .color_maybe(bests.contains(&e.id.as_str()).then_some(purple)),
+                num(e.clean_lap_s.map_or("--".into(), fmt_lap), W[5]).style(muted),
+                container(tags.wrap()).width(260),
+                num(vr_server::lake::size_text(e.bytes), W[6]).style(muted),
+            ]
+            .spacing(16)
+            .align_y(Center);
+            let row_ = container(line)
+                .padding([8, 20])
+                .width(Fill)
+                .style(move |theme: &Theme| container::Style {
+                    background: is_open.then(|| shadcn_iced::tokens(theme).palette.muted.into()),
+                    ..Default::default()
+                });
+            list = list.push(
+                iced::widget::mouse_area(row_)
+                    .interaction(iced::mouse::Interaction::Pointer)
+                    .on_press(Message::Open(e.id.clone())),
+            );
+            list = list.push(separator());
+        }
+        if shown.is_empty() {
+            list = list.push(
+                container(text("条件に合うセッションがありません").style(muted)).padding([16, 20]),
+            );
+        }
+        let mut page = column![bar, separator()];
+        if let Some(e) = &self.error {
+            page = page.push(
+                container(
+                    alert("読めませんでした")
+                        .icon(lucide::CIRCLE_ALERT)
+                        .description(e.clone())
+                        .variant(shadcn_iced::alert::Variant::Destructive),
+                )
+                .padding([8, 20]),
+            );
+        }
+        page.push(header)
+            .push(separator())
+            .push(scroll_area(list).height(Fill))
+            .into()
+    }
+
+    /// One session's analysis: a single bar on top, the rest for the work.
+    pub(super) fn session<'a>(&'a self, r: &'a SessionRecord) -> Element<'a, Message> {
+        let best = r.best_lap_s();
+        let modes = toggle_group(&[self.mode], Message::Mode).size(shadcn_iced::toggle::Size::Sm);
+        let modes = Mode::ALL
+            .into_iter()
+            .fold(modes, |g, m| g.label(m, m.label()));
+        let fact = |k: &'static str, v: String| {
+            row![
+                text(k).size(style::text::XS).style(muted),
+                text(v).size(style::text::SM).font(font::semibold()),
+            ]
+            .spacing(5)
+            .align_y(iced::Alignment::End)
+        };
+        let ideal = self
+            .sheet
+            .as_ref()
+            .and_then(|s| s.ideal_by_corner_s)
+            .map_or("--".into(), fmt_lap);
+        let toggle = |on: bool, icon: Icon, panel: Panel| {
+            icon_button(icon)
+                .variant(if on {
+                    Variant::Secondary
+                } else {
+                    Variant::Ghost
+                })
+                .size(button::Size::Icon)
+                .on_press(Message::Panel(panel))
+        };
+        let mut bar = row![
+            button("セッション")
+                .icon(lucide::CHEVRON_LEFT)
+                .variant(Variant::Ghost)
+                .size(button::Size::Sm)
+                .on_press(Message::Screen(Screen::Library)),
+            column![
+                text(r.track.as_deref().unwrap_or("--"))
+                    .size(style::text::SM)
+                    .font(font::semibold())
+                    .wrapping(iced::widget::text::Wrapping::None),
+                text(format!(
+                    "{} · {}",
+                    r.car.as_deref().unwrap_or("--"),
+                    vr_engine::fmt_utc(r.started_ms)
+                        .get(..16)
+                        .unwrap_or_default()
+                ))
+                .size(style::text::XS)
+                .style(muted)
+                .wrapping(iced::widget::text::Wrapping::None),
+            ],
+            container(modes).padding(iced::Padding::new(0.0).left(12)),
+            Space::new().width(Fill),
+            fact("ベスト", best.map_or("--".into(), fmt_lap)),
+            fact("理論", ideal),
+            fact("周", r.laps_completed.to_string()),
+        ]
+        .spacing(14)
+        .align_y(Center);
+        let full = self.ai == Ai::Full;
+        if self.mode.beside() && !full {
+            // Each says what a press does: close the panel shown, or open it.
+            bar = bar
+                .push(toggle(
+                    self.panels.0,
+                    if self.panels.0 {
+                        lucide::PANEL_LEFT_CLOSE
+                    } else {
+                        lucide::PANEL_LEFT_OPEN
+                    },
+                    Panel::Laps,
+                ))
+                .push(
+                    (self.ai == Ai::Closed && self.mode != Mode::Brakes).then(|| {
+                        toggle(
+                            self.panels.1,
+                            if self.panels.1 {
+                                lucide::PANEL_RIGHT_CLOSE
+                            } else {
+                                lucide::PANEL_RIGHT_OPEN
+                            },
+                            Panel::Side,
+                        )
+                    }),
+                );
+        }
+        // The AI, from every tab: a press opens it beside the analysis or
+        // puts it away; `/` opens it from the keyboard.
+        let open = self.ai != Ai::Closed;
+        bar = bar.push(
+            button("AI")
+                .icon(lucide::SPARKLES)
+                .variant(if open {
+                    Variant::Secondary
+                } else {
+                    Variant::Outline
+                })
+                .size(button::Size::Sm)
+                .on_press(Message::Ai(if open { Ai::Closed } else { Ai::Side })),
+        );
+        let bar = container(bar).padding([6, 12]);
+
+        // The sheet is the list of laps itself and needs the width; the map
+        // and the corners are about the graphs.
+        let (stretches, map) = self.side();
+        let mut body = row![].height(Fill);
+        if self.mode.beside() && !full && self.panels.0 {
+            // The laps to pick from, and where on the lap they differ.
+            body = body
+                .push(
+                    column![
+                        container(self.lap_list()).max_height(320),
+                        separator(),
+                        // The stops in place of the stretches: the brake
+                        // tab is about them.
+                        if self.mode == Mode::Brakes {
+                            self.brake_stops()
+                        } else {
+                            stretches
+                        }
+                    ]
+                    .width(280)
+                    .height(Fill),
+                )
+                .push(vertical_separator());
+        }
+        let middle = if full {
+            self.coach_view()
+        } else {
+            self.middle()
+        };
+        body = body.push(container(middle).width(Fill).height(Fill));
+        // One column on the right: the AI when it is open, the map else.
+        if self.ai == Ai::Side {
+            body = body
+                .push(vertical_separator())
+                .push(container(self.dock()).width(DOCK_WIDTH).height(Fill));
+        } else if self.mode.beside() && self.mode != Mode::Brakes && !full && self.panels.1 {
+            body = body
+                .push(vertical_separator())
+                .push(container(map).width(320).height(Fill));
+        }
+
+        let mut page = column![bar, separator()];
+        if let Some(e) = &self.error {
+            page = page.push(
+                container(
+                    alert("読めませんでした")
+                        .icon(lucide::CIRCLE_ALERT)
+                        .description(e.clone())
+                        .variant(shadcn_iced::alert::Variant::Destructive),
+                )
+                .padding([8, 20]),
+            );
+        }
+        page.push(body).into()
+    }
+}
