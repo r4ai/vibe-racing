@@ -168,7 +168,7 @@ impl App {
             let legend = row![
                 swatch(Color::from_rgb8(0xfa, 0xfa, 0xfa), "タイム"),
                 swatch(crate::palette::DERIVED, "最終周の燃料に直したタイム"),
-                swatch(Color::from_rgb8(0xd4, 0xd4, 0xd8), "クリーンでない周"),
+                dot(Color::from_rgb8(0xd4, 0xd4, 0xd8), "クリーンでない周"),
             ]
             .spacing(16);
             page = page.push(separator()).push(

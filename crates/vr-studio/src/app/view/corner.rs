@@ -11,7 +11,7 @@ impl App {
             return Space::new().into();
         };
         // The stops, the most lost by the first lap compared first.
-        let loss = |z: &vr_lab::brake::Zone| corner_loss(z, &v.exits);
+        let loss = |z: &vr_lab::brake::Zone| corner_loss(&v.rows, &z.corner);
         let mut order: Vec<usize> = (0..v.brakes.len()).collect();
         order.sort_by(|&a, &b| {
             let (a, b) = (loss(&v.brakes[a].0), loss(&v.brakes[b].0));
@@ -83,14 +83,9 @@ impl App {
             text(z.corner.clone())
                 .size(style::text::LG)
                 .font(font::semibold()),
-            text(format!(
-                "{:.0}–{:.0} m · 最低 {}",
-                z.from_m,
-                z.to_m,
-                z.min_kmh.map_or("--".into(), |k| format!("{k:.0} km/h"))
-            ))
-            .size(style::text::XS)
-            .style(muted),
+            text(corner_head(z, &v.rows, &v.names))
+                .size(style::text::XS)
+                .style(muted),
             Space::new().width(Fill),
             lap_legend(&v.names),
         ]
@@ -442,7 +437,7 @@ pub(super) fn stop_losses<'a>(z: &vr_lab::brake::Zone, names: &[String]) -> Elem
         .iter()
         .map(|l| (l.losses.as_slice(), l.total_s))
         .collect();
-    losses_table(&parts, &laps, names)
+    losses_table(&parts, &laps, names, (z.from_m, z.to_m))
 }
 
 /// The time each lap compared lost in each part of an exit, and in all.
@@ -453,15 +448,17 @@ pub(super) fn exit_losses<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Eleme
         .iter()
         .map(|l| (l.losses.as_slice(), l.total_s))
         .collect();
-    losses_table(&parts, &laps, names)
+    losses_table(&parts, &laps, names, (e.from_m, e.to_m))
 }
 
 /// Parts down, laps compared across (the reference left out): the time
-/// lost in each, and the total.
+/// lost in each, and the total, headed by the stretch they add up over:
+/// a stop or an exit is only part of a corner.
 pub(super) fn losses_table<'a>(
     parts: &[&str],
     laps: &[(&[f64], f64)],
     names: &[String],
+    (from, to): (f64, f64),
 ) -> Element<'a, Message> {
     let cell = |t: String, color: Color| {
         text(t)
@@ -473,7 +470,12 @@ pub(super) fn losses_table<'a>(
     };
     let label = |t: &str| text(t.to_string()).size(style::text::SM).width(110);
     let mut table = column![names.iter().skip(1).fold(
-        row![text("損（+ 遅い）").size(style::text::XS).style(muted).width(110)],
+        row![
+            text(format!("{from:.0}–{to:.0} m"))
+                .size(style::text::XS)
+                .style(muted)
+                .width(110)
+        ],
         |r, n| {
             r.push(
                 text(n.clone())

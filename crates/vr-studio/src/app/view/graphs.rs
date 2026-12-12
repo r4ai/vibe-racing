@@ -474,7 +474,7 @@ impl App {
         for (k, t) in times.iter().enumerate() {
             through = through.push(cell(
                 match (k, t, base) {
-                    (0, Some(t), _) => format!("{t:.3}"),
+                    (0, Some(t), _) => fmt_lap(*t),
                     (_, Some(t), Some(b)) => signed(t - b),
                     _ => "--".into(),
                 },

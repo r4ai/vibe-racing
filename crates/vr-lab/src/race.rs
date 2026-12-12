@@ -252,7 +252,10 @@ pub fn adjustments_on(r: &SessionRecord, lap: &crate::lap::LapData) -> Vec<(f64,
             let into = a.session_time_s - start;
             let i = lap.time.partition_point(|t| *t < into);
             let m = *lap.distance.get(i).or(lap.distance.last())?;
-            Some((m, format!("{} {} → {}", a.control, a.from, a.to)))
+            // Both to the same places: 56.5 → 56.0, not 56.5 → 56.
+            let places = |v: f64| v.to_string().split_once('.').map_or(0, |(_, d)| d.len());
+            let p = places(a.from).max(places(a.to));
+            Some((m, format!("{} {:.p$} → {:.p$}", a.control, a.from, a.to)))
         })
         .collect()
 }
@@ -268,7 +271,7 @@ pub struct SetupRow {
     /// it had none).
     pub before: Option<String>,
     /// How far the value moved, with its unit, where both are numbers:
-    /// `+1 deg`, `-0.5 %`.
+    /// `+1 deg`, `-0.5 pt`（割合の変化はポイント）.
     pub delta: Option<String>,
 }
 
@@ -396,6 +399,8 @@ pub fn delta(before: &str, now: &str) -> Option<String> {
     let d = n - b;
     let places = db.max(dn);
     let mut out = format!("{d:+.places$}");
+    // A change of a share is in points: 56.5 % to 56 % is -0.5 pt.
+    let unit = if unit == "%" { "pt" } else { unit };
     if !unit.is_empty() {
         out.push(' ');
         out.push_str(unit);
@@ -872,7 +877,7 @@ mod tests {
     #[test]
     fn a_change_is_told_by_how_far_it_moved() {
         assert_eq!(delta("7 deg", "8 deg").as_deref(), Some("+1 deg"));
-        assert_eq!(delta("56.5%", "56.0%").as_deref(), Some("-0.5 %"));
+        assert_eq!(delta("56.5%", "56.0%").as_deref(), Some("-0.5 pt"));
         assert_eq!(delta("1.65 bar", "1.7 bar").as_deref(), Some("+0.05 bar"));
         assert_eq!(delta("3", "5").as_deref(), Some("+2"));
         assert_eq!(delta("-2", "-2.5").as_deref(), Some("-0.5"));
@@ -930,23 +935,23 @@ mod tests {
         assert_eq!(
             adjustments_on(&r, &data(2)),
             [
-                (300.0, "BB 56.5 → 56".to_string()),
-                (900.0, "BB 56.5 → 3".to_string())
+                (300.0, "BB 56.5 → 56.0".to_string()),
+                (900.0, "BB 56.5 → 3.0".to_string())
             ]
         );
         // Lap 1 began 90 s before it ended: 95 s is 85 s in, the end.
         assert_eq!(
             adjustments_on(&r, &data(1)),
             [
-                (900.0, "BB 56.5 → 1".to_string()),
-                (900.0, "BB 56.5 → 2".to_string())
+                (900.0, "BB 56.5 → 1.0".to_string()),
+                (900.0, "BB 56.5 → 2.0".to_string())
             ]
         );
         // Lap 1 from 10 s: before it is not on it.
         r.adjustments = vec![adj(5.0, 8.0), adj(20.0, 9.0)];
         assert_eq!(
             adjustments_on(&r, &data(1)),
-            [(300.0, "BB 56.5 → 9".to_string())]
+            [(300.0, "BB 56.5 → 9.0".to_string())]
         );
         assert!(adjustments_on(&r, &data(3)).is_empty());
         let mut empty = data(1);

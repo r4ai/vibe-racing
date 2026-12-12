@@ -89,14 +89,19 @@ impl App {
             }
             let changed = row_.before.is_some();
             let mut line = row![
-                // In Japanese; the game's own word, for those who know the
-                // garage by it, one hover away.
-                container(tooltip(
-                    text(vr_lab::race::label(&row_.name)).size(style::text::SM),
-                    vr_lab::race::words(&row_.name),
-                ))
-                .width(260),
-                text(degrees(&row_.value))
+                // In Japanese, the game's own word under it: the garage is
+                // known by it, and a shared screenshot keeps it.
+                {
+                    let (ja, en) = (
+                        vr_lab::race::label(&row_.name),
+                        vr_lab::race::words(&row_.name),
+                    );
+                    let en = (ja != en).then(|| text(en).size(style::text::XS).style(muted));
+                    iced::widget::column![text(ja).size(style::text::SM)]
+                        .push(en)
+                        .width(260)
+                },
+                text(units(&row_.value))
                     .size(style::text::SM)
                     .font(if changed {
                         font::semibold()
@@ -108,9 +113,11 @@ impl App {
             ]
             .spacing(10);
             if let Some(b) = row_.before {
-                let moved = row_.delta.map_or(String::new(), |d| format!("（{d}）"));
+                let moved = row_
+                    .delta
+                    .map_or(String::new(), |d| format!("（{}）", units(&d)));
                 line = line.push(
-                    text(degrees(&format!("前回 {b}{moved}")))
+                    text(format!("前回 {}{moved}", units(&b)))
                         .size(style::text::SM)
                         .style(muted),
                 );
@@ -409,7 +416,50 @@ pub(super) fn tyre_body<'a>(
     out.into()
 }
 
-/// The game's `7 deg` as `7°`, as the rest of the studio writes an angle.
-pub(super) fn degrees(s: &str) -> String {
-    s.replace(" deg", "°")
+/// A setup value in the units the rest of the studio writes: the game's
+/// `7 deg` as `7°`, a pressure in bar as kPa like the tyre cards.
+pub(super) fn units(s: &str) -> String {
+    let words: Vec<&str> = s.split(' ').collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut k = 0;
+    while k < words.len() {
+        let w = words[k];
+        match (words.get(k + 1), w.parse::<f64>()) {
+            (Some(&"deg"), Ok(_)) => out.push(format!("{w}°")),
+            (Some(&"bar"), Ok(v)) => {
+                let places = w
+                    .split_once('.')
+                    .map_or(0, |(_, d)| d.len())
+                    .saturating_sub(2);
+                let sign = if w.starts_with('+') { "+" } else { "" };
+                out.push(format!("{sign}{:.places$} kPa", v * 100.0));
+            }
+            _ => {
+                out.push(w.to_string());
+                k += 1;
+                continue;
+            }
+        }
+        k += 2;
+    }
+    out.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::units;
+
+    #[test]
+    fn a_setup_value_is_written_in_the_studios_units() {
+        assert_eq!(units("7 deg"), "7°");
+        assert_eq!(units("-1.5 deg"), "-1.5°");
+        assert_eq!(units("1.65 bar"), "165 kPa");
+        assert_eq!(units("1.7 bar"), "170 kPa");
+        assert_eq!(units("+0.05 bar"), "+5 kPa");
+        assert_eq!(units("1.655 bar"), "165.5 kPa");
+        assert_eq!(units("56.5%"), "56.5%");
+        assert_eq!(units("soft bar"), "soft bar");
+        assert_eq!(units("deg"), "deg");
+        assert_eq!(units(""), "");
+    }
 }

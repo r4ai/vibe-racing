@@ -812,7 +812,7 @@ impl App {
                     .into()
             }),
             Node::BrakeStop { corner, .. } => lap_panel(&|p: &'a LapPanel| {
-                let Some(i) = super::pick_stop(&p.brakes, &p.exits, corner.as_deref()) else {
+                let Some(i) = super::pick_stop(&p.brakes, &p.rows, corner.as_deref()) else {
                     return text("ブレーキを踏んだ所がありません")
                         .size(style::text::XS)
                         .style(muted)
@@ -927,7 +927,7 @@ impl App {
                 .into()
             }),
             Node::CornerLine { corner, .. } => lap_panel(&|p: &'a LapPanel| {
-                let Some(i) = super::pick_stop(&p.brakes, &p.exits, corner.as_deref()) else {
+                let Some(i) = super::pick_stop(&p.brakes, &p.rows, corner.as_deref()) else {
                     return text("コーナーが見つかりません")
                         .size(style::text::XS)
                         .style(muted)
@@ -1151,7 +1151,7 @@ impl App {
                     .align_y(Center);
                     if let Some(b) = r.before {
                         line = line.push(
-                            text(degrees(&b))
+                            text(units(&b))
                                 .size(style::text::SM)
                                 .font(font::mono())
                                 .style(muted),
@@ -1159,13 +1159,13 @@ impl App {
                         line = line.push(text("→").size(style::text::SM).style(muted));
                     }
                     line = line.push(
-                        text(degrees(&r.value))
+                        text(units(&r.value))
                             .size(style::text::SM)
                             .font(font::mono()),
                     );
                     if let Some(d) = r.delta {
                         line = line.push(
-                            text(degrees(&d))
+                            text(units(&d))
                                 .size(style::text::XS)
                                 .font(font::mono())
                                 .color(crate::palette::MARK)

@@ -209,17 +209,38 @@ fn the_brake_tab_shows_a_stop_and_opens_from_an_answer() {
     assert!(plot.decel[0][zero + 10] > 0.5, "deceleration is positive");
     assert_eq!(plot.grid.len(), plot.brake[1].len());
     // A corner it cannot find shows the stop lost most in.
-    let worst = pick_stop(&v.brakes, &v.exits, None).unwrap();
-    assert_eq!(pick_stop(&v.brakes, &v.exits, Some("nope")), Some(worst));
-    let loss = |i: usize| corner_loss(&v.brakes[i].0, &v.exits).unwrap();
+    let worst = pick_stop(&v.brakes, &v.rows, None).unwrap();
+    assert_eq!(pick_stop(&v.brakes, &v.rows, Some("nope")), Some(worst));
+    let loss = |i: usize| corner_loss(&v.rows, &v.brakes[i].0.corner).unwrap();
     assert!((0..v.brakes.len()).all(|i| loss(i) <= loss(worst)));
     assert_eq!(pick_stop(&[], &[], None), None);
-    // A stop with its exit after it: the loss adds both.
+    // A corner loses what the graphs say it does: one stretch, one number.
     let (z, _) = &v.brakes[worst];
+    let row = v.rows.iter().find(|r| r.segment.name == z.corner).unwrap();
+    assert_eq!(loss(worst), row.laps[1].delta_s);
+    assert_eq!(corner_loss(&[], &z.corner), None);
+    assert_eq!(
+        corner_head(z, &v.rows, &v.names),
+        format!(
+            "{:.0}–{:.0} m · 最低 {:.0} km/h · {} {}",
+            row.segment.from_m,
+            row.segment.to_m,
+            z.min_kmh.unwrap(),
+            v.names[1],
+            signed(loss(worst))
+        )
+    );
+    assert_eq!(
+        corner_head(z, &[], &v.names),
+        format!(
+            "{:.0}–{:.0} m · 最低 {:.0} km/h",
+            z.from_m,
+            z.to_m,
+            z.min_kmh.unwrap()
+        )
+    );
     let (e, eplot) = exit_of(z, &v.exits).unwrap();
     assert_eq!((e.corner.as_str(), e.from_m), (z.corner.as_str(), z.to_m));
-    assert!((loss(worst) - z.laps[1].total_s - e.laps[1].total_s).abs() < 1e-12);
-    assert_eq!(corner_loss(z, &[]), Some(z.laps[1].total_s));
     // The exit plot runs to a second past the latest full throttle.
     let full = e
         .laps
@@ -1184,10 +1205,13 @@ fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
     app.rebuild();
     let marks = &app.view.as_ref().unwrap().adjustments;
     assert_eq!(marks.len(), 1);
-    assert_eq!(marks[0].1, format!("L{lap} BB 56.5 → 56"));
+    assert_eq!(marks[0].1, format!("L{lap} BB 56.5 → 56.0"));
     assert!(marks[0].0 > app.length() - 50.0, "{marks:?}");
     let b = app.brief("x");
-    let told = format!("走行中の調整:\n- L{lap} {:.0} m BB 56.5 → 56\n", marks[0].0);
+    let told = format!(
+        "走行中の調整:\n- L{lap} {:.0} m BB 56.5 → 56.0\n",
+        marks[0].0
+    );
     assert!(b.contains(&told), "{b}");
     app.record.as_mut().unwrap().adjustments.clear();
     // The reference itself: only the reference.

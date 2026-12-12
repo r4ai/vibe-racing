@@ -44,7 +44,7 @@ pub struct Context<'a> {
     /// track: `WingAngle 6 deg → 7 deg（+1 deg）`.
     pub setup_changes: Vec<String>,
     /// What the driver changed in the car on the laps compared:
-    /// `L2 1234 m BB 56.5 → 56`.
+    /// `L2 1234 m BB 56.5 → 56.0`.
     pub adjustments: Vec<String>,
     /// The view open when asked (`ランシート`): what "this" means.
     pub screen: Option<&'a str>,
@@ -324,7 +324,10 @@ mod tests {
             sheet: Some(&sheet),
             window: Some((818.4, 1111.6)),
             setup_changes: vec!["WingAngle 6 deg → 7 deg（+1 deg）".into()],
-            adjustments: vec!["L5 1234 m BB 56.5 → 56".into(), "L5 2000 m TC 3 → 4".into()],
+            adjustments: vec![
+                "L5 1234 m BB 56.5 → 56.0".into(),
+                "L5 2000 m TC 3 → 4".into(),
+            ],
             screen: Some("グラフ"),
         };
         let b = brief(&c, "  T1 は？ ");
@@ -347,7 +350,7 @@ mod tests {
             - WingAngle 6 deg → 7 deg（+1 deg）\n\
             \n\
             走行中の調整:\n\
-            - L5 1234 m BB 56.5 → 56\n\
+            - L5 1234 m BB 56.5 → 56.0\n\
             - L5 2000 m TC 3 → 4\n\
             \n\
             ランシート（クリーンな周から）: ベスト 1:30.100 · 理論ベスト コーナー -- / セクター 1:29.900\n\

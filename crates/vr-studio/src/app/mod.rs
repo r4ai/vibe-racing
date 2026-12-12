@@ -1413,7 +1413,7 @@ impl App {
             return None;
         }
         self.brake_zone
-            .or_else(|| pick_stop(&v.brakes, &v.exits, self.brake_corner.as_deref()))
+            .or_else(|| pick_stop(&v.brakes, &v.rows, self.brake_corner.as_deref()))
     }
 
     /// Puts the loaded laps on one distance again.

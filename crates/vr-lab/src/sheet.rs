@@ -69,6 +69,8 @@ pub struct SheetRow {
     /// The first lap of the session: from the grid or out of the pits, and
     /// not like the laps after it (more fuel, cold tyres).
     pub first: bool,
+    /// A lap that counts for pace: timed, valid, not in the pits, under no
+    /// flag, and not the first.
     pub clean: bool,
 }
 
@@ -159,16 +161,18 @@ pub fn row(record: &LapRecord, data: Option<&LapData>, starts: &[f64]) -> SheetR
 }
 
 /// The sheet from its rows: the gaps to the best lap and the best sectors,
-/// both among the clean laps.
+/// both among the clean laps. The first lap is not one: it starts from
+/// the grid or the pits, so it is no pace.
 pub fn of(session: &str, mut rows: Vec<SheetRow>) -> Sheet {
+    if let Some(r) = rows.first_mut() {
+        r.first = true;
+        r.clean = false;
+    }
     let best_s = rows
         .iter()
         .filter(|r| r.clean)
         .filter_map(|r| r.time_s)
         .min_by(f64::total_cmp);
-    if let Some(r) = rows.first_mut() {
-        r.first = true;
-    }
     for r in &mut rows {
         r.gap_s = best_s.zip(r.time_s).map(|(b, t)| t - b);
     }
@@ -215,10 +219,10 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
     let want = Want::only(&CHANNELS);
     let mut clean = Vec::new();
     let mut rows = Vec::new();
-    for l in &record.laps {
+    for (k, l) in record.laps.iter().enumerate() {
         let data = lap::load(store, &record.id, l.lap, &want).ok();
         rows.push(row(l, data.as_ref(), &starts));
-        if let Some(d) = data.filter(|_| l.is_clean()) {
+        if let Some(d) = data.filter(|_| k > 0 && l.is_clean()) {
             clean.push(d);
         }
     }
@@ -236,7 +240,7 @@ pub fn trend(rows: &[SheetRow]) -> [Vec<(f64, f64)>; 2] {
     let mut out = [Vec::new(), Vec::new()];
     for r in rows {
         if let Some(t) = r.time_s {
-            out[usize::from(!r.clean || r.first)].push((f64::from(r.lap), t));
+            out[usize::from(!r.clean)].push((f64::from(r.lap), t));
         }
     }
     out
@@ -386,7 +390,8 @@ mod tests {
 
     #[test]
     fn gaps_and_best_sectors_come_from_the_clean_laps() {
-        let a = row(&record(1, Some(35.0)), Some(&lap()), &THIRDS);
+        // Fastest, but the first lap: no pace, so not the best either.
+        let a = row(&record(1, Some(33.5)), Some(&lap()), &THIRDS);
         let mut b = row(&record(2, Some(34.0)), None, &THIRDS);
         b.sectors = vec![Some(9.0), Some(11.0), Some(14.0)];
         // Fastest, but in the pits: not the best.
@@ -397,15 +402,18 @@ mod tests {
         let s = of("s", vec![a, b, c]);
         assert_eq!(s.best_s, Some(34.0));
         assert_eq!(
-            s.rows.iter().map(|r| r.first).collect::<Vec<_>>(),
-            [true, false, false]
+            s.rows
+                .iter()
+                .map(|r| (r.first, r.clean))
+                .collect::<Vec<_>>(),
+            [(true, false), (false, true), (false, false)]
         );
         assert_eq!(
             s.rows.iter().map(|r| r.gap_s).collect::<Vec<_>>(),
-            [Some(1.0), Some(0.0), Some(-4.0)]
+            [Some(-0.5), Some(0.0), Some(-4.0)]
         );
-        assert_eq!(s.best_sectors, [Some(9.0), Some(10.0), Some(14.0)]);
-        assert_eq!(s.ideal_s, Some(33.0));
+        assert_eq!(s.best_sectors, [Some(9.0), Some(11.0), Some(14.0)]);
+        assert_eq!(s.ideal_s, Some(34.0));
         assert_eq!(s.ideal_by_corner_s, None);
         let none = of("s", vec![row(&record(1, None), None, &THIRDS)]);
         assert_eq!((none.best_s, none.ideal_s), (None, None));

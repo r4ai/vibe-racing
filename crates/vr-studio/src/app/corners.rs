@@ -110,18 +110,18 @@ pub fn exit_plot(o: &Overlay, e: &vr_lab::exit::Exit) -> BrakePlot {
     }
 }
 
-/// The stop for `corner`, else the corner the first lap compared loses
-/// most in, its stop and exit together (the first of equals; the
-/// reference's first alone).
+/// The stop for `corner`, else the one in the corner the first lap
+/// compared loses most in (the first of equals; the reference's first
+/// alone).
 pub fn pick_stop(
     stops: &[(vr_lab::brake::Zone, BrakePlot)],
-    exits: &[(vr_lab::exit::Exit, BrakePlot)],
+    rows: &[SegmentRow],
     corner: Option<&str>,
 ) -> Option<usize> {
     if let Some(i) = corner.and_then(|c| stops.iter().position(|(z, _)| z.corner == c)) {
         return Some(i);
     }
-    let loss = |i: usize| corner_loss(&stops[i].0, exits).unwrap_or(0.0);
+    let loss = |i: usize| corner_loss(rows, &stops[i].0.corner).unwrap_or(0.0);
     (0..stops.len()).max_by(|&a, &b| loss(a).total_cmp(&loss(b)).then(b.cmp(&a)))
 }
 
@@ -143,17 +143,32 @@ pub fn line_of<'a>(
     lines.iter().find(|c| c.corner == z.corner)
 }
 
-/// What the first lap compared loses through a corner: its stop and the
-/// exit after it. None where only the reference is shown.
-pub fn corner_loss(
-    z: &vr_lab::brake::Zone,
-    exits: &[(vr_lab::exit::Exit, BrakePlot)],
-) -> Option<f64> {
-    let stop = z.laps.get(1)?.total_s;
-    let exit = exit_of(z, exits)
-        .and_then(|(e, _)| e.laps.get(1))
-        .map_or(0.0, |l| l.total_s);
-    Some(stop + exit)
+/// What the first lap compared loses in a named corner: the same
+/// stretch, and so the same number, as the graphs and the board give it.
+/// None where only the reference is shown or the corner has no stretch.
+pub fn corner_loss(rows: &[SegmentRow], corner: &str) -> Option<f64> {
+    rows.iter()
+        .find(|r| r.segment.name == corner)
+        .and_then(|r| r.laps.get(1))
+        .map(|l| l.delta_s)
+}
+
+/// The corner's stretch, its slowest point and what the first lap
+/// compared lost over all of it: the number the list and the graphs give;
+/// the stop and the exit below are parts of it.
+pub fn corner_head(z: &vr_lab::brake::Zone, rows: &[SegmentRow], names: &[String]) -> String {
+    let slowest = z.min_kmh.map_or("--".into(), |k| format!("{k:.0} km/h"));
+    let Some(r) = rows.iter().find(|r| r.segment.name == z.corner) else {
+        return format!("{:.0}–{:.0} m · 最低 {slowest}", z.from_m, z.to_m);
+    };
+    let lost = match (names.get(1), corner_loss(rows, &z.corner)) {
+        (Some(n), Some(d)) => format!(" · {n} {}", signed(d)),
+        _ => String::new(),
+    };
+    format!(
+        "{:.0}–{:.0} m · 最低 {slowest}{lost}",
+        r.segment.from_m, r.segment.to_m
+    )
 }
 
 /// The plot of a stop: from [`PLOT_BEFORE`] ahead of each lap's brake

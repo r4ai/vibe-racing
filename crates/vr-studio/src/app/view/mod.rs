@@ -70,9 +70,19 @@ fn muted(theme: &Theme) -> text::Style {
 
 /// A legend's entry: a short line in the series' color, then its name.
 pub(super) fn swatch<'a>(color: Color, name: &'a str) -> Element<'a, Message> {
+    key(color, name, (12.0, 2.0, 0.0))
+}
+
+/// A legend's dot: what a chart draws as points.
+pub(super) fn dot<'a>(color: Color, name: &'a str) -> Element<'a, Message> {
+    key(color, name, (6.0, 6.0, 3.0))
+}
+
+fn key<'a>(color: Color, name: &'a str, (w, h, round): (f32, f32, f32)) -> Element<'a, Message> {
     row![
-        container(Space::new().width(12).height(2)).style(move |_: &Theme| container::Style {
+        container(Space::new().width(w).height(h)).style(move |_: &Theme| container::Style {
             background: Some(color.into()),
+            border: iced::border::rounded(round),
             ..Default::default()
         }),
         text(name).size(style::text::XS).style(muted),
