@@ -198,11 +198,28 @@ pub fn reapplies(brake: &[f64]) -> usize {
     count
 }
 
+/// Half the track of the car, m: in a turn the inside wheels run this far
+/// nearer its middle, so slower with no slip. A GT car's; the games do not
+/// tell it.
+pub const HALF_TRACK_M: f64 = 0.8;
+
 /// Metres (rows of the grid) where an axle's slower wheel turns `slip`
-/// slower than the car, on the brake. None where the axle's wheel speeds
-/// are not recorded.
+/// slower than an inside wheel would roll, on the brake. None where the
+/// axle's wheel speeds are not recorded.
 fn locked(l: &Aligned, rows: (usize, usize), axle: [&str; 2], step: f64, slip: f64) -> Option<f64> {
     let speed = l.channels.get("speed_kmh")?;
+    let yaw = l.channels.get("yaw_dps");
+    // An inside wheel's speed with no slip: the car's, less the turn's
+    // rate times half the track (km/h).
+    let rolling = |i: usize| {
+        let turn = yaw.map_or(0.0, |y| y[i].to_radians().abs());
+        speed[i]
+            - if turn.is_finite() {
+                turn * HALF_TRACK_M * 3.6
+            } else {
+                0.0
+            }
+    };
     let brake = l.channels.get("brake_pct")?;
     let wheels: Vec<&Vec<f64>> = axle
         .iter()
@@ -217,7 +234,7 @@ fn locked(l: &Aligned, rows: (usize, usize), axle: [&str; 2], step: f64, slip: f
                 && speed[i] > 10.0
                 && wheels
                     .iter()
-                    .any(|w| w[i].is_finite() && w[i] < speed[i] * (1.0 - slip))
+                    .any(|w| w[i].is_finite() && w[i] < rolling(i) * (1.0 - slip))
         })
         .count();
     Some(n as f64 * step)
@@ -1196,6 +1213,47 @@ mod tests {
         l.time = vec![0.0, 0.1, 0.1, 0.2];
         let p = pedal_by_time(&l, 0.0, &grid, "brake_pct", (0.0, 0.1, 0.1)).unwrap();
         assert_eq!(p, [0.0, 20.0]);
+    }
+
+    #[test]
+    fn an_inside_wheel_is_slower_without_slipping() {
+        // 36 km/h on the brake, turning 1.25 rad/s (8 m radius): the inside
+        // wheel rolls at 10 - 1.25 * 0.8 = 9 m/s, 32.4 km/h.
+        let rows = |inside: f64, yaw: f64| {
+            let mut ch: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+            for (k, v) in [
+                ("speed_kmh", 36.0),
+                ("brake_pct", 50.0),
+                ("yaw_dps", yaw),
+                ("lf_speed_kmh", inside),
+                ("rf_speed_kmh", 39.6),
+            ] {
+                ch.insert(k.into(), vec![v; 3]);
+            }
+            Aligned {
+                session: "s".into(),
+                lap: 1,
+                time_s: None,
+                time: vec![0.0, 0.1, 0.2],
+                channels: ch,
+            }
+        };
+        let turning = 1.25_f64.to_degrees();
+        let front = |l: &Aligned, slip: f64| locked(l, (0, 2), ["lf", "rf"], 1.0, slip);
+        assert_eq!(front(&rows(32.4, turning), LIMIT_SLIP), Some(0.0));
+        assert_eq!(
+            front(&rows(32.4, 0.0), LIMIT_SLIP),
+            Some(3.0),
+            "straight: slipping"
+        );
+        // Locking still shows inside the turn: 8 % under its rolling speed.
+        assert_eq!(front(&rows(32.4 * 0.919, turning), LIMIT_SLIP), Some(3.0));
+        assert_eq!(front(&rows(32.4 * 0.921, turning), LIMIT_SLIP), Some(0.0));
+        assert_eq!(
+            front(&rows(32.4, f64::NAN), LIMIT_SLIP),
+            Some(3.0),
+            "no yaw read"
+        );
     }
 
     #[test]
