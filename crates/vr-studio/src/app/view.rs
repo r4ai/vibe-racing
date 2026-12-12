@@ -923,26 +923,12 @@ impl App {
     /// The board before the first answer: what it does, and questions to
     /// start from.
     fn board_empty(&self) -> Element<'_, Message> {
-        let examples = EXAMPLES;
-        let mut list = column![
-            text("AI").size(style::text::XL).font(font::semibold()),
-            text(
-                "質問すると、AI がグラフ・表・走行ラインを組み合わせた答えのパネルをここに作ります。\
-                 パネルのボタンから続けて深掘りでき、同じ質問の作り直しはそのパネルを置き換えます。"
-            )
-            .size(style::text::SM)
-            .style(muted),
-            Space::new().height(8),
-        ]
-        .spacing(6)
-        .max_width(640);
-        for q in examples {
-            list = list.push(
-                button(q)
-                    .variant(Variant::Outline)
-                    .on_press(Message::AskThis(q.to_string())),
-            );
-        }
+        let list = self
+            .suggestions()
+            .into_iter()
+            .fold(column![].spacing(8).max_width(560), |l, q| {
+                l.push(suggestion(q))
+            });
         container(list).center(Fill).into()
     }
 
@@ -961,7 +947,6 @@ impl App {
                 .on_input(Message::CoachInput)
                 .on_submit(Message::Ask),
         )
-        .leading_icon(lucide::SPARKLES)
         .trailing_button(end)
         .into()
     }
@@ -1013,19 +998,18 @@ impl App {
         .align_y(Center);
         // What goes with a question, always in view: no guessing what the
         // AI is looking at.
-        let told = row![
-            text("見ているもの").size(style::text::XS).style(muted),
-            text(self.ai_context())
-                .size(style::text::XS)
-                .font(font::medium())
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-        ]
-        .spacing(6);
-        let mut top = column![head, told].spacing(4);
+        let told = self
+            .ai_context()
+            .split(" · ")
+            .fold(row![].spacing(4), |r, part| {
+                r.push(badge(part.to_string()).variant(shadcn_iced::badge::Variant::Secondary))
+            })
+            .wrap();
+        let mut top = column![head, told].spacing(8);
         // The one thing to try next run stays in view, however far the
         // answers scroll.
         if let Some(todo) = super::board::next_run(&c.board) {
-            top = top.push(next_run_line(todo));
+            top = top.push(next_run(&todo));
         }
         let mut page = column![container(top).padding([8, 12]), separator()];
         if c.show_brief && self.record.is_some() {
@@ -1068,11 +1052,18 @@ impl App {
             if !c.question.is_empty() {
                 items.push(
                     column![asked(&c.question)]
-                        .push(c.asked_with.get(&c.question).map(|w| {
-                            container(text(w.clone()).size(style::text::XS).style(muted))
-                                .width(Fill)
-                                .align_x(iced::Alignment::End)
-                        }))
+                        // Only when the view has moved since: the header
+                        // already says what is on screen now.
+                        .push(
+                            c.asked_with
+                                .get(&c.question)
+                                .filter(|w| **w != self.ai_context())
+                                .map(|w| {
+                                    container(text(w.clone()).size(style::text::XS).style(muted))
+                                        .width(Fill)
+                                        .align_x(iced::Alignment::End)
+                                }),
+                        )
                         .spacing(4)
                         .into(),
                 );
@@ -1092,32 +1083,29 @@ impl App {
                 items.push(if *who == Who::Note {
                     words.style(muted).into()
                 } else {
-                    // The words are the AI's own: their numbers are checked
-                    // only where a panel says so.
-                    column![
-                        words,
-                        text("AI の要約。数はパネルの ✓（画面が計算）で確かめられます")
-                            .size(style::text::XS)
-                            .style(muted),
-                    ]
-                    .spacing(4)
-                    .into()
+                    words.into()
                 });
             }
             for s in c.board.surfaces.iter().filter(last) {
                 items.push(self.surface_card(s));
             }
             if c.busy {
-                let doing = c
-                    .tool
-                    .clone()
-                    .unwrap_or_else(|| "パネルを組み立てています…".into());
-                items.push(
-                    row![spinner(), text(doing).size(style::text::XS).style(muted)]
-                        .spacing(8)
-                        .align_y(Center)
-                        .into(),
-                );
+                // Plain words; the command it runs is one hover away.
+                let busy = row![
+                    spinner(),
+                    text(match c.tool {
+                        Some(_) => "データを確かめています…",
+                        None => "パネルを組み立てています…",
+                    })
+                    .size(style::text::XS)
+                    .style(muted)
+                ]
+                .spacing(8)
+                .align_y(Center);
+                items.push(match &c.tool {
+                    Some(t) => tooltip(busy, t.as_str()).into(),
+                    None => busy.into(),
+                });
             }
             // From the top: earlier answers are a line each, so the last
             // question and its conclusion are what shows first.
@@ -1132,19 +1120,12 @@ impl App {
         page.push(container(thread).height(Fill))
             .push(separator())
             .push(
-                container(
-                    column![
-                        self.ai_input(if self.selection_question().is_some() {
-                            "この画面について聞く（空で Enter: この区間）"
-                        } else {
-                            "この画面について聞く…"
-                        }),
-                        text("Enter で送る · / でいつでも開く")
-                            .size(style::text::XS)
-                            .style(muted),
-                    ]
-                    .spacing(6),
-                )
+                // Empty, Enter asks about the stretch: the hint says so.
+                container(self.ai_input(if self.selection_question().is_some() {
+                    "この区間について聞く…"
+                } else {
+                    "この画面について聞く…"
+                }))
                 .padding(12),
             )
             .into()
@@ -1153,43 +1134,11 @@ impl App {
     /// The AI beside the analysis before the first question: what it does,
     /// and questions to start from, the selection's first.
     fn dock_empty(&self) -> Element<'_, Message> {
-        let mut list = column![
-            text("この画面のデータについて聞けます。答えはグラフや表のパネルになって、ここに届きます。")
-                .size(style::text::SM)
-                .style(muted)
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-            Space::new().height(6),
-        ]
-        .spacing(6);
         // Few, so they are read: the stretch first, then what the tab is for.
-        for q in self.suggestions() {
-            list = list.push(
-                iced::widget::mouse_area(
-                    container(
-                        row![
-                            lucide::SPARKLES.sized(12),
-                            text(q.clone())
-                                .size(style::text::SM)
-                                .width(Fill)
-                                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                        ]
-                        .spacing(8)
-                        .align_y(Center),
-                    )
-                    .padding([8, 10])
-                    .width(Fill)
-                    .style(|theme: &Theme| {
-                        let t = shadcn_iced::tokens(theme).palette;
-                        container::Style {
-                            border: iced::border::rounded(8).color(t.border).width(1),
-                            ..Default::default()
-                        }
-                    }),
-                )
-                .interaction(iced::mouse::Interaction::Pointer)
-                .on_press(Message::AskAbout(q)),
-            );
-        }
+        let list = self
+            .suggestions()
+            .into_iter()
+            .fold(column![].spacing(8), |l, q| l.push(suggestion(q)));
         scroll_area(container(list).padding(12)).height(Fill).into()
     }
 
@@ -1393,39 +1342,17 @@ impl App {
                     .into()
             }
             Node::Callout { text: t, tone } => {
-                let warning = tone.as_deref() == Some("warning");
-                container(
-                    row![
-                        if warning {
-                            lucide::TRIANGLE_ALERT.sized(18)
-                        } else {
-                            lucide::FLAG.sized(18)
-                        },
-                        text(s.text(t))
-                            .size(style::text::LG)
-                            .font(font::semibold())
-                            .width(Fill),
-                    ]
-                    .spacing(10)
-                    .align_y(Center),
-                )
-                .padding([10, 12])
-                .width(Fill)
-                .style(move |theme: &Theme| {
-                    let t = shadcn_iced::tokens(theme).palette;
-                    let edge = if warning {
-                        Color::from_rgb8(0xfb, 0xbf, 0x24)
-                    } else {
-                        gain_color(-1.0)
-                    };
-                    container::Style {
-                        background: Some(crate::paint::fade(edge, 0.12).into()),
-                        border: iced::border::rounded(8).color(edge).width(1),
-                        text_color: Some(t.foreground),
-                        ..Default::default()
-                    }
-                })
-                .into()
+                let said = s.text(t);
+                // Beside the analysis the newest one is pinned at the top.
+                let pinned = super::board::next_run(&self.coach().board);
+                if self.ai == Ai::Side && pinned.as_deref() == Some(said.as_str()) {
+                    return Space::new().into();
+                }
+                if tone.as_deref() == Some("warning") {
+                    alert(said).icon(lucide::TRIANGLE_ALERT).into()
+                } else {
+                    next_run(&said)
+                }
             }
             Node::Stat {
                 label,
@@ -1436,7 +1363,9 @@ impl App {
             } => {
                 // A number typed into the answer with nowhere to check it
                 // is shown quieter than one with its source.
-                let value = text(s.text(value)).size(style::text::XL).font(font::mono());
+                let value = text(s.text(value))
+                    .size(style::text::XL)
+                    .font(font::semibold());
                 let mut col = column![
                     text(s.text(label)).size(style::text::XS).style(muted),
                     if source.is_some() {
@@ -1452,19 +1381,11 @@ impl App {
                         Some("bad") => Some(gain_color(1.0)),
                         _ => None,
                     };
-                    col = col.push(
-                        text(s.text(d))
-                            .size(style::text::SM)
-                            .font(font::mono())
-                            .color_maybe(color),
-                    );
+                    col = col.push(text(s.text(d)).size(style::text::SM).color_maybe(color));
                 }
                 col = col.push(match source {
                     Some(src) => provenance(src),
-                    None => text("出典なし（未確認の数）")
-                        .size(style::text::XS)
-                        .color(Color::from_rgb8(0xfb, 0xbf, 0x24))
-                        .into(),
+                    None => unsourced(),
                 });
                 col.into()
             }
@@ -1566,7 +1487,7 @@ impl App {
                 .spacing(10);
                 for n in p.names.iter().skip(1) {
                     head = head.push(
-                        text(format!("{n} 差"))
+                        text(format!("{n}（+ 遅い）"))
                             .size(style::text::XS)
                             .style(muted)
                             .width(Fill),
@@ -1601,10 +1522,7 @@ impl App {
                 }
                 column![
                     t,
-                    verified(
-                        "画面が周から計算（損の大きい 8 区間、+ が遅い。押すとグラフで開く）"
-                            .into()
-                    )
+                    verified("損の大きい 8 区間 · 行を押すとグラフで開く".into())
                 ]
                 .spacing(6)
                 .into()
@@ -1638,12 +1556,8 @@ impl App {
                     }
                     col = col.push(line);
                 }
-                col.push(verified(format!(
-                    "画面が周から計算（{:.0}–{:.0} m）",
-                    a.min(*b),
-                    a.max(*b)
-                )))
-                .into()
+                col.push(verified(format!("{:.0}–{:.0} m", a.min(*b), a.max(*b))))
+                    .into()
             }),
             Node::Histogram { channel, .. } => lap_panel(&|p: &'a LapPanel| {
                 let Some((labels, shares)) = super::board::bands(node, p) else {
@@ -1707,7 +1621,7 @@ impl App {
                         .align_y(Center),
                     );
                 }
-                t.push(verified("画面が周から計算".into())).into()
+                t.push(verified(String::new())).into()
             }),
             Node::SetupDiff { .. } => {
                 let rows = super::board::setup_shown(node, self.setup_rows());
@@ -1760,8 +1674,7 @@ impl App {
                     }
                     t = t.push(line);
                 }
-                t.push(verified("記録から（前回の同じ車・コースと比較）".into()))
-                    .into()
+                t.push(verified("前回の記録と比較".into())).into()
             }
             Node::LapTimes {} => match (&self.sheet, self.coach().trends.get(&pid)) {
                 (Some(sheet), Some(cache)) => lap_times_chart(sheet, cache, 240.0)
@@ -2353,65 +2266,35 @@ impl App {
 /// An earlier answer beside the analysis, folded to its title.
 fn folded(s: &vr_lab::board::Surface) -> Element<'_, Message> {
     let title = s.title.clone().unwrap_or_else(|| s.id.clone());
-    iced::widget::mouse_area(
-        container(
-            row![
-                lucide::CHEVRON_RIGHT.sized(14),
-                column![text(title).size(style::text::SM).font(font::medium())]
-                    .push(s.question.as_ref().map(|q| {
-                        text(q.clone())
-                            .size(style::text::XS)
-                            .style(muted)
-                            .wrapping(iced::widget::text::Wrapping::None)
-                    }))
-                    .width(Fill),
-            ]
-            .spacing(8)
-            .align_y(Center),
-        )
-        .padding([6, 10])
-        .width(Fill)
-        .style(|theme: &Theme| {
-            let t = shadcn_iced::tokens(theme).palette;
-            container::Style {
-                border: iced::border::rounded(8).color(t.border).width(1),
-                ..Default::default()
-            }
-        }),
-    )
-    .interaction(iced::mouse::Interaction::Pointer)
-    .on_press(Message::Unfold(s.id.clone()))
-    .into()
+    shadcn_iced::item::item(title)
+        .icon(lucide::CHEVRON_RIGHT)
+        .variant(shadcn_iced::item::Variant::Outline)
+        .size(shadcn_iced::item::Size::Sm)
+        .on_press(Message::Unfold(s.id.clone()))
+        .into()
 }
 
-/// What to try next run, pinned at the top of the AI.
-fn next_run_line<'a>(todo: String) -> Element<'a, Message> {
-    // The label says it already.
-    let todo = todo
-        .trim_start_matches("次の走行")
-        .trim_start_matches([':', '：', ' '])
-        .to_string();
-    container(
-        row![
-            text("次の走行")
-                .size(style::text::XS)
-                .font(font::semibold()),
-            text(todo)
+/// What to try next run: a label, then the sentence as written (the
+/// alert's own balancing splits Japanese mid-word).
+fn next_run<'a>(said: &str) -> Element<'a, Message> {
+    alert("次の走行")
+        .icon(lucide::FLAG)
+        .description_element(
+            text(super::board::todo_text(said))
                 .size(style::text::SM)
                 .width(Fill)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-        ]
-        .spacing(8)
-        .align_y(Center),
-    )
-    .padding([6, 10])
-    .width(Fill)
-    .style(|_: &Theme| container::Style {
-        background: Some(Color::from_rgba8(0x22, 0xc5, 0x5e, 0.14).into()),
-        border: iced::border::rounded(6),
-        ..Default::default()
-    })
-    .into()
+        )
+        .into()
+}
+
+/// A question to start from: pressed, it is asked.
+fn suggestion<'a>(q: String) -> Element<'a, Message> {
+    shadcn_iced::item::item(q.clone())
+        .variant(shadcn_iced::item::Variant::Outline)
+        .size(shadcn_iced::item::Size::Sm)
+        .on_press(Message::AskAbout(q))
+        .into()
 }
 
 /// A question asked, on the right as in a conversation.
@@ -2437,14 +2320,6 @@ fn asked(q: &str) -> Element<'_, Message> {
 
 /// How wide the AI is beside the analysis.
 const DOCK_WIDTH: f32 = 400.0;
-
-/// Questions to start from, before the first.
-const EXAMPLES: [&str; 4] = [
-    "一番タイムを失っているコーナーを、ベストと比べて見せて",
-    "周回ごとのペースの落ち方と、その原因になりそうなもの",
-    "ブレーキングを最速の周と比べて、どこを直せばいい？",
-    "タイヤ温度の推移と、前後のバランス",
-];
 
 fn short0(v: f64) -> String {
     if v.abs() >= 10.0 {
@@ -2597,21 +2472,43 @@ fn lap_times_chart<'a>(
 
 /// Where the numbers come from, under them.
 fn provenance(source: &str) -> Element<'_, Message> {
-    text(format!("出典: {source}"))
-        .size(style::text::XS)
-        .font(font::mono())
-        .style(muted)
-        .into()
+    tooltip(
+        row![
+            lucide::TERMINAL.sized(12).style(muted),
+            text("出典").size(style::text::XS).style(muted),
+        ]
+        .spacing(4)
+        .align_y(Center),
+        source,
+    )
+    .into()
+}
+
+/// A number the answer wrote with nowhere to check it.
+fn unsourced<'a>() -> Element<'a, Message> {
+    tooltip(
+        row![
+            lucide::CIRCLE_HELP.sized(12).style(muted),
+            text("未確認").size(style::text::XS).style(muted),
+        ]
+        .spacing(4)
+        .align_y(Center),
+        "AI が書いた数。出典がありません",
+    )
+    .into()
 }
 
 /// A mark that the studio worked the numbers out itself from the laps,
 /// not copied them from the answer.
 fn verified<'a>(what: String) -> Element<'a, Message> {
-    row![
-        lucide::BADGE_CHECK.sized(12).color(gain_color(-1.0)),
-        text(what).size(style::text::XS).style(muted),
-    ]
-    .spacing(4)
-    .align_y(Center)
+    tooltip(
+        row![
+            lucide::BADGE_CHECK.sized(12).style(muted),
+            text(what).size(style::text::XS).style(muted),
+        ]
+        .spacing(4)
+        .align_y(Center),
+        "画面がデータから計算した値",
+    )
     .into()
 }

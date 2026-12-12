@@ -244,6 +244,15 @@ pub fn next_run(board: &Board) -> Option<String> {
     })
 }
 
+/// What to try, without the label the screen puts before it:
+/// `次の走行: T5 を 2 m 奥へ` reads `T5 を 2 m 奥へ`.
+pub fn todo_text(said: &str) -> String {
+    let t = said.trim();
+    t.strip_prefix("次の走行")
+        .map_or(t, |rest| rest.trim_start_matches([':', '：', ' ', '　']))
+        .to_string()
+}
+
 /// Every lap panel of the board, with the laps it names (`None` where a
 /// name is wrong or names no lap).
 pub fn wanted(
@@ -461,6 +470,9 @@ mod tests {
         assert_eq!(next_run(&b).as_deref(), Some("新しい"));
         b.surfaces.reverse();
         assert_eq!(next_run(&b).as_deref(), Some("古い"));
+        assert_eq!(todo_text(" 次の走行: T5 を 2 m 奥へ"), "T5 を 2 m 奥へ");
+        assert_eq!(todo_text("次の走行：　T5"), "T5");
+        assert_eq!(todo_text("T5 は次の走行で"), "T5 は次の走行で");
     }
 
     #[test]
