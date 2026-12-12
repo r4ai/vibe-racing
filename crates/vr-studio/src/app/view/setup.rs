@@ -378,8 +378,12 @@ pub(super) fn tyre_body<'a>(
     ]
     .spacing(8);
     let note = text(format!(
-        "表示中の {} 周、コーナー（横 G {:.1} 以上）での平均 °C。窓 {:.0}〜{:.0}°C、熱間 {:.0}〜{:.0} kPa はスリックの目安（青は下、赤は上）",
-        laps.len(),
+        "{}、コーナー（横 G {:.1} 以上）での平均 °C。窓 {:.0}〜{:.0}°C、熱間 {:.0}〜{:.0} kPa はスリックの目安（青は下、赤は上）",
+        // Which laps, by name: the board may show other laps than the tab.
+        laps.iter()
+            .map(|l| format!("L{}", l.lap))
+            .collect::<Vec<_>>()
+            .join("・"),
         vr_lab::tyres::CORNER_G,
         WINDOW_C.0,
         WINDOW_C.1,
