@@ -537,10 +537,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 .collect::<anyhow::Result<_>>()?;
             let reference = &data[0];
             let record = store.find(&reference.session)?;
-            let o = compare::overlay(&data, 1.0);
-            if o.grid.len() < 2 {
-                bail!("the laps have no distance in common");
-            }
+            let o = in_common(&data)?;
             let segs = compare::segments(record.track.as_deref(), reference.length_m);
             let exits = vr_lab::exit::exits(&o, &vr_lab::brake::zones(&o, &segs, 0), 0);
             #[derive(serde::Serialize)]
@@ -615,10 +612,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 .collect::<anyhow::Result<_>>()?;
             let reference = &data[0];
             let record = store.find(&reference.session)?;
-            let o = compare::overlay(&data, 1.0);
-            if o.grid.len() < 2 {
-                bail!("the laps have no distance in common");
-            }
+            let o = in_common(&data)?;
             let segs = compare::segments(record.track.as_deref(), reference.length_m);
             let lines = vr_lab::line::lines(&o, &vr_lab::brake::zones(&o, &segs, 0), 0);
             #[derive(serde::Serialize)]
@@ -645,10 +639,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 .collect::<anyhow::Result<_>>()?;
             let reference = &data[0];
             let record = store.find(&reference.session)?;
-            let o = compare::overlay(&data, 1.0);
-            if o.grid.len() < 2 {
-                bail!("the laps have no distance in common");
-            }
+            let o = in_common(&data)?;
             let segs = compare::segments(record.track.as_deref(), reference.length_m);
             let zones = vr_lab::brake::zones(&o, &segs, 0);
             let b = vr_lab::balance::balance(&o, &zones, 0)
@@ -691,10 +682,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 .collect::<anyhow::Result<_>>()?;
             let reference = &data[0];
             let record = store.find(&reference.session)?;
-            let o = compare::overlay(&data, 1.0);
-            if o.grid.len() < 2 {
-                bail!("the laps have no distance in common");
-            }
+            let o = in_common(&data)?;
             let segs = compare::segments(record.track.as_deref(), reference.length_m);
             let zones = vr_lab::brake::zones(&o, &segs, 0);
             let bias = record
@@ -749,10 +737,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 .collect::<anyhow::Result<_>>()?;
             let reference = &data[0];
             let track = store.find(&reference.session)?.track;
-            let o = compare::overlay(&data, 1.0);
-            if o.grid.len() < 2 {
-                bail!("the laps have no distance in common");
-            }
+            let o = in_common(&data)?;
             let segs = compare::segments(track.as_deref(), reference.length_m);
             let rows = compare::by_segment(&o, &segs, 0);
             let ideal = compare::ideal(&rows);
@@ -977,9 +962,38 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
     Ok(())
 }
 
+/// The laps on one metre grid over the distance they all have.
+fn in_common(data: &[lap::LapData]) -> anyhow::Result<compare::Overlay> {
+    let o = compare::overlay(data, 1.0);
+    if o.grid.len() < 2 {
+        bail!("the laps have no distance in common");
+    }
+    Ok(o)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn laps_are_compared_over_two_metres_at_least() {
+        let lap = |end: f64| lap::LapData {
+            session: "s".into(),
+            lap: 1,
+            time_s: Some(1.0),
+            length_m: end,
+            source: lap::Source::Lake,
+            distance: vec![0.0, end],
+            time: vec![0.0, 1.0],
+            channels: Default::default(),
+            x: vec![],
+            y: vec![],
+        };
+        assert_eq!(in_common(&[lap(10.0), lap(1.0)]).unwrap().grid, [0.0, 1.0]);
+        let short = in_common(&[lap(10.0), lap(0.5)]).unwrap_err();
+        assert_eq!(short.to_string(), "the laps have no distance in common");
+        assert!(in_common(&[]).is_err());
+    }
 
     #[test]
     fn the_pace_is_a_line_per_lap_then_the_lines_and_the_notes() {
