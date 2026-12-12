@@ -144,11 +144,16 @@ fn cornering(r: &Rows, i: usize, sign: f64, lat_sign: f64) -> Option<(f64, f64, 
     if !(s.is_finite() && y.is_finite() && v.is_finite() && g.is_finite()) {
         return None;
     }
-    if v < MIN_KMH || g.abs() < CORNER_G || y == 0.0 || (g * lat_sign).signum() != y.signum() {
+    // The signs are ±1: compared rather than multiplied.
+    if v < MIN_KMH
+        || g.abs() < CORNER_G
+        || y == 0.0
+        || (g.signum() == lat_sign) != (y.signum() == 1.0)
+    {
         return None;
     }
-    let turn = y.signum();
-    Some((y.abs() / (v / 3.6), s * turn * sign, g.abs()))
+    let into = if y.signum() == sign { s } else { -s };
+    Some((y.abs() / (v / 3.6), into, g.abs()))
 }
 
 /// The gain and gradient of `l`, fitted in the middle of the slow
@@ -162,7 +167,7 @@ pub fn fit(l: &Aligned) -> Option<Gain> {
             .filter(|&i| a[i].is_finite() && r.yaw[i].is_finite())
             .map(|i| a[i] * r.yaw[i])
             .sum();
-        if sum < 0.0 { -1.0 } else { 1.0 }
+        sum.signum()
     };
     let (sign, lat_sign) = (against(r.steer), against(r.lat));
     // The middle of the slow corners, or of all but the fast ones where
@@ -191,8 +196,9 @@ pub fn fit(l: &Aligned) -> Option<Gain> {
         xy += x * y;
         gy += g * y;
     }
+    // Zero where curvature and G rise together everywhere: one speed.
     let det = xx * gg - xg * xg;
-    if det.abs() <= f64::EPSILON * xx * gg {
+    if det == 0.0 {
         return None;
     }
     Some(Gain {
@@ -263,7 +269,7 @@ impl Sum {
 /// Seconds the row `i` stands for.
 fn dt(time: &[f64], i: usize) -> f64 {
     let d = time.get(i + 1).map_or(0.0, |t| t - time[i]);
-    if d.is_finite() && d > 0.0 { d } else { 0.0 }
+    if d.is_finite() { d.max(0.0) } else { 0.0 }
 }
 
 fn sums(laps: &[&Aligned], fit: &Gain, range: (usize, usize)) -> ([[Sum; 3]; 3], [Sum; 3]) {
@@ -741,5 +747,201 @@ mod tests {
             shift_text(1, true),
             "ほとんどのコーナーの旋回でアンダーが強い。運転より車かタイヤの違い"
         );
+    }
+
+    fn close(a: Option<(f64, f64, f64)>, b: (f64, f64, f64)) -> bool {
+        a.is_some_and(|a| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9 && a.2 == b.2)
+    }
+
+    #[test]
+    fn a_row_counts_from_its_thresholds() {
+        // 54 km/h is 15 m/s: 30 °/s is 2 °/m.
+        let at = |s: f64, y: f64, v: f64, g: f64, sign: f64, lat_sign: f64| {
+            let (steer, yaw, speed, lat) = ([s], [y], [v], [g]);
+            let r = Rows {
+                steer: &steer,
+                yaw: &yaw,
+                speed: &speed,
+                lat: &lat,
+            };
+            cornering(&r, 0, sign, lat_sign)
+        };
+        assert!(close(
+            at(3.0, 30.0, MIN_KMH, CORNER_G, 1.0, 1.0),
+            (2.0, 3.0, CORNER_G)
+        ));
+        assert_eq!(at(3.0, 30.0, MIN_KMH - 0.1, 1.0, 1.0, 1.0), None);
+        assert_eq!(at(3.0, 30.0, 80.0, CORNER_G - 0.01, 1.0, 1.0), None);
+        assert_eq!(at(3.0, 0.0, 80.0, 1.0, 1.0, 1.0), None);
+        assert_eq!(at(f64::NAN, 30.0, 80.0, 1.0, 1.0, 1.0), None);
+        // The other way round: the steering into the turn is still +3.
+        assert!(close(
+            at(-3.0, -30.0, MIN_KMH, -1.0, 1.0, 1.0),
+            (2.0, 3.0, 1.0)
+        ));
+        // A car logging steering the other way.
+        assert!(close(
+            at(-3.0, 30.0, MIN_KMH, 1.0, -1.0, 1.0),
+            (2.0, 3.0, 1.0)
+        ));
+        assert!(close(
+            at(3.0, 30.0, MIN_KMH, 1.0, -1.0, 1.0),
+            (2.0, -3.0, 1.0)
+        ));
+        // G logged the other way: it must pull against the yaw to count.
+        assert!(close(
+            at(3.0, 30.0, MIN_KMH, -1.0, 1.0, -1.0),
+            (2.0, 3.0, 1.0)
+        ));
+        assert_eq!(at(3.0, 30.0, MIN_KMH, 1.0, 1.0, -1.0), None);
+        assert_eq!(at(3.0, 30.0, MIN_KMH, -1.0, 1.0, 1.0), None);
+    }
+
+    #[test]
+    fn the_fit_reads_only_the_middle_of_the_slow_corners() {
+        // Each part leans its own way; only the middle is fitted.
+        let f = fit(&lap(|p, _| [9.0, 5.0, 1.0][p], 1.0)).unwrap();
+        assert!((f.gradient - 5.0).abs() < 1e-9, "{f:?}");
+        // A missing row does not turn the steering round.
+        let mut l = lap(|_, _| 5.0, -1.0);
+        l.channels.get_mut("steer_deg").unwrap()[399] = f64::NAN;
+        let f = fit(&l).unwrap();
+        assert_eq!(f.sign, -1.0);
+        assert!((f.gain - 40.0).abs() < 1e-9, "{f:?}");
+        // A corner at exactly 100 km/h is not slow: read at the wrong
+        // speed it would bend the fit.
+        let mut l = lap(|_, _| 5.0, 1.0);
+        l.channels.get_mut("speed_kmh").unwrap()[100..200].fill(100.0);
+        let f = fit(&l).unwrap();
+        assert!((f.gain - 40.0).abs() < 1e-9, "{f:?}");
+        // The middle of one slow corner and nothing medium: too few.
+        let mut l = lap(|_, _| 5.0, 1.0);
+        l.channels.get_mut("steer_deg").unwrap()[325..350].fill(f64::NAN);
+        l.channels.get_mut("steer_deg").unwrap()[125..150].fill(f64::NAN);
+        assert_eq!(fit(&l), None);
+        // One speed: curvature and G rise together and cannot be told
+        // apart.
+        let mut ch: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+        for i in 0..60 {
+            let g = [0.5, 1.0, 2.0][i % 3];
+            let y = g * (80.0 / 3.6);
+            for (k, v) in [
+                ("steer_deg", 3.0 * y),
+                ("yaw_dps", y),
+                ("speed_kmh", 80.0),
+                ("lat_g", g),
+            ] {
+                ch.entry(k.into()).or_default().push(v);
+            }
+        }
+        let one = Aligned {
+            session: "s".into(),
+            lap: 1,
+            time_s: None,
+            time: (0..60).map(|i| i as f64 * 0.05).collect(),
+            channels: ch,
+        };
+        assert_eq!(fit(&one), None);
+    }
+
+    #[test]
+    fn bands_cells_and_seconds_at_their_edges() {
+        assert_eq!([0.0, 99.9, 100.0, 159.9, 160.0].map(band), [0, 0, 1, 1, 2]);
+        let sum = |lat: f64, s: f64| Sum { deg: 2.0, lat, s };
+        assert_eq!(
+            sum(4.0, 1.0).cell(1.0),
+            Some(Cell {
+                deg: 2.0,
+                per_g: 0.5,
+                lat_g: 4.0,
+                seconds: 1.0
+            })
+        );
+        assert_eq!(sum(4.0, 0.9).cell(1.0), None);
+        assert_eq!(sum(0.0, 1.0).cell(0.5), None);
+        assert_eq!(dt(&[0.0, 0.25], 0), 0.25);
+        assert_eq!(dt(&[0.0, 0.25], 1), 0.0);
+        assert_eq!(dt(&[1.0, 0.5], 0), 0.0);
+        assert_eq!(dt(&[0.0, f64::NAN], 0), 0.0);
+        assert_eq!(dt(&[0.0, f64::INFINITY], 0), 0.0);
+    }
+
+    #[test]
+    fn a_part_is_weighed_by_its_own_seconds() {
+        let c = |per_g: f64, seconds: f64| {
+            Some(Cell {
+                deg: 0.0,
+                per_g,
+                lat_g: 1.0,
+                seconds,
+            })
+        };
+        assert_eq!(
+            against(
+                &[c(6.0, 2.0), c(3.0, 1.0), None],
+                &[c(4.0, 9.0), c(1.0, 9.0), c(7.0, 9.0)]
+            ),
+            Some((5.0, 3.0))
+        );
+        assert_eq!(
+            against(
+                &[None, c(3.0, 1.0), None],
+                &[c(4.0, 9.0), None, c(7.0, 9.0)]
+            ),
+            None
+        );
+        assert_eq!(differs(3.0, 0.0), None);
+        assert_eq!(differs(3.0, -0.1), Some(false));
+    }
+
+    #[test]
+    fn advice_for_each_part_and_way() {
+        let c = CornerBalance {
+            corner: "T1".into(),
+            from_m: 0.0,
+            to_m: 100.0,
+            laps: vec![
+                [Some(5.0), Some(0.5), Some(26.5)],
+                // 5 more at entry, 3.5 in the middle and out: the entry.
+                [Some(10.0), Some(4.0), Some(30.0)],
+                [Some(5.0), Some(0.5), Some(31.0)],
+                [Some(-1.0), Some(0.5), Some(26.5)],
+                [Some(5.0), Some(-3.0), Some(26.5)],
+                // 10 over at entry but adding to nothing: still the most.
+                [Some(-5.0), Some(4.5), None],
+            ],
+        };
+        let said = |lap| advice(&c, lap, &[]).unwrap();
+        assert_eq!(
+            said(1),
+            (
+                "進入",
+                "アンダーが強い（10.0°/G、基準 5.0°/G）。前が逃げている。ブレーキを少し残し、前に荷重を乗せたまま切り始める".to_string()
+            )
+        );
+        assert_eq!(
+            said(2),
+            (
+                "立ち上がり",
+                "アンダーが強い（31.0°/G、基準 26.5°/G）。踏むのが早く前が逃げている。舵が戻ってから踏み増す".to_string()
+            )
+        );
+        assert_eq!(
+            said(3),
+            (
+                "進入",
+                "オーバー（-1.0°/G、基準 5.0°/G）。リアが出ている。ブレーキをゆるやかに抜く"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            said(4),
+            (
+                "旋回",
+                "オーバー（-3.0°/G、基準 0.5°/G）。リアが出ている。アクセルで荷重を後ろに残す"
+                    .to_string()
+            )
+        );
+        assert_eq!(said(5).0, "進入");
     }
 }

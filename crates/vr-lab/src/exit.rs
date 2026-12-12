@@ -166,8 +166,7 @@ pub fn exits(o: &Overlay, zones: &[Zone], reference: usize) -> Vec<Exit> {
 
 /// The throttle of lap `l` between rows `start` and `end` of `grid`: back
 /// on up to `early` rows before `start`, once off the brakes. The exit
-/// speed is read at row `exit`, the spin counted over `spin` (from back on
-/// to [`EXIT_M`] past full where none), where given.
+/// speed is read at row `exit`, the spin counted over `spin`, where given.
 fn shape(
     grid: &[f64],
     l: &Aligned,
@@ -208,28 +207,26 @@ fn shape(
         .unwrap_or(low);
     let time = |i: usize| l.time[i];
     let step = crate::compare::step(grid);
-    let (spin_from, spin_to) = spin.unwrap_or((
-        pickup,
-        full.map_or(end, |f| (f + (EXIT_M / step).round() as usize).min(end)),
-    ));
     let rears: Vec<&Vec<f64>> = ["lr", "rr"]
         .iter()
         .filter_map(|w| l.channels.get(&format!("{w}_speed_kmh")))
         .collect();
-    let spin_m = (!rears.is_empty()).then(|| {
-        speed.map_or(0.0, |v| {
-            (spin_from..=spin_to.max(spin_from))
-                .filter(|&i| {
-                    let slower = rears.iter().map(|w| w[i]).fold(f64::INFINITY, f64::min);
-                    throttle[i] >= PEDAL_ON_PCT
-                        && v[i] >= SPIN_FROM_KMH
-                        && slower.is_finite()
-                        && slower - v[i] >= (v[i] * SPIN_SLIP).max(SPIN_KMH)
-                })
-                .count() as f64
-                * step
-        })
-    });
+    let spin_m = spin
+        .filter(|_| !rears.is_empty())
+        .map(|(spin_from, spin_to)| {
+            speed.map_or(0.0, |v| {
+                (spin_from..=spin_to.max(spin_from))
+                    .filter(|&i| {
+                        let slower = rears.iter().map(|w| w[i]).fold(f64::INFINITY, f64::min);
+                        throttle[i] >= PEDAL_ON_PCT
+                            && v[i] >= SPIN_FROM_KMH
+                            && slower.is_finite()
+                            && slower - v[i] >= (v[i] * SPIN_SLIP).max(SPIN_KMH)
+                    })
+                    .count() as f64
+                    * step
+            })
+        });
     // Lifts once well on: less is balancing the car in the turn.
     let lifts = (pickup..=until)
         .find(|&i| throttle[i] >= LIFT_FROM_PCT)
@@ -716,5 +713,94 @@ mod tests {
         };
         assert_eq!(advice(&quiet, 1), None);
         assert_eq!(advice(&quiet, 2), None);
+    }
+
+    #[test]
+    fn metres_are_turned_into_rows_on_a_coarser_grid() {
+        // The same laps on a 2 m grid: 80 m early is 40 rows, and the spin
+        // is counted to 50 m past full, 25 rows.
+        let mut o = overlay();
+        o.grid = (0..300).map(|i| i as f64 * 2.0).collect();
+        // On the throttle 50 rows before the end of the stop: too early.
+        throttle(&mut o)[50..60].fill(50.0);
+        // The rear spins again far down the straight.
+        for w in ["lr_speed_kmh", "rr_speed_kmh"] {
+            let v = o.laps[1].channels.get_mut(w).unwrap();
+            for (i, x) in v.iter_mut().enumerate().take(211).skip(200) {
+                *x = speed(i) * 1.06;
+            }
+        }
+        let e = exits(&o, &[zone(220.0, 0.0), zone(580.0, 500.0)], 0);
+        let s = e[0].laps[1].shape.as_ref().unwrap();
+        assert_eq!(s.pickup_m, 250.0);
+        assert_eq!(s.spin_m, Some(22.0), "rows 125 to 135, 2 m each");
+    }
+
+    #[test]
+    fn full_is_the_first_of_the_longest_runs() {
+        let full = |runs: &[(usize, usize)]| {
+            let mut o = overlay();
+            let t = throttle(&mut o);
+            t[200..].fill(50.0);
+            for &(a, b) in runs {
+                t[a..=b].fill(100.0);
+            }
+            let e = exits(&o, &[zone(110.0, 0.0), zone(290.0, 250.0)], 0);
+            e[1].laps[1].shape.as_ref().unwrap().full_m
+        };
+        assert_eq!(full(&[(260, 262), (270, 272)]), Some(260.0));
+        assert_eq!(full(&[(260, 262), (270, 274)]), Some(270.0));
+        assert_eq!(full(&[(260, 263), (270, 272)]), Some(260.0));
+        assert_eq!(full(&[(299, 299)]), Some(299.0), "the last row counts");
+    }
+
+    #[test]
+    fn advice_from_the_least_loss_that_counts() {
+        let e = |loss: f64| Exit {
+            corner: "T1".into(),
+            from_m: 0.0,
+            to_m: 300.0,
+            phases: Vec::new(),
+            laps: vec![
+                LapExit {
+                    lap: 1,
+                    losses: vec![0.0; 3],
+                    total_s: 0.0,
+                    shape: Some(shaped(|_| {})),
+                },
+                LapExit {
+                    lap: 2,
+                    losses: vec![0.0, loss, 0.0],
+                    total_s: loss,
+                    shape: Some(shaped(|_| {})),
+                },
+            ],
+        };
+        let at = |loss| advice(&e(loss), 1).map(|a| (a.phase, a.loss_s, a.said));
+        assert_eq!(
+            at(MIN_LOSS_S),
+            Some(("全開まで", MIN_LOSS_S, SAME_PEDAL.to_string()))
+        );
+        assert_eq!(at(MIN_LOSS_S - 0.001), None);
+    }
+
+    #[test]
+    fn back_on_counts_from_the_row_after_the_brakes() {
+        let mut o = overlay();
+        o.laps[1].channels.insert(
+            "brake_pct".into(),
+            (0..300)
+                .map(|i| if (30..=100).contains(&i) { 20.0 } else { 0.0 })
+                .collect(),
+        );
+        // A breath of throttle off the brakes, then more, then back on.
+        let t = throttle(&mut o);
+        t[101..=104].fill(2.0);
+        t[105..=124].fill(6.0);
+        // A dip under half throttle is not a lift.
+        t[127] = 5.0;
+        let e = exits(&o, &[zone(110.0, 0.0), zone(290.0, 250.0)], 0);
+        let s = e[0].laps[1].shape.as_ref().unwrap();
+        assert_eq!((s.low_pct, s.pickup_m, s.lifts), (2.0, 125.0, 1));
     }
 }
