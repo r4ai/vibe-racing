@@ -1625,6 +1625,20 @@ impl App {
         )
     }
 
+    /// What an answer is about: its laps and stretch, named as the
+    /// header names the view, so the two can be told apart at a glance.
+    pub fn card_scope(&self, s: &vr_lab::board::Surface) -> Option<String> {
+        let (laps, w) = board::focus_of(s)?;
+        let name = self.view.as_ref().and_then(|v| {
+            let spans = v
+                .rows
+                .iter()
+                .map(|r| (r.segment.name.as_str(), r.segment.from_m, r.segment.to_m));
+            stretch_named(spans, w)
+        });
+        Some(context_line(&laps, Some(w), name))
+    }
+
     /// The question about the stretch zoomed on, named when it is one of
     /// the track's; none on the whole lap.
     pub fn selection_question(&self) -> Option<String> {
@@ -2773,6 +2787,18 @@ mod tests {
         assert_eq!((app.mode, app.ai), (Mode::Graphs, Ai::Side));
         assert_eq!(app.window, (100.0, 300.0));
         assert_eq!(app.cursor, None);
+        // The card says what it is about, in the header's words.
+        let t1 = app
+            .coach()
+            .board
+            .surfaces
+            .iter()
+            .find(|s| s.id == "t1")
+            .unwrap();
+        assert_eq!(
+            app.card_scope(t1).as_deref(),
+            Some("L3・best · T1 手前 100–300 m")
+        );
         // A corner of an answer's table: those laps, the corner with 20 m
         // either side.
         let _ = app.update(Message::Ai(Ai::Full));

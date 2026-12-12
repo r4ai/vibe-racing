@@ -1178,6 +1178,15 @@ impl App {
         if let Some(t) = &s.title {
             head = head.push(text(t.clone()).font(font::semibold()));
         }
+        // Which laps and stretch it is about: an answer may be on another
+        // corner than the one on screen now.
+        if let Some(scope) = self.card_scope(s) {
+            let mut r = row![].spacing(4);
+            for part in scope.split(" · ") {
+                r = r.push(badge(part.to_string()).variant(shadcn_iced::badge::Variant::Outline));
+            }
+            head = head.push(r.wrap());
+        }
         // Beside the analysis the question is the bubble above.
         if let Some(q) = asked.filter(|_| self.ai == Ai::Full) {
             head = head.push(text(q.clone()).size(style::text::XS).style(muted));
