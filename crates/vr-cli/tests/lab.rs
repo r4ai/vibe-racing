@@ -220,9 +220,8 @@ fn lab_commands_print_the_kept_race() {
     );
     assert_eq!(
         lines(&exits, 4),
-        "T1 exit (1029-1424 m): on 1022 m, full 1073 m in 2.01s\n  lap 2 -0.020s\n\
-         T2 exit (1478-1668 m): on 1518 m, full 1537 m in 0.33s\n  \
-         lap 2 +0.025s 直線: 踏み方は基準と同じ。差は速度かライン"
+        "T1 exit (1029-1324 m): on 1022 m, full 1073 m in 2.01s\n  lap 2 -0.020s\n\
+         T2 exit (1478-1568 m): on 1518 m, full 1537 m in 0.33s\n  lap 2 +0.014s"
     );
     assert_eq!(
         lines(&balance, 5),

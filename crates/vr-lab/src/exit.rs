@@ -4,8 +4,10 @@
 //! straight after it, against a reference lap.
 //!
 //! An exit runs from where a stop of [`crate::brake`] ends (the slowest
-//! point, or the pedal off where that is later) to the next brake point, so
-//! the brake parts and the exit parts never share metres. Its parts are cut
+//! point, or the pedal off where that is later) to where the next stop's
+//! first part begins (up to [`crate::brake::LEAD_M`] before its brake
+//! point), so the brake parts and the exit parts never share metres: the
+//! straight's last metres are the next stop's. Its parts are cut
 //! where the reference's throttle changes: back on, full. The time each lap
 //! loses in a part is read off the distance grid, as for the brakes.
 
@@ -113,7 +115,7 @@ pub fn exits(o: &Overlay, zones: &[Zone], reference: usize) -> Vec<Exit> {
             let start = row(z.to_m);
             let end = zones
                 .get(k + 1)
-                .and_then(|n| n.phases.get(1))
+                .and_then(|n| n.phases.first())
                 .map_or(last, |p| row(p.from_m))
                 .max(start);
             let early = (EARLY_M / step).round() as usize;
@@ -395,14 +397,19 @@ mod tests {
             to_m,
             apex_m: to_m,
             min_kmh: None,
-            phases: ["ブレーキ前", "踏み込み"]
-                .into_iter()
-                .map(|name| BrakePhase {
-                    name,
+            // The part before the brakes starts 40 m before them.
+            phases: vec![
+                BrakePhase {
+                    name: "ブレーキ前",
+                    from_m: (onset_m - 40.0).max(0.0),
+                    to_m: onset_m,
+                },
+                BrakePhase {
+                    name: "踏み込み",
                     from_m: onset_m,
                     to_m: onset_m,
-                })
-                .collect(),
+                },
+            ],
             laps: Vec::<LapBrake>::new(),
         }
     }
@@ -466,9 +473,11 @@ mod tests {
         let e = exits(&o, &[zone(110.0, 0.0), zone(290.0, 250.0)], 0);
         assert_eq!(e.len(), 2);
         let x = &e[0];
-        assert_eq!((x.corner.as_str(), x.from_m, x.to_m), ("T1", 110.0, 250.0));
+        // To where the next stop's first part begins, 40 m before its
+        // brake point at 250.
+        assert_eq!((x.corner.as_str(), x.from_m, x.to_m), ("T1", 110.0, 210.0));
         let cuts: Vec<(f64, f64)> = x.phases.iter().map(|p| (p.from_m, p.to_m)).collect();
-        assert_eq!(cuts, [(110.0, 120.0), (120.0, 129.0), (129.0, 250.0)]);
+        assert_eq!(cuts, [(110.0, 120.0), (120.0, 129.0), (129.0, 210.0)]);
         assert_eq!(x.laps[0].losses, [0.0; 3]);
         let l = &x.laps[1];
         assert_eq!(l.lap, 2);
@@ -482,7 +491,7 @@ mod tests {
         assert_eq!((r.lifts, r.spin_m), (0, Some(0.0)));
         assert_eq!(r.min_kmh, Some(60.0));
         assert_eq!(r.exit_kmh, Some(speed(179)));
-        assert_eq!(r.end_kmh, Some(speed(250)));
+        assert_eq!(r.end_kmh, Some(speed(210)));
         let s = l.shape.as_ref().unwrap();
         assert_eq!((s.pickup_m, s.full_m, s.lifts), (125.0, Some(135.0), 1));
         assert_eq!(s.spin_m, Some(11.0), "125 to 135");
