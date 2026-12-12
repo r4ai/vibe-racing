@@ -343,7 +343,14 @@ pub fn advice(c: &CornerLine, lap: usize) -> Option<String> {
     let along = |a: Option<f64>, b: Option<f64>, same: f64| {
         a.zip(b).map(|(a, b)| a - b).filter(|d| d.abs() >= same)
     };
-    let word = |d: f64| if d < 0.0 { "早い" } else { "遅い" };
+    // Never zero here: `along` keeps only differences that count.
+    let word = |d: f64| {
+        if d.is_sign_negative() {
+            "早い"
+        } else {
+            "遅い"
+        }
+    };
     if let Some(d) = along(s.turn_in_m, r.turn_in_m, SAME_M) {
         return Some(format!(
             "切り始めが {:.0} m {}。基準の {:.0} m で切り始める",
@@ -353,7 +360,7 @@ pub fn advice(c: &CornerLine, lap: usize) -> Option<String> {
         ));
     }
     if let Some(d) = s.inside_m[1].filter(|d| d.abs() >= SAME_WIDE_M) {
-        let (side, back) = if d > 0.0 {
+        let (side, back) = if d.is_sign_positive() {
             ("内", "外")
         } else {
             ("外", "内")
@@ -368,7 +375,7 @@ pub fn advice(c: &CornerLine, lap: usize) -> Option<String> {
         return Some(format!(
             "頂点が {:.0} m {}。基準は {:.0} m",
             d.abs(),
-            if d < 0.0 { "早い" } else { "遅い" },
+            word(d),
             r.apex_m?
         ));
     }
@@ -652,5 +659,32 @@ mod tests {
         assert_eq!(marks(&c, 0), [None, Some((200.0, 0.0))]);
         c.laps[0].apex_m = Some(300.0);
         assert_eq!(marks(&c, 0), [None, None]);
+    }
+
+    #[test]
+    fn the_line_goes_in_as_channels_only_when_it_fits_the_lap() {
+        let l = crate::lap::LapData {
+            session: "s".into(),
+            lap: 1,
+            time_s: None,
+            length_m: 2.0,
+            source: crate::lap::Source::Lake,
+            distance: vec![0.0, 1.0],
+            time: vec![0.0, 0.1],
+            channels: BTreeMap::new(),
+            x: vec![5.0, 6.0],
+            y: vec![7.0, 8.0],
+        };
+        let w = with_line(l.clone());
+        assert_eq!((&w.channels[X], &w.channels[Y]), (&l.x, &l.y));
+        let mut short = l.clone();
+        short.x.pop();
+        assert!(with_line(short).channels.is_empty(), "not a row each");
+        let mut none = l;
+        none.x.clear();
+        none.y.clear();
+        none.distance.clear();
+        none.time.clear();
+        assert!(with_line(none).channels.is_empty(), "no rows, no line");
     }
 }
