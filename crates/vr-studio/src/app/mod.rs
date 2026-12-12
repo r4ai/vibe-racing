@@ -805,11 +805,16 @@ impl App {
                     .collect();
                 self.tracks.insert(r.id.clone(), r.track.clone());
                 // The best lap against the next best: where the time is.
-                let mut clean: Vec<&LapRow> = self.laps.iter().filter(|l| l.clean).collect();
+                // A short run with fewer than two laps that count fills
+                // up with its fastest other timed laps.
+                let mut clean: Vec<&LapRow> =
+                    self.laps.iter().filter(|l| l.time_s.is_some()).collect();
                 clean.sort_by(|a, b| {
-                    a.time_s
-                        .unwrap_or(f64::MAX)
-                        .total_cmp(&b.time_s.unwrap_or(f64::MAX))
+                    b.clean.cmp(&a.clean).then(
+                        a.time_s
+                            .unwrap_or(f64::MAX)
+                            .total_cmp(&b.time_s.unwrap_or(f64::MAX)),
+                    )
                 });
                 self.picked = clean
                     .iter()

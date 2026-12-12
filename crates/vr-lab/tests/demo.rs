@@ -135,7 +135,7 @@ fn the_run_sheet_adds_the_sectors_up_to_each_lap() {
     let timed: Vec<&vr_lab::SheetRow> = s
         .rows
         .iter()
-        .filter(|r| r.clean && r.sectors.iter().all(Option::is_some))
+        .filter(|r| r.time_s.is_some() && r.sectors.iter().all(Option::is_some))
         .collect();
     assert!(timed.len() >= 2, "{:?}", s.rows);
     for r in &timed {

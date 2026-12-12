@@ -204,6 +204,7 @@ fn sheet(out: &mut String, s: &Sheet) {
             (r.first, "1周目"),
             (r.pit, "ピット"),
             (r.caution, "黄旗"),
+            (r.incident, "インシデント"),
             (r.invalid, "無効"),
         ] {
             if on {
@@ -291,6 +292,7 @@ mod tests {
                 pit: false,
                 invalid: false,
                 caution: false,
+                incident: false,
                 first: false,
                 clean: true,
             })

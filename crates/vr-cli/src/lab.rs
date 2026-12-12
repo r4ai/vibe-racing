@@ -1049,6 +1049,7 @@ mod tests {
             pit,
             invalid: lap == 3,
             caution: lap == 3,
+            incident: false,
             first: lap == 2,
             clean: !pit,
         };

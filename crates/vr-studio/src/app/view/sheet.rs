@@ -107,6 +107,9 @@ impl App {
             if r.caution {
                 line = line.push(badge("黄旗").variant(badge::Variant::Secondary));
             }
+            if r.incident {
+                line = line.push(badge("インシデント").variant(badge::Variant::Secondary));
+            }
             if r.pit {
                 line = line.push(badge("PIT").variant(badge::Variant::Secondary));
             }

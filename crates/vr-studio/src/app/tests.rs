@@ -392,15 +392,15 @@ fn the_studio_follows_what_the_engineer_does() {
     let _ = app.update(Message::Library(load_library(&app.store)));
     assert_eq!(app.opening.as_deref(), Some(ID), "the newest opens");
     let record = open_session(&app.store, ID).unwrap();
-    // The laps that count for pace: clean, and not the first.
+    // The laps that count for pace, by the rule of every screen.
     let mut clean: Vec<_> = record
         .laps
         .iter()
-        .skip(1)
-        .filter(|l| l.is_clean())
+        .zip(vr_lab::sheet::counts(&record))
+        .filter_map(|(l, counts)| counts.then_some(l))
         .collect();
     clean.sort_by(|a, b| a.time_s.unwrap().total_cmp(&b.time_s.unwrap()));
-    assert!(clean.len() >= 6, "{clean:?}");
+    assert!(clean.len() >= 5, "{clean:?}");
     let _ = app.update(Message::Opened(Ok(record.clone())));
     assert!(app.opening.is_none());
     assert_eq!(app.laps.len(), record.laps.len());
@@ -813,7 +813,7 @@ fn answers_build_the_board_as_they_stream_in() {
     let _ = app.update(chunk(
         1,
         r#"{"version":"1.0","createSurface":{"surfaceId":"t1","catalogId":"vr:telemetry/1","metadata":{"title":"T1"}}}
-{"version":"1.0","updateComponents":{"surfaceId":"t1","components":[{"id":"root","component":"Column","children":["g","times","more"]},{"id":"g","component":"LapGraph","laps":["L2","best"],"channels":["speed_kmh"]},{"id":"times","component":"LapTimes"},{"id":"more","component":"Button","child":"more_label","action":{"event":{"name":"deeper","userMessage":"もっと詳しく","context":{"lap":{"@path":"/lap"}}}}},{"id":"more_label","component":"Text","text":"もっと詳しく"}]}}
+{"version":"1.0","updateComponents":{"surfaceId":"t1","components":[{"id":"root","component":"Column","children":["g","times","more"]},{"id":"g","component":"LapGraph","laps":["L1","best"],"channels":["speed_kmh"]},{"id":"times","component":"LapTimes"},{"id":"more","component":"Button","child":"more_label","action":{"event":{"name":"deeper","userMessage":"もっと詳しく","context":{"lap":{"@path":"/lap"}}}}},{"id":"more_label","component":"Text","text":"もっと詳しく"}]}}
 {"version":"1.0","updateDataModel":{"surfaceId":"t1","path":"/lap","value":2}}
 {"version":"1.0","updateComponents""#,
     ));
@@ -837,7 +837,7 @@ fn answers_build_the_board_as_they_stream_in() {
     assert!(app.coach().trends.contains_key(&times));
     settle(&mut app);
     let p = &app.coach().panels[&id];
-    assert_eq!(p.keys[0], key(2));
+    assert_eq!(p.keys[0], key(1));
     assert_eq!(p.names.len(), 2);
     let _ = app.update(Message::BoardGraph(
         id.clone(),

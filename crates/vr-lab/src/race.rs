@@ -670,6 +670,24 @@ mod tests {
     }
 
     #[test]
+    fn a_lap_counts_for_pace_when_nothing_is_on_it_and_it_is_not_the_first() {
+        let mut r = record();
+        // 2 pits, 3 is under a flag and taken away; 4 goes off, 5 and 6
+        // are clean, 7 has no time.
+        r.laps = (1..=7).map(|n| lap(n, f64::from(n) * 90.0)).collect();
+        r.laps[6].time_s = None;
+        r.events = vec![event(350.0, EventKind::OffTrack { lap: Some(4) })];
+        assert_eq!(
+            crate::sheet::counts(&r),
+            [false, false, false, false, true, true, false]
+        );
+        // Events after the last lap make no lap that counts.
+        r.events
+            .push(event(900.0, EventKind::OffTrack { lap: Some(8) }));
+        assert_eq!(crate::sheet::counts(&r).len(), 7);
+    }
+
+    #[test]
     fn each_lap_tells_the_gaps_to_the_cars_either_side() {
         let mut r = record();
         r.laps = vec![lap(1, 100.0), lap(2, 190.0)];

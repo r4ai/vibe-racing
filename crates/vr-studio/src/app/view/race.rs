@@ -35,7 +35,8 @@ impl App {
             .spacing(10)
         ]
         .spacing(4);
-        for l in self.race_log() {
+        let counts = vr_lab::sheet::counts(r);
+        for (k, l) in self.race_log().into_iter().enumerate() {
             let mut marks = Vec::new();
             for (on, m) in [(l.pit, "ピット"), (l.caution, "黄旗"), (l.invalid, "無効")] {
                 if on {
@@ -43,7 +44,8 @@ impl App {
                 }
             }
             marks.extend(l.events.iter().cloned());
-            let compromised = l.compromised();
+            // Grey where the lap is no pace, by the rule of every screen.
+            let compromised = !counts.get(k).copied().unwrap_or(false);
             let line = row![
                 cell(format!("L{}", l.lap), 44.0),
                 cell(l.time_s.map_or("走行中".into(), fmt_lap), 84.0).style(
@@ -165,7 +167,7 @@ impl App {
         let mut left = column![scroll_area(
             column![
                 text("周ごと").font(font::semibold()),
-                text("周をクリックするとグラフで基準と比べます。灰色のタイムはピット・旗・インシデント・無効の周です。")
+                text("周をクリックするとグラフで基準と比べます。灰色のタイムは 1 周目・ピット・旗・インシデント・無効の周で、ベストにもペースにも数えません。")
                     .size(style::text::XS)
                     .style(muted),
                 laps

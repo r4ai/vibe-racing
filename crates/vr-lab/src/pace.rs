@@ -221,6 +221,7 @@ mod tests {
             pit: false,
             invalid: false,
             caution: false,
+            incident: false,
             first: lap == 1,
             clean: true,
         }

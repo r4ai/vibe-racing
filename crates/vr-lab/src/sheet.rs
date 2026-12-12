@@ -66,6 +66,9 @@ pub struct SheetRow {
     pub pit: bool,
     pub invalid: bool,
     pub caution: bool,
+    /// Off the track or in contact on the lap.
+    #[serde(default)]
+    pub incident: bool,
     /// The first lap of the session: from the grid or out of the pits, and
     /// not like the laps after it (more fuel, cold tyres).
     pub first: bool,
@@ -155,6 +158,7 @@ pub fn row(record: &LapRecord, data: Option<&LapData>, starts: &[f64]) -> SheetR
         pit: record.pit,
         invalid: record.invalid,
         caution: record.caution,
+        incident: false,
         first: false,
         clean: record.is_clean(),
     }
@@ -212,12 +216,16 @@ pub fn ideal_by_corner(track: Option<&str>, laps: &[LapData]) -> Option<f64> {
 }
 
 /// Whether each lap of a session counts for pace, the rule of every
-/// screen: clean, and not the first.
+/// screen: timed, not the first, and nothing on it ([`LapLog::compromised`]:
+/// the pits, a flag, an incident, a time taken away).
+///
+/// [`LapLog::compromised`]: crate::race::LapLog::compromised
 pub fn counts(r: &vr_engine::SessionRecord) -> Vec<bool> {
-    r.laps
+    crate::race::log(r)
         .iter()
+        .take(r.laps.len())
         .enumerate()
-        .map(|(k, l)| k > 0 && l.is_clean())
+        .map(|(k, l)| k > 0 && l.time_s.is_some() && !l.compromised())
         .collect()
 }
 
@@ -229,9 +237,13 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
     let want = Want::only(&CHANNELS);
     let mut clean = Vec::new();
     let mut rows = Vec::new();
-    for (l, counts) in record.laps.iter().zip(counts(&record)) {
+    let log = crate::race::log(&record);
+    for ((l, counts), told) in record.laps.iter().zip(counts(&record)).zip(&log) {
         let data = lap::load(store, &record.id, l.lap, &want).ok();
-        rows.push(row(l, data.as_ref(), &starts));
+        let mut r = row(l, data.as_ref(), &starts);
+        r.incident = told.incident;
+        r.clean = counts;
+        rows.push(r);
         if let Some(d) = data.filter(|_| counts) {
             clean.push(d);
         }
