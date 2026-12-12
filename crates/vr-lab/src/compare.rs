@@ -27,6 +27,23 @@ pub struct Aligned {
     pub channels: BTreeMap<String, Vec<f64>>,
 }
 
+/// Metres between two rows of a grid: 1 for a grid of one row.
+pub fn step(grid: &[f64]) -> f64 {
+    match grid {
+        [a, b, ..] => b - a,
+        _ => 1.0,
+    }
+}
+
+/// The row of a grid nearest `m` metres, within the grid.
+pub fn row_at(grid: &[f64], m: f64) -> usize {
+    let Some(&first) = grid.first() else {
+        return 0;
+    };
+    let last = (grid.len() - 1) as f64;
+    ((m - first) / step(grid)).round().clamp(0.0, last) as usize
+}
+
 /// Channels that hold a step, not a slope, between two rows.
 pub fn stepped(key: &str) -> bool {
     matches!(key, "gear") || key.ends_with("_active") || key.starts_with("pit_")
@@ -355,6 +372,20 @@ pub fn ideal(rows: &[SegmentRow]) -> Option<Ideal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_of_a_grid_from_metres() {
+        let grid = [100.0, 102.0, 104.0, 106.0];
+        assert_eq!(step(&grid), 2.0);
+        assert_eq!(step(&[5.0]), 1.0);
+        assert_eq!(step(&[]), 1.0);
+        assert_eq!(row_at(&grid, 102.0), 1);
+        assert_eq!(row_at(&grid, 104.9), 2);
+        assert_eq!(row_at(&grid, 105.0), 3, "half way rounds up");
+        assert_eq!(row_at(&grid, 50.0), 0);
+        assert_eq!(row_at(&grid, 500.0), 3);
+        assert_eq!(row_at(&[], 5.0), 0);
+    }
 
     #[test]
     fn steps_are_held_and_slopes_drawn_between_rows() {

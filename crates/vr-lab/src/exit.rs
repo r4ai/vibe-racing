@@ -104,8 +104,8 @@ pub fn exits(o: &Overlay, zones: &[Zone], reference: usize) -> Vec<Exit> {
     let (Some(r), Some(last)) = (o.laps.get(reference), o.grid.len().checked_sub(1)) else {
         return Vec::new();
     };
-    let step = o.grid.get(1).map_or(1.0, |s| s - o.grid[0]);
-    let row = |m: f64| (((m - o.grid[0]) / step).round().max(0.0) as usize).min(last);
+    let step = crate::compare::step(&o.grid);
+    let row = |m: f64| crate::compare::row_at(&o.grid, m);
     zones
         .iter()
         .enumerate()
@@ -207,7 +207,7 @@ fn shape(
         .find(|&i| throttle[i] >= throttle[low] + PEDAL_ON_PCT)
         .unwrap_or(low);
     let time = |i: usize| l.time[i];
-    let step = grid.get(1).map_or(1.0, |s| s - grid[0]);
+    let step = crate::compare::step(grid);
     let (spin_from, spin_to) = spin.unwrap_or((
         pickup,
         full.map_or(end, |f| (f + (EXIT_M / step).round() as usize).min(end)),

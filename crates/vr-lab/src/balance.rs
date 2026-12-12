@@ -307,8 +307,7 @@ pub fn balance(o: &Overlay, zones: &[Zone], reference: usize) -> Option<Balance>
         .collect();
     let every: Vec<&Aligned> = o.laps.iter().collect();
     let all = lap_balance(0, &every, &fit);
-    let step = o.grid.get(1).map_or(1.0, |s| s - o.grid[0]);
-    let row = |m: f64| ((m - o.grid.first().copied().unwrap_or(0.0)) / step).round() as usize;
+    let row = |m: f64| crate::compare::row_at(&o.grid, m);
     let corners = zones
         .iter()
         .enumerate()

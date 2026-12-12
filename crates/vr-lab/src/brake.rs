@@ -187,11 +187,12 @@ pub fn reapplies(brake: &[f64]) -> usize {
                 fell = false;
                 high = v;
             }
-        } else if v > high {
-            high = v;
-        } else if v <= high - REAPPLY_PCT {
-            fell = true;
-            low = v;
+        } else {
+            high = high.max(v);
+            if v <= high - REAPPLY_PCT {
+                fell = true;
+                low = v;
+            }
         }
     }
     count
@@ -254,7 +255,7 @@ fn shape(grid: &[f64], l: &Aligned, (a, b): (usize, usize), apex: usize) -> Opti
     let (first, last, peak) = peak_rows(brake, (a, b));
     let off = (b + 1).min(grid.len() - 1);
     let secs = |from: usize, to: usize| l.time[to] - l.time[from];
-    let step = grid.get(1).map_or(1.0, |s| s - grid[0]);
+    let step = crate::compare::step(grid);
     let long = l.channels.get("long_g");
     let lat = l.channels.get("lat_g");
     let speed = l.channels.get("speed_kmh");
@@ -305,8 +306,7 @@ pub fn zones(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Zone> {
     };
     let speed = r.channels.get("speed_kmh");
     let n = o.grid.len();
-    let step = o.grid.get(1).map_or(1.0, |s| s - o.grid[0]);
-    let rows = |m: f64| (m / step).round().clamp(0.0, (n - 1) as f64) as usize;
+    let rows = |m: f64| crate::compare::row_at(&o.grid, m);
     let all = presses(brake);
     // The slowest point after each press, up to the next press at most:
     // two stops never share metres. Trailing the brake to the apex, the
@@ -316,8 +316,11 @@ pub fn zones(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Zone> {
         .enumerate()
         .map(|(k, &(a, b))| {
             let off = (b + 1).min(n - 1);
-            let next = all.get(k + 1).map_or(n - 1, |p| p.0.saturating_sub(1));
-            let reach = rows(o.grid[off] + APEX_M).min(next).max(off);
+            let far = rows(o.grid[off] + APEX_M);
+            let reach = all
+                .get(k + 1)
+                .map_or(far, |p| far.min(p.0.saturating_sub(1)))
+                .max(off);
             speed
                 .and_then(|v| (a..=reach).min_by(|&i, &j| v[i].total_cmp(&v[j])))
                 .unwrap_or(off)
@@ -331,9 +334,7 @@ pub fn zones(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Zone> {
             let apex = apexes[k];
             let (first, last, _) = peak_rows(brake, (a, b));
             // From where the stop before ends at most.
-            let before = k
-                .checked_sub(1)
-                .map_or(0, |p| apexes[p].max((all[p].1 + 1).min(n - 1)));
+            let before = k.checked_sub(1).map_or(0, |p| apexes[p].max(all[p].1 + 1));
             let lead = rows(o.grid[a] - LEAD_M).max(before).min(a);
             let cuts = [lead, a, first, last, off, apex.max(off)];
             let phases: Vec<Phase> = PHASES
@@ -391,13 +392,11 @@ pub fn zones(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Zone> {
         })
         .collect();
     // A corner braked for twice: `T7`, `T7 2 回目`.
-    for i in 1..out.len() {
-        let n = out[..i]
-            .iter()
-            .filter(|z| z.corner == out[i].corner)
-            .count();
+    let names: Vec<String> = out.iter().map(|z| z.corner.clone()).collect();
+    for (i, z) in out.iter_mut().enumerate() {
+        let n = names[..i].iter().filter(|c| **c == names[i]).count();
         if n > 0 {
-            out[i].corner = format!("{} {} 回目", out[i].corner, n + 1);
+            z.corner = format!("{} {} 回目", names[i], n + 1);
         }
     }
     out
@@ -418,23 +417,21 @@ pub fn pedal_by_time(
         .min(grid.len().checked_sub(1)?);
     let t0 = l.time[i];
     let n = ((before + after) / dt).round() as usize + 1;
-    let mut from = 0;
     Some(
         (0..n)
             .map(|k| {
                 let t = t0 - before + k as f64 * dt;
-                // The times rise along the grid.
-                while from + 1 < l.time.len() && l.time[from + 1] <= t {
-                    from += 1;
-                }
                 if t < l.time[0] || t > *l.time.last().unwrap_or(&0.0) {
                     return f64::NAN;
                 }
-                match (l.time.get(from), l.time.get(from + 1)) {
-                    (Some(&t1), Some(&t2)) if t2 > t1 => {
+                // The last row at `t` or before: the next is after it.
+                let from = l.time.partition_point(|&x| x <= t) - 1;
+                match l.time.get(from + 1) {
+                    Some(&t2) => {
+                        let t1 = l.time[from];
                         v[from] + (v[from + 1] - v[from]) * (t - t1) / (t2 - t1)
                     }
-                    _ => v[from],
+                    None => v[from],
                 }
             })
             .collect(),
@@ -762,6 +759,7 @@ mod tests {
         assert_eq!(reapplies(&[90.0, 80.0, 70.0, 80.0]), 1, "from the lowest");
         assert_eq!(reapplies(&[90.0, 80.0, 90.0, 80.0, 90.0]), 2);
         assert_eq!(reapplies(&[50.0, 90.0, 60.0, 40.0]), 0, "a release");
+        assert_eq!(reapplies(&[90.0, 85.0, 95.0]), 0, "never fell 10");
         assert_eq!(reapplies(&[]), 0);
     }
 
@@ -997,8 +995,189 @@ mod tests {
         }
     }
 
+    /// A lap from its channels on a grid of 2 m rows, 0.1 s apart.
+    fn channels(rows: &[(&str, Vec<f64>)]) -> (Vec<f64>, Aligned) {
+        let n = rows[0].1.len();
+        let l = Aligned {
+            session: "s".into(),
+            lap: 1,
+            time_s: None,
+            time: (0..n).map(|i| i as f64 * 0.1).collect(),
+            channels: rows
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        };
+        ((0..n).map(|i| i as f64 * 2.0).collect(), l)
+    }
+
+    #[test]
+    fn a_press_read_at_its_edges() {
+        let n = 20;
+        let mut brake = vec![0.0; n];
+        for (i, v) in [
+            50.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 60.0, 30.0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            brake[5 + i] = v;
+        }
+        let mut speed = vec![100.0; n];
+        speed[9] = 10.0;
+        let mut lf = speed.clone();
+        lf[7] = 100.0 * (1.0 - LIMIT_SLIP);
+        lf[8] = 91.0;
+        lf[9] = 0.0;
+        let mut lr = speed.clone();
+        lr[10] = 79.9;
+        let at9 = |x: f64, y: f64| {
+            let mut v = vec![y; n];
+            v[9] = x;
+            v
+        };
+        let mut lat = vec![0.0; n];
+        for v in &mut lat[12..=14] {
+            *v = TURN_G;
+        }
+        let (grid, l) = channels(&[
+            ("brake_pct", brake),
+            ("speed_kmh", speed.clone()),
+            ("lat_g", lat),
+            ("lf_speed_kmh", lf),
+            ("rf_speed_kmh", speed.clone()),
+            ("lr_speed_kmh", lr),
+            ("rr_speed_kmh", speed),
+            ("lf_load_n", at9(300.0, 250.0)),
+            ("rf_load_n", at9(300.0, 250.0)),
+            ("lr_load_n", at9(200.0, 250.0)),
+            ("rr_load_n", at9(200.0, 250.0)),
+            ("lf_brake_bar", at9(70.0, 50.0)),
+            ("rf_brake_bar", at9(70.0, 50.0)),
+            ("lr_brake_bar", at9(30.0, 50.0)),
+            ("rr_brake_bar", at9(30.0, 50.0)),
+        ]);
+        let s = shape(&grid, &l, (5, 14), 16).unwrap();
+        // Near the peak from 6 to 12; off at 15.
+        assert_eq!((s.onset_m, s.release_m, s.hold_m), (10.0, 30.0, 12.0));
+        assert_eq!(s.trail_m, 6.0, "3 rows of 2 m at the turning G");
+        // 92 is not under 8 % slow; 91 is; at 10 km/h nothing counts.
+        assert_eq!((s.front_slip_m, s.front_lock_m), (Some(2.0), Some(0.0)));
+        assert_eq!((s.rear_slip_m, s.rear_lock_m), (Some(2.0), Some(2.0)));
+        // Without long G the hardest is the middle of the hold.
+        assert_eq!(s.front_load, Some(0.6));
+        assert_eq!(s.front_pressure, Some(0.7));
+        assert_eq!(s.hold_decel_g, None);
+        assert_eq!(front_share(&l, "load_n", 99), None);
+        let (_, zero) = channels(&[
+            ("lf_x", vec![0.0]),
+            ("rf_x", vec![0.0]),
+            ("lr_x", vec![0.0]),
+            ("rr_x", vec![0.0]),
+        ]);
+        assert_eq!(front_share(&zero, "x", 0), None);
+        // A press to the end of the lap, the apex past it.
+        let end = shape(&grid, &l, (15, 19), 25).unwrap();
+        assert_eq!((end.release_m, end.min_kmh), (38.0, Some(100.0)));
+    }
+
+    #[test]
+    fn stops_at_the_edges_of_the_lap_and_of_the_stretches() {
+        // Presses at 20-29, 60-69 and 290-299 (to the end). The slowest
+        // after the first at 35; after the second at 100, within APEX_M
+        // of its pedal off, not the 10 km/h at 280 past it.
+        let n = 300;
+        let mut brake = vec![0.0; n];
+        for r in [20..30, 60..70, 290..300] {
+            for v in &mut brake[r] {
+                *v = 100.0;
+            }
+        }
+        let mut speed = vec![200.0; n];
+        speed[35] = 50.0;
+        speed[100] = 60.0;
+        speed[280] = 10.0;
+        let (_, l) = channels(&[("brake_pct", brake), ("speed_kmh", speed)]);
+        let o = Overlay {
+            grid: (0..n).map(|i| i as f64).collect(),
+            laps: vec![l],
+        };
+        let segs = [
+            Segment {
+                name: "A".into(),
+                from_m: 0.0,
+                to_m: 35.0,
+            },
+            Segment {
+                name: "B".into(),
+                from_m: 35.0,
+                to_m: 300.0,
+            },
+        ];
+        let z = zones(&o, &segs, 0);
+        let names: Vec<&str> = z.iter().map(|z| z.corner.as_str()).collect();
+        assert_eq!(names, ["B", "B 2 回目", "B 3 回目"]);
+        assert_eq!(z[0].apex_m, 35.0, "on the stretch's first metre");
+        // The second is led in from the first's slowest point.
+        assert_eq!((z[1].from_m, z[1].apex_m, z[1].to_m), (35.0, 100.0, 100.0));
+        assert_eq!(z[2].from_m, 190.0, "100 m ahead");
+        assert_eq!(z[2].to_m, 299.0, "off at the end of the lap");
+        let mut brake = vec![0.0; 100];
+        for v in &mut brake[10..30] {
+            *v = 100.0;
+        }
+        for v in &mut brake[50..60] {
+            *v = 100.0;
+        }
+        let (_, l) = channels(&[("brake_pct", brake), ("speed_kmh", vec![100.0; 100])]);
+        let o = Overlay {
+            grid: (0..100).map(|i| i as f64).collect(),
+            laps: vec![l],
+        };
+        // The stop before ends at its pedal off, its slowest point earlier.
+        assert_eq!(zones(&o, &[], 0)[1].from_m, 30.0);
+    }
+
+    #[test]
+    fn each_lap_is_read_at_its_press_nearest_the_reference() {
+        let press = |at: &[usize]| {
+            let mut b = vec![0.0; 300];
+            for &a in at {
+                for v in &mut b[a..a + 10] {
+                    *v = 100.0;
+                }
+            }
+            channels(&[("brake_pct", b), ("speed_kmh", vec![100.0; 300])]).1
+        };
+        let o = Overlay {
+            grid: (0..300).map(|i| i as f64).collect(),
+            laps: vec![press(&[150]), press(&[110, 160])],
+        };
+        let z = zones(&o, &[], 0);
+        assert_eq!(z[0].laps[1].shape.as_ref().unwrap().onset_m, 160.0);
+    }
+
+    #[test]
+    fn the_pedal_between_rows_and_past_the_lap() {
+        // A curve, so a line through the wrong rows does not land on it.
+        let v: Vec<f64> = (0..10).map(|i| (i * i) as f64).collect();
+        let (grid, l) = channels(&[("brake_pct", v)]);
+        let p = pedal_by_time(&l, 4.0, &grid, "brake_pct", (0.05, 0.75, 0.05)).unwrap();
+        assert!((p[0] - 2.5).abs() < 1e-9, "{}", p[0]);
+        assert!((p[1] - 4.0).abs() < 1e-9, "{}", p[1]);
+        // 0.9 s is the last row: its value; past it, nothing.
+        assert!((p[15] - 81.0).abs() < 1e-9, "{}", p[15]);
+        assert!(p[16].is_nan());
+        // Two rows at the same time: the later.
+        let (grid, mut l) = channels(&[("brake_pct", vec![0.0, 10.0, 20.0, 30.0])]);
+        l.time = vec![0.0, 0.1, 0.1, 0.2];
+        let p = pedal_by_time(&l, 0.0, &grid, "brake_pct", (0.0, 0.1, 0.1)).unwrap();
+        assert_eq!(p, [0.0, 20.0]);
+    }
+
     #[test]
     fn the_middle_value() {
+        assert_eq!(median(vec![5.0, 1.0, 4.0, 2.0, 3.0]), Some(3.0));
         assert_eq!(median(vec![3.0, f64::NAN, 1.0, 2.0]), Some(2.0));
         assert_eq!(median(vec![4.0, 1.0]), Some(2.5));
         assert_eq!(median(vec![]), None);
@@ -1055,6 +1234,21 @@ mod tests {
         let t = try_bias(&even, None).unwrap();
         assert_eq!((t.suggest, t.gain_s), (None, None));
         assert!(t.assumptions.is_empty());
+        // Off the rear, sure: 3 stops in 2 corners, the front never first.
+        let rear = vec![
+            laps(slips(0.0, 3.0), slips(0.0, 3.0)),
+            laps(slips(0.0, 1.0), slips(0.0, 0.0)),
+        ];
+        let t = try_bias(&rear, None).unwrap();
+        assert_eq!(t.certainty, Certainty::Medium);
+        let want = 3.0 * (0.005 / (1.0 - 0.58)) / 2.0;
+        assert!((t.gain_s.unwrap() - want).abs() < 1e-12, "{:?}", t.gain_s);
+        // 2 stops in 2 corners are not enough.
+        let two = vec![
+            laps(slips(0.0, 3.0), slips(0.0, 0.0)),
+            laps(slips(0.0, 1.0), slips(0.0, 0.0)),
+        ];
+        assert_eq!(try_bias(&two, None).unwrap().certainty, Certainty::Low);
         let once = vec![laps(slips(1.0, 0.0), slips(0.0, 0.0))];
         assert_eq!(try_bias(&once, None).unwrap().suggest, None, "seen once");
     }
@@ -1090,6 +1284,7 @@ mod tests {
             Some(0.565)
         );
         assert_eq!(setup_bias(&[row("BrakeBias", "0.565")]), Some(0.565));
+        assert_eq!(setup_bias(&[row("BrakeBias", "1.0")]), Some(1.0));
         assert_eq!(setup_bias(&[row("BrakePressureBias", "-")]), None);
         assert_eq!(setup_bias(&[row("RearWing", "56")]), None);
     }
@@ -1150,6 +1345,17 @@ mod tests {
             ),
             SAME_PEDAL,
             "under 3 hundredths of a G and of a second"
+        );
+        assert_eq!(
+            said(
+                part(2),
+                shaped(|s| {
+                    s.hold_decel_g = Some(2.0 - SAME_G);
+                    s.hold_s = 0.971;
+                })
+            ),
+            SAME_PEDAL,
+            "exactly 3 hundredths of a G"
         );
         assert_eq!(said(part(2), shaped(|s| s.hold_decel_g = None)), SAME_PEDAL);
         assert_eq!(

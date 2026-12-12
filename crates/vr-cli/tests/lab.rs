@@ -165,4 +165,50 @@ fn lab_commands_print_the_kept_race() {
          total: +0.183s\n\
          ideal (best of each part): 1:29.354\n"
     );
+
+    // The brakes, the exits and the balance of each corner, as lines.
+    let lap1 = format!("{ID}:1");
+    let brake = out(dir, &["brake", &lap1, &lap2]);
+    let exits = out(dir, &["exits", &lap1, &lap2]);
+    let balance = out(dir, &["balance", &lap1, &lap2]);
+    let lines = |t: &str, n: usize| t.lines().take(n).collect::<Vec<_>>().join("\n");
+    assert_eq!(
+        lines(&brake, 6),
+        "T1 (771-1029 m)\n  lap 2 -0.006s\nT2 (1324-1478 m)\n  lap 2 +0.009s\nT3 (1568-1762 m)\n  \
+         lap 2 +0.010s ブレーキ前: ブレーキまでの速度が低い: 前のコーナーの立ち上がりで失っている"
+    );
+    assert!(
+        brake.ends_with(
+            "bias 58.1% (ブレーキ圧) -> 57.6%: front first in 12, rear first in 0 of 20 stops; \
+             locked 0/0 m, up to -0.067s a lap, Medium\n"
+        ),
+        "{brake}"
+    );
+    assert_eq!(
+        lines(&exits, 4),
+        "T1 exit (1029-1424 m): on 1022 m, full 1073 m in 2.01s\n  lap 2 -0.020s\n\
+         T2 exit (1478-1668 m): on 1518 m, full 1537 m in 0.33s\n  \
+         lap 2 +0.025s 直線: 踏み方は基準と同じ。差は速度かライン"
+    );
+    assert_eq!(
+        lines(&balance, 5),
+        "steering gain 37.8, understeer gradient 6.9 deg/G\n\
+         lap 1 (deg/G)    低速    中速    高速\n  \
+         進入        2.1    2.1    2.4\n  \
+         旋回        6.9   10.0   13.5\n  \
+         立ち上がり    12.5   12.5   12.5"
+    );
+    assert!(
+        balance.contains(
+            "\nsetup: 高速コーナーほどアンダー -> 空力バランスを前へ（前の車高を下げる、またはリアウイングを 1 段寝かせる）。\
+             リアが落ち着いている時だけ、1 段ずつ。全体のダウンフォースは減る (旋回中 高速 13.5°/G、低速 6.9°/G)\n\
+             lap 2: ほとんどのコーナーの進入でオーバー。運転より車かタイヤの違い\n\
+             T1 (771-1324 m): 2.1 / 6.9 / 12.5\n"
+        ),
+        "{balance}"
+    );
+    assert!(
+        balance.ends_with("T10 (4362-4602 m): 2.2 / 10.5 / 12.6\n"),
+        "{balance}"
+    );
 }
