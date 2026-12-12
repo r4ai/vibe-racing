@@ -263,6 +263,25 @@ pub fn todo_text(said: &str) -> String {
         .to_string()
 }
 
+/// What the data says and what the AI guesses, apart: `…落ちています。
+/// 推測: タイヤ温度は…` is the fact, and the guess without its label.
+pub fn split_guess(said: &str) -> (String, Option<String>) {
+    let at = ["推測:", "推測："]
+        .iter()
+        .filter_map(|l| said.find(l).map(|i| (i, l.len())))
+        .min();
+    match at {
+        Some((i, n)) => {
+            let guess = said[i + n..].trim_matches([' ', '　']);
+            (
+                said[..i].trim_end().to_string(),
+                Some(guess.to_string()).filter(|g| !g.is_empty()),
+            )
+        }
+        None => (said.to_string(), None),
+    }
+}
+
 /// Every lap panel of the board, with the laps it names (`None` where a
 /// name is wrong or names no lap).
 pub fn wanted(
@@ -474,6 +493,21 @@ mod tests {
         assert_eq!(todo_text(" 次の走行: T5 を 2 m 奥へ"), "T5 を 2 m 奥へ");
         assert_eq!(todo_text("次の走行：　T5"), "T5");
         assert_eq!(todo_text("T5 は次の走行で"), "T5 は次の走行で");
+        assert_eq!(
+            split_guess("落ちています。 推測: タイヤは安定"),
+            ("落ちています。".into(), Some("タイヤは安定".into()))
+        );
+        assert_eq!(
+            split_guess("推測：　路面"),
+            (String::new(), Some("路面".into()))
+        );
+        assert_eq!(split_guess("ただの文"), ("ただの文".into(), None));
+        assert_eq!(split_guess("文。推測: "), ("文。".into(), None));
+        assert_eq!(
+            split_guess("a 推測：b 推測: c"),
+            ("a".into(), Some("b 推測: c".into())),
+            "the first label"
+        );
     }
 
     #[test]

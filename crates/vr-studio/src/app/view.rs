@@ -1288,6 +1288,31 @@ impl App {
                 }
             };
         match node {
+            // A guess reads apart from what the data says: muted, under
+            // the mark of a number with no source.
+            Node::Text { text: t, variant }
+                if variant.as_deref() != Some("h2")
+                    && super::board::split_guess(&s.text(t)).1.is_some() =>
+            {
+                let (fact, guess) = super::board::split_guess(&s.text(t));
+                column![]
+                    .push((!fact.is_empty()).then(|| text(fact).size(style::text::SM)))
+                    .push(guess.map(|g| {
+                        tooltip(
+                            row![
+                                lucide::CIRCLE_HELP.sized(12).style(muted),
+                                text(g)
+                                    .size(style::text::SM)
+                                    .style(muted)
+                                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                            ]
+                            .spacing(6),
+                            "AI の推測。データでは確かめていません",
+                        )
+                    }))
+                    .spacing(4)
+                    .into()
+            }
             Node::Text { text: t, variant } => {
                 let words = text(s.text(t));
                 match variant.as_deref() {
