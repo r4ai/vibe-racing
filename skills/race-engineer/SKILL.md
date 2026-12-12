@@ -81,6 +81,7 @@ description: シムレース走行中のドライバーの無線（「前との�
 | コーナーごとのブレーキの踏み方・前後バランス・ブレーキバランスの提案 | `vr lab brake last:5 last:7`                          |
 | コーナーの立ち上がり（アクセルを戻す所・全開までの時間・後輪の空転） | `vr lab exits last:5 last:7`                          |
 | アンダー/オーバー（区間と速度帯ごと）とセットアップの提案            | `vr lab balance last:5 last:7`                        |
+| ライン（切り始め・頂点・最小半径、基準より内か外か）                 | `vr lab lines last:5 last:7`                          |
 | 1 周のチャンネル分布・ペダルの使い方・ヒストグラム                   | `vr lab stats last:5` / `vr lab histogram`            |
 | 走行後の周回の流れ（セクター・タイヤ温度・燃料）                     | `vr lab sheet last`                                   |
 | 自由集計（SQL / DuckDB）                                             | `vr query "SQL"`（スキーマは `vr query --schema`）    |

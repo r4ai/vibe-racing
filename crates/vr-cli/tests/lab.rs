@@ -171,6 +171,7 @@ fn lab_commands_print_the_kept_race() {
     let brake = out(dir, &["brake", &lap1, &lap2]);
     let exits = out(dir, &["exits", &lap1, &lap2]);
     let balance = out(dir, &["balance", &lap1, &lap2]);
+    let line = out(dir, &["lines", &lap1, &lap2]);
     let lines = |t: &str, n: usize| t.lines().take(n).collect::<Vec<_>>().join("\n");
     assert_eq!(
         lines(&brake, 6),
@@ -208,7 +209,24 @@ fn lab_commands_print_the_kept_race() {
         "{balance}"
     );
     assert!(
-        balance.ends_with("T10 (4362-4602 m): 2.2 / 10.5 / 12.6\n"),
+        line.starts_with(
+            "T1 (871-1424 m, left): turn-in 996 m, apex 1041 m, radius 45 m\n  \
+             lap 2 turn-in +0, apex -2, radius 45 m, inside -0.0 / +1.1 / +2.5 m: \
+             頂点が基準より 1.1 m 内。基準に合わせるなら 1.1 m 外へ\n\
+             T2 (1424-1668 m, right): turn-in --, apex 1479 m, radius 180 m\n  \
+             lap 2 turn-in --, apex +2, radius 180 m, inside -- / +0.0 / -0.1 m\n"
+        ),
+        "{line}"
+    );
+    assert!(
+        line.ends_with(
+            "T10 (4462-4602 m, left): turn-in 4524 m, apex 4566 m, radius 100 m\n  \
+             lap 2 turn-in -2, apex -2, radius 100 m, inside +0.0 / +0.6 / -- m\n"
+        ),
+        "{line}"
+    );
+    assert!(
+        balance.ends_with("T10 (4362-4602 m): 2.2 / 10.5 / 12.5\n"),
         "{balance}"
     );
 }

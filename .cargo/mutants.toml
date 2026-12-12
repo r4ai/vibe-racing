@@ -18,6 +18,9 @@
 # alignment, opacity, dashes). Only the look depends on it; it is reviewed
 # with the screens example. It holds the canvases' struct expressions
 # because cargo-mutants 27 deletes their fields whatever `exclude_re` says.
+# vr-studio/src/corner_line.rs: draws a corner's lines and offsets; what
+# it draws (the lines laid on the reference, turn-in, apex, offsets) is
+# worked out and tested in vr-lab's line.rs.
 # vr-replay/src/circuit.rs: the demo circuit's car model, a generator of
 # demo data like synth. What analysis relies on (lap times in a band, the
 # corners where tracks.rs names them, braking before and full throttle
@@ -32,6 +35,7 @@ exclude_globs = [
     "crates/vr-studio/src/app/view.rs",
     "crates/vr-studio/src/main.rs",
     "crates/vr-studio/src/paint.rs",
+    "crates/vr-studio/src/corner_line.rs",
     "crates/vr-replay/src/circuit.rs",
 ]
 

@@ -747,16 +747,23 @@ impl SynthSource {
         } else {
             0.5 + 0.5 * ((kmh - 100.0) / 80.0).clamp(0.0, 1.0)
         };
-        let turn = d.circuit.curvature[i as usize % d.circuit.curvature.len()].signum();
+        // Each lap takes its own line: in each corner it turns a few
+        // metres earlier or later, and steers and yaws there.
+        let len = d.circuit.length_m;
+        let shift = LINE_M * (std::f64::consts::TAU * car.pct * 7.0 + f64::from(d.lap_no)).sin();
+        let line_pct = (car.pct + shift / len).rem_euclid(1.0);
+        let line = d.circuit.sample(&d.lap, line_pct);
+        let k = d.circuit.curvature[(line_pct * len) as usize % d.circuit.curvature.len()];
+        let turn = k.signum();
         let understeer = turn * c.steering_ratio * (lean * lat_g.abs()).to_radians();
         car_t.steering_rad = Some(if v < 0.5 {
             0.0
         } else {
-            s.steering_rad + understeer + jitter(2, 0.002)
+            line.steering_rad + understeer + jitter(2, 0.002)
         });
         car_t.lat_accel_mps2 = Some(lat_g * 9.806_65 + jitter(3, 0.15));
         car_t.long_accel_mps2 = Some(long_g * 9.806_65 + jitter(4, 0.15));
-        car_t.yaw_rate_rps = Some(v * d.circuit.curvature[i as usize % d.circuit.curvature.len()]);
+        car_t.yaw_rate_rps = Some(v * k);
         car_t.velocity_x_mps = Some(v);
         car_t.velocity_y_mps = Some(0.0);
         car_t.abs_active = Some(s.brake > 0.97);
@@ -785,6 +792,10 @@ impl SynthSource {
         p
     }
 }
+
+/// Metres the demo car turns in earlier or later than its usual line, at
+/// most.
+const LINE_M: f64 = 3.0;
 
 /// Corners of a lap, all alike.
 const CORNERS: f64 = 10.0;

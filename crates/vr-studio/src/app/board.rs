@@ -40,6 +40,7 @@ pub struct LapPanel {
     /// The exits after them, for the exit component; empty for others.
     pub exits: Vec<(vr_lab::exit::Exit, BrakePlot)>,
     pub balance: Option<vr_lab::balance::Balance>,
+    pub lines: Vec<vr_lab::line::CornerLine>,
 }
 
 impl LapPanel {
@@ -388,12 +389,14 @@ pub fn panel(
         stops: brakes,
         exits,
         balance,
+        lines,
     } = if matches!(
         node,
         Node::BrakeStop { .. }
             | Node::BrakeBalance { .. }
             | Node::CornerExit { .. }
             | Node::Understeer { .. }
+            | Node::CornerLine { .. }
     ) {
         let all: Vec<&LapData> = keys.iter().map(|k| data[k].as_ref()).collect();
         super::corners(&all, &segments)
@@ -416,6 +419,7 @@ pub fn panel(
         brakes,
         exits,
         balance,
+        lines,
     };
     if let Some((a, b)) = window(node) {
         p.set_window(a.min(b), a.max(b));

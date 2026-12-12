@@ -194,6 +194,15 @@ pub enum Node {
     Understeer {
         laps: Vec<String>,
     },
+    /// The line through a corner (`corner`, else the one the second lap
+    /// loses most in): the laps' lines from above laid on the first's,
+    /// turn-in, apex, radius and metres inside its line. Worked out by the
+    /// studio.
+    CornerLine {
+        laps: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        corner: Option<String>,
+    },
     /// Laps overlaid against distance, the time behind on top.
     LapGraph {
         laps: Vec<String>,
@@ -273,6 +282,7 @@ impl Node {
             | Node::BrakeBalance { laps }
             | Node::CornerExit { laps, .. }
             | Node::Understeer { laps }
+            | Node::CornerLine { laps, .. }
             | Node::Measure { laps, .. }
             | Node::Histogram { laps, .. } => laps,
             _ => &[],
@@ -778,6 +788,7 @@ pub fn catalog() -> Value {
         component("BrakeStop", "one braking zone (corner, else the worst): each lap's pedal from its brake point, time lost per part (before, onset, hold, release, turn-in) and what to do; computed by the studio", serde_json::json!({"laps": laps, "corner": {"type": "string"}}), &["laps"]),
         component("BrakeBalance", "which axle reaches the limit first under braking over every stop, and the brake bias step that follows with its assumptions and certainty; computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
         component("CornerExit", "the exit after a braking zone (corner, else the worst): each lap's throttle from back on, time lost per part (to back on, to full, straight), lifts, rear spin, exit speed and what to do; computed by the studio", serde_json::json!({"laps": laps, "corner": {"type": "string"}}), &["laps"]),
+        component("CornerLine", "the line through a corner (corner, else the worst): the laps' lines from above laid on the first's, where each turns in, its apex and tightest radius, metres inside or outside the first's line and what to do; computed by the studio", serde_json::json!({"laps": laps, "corner": {"type": "string"}}), &["laps"]),
         component("Understeer", "how the car turns for its steering over the laps: understeer (steering degrees per G) by part of the corner (entry, middle, power) and speed band, and the setup change its lean asks for; computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
     ]
     .into_iter()
@@ -807,6 +818,7 @@ Stat{label,value,delta,tone:good|bad,source} Table{columns:[…],rows:[[…]],so
 CornerTable{laps}（コーナーごとの損。画面が周から計算するので、数を写すより確か）
 BrakeStop{laps,corner}（1 つのブレーキの踏み方を重ね、踏み込み・保持・抜きなどの区間ごとの損と直し方を画面が計算。corner は `vr lab brake` のコーナー名）
 CornerExit{laps,corner}（そのコーナーの立ち上がり: アクセルを戻す所・全開までの時間・踏み直し・後輪の空転・立ち上がりの速度と、区間ごとの損。`vr lab exits` のコーナー名）
+CornerLine{laps,corner}（そのコーナーのライン: 上から見た線、切り始め・頂点・最小半径、基準のラインより内か外か。`vr lab lines` のコーナー名）
 Understeer{laps}（進入・旋回・立ち上がり × 低速・中速・高速のアンダーステアの量と、そこから出るセットアップの提案。画面が計算。`vr lab balance` と同じ数）
 BrakeBalance{laps}（前後どちらが先に限界か、ブレーキバランスの提案と前提・確度。画面が全部のブレーキから計算）
 Measure{label,laps,stat:time|min|max|mean,channel,window:[m,m]}（区間の通過時間や最低速を画面が周から計算。Stat に数を写すより、これを使う。window は前向きに、ラインをまたぐなら 2 つに分ける）
@@ -1126,7 +1138,7 @@ mod tests {
         let c = catalog();
         assert_eq!(c["catalogId"], CATALOG_ID);
         let names: Vec<&String> = c["components"].as_object().unwrap().keys().collect();
-        assert_eq!(names.len(), 21);
+        assert_eq!(names.len(), 22);
         assert_eq!(
             c["components"]["BrakeStop"]["required"],
             json!(["id", "component", "laps"])

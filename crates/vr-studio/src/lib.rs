@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod coach;
+pub mod corner_line;
 pub mod fonts;
 pub mod graph;
 pub mod map;

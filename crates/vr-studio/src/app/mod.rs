@@ -260,6 +260,8 @@ pub struct View {
     /// How the car turns for its steering, by part of the corner and
     /// speed, and in each corner.
     pub balance: Option<vr_lab::balance::Balance>,
+    /// The line of each lap through each corner against the reference's.
+    pub lines: Vec<vr_lab::line::CornerLine>,
 }
 
 /// The pedal and the deceleration of each lap through a stop, against the
@@ -297,6 +299,7 @@ pub struct Corners {
     pub stops: Vec<(vr_lab::brake::Zone, BrakePlot)>,
     pub exits: Vec<(vr_lab::exit::Exit, BrakePlot)>,
     pub balance: Option<vr_lab::balance::Balance>,
+    pub lines: Vec<vr_lab::line::CornerLine>,
 }
 
 /// The stops and the exits of laps, the first lap the reference.
@@ -310,7 +313,9 @@ pub fn corners(data: &[&LapData], segments: &[vr_lab::Segment]) -> Corners {
                     l.channels.insert(c.clone(), v.clone());
                 }
             }
-            l
+            l.x.clone_from(&d.x);
+            l.y.clone_from(&d.y);
+            vr_lab::line::with_line(l)
         })
         .collect();
     let o = compare::overlay(&laps, 1.0);
@@ -323,6 +328,7 @@ pub fn corners(data: &[&LapData], segments: &[vr_lab::Segment]) -> Corners {
         })
         .collect();
     let balance = vr_lab::balance::balance(&o, &zones, 0);
+    let lines = vr_lab::line::lines(&o, &zones, 0);
     let stops = zones
         .into_iter()
         .map(|z| {
@@ -334,6 +340,7 @@ pub fn corners(data: &[&LapData], segments: &[vr_lab::Segment]) -> Corners {
         stops,
         exits,
         balance,
+        lines,
     }
 }
 
@@ -399,6 +406,14 @@ pub fn exit_of<'a>(
     exits
         .iter()
         .find(|(e, _)| e.corner == z.corner && e.from_m == z.to_m)
+}
+
+/// The line through the corner of a stop.
+pub fn line_of<'a>(
+    z: &vr_lab::brake::Zone,
+    lines: &'a [vr_lab::line::CornerLine],
+) -> Option<&'a vr_lab::line::CornerLine> {
+    lines.iter().find(|c| c.corner == z.corner)
 }
 
 /// What the first lap compared loses through a corner: its stop and the
@@ -2154,6 +2169,7 @@ impl App {
             stops: brakes,
             exits,
             balance,
+            lines,
         } = {
             let laps: Vec<&LapData> = keys.iter().map(|k| self.data[k].as_ref()).collect();
             corners(&laps, &segments)
@@ -2233,6 +2249,7 @@ impl App {
             brakes,
             exits,
             balance,
+            lines,
         });
         if self
             .view
@@ -2541,6 +2558,12 @@ mod tests {
         let b = v.balance.as_ref().unwrap();
         assert_eq!(b.corners.len(), v.brakes.len());
         assert_eq!(b.corners[worst].corner, z.corner);
+        // And the line through it, each lap's laid on the reference's.
+        let line = line_of(z, &v.lines).unwrap();
+        assert_eq!(line.laps.len(), 2);
+        assert_eq!(line.drawn.len(), 2);
+        assert!(line.drawn[1].0.len() > 10, "{line:?}");
+        assert!(line_of(z, &[]).is_none());
         assert_eq!(eplot.brake.len(), 2, "the throttle of each lap");
         assert!(
             eplot.brake[0][zero] >= vr_lab::stats::PEDAL_ON_PCT,

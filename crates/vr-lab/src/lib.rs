@@ -14,6 +14,7 @@ pub mod compare;
 pub mod exit;
 pub mod lap;
 pub mod library;
+pub mod line;
 pub mod math;
 pub mod race;
 pub mod sheet;

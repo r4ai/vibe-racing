@@ -113,6 +113,14 @@ pub enum LabCmd {
         #[arg(required = true)]
         laps: Vec<String>,
     },
+    /// The line through each corner against the first lap: where each
+    /// turns in, its apex and tightest radius, and how far inside or
+    /// outside the first lap's line it runs.
+    Lines {
+        /// `SESSION:LAP` each; the first is the reference.
+        #[arg(required = true)]
+        laps: Vec<String>,
+    },
     /// Channels of laps at the same distances, for a graph: every `--step`
     /// metres, with the time behind the first lap.
     Trace {
@@ -507,6 +515,36 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             match fmt {
                 Format::Json => crate::out::json(&out)?,
                 Format::Text => print!("{}", exits_text(out.exits, &out.advice)),
+            }
+        }
+        LabCmd::Lines { laps } => {
+            let data: Vec<lap::LapData> = laps
+                .iter()
+                .map(|s| load(store, s, &lap::Want::default()).map(vr_lab::line::with_line))
+                .collect::<anyhow::Result<_>>()?;
+            let reference = &data[0];
+            let record = store.find(&reference.session)?;
+            let o = compare::overlay(&data, 1.0);
+            if o.grid.is_empty() {
+                bail!("the laps have no distance in common");
+            }
+            let segs = compare::segments(record.track.as_deref(), reference.length_m);
+            let lines = vr_lab::line::lines(&o, &vr_lab::brake::zones(&o, &segs, 0), 0);
+            #[derive(serde::Serialize)]
+            struct Out<'a> {
+                lines: &'a [vr_lab::line::CornerLine],
+                /// Per lap, per corner: what to do with the line.
+                advice: Vec<Vec<Option<String>>>,
+            }
+            let out = Out {
+                lines: &lines,
+                advice: (0..data.len())
+                    .map(|i| lines.iter().map(|c| vr_lab::line::advice(c, i)).collect())
+                    .collect(),
+            };
+            match fmt {
+                Format::Json => crate::out::json(&out)?,
+                Format::Text => print!("{}", lines_text(out.lines, &out.advice)),
             }
         }
         LabCmd::Balance { laps } => {
@@ -944,6 +982,53 @@ fn exits_text(
                 .and_then(|a| a.get(k)?.as_ref())
                 .map_or(String::new(), |a| format!(" {}: {}", a.phase, a.said));
             let _ = writeln!(out, "  lap {} {:+.3}s{why}", l.lap, l.total_s);
+        }
+    }
+    out
+}
+
+/// The line report: each corner with the reference's turn-in, apex and
+/// radius, then each lap against it and what to do.
+fn lines_text(lines: &[vr_lab::line::CornerLine], advice: &[Vec<Option<String>>]) -> String {
+    use std::fmt::Write;
+    let m = |v: Option<f64>| v.map_or("--".to_string(), |v| format!("{v:.0} m"));
+    let by = |a: Option<f64>, b: Option<f64>| {
+        a.zip(b)
+            .map_or("--".to_string(), |(a, b)| format!("{:+.0}", a - b))
+    };
+    let mut out = String::new();
+    for (k, c) in lines.iter().enumerate() {
+        let r = &c.laps[0];
+        let _ = writeln!(
+            out,
+            "{} ({:.0}-{:.0} m, {}): turn-in {}, apex {}, radius {}",
+            c.corner,
+            c.from_m,
+            c.to_m,
+            if c.turn > 0.0 { "left" } else { "right" },
+            m(r.turn_in_m),
+            m(r.apex_m),
+            m(r.radius_m)
+        );
+        for (i, l) in c.laps.iter().enumerate().skip(1) {
+            let inside = l
+                .inside_m
+                .iter()
+                .map(|v| v.map_or("--".to_string(), |v| format!("{v:+.1}")))
+                .collect::<Vec<_>>()
+                .join(" / ");
+            let why = advice
+                .get(i)
+                .and_then(|a| a.get(k)?.as_ref())
+                .map_or(String::new(), |a| format!(": {a}"));
+            let _ = writeln!(
+                out,
+                "  lap {} turn-in {}, apex {}, radius {}, inside {inside} m{why}",
+                l.lap,
+                by(l.turn_in_m, r.turn_in_m),
+                by(l.apex_m, r.apex_m),
+                m(l.radius_m)
+            );
         }
     }
     out

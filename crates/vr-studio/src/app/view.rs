@@ -733,6 +733,20 @@ impl App {
             ]
             .spacing(12)
         }))
+        .push(super::line_of(z, &v.lines).map(|c| {
+            column![
+                section("ライン"),
+                row![
+                    card("上から見たライン", line_map(c, 260.0))
+                        .width(iced::Length::FillPortion(2)),
+                    card("切り始めと頂点", line_table(c, &v.names))
+                        .width(iced::Length::FillPortion(3)),
+                ]
+                .spacing(12),
+                card("基準のラインからの距離", line_offsets(c, 150.0)),
+            ]
+            .spacing(12)
+        }))
         .push(card("前後バランスとブレーキバランス", self.bias_card(v)))
         .spacing(12)
         .padding(12);
@@ -1952,6 +1966,67 @@ impl App {
                     ),
                     exit_losses(e, &p.names),
                     exit_advice(e, &p.names),
+                    verified("画面で計算".into()),
+                ]
+                .push(missing)
+                .spacing(8)
+                .into()
+            }),
+            Node::CornerLine { corner, .. } => lap_panel(&|p: &'a LapPanel| {
+                let Some(i) = super::pick_stop(&p.brakes, &p.exits, corner.as_deref()) else {
+                    return text("コーナーが見つかりません")
+                        .size(style::text::XS)
+                        .style(muted)
+                        .into();
+                };
+                let z = &p.brakes[i].0;
+                let Some(c) = super::line_of(z, &p.lines) else {
+                    return text("ヨーレートと速度がそろわず、ラインはわかりません")
+                        .size(style::text::XS)
+                        .style(muted)
+                        .into();
+                };
+                let missing = corner.as_deref().filter(|c| *c != z.corner).map(|c| {
+                    text(format!(
+                        "{c} は見つかりません。損の大きいコーナーを出しています"
+                    ))
+                    .size(style::text::XS)
+                    .style(muted)
+                });
+                let head = row![
+                    text(format!("{} ライン", c.corner)).font(font::semibold()),
+                    text(format!("{:.0}–{:.0} m", c.from_m, c.to_m))
+                        .size(style::text::XS)
+                        .style(muted),
+                    Space::new().width(Fill),
+                    tooltip(
+                        icon_button(lucide::CHART_LINE)
+                            .variant(Variant::Ghost)
+                            .size(button::Size::IconSm)
+                            .on_press(Message::ShowStop(p.keys.clone(), Some(z.corner.clone()))),
+                        "コーナーのタブで開く",
+                    ),
+                ]
+                .spacing(10)
+                .align_y(Center);
+                let side = self.ai == Ai::Side;
+                let pictures: Element<'a, Message> = if side {
+                    column![line_map(c, 180.0), line_offsets(c, 110.0)]
+                        .spacing(8)
+                        .into()
+                } else {
+                    row![
+                        container(line_map(c, 220.0)).width(iced::Length::FillPortion(2)),
+                        container(line_offsets(c, 220.0)).width(iced::Length::FillPortion(3)),
+                    ]
+                    .spacing(12)
+                    .into()
+                };
+                column![
+                    head,
+                    lap_legend(&p.names),
+                    pictures,
+                    line_table(c, &p.names),
                     verified("画面で計算".into()),
                 ]
                 .push(missing)
@@ -3295,6 +3370,132 @@ fn balance_body<'a>(b: Option<&vr_lab::balance::Balance>, narrow: bool) -> Eleme
         } else {
             row![said.width(Fill), why].spacing(10).into()
         });
+    }
+    out.into()
+}
+
+/// The lines of a corner from above, `height` tall.
+fn line_map<'a>(c: &'a vr_lab::line::CornerLine, height: f32) -> Element<'a, Message> {
+    let legend = text("○ 切り始め　● 頂点　白が基準")
+        .size(style::text::XS)
+        .style(muted);
+    let map = canvas::Canvas::new(crate::corner_line::Lines {
+        drawn: &c.drawn,
+        marks: (0..c.laps.len())
+            .map(|i| vr_lab::line::marks(c, i))
+            .collect(),
+        colors: &LAP_COLORS,
+    })
+    .width(Fill)
+    .height(height);
+    column![map, legend].spacing(4).into()
+}
+
+/// Each lap's metres inside the reference's line along a corner.
+fn line_offsets<'a>(c: &'a vr_lab::line::CornerLine, height: f32) -> Element<'a, Message> {
+    let r = c.laps.first();
+    canvas::Canvas::new(crate::corner_line::Offsets {
+        grid: &c.grid,
+        inside: &c.inside,
+        colors: &LAP_COLORS,
+        marks: [r.and_then(|r| r.turn_in_m), r.and_then(|r| r.apex_m)],
+    })
+    .width(Fill)
+    .height(height)
+    .into()
+}
+
+/// Each lap's turn-in, apex, radius and metres inside the reference's
+/// line, the reference in metres from the line and the others against it,
+/// then what each lap compared does differently.
+fn line_table<'a>(c: &vr_lab::line::CornerLine, names: &[String]) -> Element<'a, Message> {
+    let head = |t: &str| {
+        text(t.to_string())
+            .size(style::text::XS)
+            .style(muted)
+            .width(Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+    };
+    let cell = |t: String| {
+        text(t)
+            .size(style::text::SM)
+            .font(font::mono())
+            .width(Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+    };
+    let mut table = column![
+        ["切り始め", "頂点", "最小半径", "頂点の位置"]
+            .into_iter()
+            .fold(row![Space::new().width(60)], |r, h| r.push(head(h)))
+    ]
+    .spacing(4);
+    let Some(r) = c.laps.first() else {
+        return table.into();
+    };
+    let at = |v: Option<f64>| v.map_or("--".to_string(), |v| format!("{v:.0} m"));
+    // Along the track: earlier or later, in words, not a sign to decode.
+    let by = |a: Option<f64>, b: Option<f64>| {
+        a.zip(b).map_or("--".to_string(), |(a, b)| {
+            let d = a - b;
+            if d.abs() < 0.5 {
+                "同じ".to_string()
+            } else {
+                format!("{:.0} m {}", d.abs(), if d < 0.0 { "早い" } else { "遅い" })
+            }
+        })
+    };
+    for (i, (n, l)) in names.iter().zip(&c.laps).enumerate() {
+        let first = i == 0;
+        table = table.push(row![
+            text(n.clone())
+                .size(style::text::SM)
+                .color(LAP_COLORS[i % LAP_COLORS.len()])
+                .width(60),
+            cell(if first {
+                at(l.turn_in_m)
+            } else {
+                by(l.turn_in_m, r.turn_in_m)
+            }),
+            cell(if first {
+                at(l.apex_m)
+            } else {
+                by(l.apex_m, r.apex_m)
+            }),
+            cell(at(l.radius_m)),
+            cell(if first {
+                "基準".to_string()
+            } else {
+                l.inside_m[1].map_or("--".into(), |v| {
+                    format!("{:.1} m {}", v.abs(), if v < 0.0 { "外" } else { "内" })
+                })
+            }),
+        ]);
+    }
+    let mut out = column![
+        table,
+        text("基準の周は走行距離、ほかはその差。切り始めが -- の所は前のコーナーから続けて曲がっている。ラインは速度とヨーレートから求め、切り始め手前の直線で基準に重ねた形の比較。コース幅はわからない")
+            .size(style::text::XS)
+            .style(muted)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+    ]
+    .spacing(8);
+    for (i, n) in names.iter().enumerate().skip(1) {
+        if let Some(said) = vr_lab::line::advice(c, i) {
+            out = out.push(
+                row![
+                    text(n.clone())
+                        .size(style::text::SM)
+                        .color(LAP_COLORS[i % LAP_COLORS.len()])
+                        .width(40),
+                    badge("ライン").variant(badge::Variant::Outline),
+                    text(said)
+                        .size(style::text::SM)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(10)
+                .align_y(Center),
+            );
+        }
     }
     out.into()
 }
