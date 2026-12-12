@@ -35,6 +35,9 @@ pub const MIN_KMH: f64 = 54.0;
 pub const CORNER_G: f64 = 0.3;
 /// Rows a fit needs.
 pub const FIT_ROWS: usize = 50;
+/// The spread of speeds a fit needs, km/h: at one speed curvature and G
+/// rise together and the steering cannot be split between them.
+pub const FIT_SPREAD_KMH: f64 = 10.0;
 /// Seconds a cell of the table needs, a part of a corner.
 pub const CELL_S: f64 = 0.5;
 pub const PART_S: f64 = 0.2;
@@ -168,10 +171,10 @@ pub fn fit(l: &Aligned) -> Option<Gain> {
     // The middle of the slow corners, or of all but the fast ones where
     // too few: on the pedals and with downforce the balance changes with
     // what is measured.
-    let mid = |top: f64| -> Vec<(f64, f64, f64)> {
+    let mid = |top: f64| -> Vec<(usize, (f64, f64, f64))> {
         (0..n)
             .filter(|&i| part(l, i) == 1 && r.speed[i] < top)
-            .filter_map(|i| cornering(&r, i, sign, lat_sign))
+            .filter_map(|i| cornering(&r, i, sign, lat_sign).map(|p| (i, p)))
             .collect()
     };
     let slow = mid(SPEED_BANDS[0].2);
@@ -183,19 +186,21 @@ pub fn fit(l: &Aligned) -> Option<Gain> {
     if pts.len() < FIT_ROWS {
         return None;
     }
+    let speeds = pts.iter().map(|(i, _)| r.speed[*i]);
+    let spread =
+        speeds.clone().fold(f64::NEG_INFINITY, f64::max) - speeds.fold(f64::INFINITY, f64::min);
+    if spread < FIT_SPREAD_KMH {
+        return None;
+    }
     let (mut xx, mut xg, mut gg, mut xy, mut gy) = (0.0, 0.0, 0.0, 0.0, 0.0);
-    for &(x, y, g) in &pts {
+    for &(_, (x, y, g)) in &pts {
         xx += x * x;
         xg += x * g;
         gg += g * g;
         xy += x * y;
         gy += g * y;
     }
-    // Zero where curvature and G rise together everywhere: one speed.
     let det = xx * gg - xg * xg;
-    if det == 0.0 {
-        return None;
-    }
     Some(Gain {
         gain: (xy * gg - gy * xg) / det,
         gradient: (gy * xx - xy * xg) / det,
@@ -811,27 +816,35 @@ mod tests {
         assert_eq!(fit(&l), None);
         // One speed: curvature and G rise together and cannot be told
         // apart.
-        let mut ch: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-        for i in 0..60 {
-            let g = [0.5, 1.0, 2.0][i % 3];
-            let y = g * (80.0 / 3.6);
-            for (k, v) in [
-                ("steer_deg", 3.0 * y),
-                ("yaw_dps", y),
-                ("speed_kmh", 80.0),
-                ("lat_g", g),
-            ] {
-                ch.entry(k.into()).or_default().push(v);
+        // Speeds `kmh` row by row in turn.
+        let at = |kmh: [f64; 2]| {
+            let mut ch: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+            for i in 0..60 {
+                let g = [0.5, 1.0, 2.0][i % 3];
+                let v = kmh[i % 2];
+                let y = g * (v / 3.6);
+                for (k, x) in [
+                    ("steer_deg", 3.0 * y),
+                    ("yaw_dps", y),
+                    ("speed_kmh", v),
+                    ("lat_g", g),
+                ] {
+                    ch.entry(k.into()).or_default().push(x);
+                }
             }
-        }
-        let one = Aligned {
-            session: "s".into(),
-            lap: 1,
-            time_s: None,
-            time: (0..60).map(|i| i as f64 * 0.05).collect(),
-            channels: ch,
+            Aligned {
+                session: "s".into(),
+                lap: 1,
+                time_s: None,
+                time: (0..60).map(|i| i as f64 * 0.05).collect(),
+                channels: ch,
+            }
         };
-        assert_eq!(fit(&one), None);
+        assert_eq!(fit(&at([80.0, 80.0])), None);
+        // Too close together to tell curvature from G; 10 km/h apart is
+        // enough.
+        assert_eq!(fit(&at([80.0, 89.9])), None);
+        assert!(fit(&at([80.0, 90.0])).is_some());
     }
 
     #[test]
