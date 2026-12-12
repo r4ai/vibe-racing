@@ -1611,6 +1611,9 @@ impl App {
                         .into();
                 };
                 let info = vr_lab::channels::info(channel);
+                // Laps alike: one set of bars, and that they are alike.
+                let same = super::board::alike(&shares);
+                let shares = if same { shares[..1].to_vec() } else { shares };
                 let mut t = column![
                     lap_legend(&p.names),
                     text(format!("{}（{}）ごとの時間の割合", info.label, info.unit))
@@ -1665,7 +1668,13 @@ impl App {
                         .align_y(Center),
                     );
                 }
-                t.push(verified("画面で計算".into())).into()
+                t.push(same.then(|| {
+                    text(format!("{} 周とも差は 1 % 未満", p.names.len()))
+                        .size(style::text::XS)
+                        .style(muted)
+                }))
+                .push(verified("画面で計算".into()))
+                .into()
             }),
             Node::SetupDiff { .. } => {
                 let rows = super::board::setup_shown(node, self.setup_rows());

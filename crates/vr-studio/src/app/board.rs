@@ -168,6 +168,21 @@ pub fn bands(node: &Node, p: &LapPanel) -> Option<(Vec<String>, Vec<Vec<f64>>)> 
     Some((labels, shares))
 }
 
+/// The laps of a histogram differ by less than [`ALIKE`] in every band:
+/// one set of bars says it all.
+pub fn alike(shares: &[Vec<f64>]) -> bool {
+    let Some(first) = shares.first() else {
+        return false;
+    };
+    shares.len() > 1
+        && shares.iter().all(|lap| {
+            lap.len() == first.len() && lap.iter().zip(first).all(|(a, b)| (a - b).abs() < ALIKE)
+        })
+}
+
+/// One percentage point of the time.
+pub const ALIKE: f64 = 0.01;
+
 /// The setup lines a SetupDiff shows: the items that moved, or all of
 /// them with `all`. Empty for any other component.
 pub fn setup_shown(node: &Node, rows: Vec<vr_lab::race::SetupRow>) -> Vec<vr_lab::race::SetupRow> {
@@ -493,6 +508,20 @@ mod tests {
         assert_eq!(todo_text(" 次の走行: T5 を 2 m 奥へ"), "T5 を 2 m 奥へ");
         assert_eq!(todo_text("次の走行：　T5"), "T5");
         assert_eq!(todo_text("T5 は次の走行で"), "T5 は次の走行で");
+        let one = vec![0.5, 0.5];
+        assert!(alike(&[one.clone(), vec![0.509, 0.491]]));
+        assert!(!alike(&[one.clone(), vec![0.51, 0.49]]), "a point apart");
+        assert!(!alike(&[one.clone(), vec![0.49, 0.51]]), "either way");
+        assert!(
+            !alike(std::slice::from_ref(&one)),
+            "one lap: nothing to compare"
+        );
+        assert!(!alike(&[]));
+        assert!(!alike(&[one.clone(), vec![0.5]]), "other bands");
+        assert!(
+            !alike(&[one.clone(), one.clone(), vec![0.6, 0.4]]),
+            "every lap"
+        );
         assert_eq!(
             split_guess("落ちています。 推測: タイヤは安定"),
             ("落ちています。".into(), Some("タイヤは安定".into()))
