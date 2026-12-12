@@ -185,3 +185,27 @@ fn the_run_sheet_adds_the_sectors_up_to_each_lap() {
     let sum: f64 = row.sectors.iter().flatten().sum();
     assert!((sum - row.time_s.unwrap()).abs() < 0.005, "{row:?}");
 }
+
+#[test]
+fn a_lap_in_the_lake_is_read_from_there_a_lap_only_traced_from_its_trace() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = keep(dir.path());
+    let lake = lap::kept(&store, &id).unwrap();
+    assert!(!lake.is_empty());
+    assert!(
+        lake.iter().all(|&(_, s)| s == lap::Source::Lake),
+        "{lake:?}"
+    );
+    let first = lake[0].0;
+    for n in [first, 9] {
+        let t = vr_engine::LapTrace {
+            lap: n,
+            time_s: 90.0,
+            ..Default::default()
+        };
+        store.save_trace(&id, &t).unwrap();
+    }
+    let mut want = lake.clone();
+    want.push((9, lap::Source::Trace));
+    assert_eq!(lap::kept(&store, &id).unwrap(), want);
+}
