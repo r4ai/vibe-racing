@@ -249,4 +249,7 @@ exclude_re = [
     # Equality boundary on a wall-clock wait: a second click exactly 350 ms
     # after the first, to the nanosecond.
     'vr-studio/src/graph\.rs:.*replace < with <= in <impl canvas::Program<Message> for Graph<._, Message>>::update',
+    # Equivalent: a corner's `turn` is +1 or -1 (line.rs `lines`), so
+    # multiplying the curvature by it and dividing by it agree.
+    'vr-lab/src/line\.rs:.*replace \* with / in shape$',
 ]
