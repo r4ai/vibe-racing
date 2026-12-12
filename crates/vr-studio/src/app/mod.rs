@@ -485,6 +485,8 @@ pub struct App {
     tracks: HashMap<String, Option<String>>,
     channels: Vec<String>,
     preset: Option<Preset>,
+    /// The set last picked, to go back to once strips came off.
+    last_preset: Preset,
     view: Option<View>,
     window: (f64, f64),
     cursor: Option<f64>,
@@ -640,6 +642,7 @@ impl App {
             tracks: HashMap::new(),
             channels,
             preset,
+            last_preset: Preset::Driver,
             view: None,
             window: (0.0, 1.0),
             cursor: None,
@@ -969,6 +972,7 @@ impl App {
             }
             Message::Preset(p) => {
                 self.preset = Some(p);
+                self.last_preset = p;
                 self.channels = p.channels().iter().map(|s| s.to_string()).collect();
                 self.rebuild();
             }

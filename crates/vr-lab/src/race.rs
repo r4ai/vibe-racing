@@ -5,9 +5,9 @@
 
 use serde::Serialize;
 use vr_core::{Flag, Setup};
-use vr_engine::SessionRecord;
 use vr_engine::render::fmt_lap;
 use vr_engine::{Event, EventKind};
+use vr_engine::{SessionRecord, StandingRow};
 use vr_server::SessionStore;
 
 /// One lap of the player and what happened on it.
@@ -52,6 +52,31 @@ pub fn gap_text(laps: Option<i32>, leader_laps: Option<i32>, gap_s: Option<f64>)
         Some(g) if g.abs() < 0.0005 => "トップ".into(),
         Some(g) => format!("+{g:.3}"),
     }
+}
+
+/// A car's gap to the leader where the race ended: when it crossed the
+/// line on its last lap against when the leader crossed it on that lap,
+/// the same way the lap log reads the gaps. The game's live gap, taken
+/// as the cars stopped one by one, where the laps were not kept.
+pub fn finish_gap(r: &SessionRecord, s: &StandingRow) -> Option<f64> {
+    let laps_of = |row: &StandingRow| {
+        if row.is_player {
+            Some(r.laps.as_slice())
+        } else {
+            r.others
+                .iter()
+                .find(|c| c.car.number == row.car.number)
+                .map(|c| c.laps.as_slice())
+        }
+    };
+    let crossed = || {
+        let mine = laps_of(s)?.last()?;
+        let leader = laps_of(r.standings.first()?)?
+            .iter()
+            .find(|l| l.lap == mine.lap)?;
+        Some(mine.session_time_s - leader.session_time_s)
+    };
+    crossed().or(s.gap_to_leader_s)
 }
 
 /// The best lap of a session that counts.
@@ -674,6 +699,48 @@ mod tests {
         assert_eq!((l[0].ahead_s, l[0].behind_s), (None, Some(1.0)));
         // Lap 2 in P2: 1.5 s behind P1, 2.25 s ahead of P3.
         assert_eq!((l[1].ahead_s, l[1].behind_s), (Some(1.5), Some(2.25)));
+        // The result: each car against when the leader crossed the line on
+        // that car's last lap, not the game's gap as the cars stopped.
+        let row = |car: &vr_engine::CarRef, me: bool, live: Option<f64>| StandingRow {
+            car: car.clone(),
+            is_player: me,
+            laps_completed: Some(2),
+            gap_to_leader_s: live,
+            interval_s: None,
+            last_lap_s: None,
+            best_lap_s: None,
+            on_pit_road: false,
+            rating: None,
+            license: None,
+            grid_position: None,
+            laps_led: None,
+            out_reason: None,
+        };
+        let me = vr_engine::CarRef {
+            number: "me".into(),
+            ..r.others[0].car.clone()
+        };
+        let lost = vr_engine::CarRef {
+            number: "c".into(),
+            ..me.clone()
+        };
+        r.standings = vec![
+            row(&r.others[0].car, false, Some(0.0)),
+            row(&me, true, Some(0.005)),
+            row(&r.others[1].car, false, Some(0.01)),
+            row(&lost, false, Some(9.0)),
+        ];
+        let at_line: Vec<Option<f64>> = r.standings.iter().map(|s| finish_gap(&r, s)).collect();
+        assert_eq!(at_line, [Some(0.0), Some(1.5), Some(3.75), Some(9.0)]);
+        // The leader's last lap not kept: the game's gap.
+        r.others[0].laps.pop();
+        assert_eq!(finish_gap(&r, &r.standings[1]), Some(0.005));
+        r.others[0].laps.clear();
+        assert_eq!(finish_gap(&r, &r.standings[0]), Some(0.0));
+        r.standings.clear();
+        let alone = row(&me, true, Some(0.5));
+        assert_eq!(finish_gap(&r, &alone), Some(0.5));
+
         r.laps[1].position = None;
         assert_eq!(log(&r)[1].ahead_s, None);
     }

@@ -105,7 +105,11 @@ impl App {
                     40.0
                 ),
                 cell(
-                    vr_lab::race::gap_text(s.laps_completed, leader_laps, s.gap_to_leader_s),
+                    vr_lab::race::gap_text(
+                        s.laps_completed,
+                        leader_laps,
+                        vr_lab::race::finish_gap(r, s),
+                    ),
                     72.0
                 ),
                 cell(s.best_lap_s.map_or("--".into(), fmt_lap), 80.0),

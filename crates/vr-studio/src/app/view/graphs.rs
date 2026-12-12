@@ -220,33 +220,42 @@ impl App {
         );
         // One line: the set on the left, how to draw more on the right.
         // A strip is taken off by its name on the graph.
-        let bar = container(
-            row![
-                container(presets).width(150),
-                Space::new().width(Fill),
-                // Distance, or the reference lap's time: a slow corner
-                // as wide as the time it takes.
-                button(if self.time_axis {
-                    "時間軸"
-                } else {
-                    "距離軸"
-                })
-                .variant(Variant::Outline)
+        // Strips taken off or added: the set picked last is a press away.
+        let back = self.preset.is_none().then(|| {
+            button(format!("{}に戻す", self.last_preset.label()))
+                .icon(lucide::ROTATE_CCW)
+                .variant(Variant::Ghost)
                 .size(button::Size::Sm)
-                .on_press(Message::TimeAxis(!self.time_axis)),
-            ]
-            .push(self.selection_question().map(|q| {
-                // The stretch zoomed on is the selection: ask about it.
-                button("この区間を聞く")
-                    .icon(lucide::SPARKLES)
-                    .variant(Variant::Secondary)
+                .on_press(Message::Preset(self.last_preset))
+        });
+        let bar = container(
+            row![container(presets).width(150)]
+                .push(back)
+                .push(Space::new().width(Fill))
+                .push(
+                    // Distance, or the reference lap's time: a slow corner
+                    // as wide as the time it takes.
+                    button(if self.time_axis {
+                        "時間軸"
+                    } else {
+                        "距離軸"
+                    })
+                    .variant(Variant::Outline)
                     .size(button::Size::Sm)
-                    .on_press(Message::AskAbout(q))
-            }))
-            .push(formula)
-            .push(picker)
-            .spacing(8)
-            .align_y(Center),
+                    .on_press(Message::TimeAxis(!self.time_axis)),
+                )
+                .push(self.selection_question().map(|q| {
+                    // The stretch zoomed on is the selection: ask about it.
+                    button("この区間を聞く")
+                        .icon(lucide::SPARKLES)
+                        .variant(Variant::Secondary)
+                        .size(button::Size::Sm)
+                        .on_press(Message::AskAbout(q))
+                }))
+                .push(formula)
+                .push(picker)
+                .spacing(8)
+                .align_y(Center),
         )
         .padding([6, 10]);
 

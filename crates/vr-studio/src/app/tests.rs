@@ -496,6 +496,12 @@ fn the_studio_follows_what_the_engineer_does() {
     assert_eq!(app.channels, kept[..kept.len() - 1]);
     let _ = app.update(Message::Graph(Interaction::Remove(99)));
     assert_eq!(app.channels, kept[..kept.len() - 1]);
+    // The set picked last comes back whole.
+    assert_eq!((app.preset, app.last_preset), (None, Preset::Driver));
+    let _ = app.update(Message::Preset(app.last_preset));
+    assert_eq!(app.channels, kept);
+    assert_eq!(app.preset, Some(Preset::Driver));
+    let _ = app.update(Message::Graph(Interaction::Remove(kept.len() - 1)));
     let _ = app.update(Message::AddChannel(last));
     assert_eq!(app.channels, kept);
     let t1_index = app

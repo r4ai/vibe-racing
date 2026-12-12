@@ -900,15 +900,22 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                 11.0,
             )));
         }
-        // A name that can go: an × where the pointer is, and the name
-        // struck faint.
-        if let Some(r) = state.over_name.and_then(|k| rects.get(k)) {
-            over.fill_text(paint::right(paint::text(
-                "×",
-                Point::new(LEFT - 8.0, r.y),
-                t.foreground,
-                16.0,
-            )));
+        // A strip that can go says so by its name: a faint ×, full where
+        // the pointer is (a click there takes it off).
+        for (k, r) in rects.iter().enumerate() {
+            if self.strips[k].channel.is_some() {
+                let hot = state.over_name == Some(k);
+                over.fill_text(paint::right(paint::text(
+                    "×",
+                    Point::new(LEFT - 8.0, r.y),
+                    if hot {
+                        t.foreground
+                    } else {
+                        t.muted_foreground
+                    },
+                    if hot { 16.0 } else { 13.0 },
+                )));
+            }
         }
         vec![traces, over.into_geometry()]
     }
