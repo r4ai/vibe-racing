@@ -1129,7 +1129,7 @@ impl App {
                 })
                 .collect()
         });
-        let zoomed = self.zoomed();
+        let zoomed = self.on_stretch();
         let context = vr_lab::coach::Context {
             screen: Some(self.screen_name()),
             session: id,
@@ -1611,6 +1611,12 @@ impl App {
     pub fn ai_context(&self) -> String {
         let names = self.view.as_ref().map_or(&[][..], |v| &v.names[..]);
         let screen = self.screen_name();
+        if !self.mode.beside() {
+            // A table of every lap: no stretch to speak of.
+            let laps = context_line(names, None, None);
+            let laps = laps.trim_end_matches(" · 1 周全体");
+            return format!("{screen} · {laps}");
+        }
         let Some(v) = self.view.as_ref().filter(|_| self.zoomed()) else {
             return format!("{screen} · {}", context_line(names, None, None));
         };
@@ -1656,7 +1662,7 @@ impl App {
     /// the track's; none on the whole lap.
     pub fn selection_question(&self) -> Option<String> {
         let v = self.view.as_ref()?;
-        if !self.zoomed() {
+        if !self.on_stretch() {
             return None;
         }
         let spans = v
@@ -1668,6 +1674,13 @@ impl App {
 
     /// Whether the window shows less than the whole lap. A window within 2 %
     /// of the lap is the lap: the edges are rounding, not a choice.
+    /// Zoomed on a tab that draws along the lap: a stretch to ask about.
+    /// The tables (run sheet, race, setup) hold every lap whatever the
+    /// zoom.
+    pub fn on_stretch(&self) -> bool {
+        self.mode.beside() && self.zoomed()
+    }
+
     pub fn zoomed(&self) -> bool {
         self.window.1 - self.window.0 < self.length() * 0.98
     }
@@ -3106,6 +3119,11 @@ mod tests {
         assert_eq!(app.ai, Ai::Full, "a question keeps the board where it is");
         let _ = app.update(Message::Mode(Mode::Sheet));
         assert_eq!((app.mode, app.ai), (Mode::Sheet, Ai::Side));
+        // A table holds every lap: zoomed or not, no stretch to ask about.
+        assert!(app.zoomed());
+        assert_eq!(app.ai_context(), format!("ランシート · {names}"));
+        assert_eq!(app.selection_question(), None);
+        assert!(!app.brief("x").contains(&format!("{a:.0}")));
         // Opening puts the cursor in the box to ask; closing does not.
         assert_eq!(app.update(Message::Ai(Ai::Closed)).units(), 0);
         assert_eq!(app.update(Message::Ai(Ai::Full)).units(), 1);
@@ -3127,9 +3145,9 @@ mod tests {
         assert_eq!(
             app.suggestions(),
             [
-                app.selection_question().unwrap(),
-                "前回からのセットアップ変更は、タイムと挙動にどう効いた？".to_string(),
-                "次に試すセットアップ変更を、理由と一緒に 1 つ".to_string(),
+                "前回からのセットアップ変更は、タイムと挙動にどう効いた？",
+                "次に試すセットアップ変更を、理由と一緒に 1 つ",
+                "一番タイムを失っているコーナーを、ベストと比べて見せて",
             ]
         );
         let _ = app.update(Message::Ai(Ai::Full));
