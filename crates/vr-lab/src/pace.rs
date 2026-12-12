@@ -87,16 +87,26 @@ pub fn off_line(points: &[(f64, f64)]) -> Option<f64> {
     Some((ss / (points.len() - 2) as f64).sqrt())
 }
 
-/// The pace of the clean laps of a run (not the first), or `None` with
-/// fewer than [`MIN_LAPS`].
+/// The stints of a session: its rows cut after each pit lap, where the
+/// car may have been refuelled and given new tyres.
+pub fn stints(rows: &[SheetRow]) -> Vec<&[SheetRow]> {
+    rows.split_inclusive(|r| r.pit).collect()
+}
+
+/// The pace of the last stint with [`MIN_LAPS`] clean laps (not the first
+/// of the session): fuel and tyres only run on within a stint. `None`
+/// when no stint has so many.
 pub fn pace(rows: &[SheetRow]) -> Option<Pace> {
-    let used: Vec<&SheetRow> = rows
-        .iter()
-        .filter(|r| r.clean && !r.first && r.time_s.is_some())
-        .collect();
-    if used.len() < MIN_LAPS {
-        return None;
-    }
+    let clean = |s: &[SheetRow]| -> Vec<usize> {
+        (0..s.len())
+            .filter(|&i| s[i].clean && !s[i].first && s[i].time_s.is_some())
+            .collect()
+    };
+    let rows = stints(rows)
+        .into_iter()
+        .rev()
+        .find(|s| clean(s).len() >= MIN_LAPS)?;
+    let used: Vec<&SheetRow> = clean(rows).into_iter().map(|i| &rows[i]).collect();
     let last = used[used.len() - 1].lap;
     let mean_s = used.iter().filter_map(|r| r.time_s).sum::<f64>() / used.len() as f64;
     let sec_per_kg = SEC_PER_KG_PER_MIN * mean_s / 60.0;
@@ -263,6 +273,31 @@ mod tests {
         assert!((fade - (0.1 + 1.5 * p.sec_per_kg)).abs() < 1e-9, "{fade}");
         assert!(p.spread_s < 1e-9);
         assert_eq!(p.sector_spread_s.len(), 2);
+    }
+
+    #[test]
+    fn a_stop_ends_a_stint() {
+        let pitted = |n: i32, pit: i32| {
+            let mut rows: Vec<SheetRow> = (1..=n).map(|l| row(l, 60.0, Some(2.0))).collect();
+            let p = &mut rows[(pit - 1) as usize];
+            p.pit = true;
+            p.clean = false;
+            rows
+        };
+        let laps = |p: Pace| p.laps.iter().map(|l| l.lap).collect::<Vec<_>>();
+        // In at 4: the stint after it, its fuel only.
+        let p = pace(&pitted(8, 4)).unwrap();
+        assert_eq!(laps(p.clone()), [5, 6, 7, 8]);
+        assert_eq!(p.laps[0].fuel_kg, Some(4.5));
+        // In at 5: two laps after are too few, the stint before it is read.
+        assert_eq!(laps(pace(&pitted(7, 5)).unwrap()), [2, 3, 4]);
+        assert_eq!(
+            stints(&pitted(7, 5))
+                .iter()
+                .map(|s| s.len())
+                .collect::<Vec<_>>(),
+            [5, 2]
+        );
     }
 
     #[test]

@@ -253,7 +253,15 @@ pub fn by_segment(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Segmen
                                     .reduce(f64::min)
                             }),
                             exit_kmh: speed.map(|v| v[b]),
-                            brake_m: first("brake_pct", a, |x| x >= stats::PEDAL_ON_PCT),
+                            // A press: on where the row before was off. A
+                            // brake held from the stretch before is no
+                            // brake point here.
+                            brake_m: l.channels.get("brake_pct").and_then(|v| {
+                                let on = |i: usize| v[i] >= stats::PEDAL_ON_PCT;
+                                (a..=b)
+                                    .find(|&i| on(i) && (i == 0 || !on(i - 1)))
+                                    .map(|i| o.grid[i])
+                            }),
                             throttle_m: slowest.and_then(|m| {
                                 first("throttle_pct", m, |x| x >= stats::FULL_THROTTLE_PCT)
                             }),
@@ -576,6 +584,39 @@ mod tests {
             (slow.laps[1].brake_m, slow.laps[1].throttle_m),
             (None, None)
         );
+        // Held on from the stretch before, off, then pressed again at 43.
+        let mut pressed = o.clone();
+        let brake: Vec<f64> = (0..o.grid.len())
+            .map(|i| {
+                if (38..=41).contains(&i) || (43..=44).contains(&i) {
+                    50.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        pressed.laps[1]
+            .channels
+            .insert("brake_pct".into(), brake.clone());
+        assert_eq!(
+            by_segment(&pressed, &segs, 0)[8].laps[1].brake_m,
+            Some(43.0)
+        );
+        let mut held = pressed.clone();
+        let only_held: Vec<f64> = (0..brake.len())
+            .map(|i| if (38..=41).contains(&i) { 50.0 } else { 0.0 })
+            .collect();
+        held.laps[1].channels.insert("brake_pct".into(), only_held);
+        assert_eq!(by_segment(&held, &segs, 0)[8].laps[1].brake_m, None);
+        // On from the first row of the lap: a press there.
+        let mut start = pressed;
+        let from_start: Vec<f64> = (0..brake.len())
+            .map(|i| if i < 3 { 50.0 } else { 0.0 })
+            .collect();
+        start.laps[1]
+            .channels
+            .insert("brake_pct".into(), from_start);
+        assert_eq!(by_segment(&start, &segs, 0)[0].laps[1].brake_m, Some(0.0));
         assert!(rows[2].laps[1].delta_s.abs() < 1e-9);
         let best = ideal(&rows).unwrap();
         assert!((best.time_s - 5.0).abs() < 0.03, "{}", best.time_s);

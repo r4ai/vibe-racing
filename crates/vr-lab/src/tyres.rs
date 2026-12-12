@@ -78,7 +78,7 @@ pub struct Change {
 
 /// The time-weighted mean of `v` over the rows of `l` on track and, where
 /// the lap has lateral G, in the corners ([`CORNER_G`]).
-fn mean(l: &LapData, v: &[f64]) -> Option<f64> {
+pub fn mean(l: &LapData, v: &[f64]) -> Option<f64> {
     let speed = l.channel("speed_kmh")?;
     let lat = l.channel("lat_g");
     let (mut sum, mut s) = (0.0, 0.0);

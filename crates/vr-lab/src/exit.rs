@@ -201,7 +201,11 @@ fn shape(
     let full = full.map(|(a, _)| a);
     let until = full.unwrap_or(end);
     // Back on: the first rise off the lowest throttle after the brakes.
-    let low = (from..=until).fold(from, |m, i| if throttle[i] < throttle[m] { i } else { m });
+    // Rows with no throttle read cannot be the lowest.
+    let low = (from..=until)
+        .filter(|&i| throttle[i].is_finite())
+        .reduce(|m, i| if throttle[i] < throttle[m] { i } else { m })
+        .unwrap_or(from);
     let pickup = (low..=until)
         .find(|&i| throttle[i] >= throttle[low] + PEDAL_ON_PCT)
         .unwrap_or(low);
@@ -802,5 +806,10 @@ mod tests {
         let e = exits(&o, &[zone(110.0, 0.0), zone(290.0, 250.0)], 0);
         let s = e[0].laps[1].shape.as_ref().unwrap();
         assert_eq!((s.low_pct, s.pickup_m, s.lifts), (2.0, 125.0, 1));
+        // The first row's throttle lost: the lowest is still read.
+        throttle(&mut o)[101] = f64::NAN;
+        let e = exits(&o, &[zone(110.0, 0.0), zone(290.0, 250.0)], 0);
+        let s = e[0].laps[1].shape.as_ref().unwrap();
+        assert_eq!((s.low_pct, s.pickup_m), (2.0, 125.0));
     }
 }

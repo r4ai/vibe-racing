@@ -60,8 +60,8 @@ pub struct SheetRow {
     pub coasting: Option<f64>,
     /// Fuel the lap took.
     pub fuel_l: Option<f64>,
-    /// Mean surface temperature of each tyre (middle of the tread): lf, rf,
-    /// lr, rr.
+    /// Surface temperature of each tyre (middle of the tread) in the
+    /// corners, as the tyres analysis reads it: lf, rf, lr, rr.
     pub tyres_c: Option<[f64; 4]>,
     pub pit: bool,
     pub invalid: bool,
@@ -133,7 +133,8 @@ pub fn row(record: &LapRecord, data: Option<&LapData>, starts: &[f64]) -> SheetR
     let tyres_c = data.and_then(|d| {
         let mut out = [0.0; 4];
         for (o, k) in out.iter_mut().zip(&CHANNELS[3..]) {
-            *o = stats::stats(d.channel(k)?)?.mean;
+            // As the tyres tab reads them: in the corners, on track.
+            *o = crate::tyres::mean(d, d.channel(k)?)?;
         }
         Some(out)
     });
