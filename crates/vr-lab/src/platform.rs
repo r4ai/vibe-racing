@@ -137,7 +137,7 @@ pub fn platform(laps: &[&LapData]) -> Option<Platform> {
                     let d = damper[k].get_or_insert([0.0; 4]);
                     let j = if s <= -FAST_MMS {
                         0
-                    } else if s < 0.0 {
+                    } else if s.is_sign_negative() {
                         1
                     } else if s < FAST_MMS {
                         2
@@ -425,6 +425,30 @@ mod tests {
         assert_eq!(
             [0.0, 99.9, 100.0, 160.0, -1.0].map(band),
             [Some(0), Some(0), Some(1), Some(2), None]
+        );
+    }
+    #[test]
+    fn rows_that_stand_for_no_time_are_not_read() {
+        // A 2 s row on the floor, then a repeated time, an endless speed
+        // and a lost time, each lower still: none of those three is read.
+        let kmh = [180.0, 180.0, f64::INFINITY, 180.0, 180.0];
+        let ride = |k: usize, i: usize| {
+            if k == 0 {
+                [4.0, 1.0, 2.0, 3.0, 50.0][i]
+            } else {
+                50.0
+            }
+        };
+        let mut l = lap(&kmh, ride, |_, _| 0.0);
+        l.time = vec![0.0, 2.0, 2.0, 3.0, f64::NAN];
+        let p = platform(&[&l]).unwrap();
+        assert_eq!(p.lowest_mm[0], Some(4.0));
+        assert_eq!(p.bottom_m[0], Some(100.0), "50 m/s for 2 s");
+        let fast = p.bands[2].unwrap();
+        assert_eq!(
+            (fast.seconds, fast.front_mm, fast.rear_mm),
+            (2.0, 27.0, 50.0),
+            "front (4 + 50) / 2"
         );
     }
 }
