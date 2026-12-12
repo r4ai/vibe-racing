@@ -1629,6 +1629,19 @@ impl App {
     /// header names the view, so the two can be told apart at a glance.
     pub fn card_scope(&self, s: &vr_lab::board::Surface) -> Option<String> {
         let (laps, w) = board::focus_of(s)?;
+        // `best` as the lap it is, as the panel's legend names it.
+        let laps: Vec<String> = laps
+            .iter()
+            .map(|n| {
+                self.record
+                    .as_ref()
+                    .and_then(|r| {
+                        let k = board::key_of(&vr_lab::board::lap_ref(n).ok()?, &r.id, &self.laps)?;
+                        Some(board::lap_name(&k, &r.id))
+                    })
+                    .unwrap_or_else(|| n.clone())
+            })
+            .collect();
         let name = self.view.as_ref().and_then(|v| {
             let spans = v
                 .rows
@@ -2787,7 +2800,8 @@ mod tests {
         assert_eq!((app.mode, app.ai), (Mode::Graphs, Ai::Side));
         assert_eq!(app.window, (100.0, 300.0));
         assert_eq!(app.cursor, None);
-        // The card says what it is about, in the header's words.
+        // The card says what it is about, in the header's words: `best` as
+        // the lap it is.
         let t1 = app
             .coach()
             .board
@@ -2797,7 +2811,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             app.card_scope(t1).as_deref(),
-            Some("L3・best · T1 手前 100–300 m")
+            Some("L3・L1 · T1 手前 100–300 m")
         );
         // A corner of an answer's table: those laps, the corner with 20 m
         // either side.

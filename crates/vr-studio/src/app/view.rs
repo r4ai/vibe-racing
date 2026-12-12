@@ -781,13 +781,12 @@ impl App {
         // What the AI is doing, while it does it; which agent it is
         // matters to no one between runs.
         let status = match (&c.tool, c.busy) {
-            (Some(t), _) => format!("実行中: {t}"),
+            (Some(_), _) => "データを確かめています…".into(),
             (None, true) => "パネルを組み立てています…".into(),
             (None, false) => String::new(),
         };
         let ask = row![
-            container(self.ai_input("聞きたいことを書くと、AI が答えのパネルをここに組み立てます"))
-                .width(Fill),
+            container(self.ai_input(self.ask_hint())).width(Fill),
             button("サイドに戻す")
                 .icon(lucide::MINIMIZE_2)
                 .variant(Variant::Ghost)
@@ -934,6 +933,15 @@ impl App {
 
     /// The box questions are typed in, with send (or stop while the AI
     /// answers) at its end.
+    /// The input's hint: empty, Enter asks about the stretch zoomed on.
+    fn ask_hint(&self) -> &'static str {
+        if self.selection_question().is_some() {
+            "この区間について聞く…"
+        } else {
+            "この画面について聞く…"
+        }
+    }
+
     fn ai_input<'a>(&'a self, hint: &'a str) -> Element<'a, Message> {
         let c = self.coach();
         let end = if c.busy {
@@ -1121,12 +1129,7 @@ impl App {
             .push(separator())
             .push(
                 // Empty, Enter asks about the stretch: the hint says so.
-                container(self.ai_input(if self.selection_question().is_some() {
-                    "この区間について聞く…"
-                } else {
-                    "この画面について聞く…"
-                }))
-                .padding(12),
+                container(self.ai_input(self.ask_hint())).padding(12),
             )
             .into()
     }
@@ -1463,7 +1466,7 @@ impl App {
                         cache: &p.cache,
                     })
                     .width(Fill)
-                    .height(320),
+                    .height(if self.ai == Ai::Side { 240 } else { 320 }),
                 ]
                 .spacing(4)
                 .into()
@@ -1483,7 +1486,9 @@ impl App {
                     }),
                 })
                 .width(Fill)
-                .height(260)
+                // Beside the analysis the main map is a click away: a
+                // small one is enough to say where.
+                .height(if self.ai == Ai::Side { 180 } else { 260 })
                 .into()
             }),
             Node::CornerTable { .. } => lap_panel(&|p: &'a LapPanel| {
@@ -1529,12 +1534,9 @@ impl App {
                             .on_press(Message::ShowStretch(p.keys.clone(), at)),
                     );
                 }
-                column![
-                    t,
-                    verified("損の大きい 8 区間 · 行を押すとグラフで開く".into())
-                ]
-                .spacing(6)
-                .into()
+                column![t, verified("損の大きい 8 区間".into())]
+                    .spacing(6)
+                    .into()
             }),
             Node::Measure {
                 label,
@@ -1565,8 +1567,16 @@ impl App {
                     }
                     col = col.push(line);
                 }
-                col.push(verified(format!("{:.0}–{:.0} m", a.min(*b), a.max(*b))))
-                    .into()
+                // The stretch only when it is not the card's own, which
+                // its badge already says.
+                let w = (a.min(*b), a.max(*b));
+                let own = super::board::focus_of(s).is_some_and(|(_, f)| f == w);
+                col.push(verified(if own {
+                    "画面で計算".into()
+                } else {
+                    format!("{:.0}–{:.0} m", w.0, w.1)
+                }))
+                .into()
             }),
             Node::Histogram { channel, .. } => lap_panel(&|p: &'a LapPanel| {
                 let Some((labels, shares)) = super::board::bands(node, p) else {
@@ -1630,7 +1640,7 @@ impl App {
                         .align_y(Center),
                     );
                 }
-                t.push(verified(String::new())).into()
+                t.push(verified("画面で計算".into())).into()
             }),
             Node::SetupDiff { .. } => {
                 let rows = super::board::setup_shown(node, self.setup_rows());

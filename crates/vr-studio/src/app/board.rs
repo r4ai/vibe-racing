@@ -194,6 +194,16 @@ pub fn key_of(r: &LapRef, session: &str, laps: &[LapRow]) -> Option<Key> {
     Some(Key { session, lap })
 }
 
+/// A lap as the screen names it: `L5` in the session open, `20261211 L1`
+/// in another.
+pub fn lap_name(k: &Key, session: &str) -> String {
+    if k.session == session {
+        format!("L{}", k.lap)
+    } else {
+        format!("{} L{}", &k.session[..8.min(k.session.len())], k.lap)
+    }
+}
+
 /// The channels a component draws.
 fn channels(node: &Node) -> Vec<String> {
     match node {
@@ -334,16 +344,7 @@ pub fn panel(
         .collect();
     let length = overlay.grid.last().copied().unwrap_or(1.0).max(1.0);
     let rows = compare::by_segment(&overlay, &compare::segments(track, first.length_m), 0);
-    let names = keys
-        .iter()
-        .map(|k| {
-            if k.session == session {
-                format!("L{}", k.lap)
-            } else {
-                format!("{} L{}", &k.session[..8.min(k.session.len())], k.lap)
-            }
-        })
-        .collect();
+    let names = keys.iter().map(|k| lap_name(k, session)).collect();
     let mut p = LapPanel {
         node: node.clone(),
         keys,
