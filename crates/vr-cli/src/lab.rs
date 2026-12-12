@@ -113,6 +113,13 @@ pub enum LabCmd {
         #[arg(required = true)]
         laps: Vec<String>,
     },
+    /// The platform over the laps: ride heights front and rear by speed
+    /// band, the floor on the road, the dampers' speeds, and the changes.
+    Platform {
+        /// `SESSION:LAP` each.
+        #[arg(required = true)]
+        laps: Vec<String>,
+    },
     /// Each tyre of each lap: temperature across the tread, pressure and
     /// wear, and the pressure, camber and balance changes they ask for.
     Tyres {
@@ -522,6 +529,29 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             match fmt {
                 Format::Json => crate::out::json(&out)?,
                 Format::Text => print!("{}", exits_text(out.exits, &out.advice)),
+            }
+        }
+        LabCmd::Platform { laps } => {
+            let data: Vec<lap::LapData> = laps
+                .iter()
+                .map(|s| load(store, s, &lap::Want::default()))
+                .collect::<anyhow::Result<_>>()?;
+            let refs: Vec<&lap::LapData> = data.iter().collect();
+            let p = vr_lab::platform::platform(&refs)
+                .context("the laps have no ride heights or damper speeds")?;
+            #[derive(serde::Serialize)]
+            struct Out<'a> {
+                #[serde(flatten)]
+                platform: &'a vr_lab::platform::Platform,
+                changes: Vec<vr_lab::platform::Change>,
+            }
+            let out = Out {
+                platform: &p,
+                changes: vr_lab::platform::changes(&p),
+            };
+            match fmt {
+                Format::Json => crate::out::json(&out)?,
+                Format::Text => print!("{}", platform_text(&p, &out.changes)),
             }
         }
         LabCmd::Tyres { laps } => {
@@ -1015,6 +1045,36 @@ fn exits_text(
                 .map_or(String::new(), |a| format!(" {}: {}", a.phase, a.said));
             let _ = writeln!(out, "  lap {} {:+.3}s{why}", l.lap, l.total_s);
         }
+    }
+    out
+}
+
+/// The platform report: ride heights and rake by speed band, the floor,
+/// the dampers, then the changes.
+fn platform_text(p: &vr_lab::platform::Platform, changes: &[vr_lab::platform::Change]) -> String {
+    use std::fmt::Write;
+    use vr_lab::platform::{BANDS, NAMES};
+    let mut out = String::from("ride (front / rear / rake mm)\n");
+    for (b, h) in BANDS.iter().zip(&p.bands) {
+        let said = h.map_or("--".to_string(), |h| {
+            format!("{:.1} / {:.1} / {:.1}", h.front_mm, h.rear_mm, h.rake_mm())
+        });
+        let _ = writeln!(out, "  {} {said}", b.0);
+    }
+    let _ = writeln!(
+        out,
+        "dampers (fast rebound / rebound / bump / fast bump %), floor"
+    );
+    for (k, name) in NAMES.iter().enumerate() {
+        let d = p.dampers[k].map_or("--".to_string(), |d| {
+            d.share.map(|s| format!("{:.0}", s * 100.0)).join(" / ")
+        });
+        let floor = p.bottom_m[k].map_or("--".to_string(), |m| format!("{m:.0} m"));
+        let low = p.lowest_mm[k].map_or("--".to_string(), |m| format!("{m:.1} mm"));
+        let _ = writeln!(out, "  {name} {d}, on the ground {floor}, lowest {low}");
+    }
+    for c in changes {
+        let _ = writeln!(out, "{}: {} -> {}", c.at, c.symptom, c.change);
     }
     out
 }

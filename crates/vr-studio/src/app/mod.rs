@@ -264,6 +264,8 @@ pub struct View {
     pub lines: Vec<vr_lab::line::CornerLine>,
     /// Each tyre of each lap shown.
     pub tyres: Vec<vr_lab::tyres::LapTyres>,
+    /// Ride heights, the floor and the dampers over the laps shown.
+    pub platform: Option<vr_lab::platform::Platform>,
 }
 
 /// The pedal and the deceleration of each lap through a stop, against the
@@ -2176,12 +2178,9 @@ impl App {
             let laps: Vec<&LapData> = keys.iter().map(|k| self.data[k].as_ref()).collect();
             corners(&laps, &segments)
         };
-        let tyres = vr_lab::tyres::tyres(
-            &keys
-                .iter()
-                .map(|k| self.data[k].as_ref())
-                .collect::<Vec<&LapData>>(),
-        );
+        let shown: Vec<&LapData> = keys.iter().map(|k| self.data[k].as_ref()).collect();
+        let tyres = vr_lab::tyres::tyres(&shown);
+        let platform = vr_lab::platform::platform(&shown);
         let named = |r: &&SegmentRow| {
             !r.segment.name.ends_with("手前") && r.segment.name != vr_server::lake::START_STRAIGHT
         };
@@ -2259,6 +2258,7 @@ impl App {
             balance,
             lines,
             tyres,
+            platform,
         });
         if self
             .view

@@ -186,6 +186,17 @@ fn lab_commands_print_the_kept_race() {
         ),
         "{tyres}"
     );
+    let platform = out(dir, &["platform", &lap1, &lap2]);
+    assert_eq!(
+        platform,
+        "ride (front / rear / rake mm)\n  低速 46.9 / 62.6 / 15.7\n  中速 43.9 / 59.6 / 15.6\n  \
+         高速 38.3 / 52.4 / 14.1\ndampers (fast rebound / rebound / bump / fast bump %), floor\n  \
+         左前 0 / 51 / 49 / 0, on the ground 6 m, lowest 4.8 mm\n  \
+         右前 0 / 50 / 50 / 0, on the ground 0 m, lowest 12.6 mm\n  \
+         左後 0 / 50 / 50 / 0, on the ground 0 m, lowest 25.2 mm\n  \
+         右後 0 / 50 / 50 / 0, on the ground 0 m, lowest 32.7 mm\n\
+         前: 床が路面に当たっている（6 m、車高 5 mm 以下） -> 車高を 1〜2 mm 上げるか、バネかバンプストップを硬く\n"
+    );
     let lines = |t: &str, n: usize| t.lines().take(n).collect::<Vec<_>>().join("\n");
     assert_eq!(
         lines(&brake, 6),

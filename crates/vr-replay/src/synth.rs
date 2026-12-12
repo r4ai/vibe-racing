@@ -679,7 +679,7 @@ impl SynthSource {
             rear + lat_n + long_n,
         ];
         let stiffness = [120_000.0, 120_000.0, 140_000.0, 140_000.0];
-        let base_ride = [0.045, 0.045, 0.060, 0.060];
+        let base_ride = [0.042, 0.042, 0.060, 0.060];
         let brake_bar = if held { 0.0 } else { d.pedal * 120.0 };
         let wheel = |k: usize| {
             let travel = load[k] / stiffness[k] + road(k as u64);

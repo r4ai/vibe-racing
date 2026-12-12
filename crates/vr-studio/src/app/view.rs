@@ -956,10 +956,20 @@ impl App {
                 .spacing(8)
             })
         };
+        let platform = |narrow: bool| {
+            self.view.as_ref().map(|v| {
+                column![
+                    text("車高とダンパー").font(font::semibold()),
+                    platform_body(v.platform.as_ref(), narrow)
+                ]
+                .spacing(8)
+            })
+        };
         let Some(setup) = &r.setup else {
             return scroll_area(
                 column![text("このセッションにはセットアップが残っていません").style(muted)]
                     .push(tyres(false))
+                    .push(platform(false))
                     .spacing(16)
                     .padding(16)
                     .max_width(720),
@@ -1049,6 +1059,8 @@ impl App {
         }
         let mut side = column![]
             .push(tyres(true))
+            .push(Space::new().height(12))
+            .push(platform(true))
             .push(Space::new().height(12))
             .push(text("走行中の調整").font(font::semibold()))
             .spacing(4);
@@ -2050,6 +2062,14 @@ impl App {
                     verified("画面で計算".into()),
                 ]
                 .push(missing)
+                .spacing(8)
+                .into()
+            }),
+            Node::Platform { .. } => lap_panel(&|p: &'a LapPanel| {
+                column![
+                    platform_body(p.platform.as_ref(), self.ai == Ai::Side),
+                    verified("画面で計算".into()),
+                ]
                 .spacing(8)
                 .into()
             }),
@@ -3400,6 +3420,135 @@ fn balance_body<'a>(b: Option<&vr_lab::balance::Balance>, narrow: bool) -> Eleme
         });
     }
     out.into()
+}
+
+/// Ride heights and rake by speed band, each wheel's dampers as a bar of
+/// its time from fast rebound to fast bump with the floor, then the
+/// changes.
+fn platform_body<'a>(p: Option<&vr_lab::platform::Platform>, narrow: bool) -> Element<'a, Message> {
+    use vr_lab::platform::{BANDS, NAMES};
+    let Some(p) = p else {
+        return text("車高とダンパー速度が記録されていません")
+            .size(style::text::SM)
+            .style(muted)
+            .into();
+    };
+    let first = if narrow { 50.0 } else { 80.0 };
+    let head = |t: &str| {
+        text(t.to_string())
+            .size(style::text::XS)
+            .style(muted)
+            .width(Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+    };
+    let cell = |t: String| {
+        text(t)
+            .size(style::text::SM)
+            .font(font::mono())
+            .width(Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+    };
+    let mut table = column![row![
+        text("mm").size(style::text::XS).style(muted).width(first),
+        head("前"),
+        head("後"),
+        head("レーキ")
+    ]]
+    .spacing(4);
+    for (b, h) in BANDS.iter().zip(&p.bands) {
+        let Some(h) = h else { continue };
+        table = table.push(row![
+            text(b.0).size(style::text::SM).width(first),
+            cell(format!("{:.1}", h.front_mm)),
+            cell(format!("{:.1}", h.rear_mm)),
+            cell(format!("{:.1}", h.rake_mm())),
+        ]);
+    }
+    // The dampers: a bar each, fast rebound to fast bump.
+    let shades = [0.9_f32, 0.45, 0.45, 0.9];
+    let blue = Color::from_rgb8(0x60, 0xa5, 0xfa);
+    let amber = Color::from_rgb8(0xfb, 0xbf, 0x24);
+    let mut dampers = column![row![
+        Space::new().width(first),
+        text("← 伸び")
+            .size(style::text::XS)
+            .style(muted)
+            .width(Fill),
+        text("縮み →")
+            .size(style::text::XS)
+            .style(muted)
+            .width(Fill)
+            .align_x(iced::alignment::Horizontal::Right),
+    ]]
+    .spacing(4);
+    for (k, name) in NAMES.iter().enumerate() {
+        let Some(d) = p.dampers[k] else { continue };
+        let mut bar = row![].height(10);
+        for (j, s) in d.share.iter().enumerate() {
+            let parts = (s * 1000.0).round() as u16;
+            if parts == 0 {
+                continue;
+            }
+            let color = paint_fade(if j < 2 { blue } else { amber }, shades[j]);
+            bar = bar.push(
+                container(Space::new())
+                    .width(iced::Length::FillPortion(parts))
+                    .height(10)
+                    .style(move |_: &Theme| container::Style {
+                        background: Some(color.into()),
+                        ..Default::default()
+                    }),
+            );
+        }
+        let floor = p.bottom_m[k]
+            .filter(|m| *m > 0.0)
+            .map(|m| format!("底づき {m:.0} m"));
+        dampers = dampers.push(
+            row![text(*name).size(style::text::SM).width(first), bar]
+                .push(floor.map(|f| text(f).size(style::text::XS).style(muted)))
+                .spacing(8)
+                .align_y(Center),
+        );
+    }
+    let note = text(format!(
+        "車高は速度帯ごとの時間平均。ダンパーは動いていた時間の割合で、濃い所が {:.0} mm/s 以上（路面と縁石）。床は車高 {:.0} mm 以下",
+        vr_lab::platform::FAST_MMS,
+        vr_lab::platform::BOTTOM_MM
+    ))
+    .size(style::text::XS)
+    .style(muted)
+    .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
+    let mut out = column![table, dampers, note].spacing(10);
+    let changes = vr_lab::platform::changes(p);
+    if changes.is_empty() {
+        out = out.push(
+            text("車高とダンパーに偏りはありません")
+                .size(style::text::SM)
+                .style(muted),
+        );
+    }
+    for c in changes {
+        out = out.push(
+            row![
+                badge(c.at).variant(badge::Variant::Outline),
+                column![
+                    text(c.change).size(style::text::SM).font(font::semibold()),
+                    text(c.symptom)
+                        .size(style::text::XS)
+                        .style(muted)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(2)
+            ]
+            .spacing(10)
+            .align_y(Center),
+        );
+    }
+    out.into()
+}
+
+fn paint_fade(c: Color, a: f32) -> Color {
+    Color { a, ..c }
 }
 
 /// The tyres over the laps shown, laid out as on the car seen from

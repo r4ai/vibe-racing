@@ -194,6 +194,12 @@ pub enum Node {
     Understeer {
         laps: Vec<String>,
     },
+    /// The platform over the laps: ride heights front and rear by speed
+    /// band and the rake, the floor on the road, the dampers' speeds, and
+    /// the changes. Worked out by the studio.
+    Platform {
+        laps: Vec<String>,
+    },
     /// Each tyre over the laps: temperature across the tread against its
     /// window, pressure, wear, and the pressure, camber and balance changes
     /// they ask for. Worked out by the studio.
@@ -290,6 +296,7 @@ impl Node {
             | Node::Understeer { laps }
             | Node::CornerLine { laps, .. }
             | Node::TyreWindow { laps }
+            | Node::Platform { laps }
             | Node::Measure { laps, .. }
             | Node::Histogram { laps, .. } => laps,
             _ => &[],
@@ -795,6 +802,7 @@ pub fn catalog() -> Value {
         component("BrakeStop", "one braking zone (corner, else the worst): each lap's pedal from its brake point, time lost per part (before, onset, hold, release, turn-in) and what to do; computed by the studio", serde_json::json!({"laps": laps, "corner": {"type": "string"}}), &["laps"]),
         component("BrakeBalance", "which axle reaches the limit first under braking over every stop, and the brake bias step that follows with its assumptions and certainty; computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
         component("CornerExit", "the exit after a braking zone (corner, else the worst): each lap's throttle from back on, time lost per part (to back on, to full, straight), lifts, rear spin, exit speed and what to do; computed by the studio", serde_json::json!({"laps": laps, "corner": {"type": "string"}}), &["laps"]),
+        component("Platform", "ride heights front and rear by speed band and the rake, metres with the floor on the road, the dampers' speeds (rebound/bump, slow/fast) over the laps, and the changes; computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
         component("TyreWindow", "each tyre over the laps: outer/middle/inner temperature against its window, pressure, wear, and the pressure, camber and balance changes the spread asks for; computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
         component("CornerLine", "the line through a corner (corner, else the worst): the laps' lines from above laid on the first's, where each turns in, its apex and tightest radius, metres inside or outside the first's line and what to do; computed by the studio", serde_json::json!({"laps": laps, "corner": {"type": "string"}}), &["laps"]),
         component("Understeer", "how the car turns for its steering over the laps: understeer (steering degrees per G) by part of the corner (entry, middle, power) and speed band, and the setup change its lean asks for; computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
@@ -826,6 +834,7 @@ Stat{label,value,delta,tone:good|bad,source} Table{columns:[…],rows:[[…]],so
 CornerTable{laps}（コーナーごとの損。画面が周から計算するので、数を写すより確か）
 BrakeStop{laps,corner}（1 つのブレーキの踏み方を重ね、踏み込み・保持・抜きなどの区間ごとの損と直し方を画面が計算。corner は `vr lab brake` のコーナー名）
 CornerExit{laps,corner}（そのコーナーの立ち上がり: アクセルを戻す所・全開までの時間・踏み直し・後輪の空転・立ち上がりの速度と、区間ごとの損。`vr lab exits` のコーナー名）
+Platform{laps}（速度帯ごとの前後の車高とレーキ、底づき、ダンパー速度の分布と提案。`vr lab platform` と同じ数）
 TyreWindow{laps}（タイヤごとの外・中・内の温度と窓、空気圧、摩耗、空気圧・キャンバーの提案。`vr lab tyres` と同じ数）
 CornerLine{laps,corner}（そのコーナーのライン: 上から見た線、切り始め・頂点・最小半径、基準のラインより内か外か。`vr lab lines` のコーナー名）
 Understeer{laps}（進入・旋回・立ち上がり × 低速・中速・高速のアンダーステアの量と、そこから出るセットアップの提案。画面が計算。`vr lab balance` と同じ数）
@@ -1147,7 +1156,7 @@ mod tests {
         let c = catalog();
         assert_eq!(c["catalogId"], CATALOG_ID);
         let names: Vec<&String> = c["components"].as_object().unwrap().keys().collect();
-        assert_eq!(names.len(), 23);
+        assert_eq!(names.len(), 24);
         assert_eq!(
             c["components"]["BrakeStop"]["required"],
             json!(["id", "component", "laps"])
