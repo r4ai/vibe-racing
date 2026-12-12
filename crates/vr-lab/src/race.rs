@@ -79,12 +79,13 @@ pub fn finish_gap(r: &SessionRecord, s: &StandingRow) -> Option<f64> {
     crossed().or(s.gap_to_leader_s)
 }
 
-/// The best lap of a session that counts.
+/// The best of a session's laps that count for pace ([`crate::sheet::counts`]).
 pub fn best_lap(r: &SessionRecord) -> Option<f64> {
     r.laps
         .iter()
-        .filter(|l| !l.invalid)
-        .filter_map(|l| l.time_s)
+        .zip(crate::sheet::counts(r))
+        .filter(|(_, counts)| *counts)
+        .filter_map(|(l, _)| l.time_s)
         .min_by(f64::total_cmp)
 }
 
@@ -1055,9 +1056,13 @@ mod tests {
         r.laps = vec![lap(1, 100.0), lap(2, 190.0), lap(3, 280.0)];
         r.laps[0].time_s = Some(95.0);
         r.laps[1].time_s = None;
-        // Lap 3 is invalid.
+        // Lap 3 is invalid, lap 1 the first: none counts for pace.
         r.laps[2].time_s = Some(80.0);
-        assert_eq!(best_lap(&r), Some(95.0));
+        assert_eq!(best_lap(&r), None);
+        let mut four = r.clone();
+        four.laps.push(lap(4, 370.0));
+        four.laps[3].time_s = Some(97.0);
+        assert_eq!(best_lap(&four), Some(97.0));
         assert_eq!(best_clean(&r), Some(1));
         // A lap in the pits does not count either.
         r.laps[0].pit = true;
