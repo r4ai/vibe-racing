@@ -212,7 +212,7 @@ fn main() {
     let _ = app.update(Message::Mode(Show::Brakes));
     let _ = app.update(Message::BrakeGraph(Interaction::Hover(Some(0.4))));
     render("brakes", &app, &theme);
-    render_at("brakes-tall", &app, &theme, 1700.0);
+    render_at("brakes-tall", &app, &theme, 2500.0);
 
     let _ = app.update(Message::Mode(Show::Sheet));
     render("sheet", &app, &theme);
@@ -336,7 +336,7 @@ fn main() {
     let brakes = r#"T5 でピークが 5 ポイント低く、保持で 0.05 秒失っています。前輪だけが先に限界に達しています。
 ```a2ui
 {"version":"1.0","createSurface":{"surfaceId":"brakes","catalogId":"vr:telemetry/1","metadata":{"title":"T5 のブレーキ・立ち上がりと前後バランス"}}}
-{"version":"1.0","updateComponents":{"surfaceId":"brakes","components":[{"id":"root","component":"Column","children":["todo","stop","exit","balance"]},{"id":"todo","component":"Callout","text":"次の走行: T5 はピークまで 98 % を踏み切る。ブレーキバランスは 0.5 % 後ろへ"},{"id":"stop","component":"BrakeStop","laps":["best","L5"],"corner":"T5"},{"id":"exit","component":"CornerExit","laps":["best","L5"],"corner":"T5"},{"id":"balance","component":"BrakeBalance","laps":["best","L2","L3","L5"]}]}}
+{"version":"1.0","updateComponents":{"surfaceId":"brakes","components":[{"id":"root","component":"Column","children":["todo","stop","exit","turn","balance"]},{"id":"todo","component":"Callout","text":"次の走行: T5 はピークまで 98 % を踏み切る。ブレーキバランスは 0.5 % 後ろへ"},{"id":"stop","component":"BrakeStop","laps":["best","L5"],"corner":"T5"},{"id":"exit","component":"CornerExit","laps":["best","L5"],"corner":"T5"},{"id":"turn","component":"Understeer","laps":["best","L2","L3","L5"]},{"id":"balance","component":"BrakeBalance","laps":["best","L2","L3","L5"]}]}}
 ```
 "#;
     let _ = app.update(agent(AgentEvent::Chunk {
@@ -351,5 +351,5 @@ fn main() {
     }));
     let _ = app.update(Message::Mode(Show::Brakes));
     render("dock-brakes", &app, &theme);
-    render_at("dock-brakes-tall", &app, &theme, 1700.0);
+    render_at("dock-brakes-tall", &app, &theme, 2500.0);
 }

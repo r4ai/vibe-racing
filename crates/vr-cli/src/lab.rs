@@ -105,6 +105,14 @@ pub enum LabCmd {
         #[arg(required = true)]
         laps: Vec<String>,
     },
+    /// How the car turns for its steering: understeer by part of the
+    /// corner and speed band for each lap, each corner against the first,
+    /// and what the lean of the balance asks of the setup.
+    Balance {
+        /// `SESSION:LAP` each; the first is the reference.
+        #[arg(required = true)]
+        laps: Vec<String>,
+    },
     /// Channels of laps at the same distances, for a graph: every `--step`
     /// metres, with the time behind the first lap.
     Trace {
@@ -501,6 +509,52 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 Format::Text => print!("{}", exits_text(out.exits, &out.advice)),
             }
         }
+        LabCmd::Balance { laps } => {
+            let data: Vec<lap::LapData> = laps
+                .iter()
+                .map(|s| load(store, s, &lap::Want::default()))
+                .collect::<anyhow::Result<_>>()?;
+            let reference = &data[0];
+            let record = store.find(&reference.session)?;
+            let o = compare::overlay(&data, 1.0);
+            if o.grid.is_empty() {
+                bail!("the laps have no distance in common");
+            }
+            let segs = compare::segments(record.track.as_deref(), reference.length_m);
+            let zones = vr_lab::brake::zones(&o, &segs, 0);
+            let b = vr_lab::balance::balance(&o, &zones, 0)
+                .context("the first lap has no steering, yaw rate, speed and lateral G to fit")?;
+            #[derive(serde::Serialize)]
+            struct Out<'a> {
+                #[serde(flatten)]
+                balance: &'a vr_lab::balance::Balance,
+                /// Per lap: the parts (index into the phases, and whether
+                /// more understeer) that differ in most corners.
+                shifts: Vec<Vec<(usize, bool)>>,
+                /// Per lap, per corner: the part steered most differently,
+                /// leaving out the lap's shifts.
+                advice: Vec<Vec<Option<(&'static str, String)>>>,
+            }
+            let out = Out {
+                balance: &b,
+                shifts: (0..data.len())
+                    .map(|i| vr_lab::balance::shifts(&b.corners, i))
+                    .collect(),
+                advice: (0..data.len())
+                    .map(|i| {
+                        let skip = vr_lab::balance::shifts(&b.corners, i);
+                        b.corners
+                            .iter()
+                            .map(|c| vr_lab::balance::advice(c, i, &skip))
+                            .collect()
+                    })
+                    .collect(),
+            };
+            match fmt {
+                Format::Json => crate::out::json(&out)?,
+                Format::Text => print!("{}", balance_text(&b, &out.shifts, &out.advice)),
+            }
+        }
         LabCmd::Brake { laps } => {
             let data: Vec<lap::LapData> = laps
                 .iter()
@@ -890,6 +944,78 @@ fn exits_text(
                 .and_then(|a| a.get(k)?.as_ref())
                 .map_or(String::new(), |a| format!(" {}: {}", a.phase, a.said));
             let _ = writeln!(out, "  lap {} {:+.3}s{why}", l.lap, l.total_s);
+        }
+    }
+    out
+}
+
+/// The balance report as lines: the fit, each lap's table of understeer
+/// by part and speed, the setup, then each corner's differences.
+fn balance_text(
+    b: &vr_lab::balance::Balance,
+    shifts: &[Vec<(usize, bool)>],
+    advice: &[Vec<Option<(&'static str, String)>>],
+) -> String {
+    use std::fmt::Write;
+    use vr_lab::balance::{BANDS, PHASES};
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "steering gain {:.1}, understeer gradient {:.1} deg/G",
+        b.fit.gain, b.fit.gradient
+    );
+    let cell = |c: &Option<vr_lab::balance::Cell>| {
+        c.map_or("      -".to_string(), |c| format!("{:>7.1}", c.per_g))
+    };
+    for l in b.laps.iter().chain([&b.all]) {
+        let name = if l.lap == 0 {
+            "all laps".to_string()
+        } else {
+            format!("lap {}", l.lap)
+        };
+        let _ = writeln!(
+            out,
+            "{name} (deg/G){}",
+            BANDS
+                .iter()
+                .map(|b| format!(" {:>5}", b.0))
+                .collect::<String>()
+        );
+        for (p, row) in l.cells.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "  {:<6}{}",
+                PHASES[p],
+                row.iter().map(cell).collect::<String>()
+            );
+        }
+    }
+    for s in &b.setup {
+        let _ = writeln!(out, "setup: {} -> {} ({})", s.symptom, s.change, s.why);
+    }
+    for (i, each) in shifts.iter().enumerate() {
+        for &(p, more) in each {
+            let said = vr_lab::balance::shift_text(p, more);
+            let _ = writeln!(out, "lap {}: {said}", b.laps[i].lap);
+        }
+    }
+    for (k, c) in b.corners.iter().enumerate() {
+        let deg = |v: &Option<f64>| v.map_or("-".to_string(), |v| format!("{v:.1}"));
+        let r = &c.laps[0];
+        let _ = writeln!(
+            out,
+            "{} ({:.0}-{:.0} m): {} / {} / {}",
+            c.corner,
+            c.from_m,
+            c.to_m,
+            deg(&r[0]),
+            deg(&r[1]),
+            deg(&r[2])
+        );
+        for (i, said) in advice.iter().enumerate().skip(1) {
+            if let Some((part, said)) = said.get(k).and_then(Option::as_ref) {
+                let _ = writeln!(out, "  lap {} {part}: {said}", b.laps[i].lap);
+            }
         }
     }
     out

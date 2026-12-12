@@ -736,10 +736,23 @@ impl SynthSource {
             .max(2500.0),
         );
         let car_t = &mut p.car;
+        // The car steers more than its path needs, more in fast turns as
+        // the front loses downforce and on the power, and on some laps a
+        // little less on the brakes: degrees at the wheels per G.
+        let kmh = v * 3.6;
+        let lean = if d.pedal > 0.05 {
+            0.3 - 0.4 * noise(d.lap_no as u64 + 1000, 5).abs()
+        } else if d.throttle >= 0.5 {
+            0.9 + 0.2 * noise(d.lap_no as u64 + 1100, 5)
+        } else {
+            0.5 + 0.5 * ((kmh - 100.0) / 80.0).clamp(0.0, 1.0)
+        };
+        let turn = d.circuit.curvature[i as usize % d.circuit.curvature.len()].signum();
+        let understeer = turn * c.steering_ratio * (lean * lat_g.abs()).to_radians();
         car_t.steering_rad = Some(if v < 0.5 {
             0.0
         } else {
-            s.steering_rad + jitter(2, 0.002)
+            s.steering_rad + understeer + jitter(2, 0.002)
         });
         car_t.lat_accel_mps2 = Some(lat_g * 9.806_65 + jitter(3, 0.15));
         car_t.long_accel_mps2 = Some(long_g * 9.806_65 + jitter(4, 0.15));

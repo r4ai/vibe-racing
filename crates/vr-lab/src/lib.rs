@@ -5,6 +5,7 @@
 //! The studio (`vr-studio`) and the command line (`vr lab`) both go through
 //! here, so a person and an agent see the same numbers.
 
+pub mod balance;
 pub mod board;
 pub mod brake;
 pub mod channels;

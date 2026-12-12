@@ -713,6 +713,26 @@ impl App {
         ]
         .push((v.names.len() > 1).then(|| card("次の走行で", advice)))
         .push(exit)
+        .push(v.balance.as_ref().map(|b| {
+            let here = b.corners.get(self.stop().unwrap_or(0));
+            column![
+                section("曲がり方"),
+                row![
+                    card(
+                        "このコーナーのアンダー",
+                        here.map_or_else(
+                            || Space::new().into(),
+                            |c| corner_turning(c, &b.corners, &v.names)
+                        )
+                    )
+                    .width(iced::Length::FillPortion(2)),
+                    card("車のバランス", balance_body(Some(b), false))
+                        .width(iced::Length::FillPortion(3)),
+                ]
+                .spacing(12),
+            ]
+            .spacing(12)
+        }))
         .push(card("前後バランスとブレーキバランス", self.bias_card(v)))
         .spacing(12)
         .padding(12);
@@ -1935,6 +1955,14 @@ impl App {
                     verified("画面で計算".into()),
                 ]
                 .push(missing)
+                .spacing(8)
+                .into()
+            }),
+            Node::Understeer { .. } => lap_panel(&|p: &'a LapPanel| {
+                column![
+                    balance_body(p.balance.as_ref(), self.ai == Ai::Side),
+                    verified("画面で計算".into()),
+                ]
                 .spacing(8)
                 .into()
             }),
@@ -3196,6 +3224,149 @@ fn exit_advice<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Element<'a, Mess
             .collect(),
         names,
     )
+}
+
+/// How the car turns over the laps: steering degrees per G left over
+/// (understeer) by part of the corner and speed band, then what the lean
+/// asks of the setup. Narrow, the reasons go under the change.
+fn balance_body<'a>(b: Option<&vr_lab::balance::Balance>, narrow: bool) -> Element<'a, Message> {
+    use vr_lab::balance::{BANDS, PHASES};
+    let Some(b) = b else {
+        return text("ハンドル角・ヨーレート・速度・横 G がそろわず、曲がり方はわかりません")
+            .size(style::text::SM)
+            .style(muted)
+            .into();
+    };
+    let head = |t: &str| {
+        text(t.to_string())
+            .size(style::text::XS)
+            .style(muted)
+            .width(Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+    };
+    let first = if narrow { 80.0 } else { 110.0 };
+    let mut table = column![BANDS.iter().fold(
+        row![text("°/G").size(style::text::XS).style(muted).width(first)],
+        |r, band| r.push(head(&if band.2.is_finite() {
+            format!("{} 〜{:.0}", band.0, band.2)
+        } else {
+            format!("{} {:.0}〜", band.0, band.1)
+        }))
+    )]
+    .spacing(4);
+    for (p, cells) in b.all.cells.iter().enumerate() {
+        table = table.push(cells.iter().fold(
+            row![text(PHASES[p]).size(style::text::SM).width(first)],
+            |r, c| {
+                r.push(
+                    text(c.map_or("--".into(), |c| format!("{:.1}", c.per_g)))
+                        .size(style::text::SM)
+                        .font(font::mono())
+                        .width(Fill)
+                        .align_x(iced::alignment::Horizontal::Right),
+                )
+            },
+        ));
+    }
+    let note =
+        text("アンダーの量: 切った舵のうち曲がらずに余った角度（ハンドル、横 G 1 あたり、km/h ごと）。0 でニュートラル、マイナスはオーバー。表示中の全周")
+            .size(style::text::XS)
+            .style(muted)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
+    let mut out = column![table, note].spacing(8);
+    if b.setup.is_empty() {
+        out = out.push(
+            text("速さと区間で偏りはありません。セットアップを変える理由は見当たりません")
+                .size(style::text::SM)
+                .style(muted),
+        );
+    }
+    for s in &b.setup {
+        let why = text(s.why.clone()).size(style::text::XS).style(muted);
+        let said = column![
+            text(s.symptom).size(style::text::SM).font(font::semibold()),
+            text(s.change)
+                .size(style::text::SM)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        ]
+        .spacing(2);
+        out = out.push(if narrow {
+            Element::from(column![said, why].spacing(2))
+        } else {
+            row![said.width(Fill), why].spacing(10).into()
+        });
+    }
+    out.into()
+}
+
+/// Each lap's steering left over in each part of one corner, the
+/// reference first, then what each lap compared does differently.
+fn corner_turning<'a>(
+    c: &vr_lab::balance::CornerBalance,
+    all: &[vr_lab::balance::CornerBalance],
+    names: &[String],
+) -> Element<'a, Message> {
+    let head = |t: &str| {
+        text(t.to_string())
+            .size(style::text::XS)
+            .style(muted)
+            .width(Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+    };
+    let mut table = column![vr_lab::balance::PHASES.iter().fold(
+        row![
+            text(format!("°/G（基準 {}）", names.first().map_or("", String::as_str)))
+                .size(style::text::XS)
+                .style(muted)
+                .width(110)
+        ],
+        |r, p| r.push(head(p))
+    )]
+    .spacing(4);
+    for (i, (n, l)) in names.iter().zip(&c.laps).enumerate() {
+        table = table.push(l.iter().fold(
+            row![
+                text(n.clone())
+                    .size(style::text::SM)
+                    .color(LAP_COLORS[i % LAP_COLORS.len()])
+                    .width(110)
+            ],
+            |r, d| {
+                r.push(
+                    text(d.map_or("--".into(), |d| format!("{d:.1}")))
+                        .size(style::text::SM)
+                        .font(font::mono())
+                        .width(Fill)
+                        .align_x(iced::alignment::Horizontal::Right),
+                )
+            },
+        ));
+    }
+    let mut out = column![table].spacing(8);
+    for (i, n) in names.iter().enumerate().skip(1) {
+        let shifts = vr_lab::balance::shifts(all, i);
+        let said = shifts
+            .iter()
+            .map(|&(p, more)| ("全体", vr_lab::balance::shift_text(p, more)))
+            .chain(vr_lab::balance::advice(c, i, &shifts));
+        for (part, said) in said {
+            out = out.push(
+                row![
+                    text(n.clone())
+                        .size(style::text::SM)
+                        .color(LAP_COLORS[i % LAP_COLORS.len()])
+                        .width(40),
+                    badge(part).variant(badge::Variant::Outline),
+                    text(said)
+                        .size(style::text::SM)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(10)
+                .align_y(Center),
+            );
+        }
+    }
+    out.into()
 }
 
 /// One line for each lap compared with something to do: the part, the

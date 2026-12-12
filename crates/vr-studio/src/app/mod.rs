@@ -257,6 +257,9 @@ pub struct View {
     /// The exit after each stop, with each lap's throttle and speed
     /// against the time since it went back on.
     pub exits: Vec<(vr_lab::exit::Exit, BrakePlot)>,
+    /// How the car turns for its steering, by part of the corner and
+    /// speed, and in each corner.
+    pub balance: Option<vr_lab::balance::Balance>,
 }
 
 /// The pedal and the deceleration of each lap through a stop, against the
@@ -283,16 +286,18 @@ pub fn brake_zones(
     data: &[&LapData],
     segments: &[vr_lab::Segment],
 ) -> Vec<(vr_lab::brake::Zone, BrakePlot)> {
-    corners(data, segments).0
+    corners(data, segments).stops
 }
 
 /// The stops and the exits of laps, and their plots: the exit plot holds
 /// the throttle where the brake plot holds the pedal, and the speed where
-/// it holds the deceleration.
-pub type Corners = (
-    Vec<(vr_lab::brake::Zone, BrakePlot)>,
-    Vec<(vr_lab::exit::Exit, BrakePlot)>,
-);
+/// it holds the deceleration. With them, how the car turns in each.
+#[derive(Debug, Clone, Default)]
+pub struct Corners {
+    pub stops: Vec<(vr_lab::brake::Zone, BrakePlot)>,
+    pub exits: Vec<(vr_lab::exit::Exit, BrakePlot)>,
+    pub balance: Option<vr_lab::balance::Balance>,
+}
 
 /// The stops and the exits of laps, the first lap the reference.
 pub fn corners(data: &[&LapData], segments: &[vr_lab::Segment]) -> Corners {
@@ -317,6 +322,7 @@ pub fn corners(data: &[&LapData], segments: &[vr_lab::Segment]) -> Corners {
             (e, plot)
         })
         .collect();
+    let balance = vr_lab::balance::balance(&o, &zones, 0);
     let stops = zones
         .into_iter()
         .map(|z| {
@@ -324,7 +330,11 @@ pub fn corners(data: &[&LapData], segments: &[vr_lab::Segment]) -> Corners {
             (z, plot)
         })
         .collect();
-    (stops, exits)
+    Corners {
+        stops,
+        exits,
+        balance,
+    }
 }
 
 /// The plot of an exit: from [`PLOT_BEFORE`] ahead of each lap's throttle
@@ -2140,7 +2150,11 @@ impl App {
         let segments = compare::segments(track.as_deref(), reference.length_m);
         let rows = compare::by_segment(&overlay, &segments, 0);
         let ideal = compare::ideal(&rows);
-        let (brakes, exits) = {
+        let Corners {
+            stops: brakes,
+            exits,
+            balance,
+        } = {
             let laps: Vec<&LapData> = keys.iter().map(|k| self.data[k].as_ref()).collect();
             corners(&laps, &segments)
         };
@@ -2218,6 +2232,7 @@ impl App {
             stretches,
             brakes,
             exits,
+            balance,
         });
         if self
             .view
@@ -2522,6 +2537,10 @@ mod tests {
         assert_eq!((e.corner.as_str(), e.from_m), (z.corner.as_str(), z.to_m));
         assert!((loss(worst) - z.laps[1].total_s - e.laps[1].total_s).abs() < 1e-12);
         assert_eq!(corner_loss(z, &[]), Some(z.laps[1].total_s));
+        // How the car turns, in the same corners.
+        let b = v.balance.as_ref().unwrap();
+        assert_eq!(b.corners.len(), v.brakes.len());
+        assert_eq!(b.corners[worst].corner, z.corner);
         assert_eq!(eplot.brake.len(), 2, "the throttle of each lap");
         assert!(
             eplot.brake[0][zero] >= vr_lab::stats::PEDAL_ON_PCT,
@@ -3148,12 +3167,15 @@ mod tests {
             app.coach().panels[&id].brakes.is_empty(),
             "a graph has no stops"
         );
-        let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"b\",\"component\":\"BrakeStop\",\"laps\":[\"L3\",\"L2\"],\"corner\":\"T5\"},{\"id\":\"f\",\"component\":\"BrakeBalance\",\"laps\":[\"L3\"]},{\"id\":\"e\",\"component\":\"CornerExit\",\"laps\":[\"L3\",\"L2\"]}]}}\n"));
+        assert!(app.coach().panels[&id].balance.is_none());
+        let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"b\",\"component\":\"BrakeStop\",\"laps\":[\"L3\",\"L2\"],\"corner\":\"T5\"},{\"id\":\"f\",\"component\":\"BrakeBalance\",\"laps\":[\"L3\"]},{\"id\":\"e\",\"component\":\"CornerExit\",\"laps\":[\"L3\",\"L2\"]},{\"id\":\"u\",\"component\":\"Understeer\",\"laps\":[\"L3\",\"L2\"]}]}}\n"));
         settle(&mut app);
-        for c in ["b", "f", "e"] {
+        for c in ["b", "f", "e", "u"] {
             let p = &app.coach().panels[&("t1".to_string(), c.to_string())];
             assert!(p.brakes.len() >= 8, "{c}: {}", p.brakes.len());
             assert!(p.exits.len() >= 8, "{c}: {}", p.exits.len());
+            let b = p.balance.as_ref().unwrap();
+            assert_eq!(b.corners.len(), p.brakes.len(), "{c}");
             assert_eq!(p.brakes[0].0.laps[0].lap, 3);
         }
         // An answer opens in the graphs: its laps, its stretch.

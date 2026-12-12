@@ -1,0 +1,746 @@
+//! How much the car turns for the steering it is given: understeer and
+//! oversteer by part of the corner and by speed, and what in the setup a
+//! lean of the balance asks for.
+//!
+//! A car that grips turns as its geometry says: the steering needed is the
+//! steering ratio times the wheelbase times the curvature of its path (yaw
+//! rate over speed). Steering more than that is understeer, less (or
+//! against the turn) is oversteer. Games do not publish the ratio or the
+//! wheelbase, so their product is fitted on the reference lap, together
+//! with the lap's understeer gradient: steering = gain × curvature +
+//! gradient × lateral G. Different speeds tell the two apart, as a slow
+//! corner turns tight at little G and a fast one wide at much. The fit
+//! takes the middle of the slow corners only (of all but the fast ones
+//! where too few), the car off the pedals and with little downforce: there
+//! the balance is the mechanical one, and the rest is read against it. The angle is at the
+//! steering wheel, in degrees.
+
+use serde::Serialize;
+
+use crate::brake::Zone;
+use crate::compare::{Aligned, Overlay};
+use crate::stats::PEDAL_ON_PCT;
+
+/// The parts of a corner: on the brakes, off both pedals or balancing on
+/// the throttle, on the power.
+pub const PHASES: [&str; 3] = ["進入", "旋回", "立ち上がり"];
+/// Speed bands, km/h from and to: aero shows in the fast one.
+pub const BANDS: [(&str, f64, f64); 3] = [
+    ("低速", 0.0, 100.0),
+    ("中速", 100.0, 160.0),
+    ("高速", 160.0, f64::INFINITY),
+];
+/// Throttle from which the car is on the power, and the push forward that
+/// it must give where recorded: flat out through a fast turn the car is in
+/// the middle of it, not leaving it.
+pub const POWER_PCT: f64 = 50.0;
+pub const POWER_G: f64 = 0.05;
+/// Slower than this the geometry says little; less G is not a corner.
+pub const MIN_KMH: f64 = 54.0;
+pub const CORNER_G: f64 = 0.3;
+/// Rows a fit needs.
+pub const FIT_ROWS: usize = 50;
+/// Seconds a cell of the table needs, a part of a corner.
+pub const CELL_S: f64 = 0.5;
+pub const PART_S: f64 = 0.2;
+/// Gradients (steering degrees per G) apart by this, and by
+/// [`LEAN_SHARE`] of the middle of the slow corners, lean the car.
+pub const LEAN_DEG_PER_G: f64 = 3.0;
+pub const LEAN_SHARE: f64 = 0.25;
+/// A corner's gradient within this of the reference is the same.
+pub const SAME_PER_G: f64 = 3.0;
+/// A lap leaning the same way in this share of the corners has the car or
+/// the tyres changed, not the driving: said once for the lap.
+pub const SHIFT_SHARE: f64 = 0.6;
+
+/// The car's steering against its path, fitted on one lap.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Gain {
+    /// Steering degrees per degree of path curvature per metre: steering
+    /// ratio × wheelbase.
+    pub gain: f64,
+    /// Steering degrees more per G of cornering: the lap's understeer
+    /// gradient.
+    pub gradient: f64,
+    /// -1 where the steering and the yaw rate count left the other way.
+    pub sign: f64,
+    /// -1 where the lateral G and the yaw rate do.
+    pub lat_sign: f64,
+}
+
+/// A part of the corners in a speed band.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Cell {
+    /// Time-weighted mean understeer, steering degrees: below zero is
+    /// oversteer.
+    pub deg: f64,
+    /// The same per G of cornering.
+    pub per_g: f64,
+    pub lat_g: f64,
+    pub seconds: f64,
+}
+
+/// One lap: by part (rows) and speed band (columns), then each part over
+/// all speeds.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LapBalance {
+    pub lap: i32,
+    pub cells: [[Option<Cell>; 3]; 3],
+    pub parts: [Option<Cell>; 3],
+}
+
+/// One corner: each lap's understeer per G in each part.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CornerBalance {
+    pub corner: String,
+    pub from_m: f64,
+    pub to_m: f64,
+    /// The reference first.
+    pub laps: Vec<[Option<f64>; 3]>,
+}
+
+/// A lean of the balance and the change that answers it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Setup {
+    pub symptom: &'static str,
+    pub change: &'static str,
+    /// The numbers it rests on.
+    pub why: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Balance {
+    pub fit: Gain,
+    /// The reference first.
+    pub laps: Vec<LapBalance>,
+    /// All laps together.
+    pub all: LapBalance,
+    pub corners: Vec<CornerBalance>,
+    pub setup: Vec<Setup>,
+}
+
+struct Rows<'a> {
+    steer: &'a [f64],
+    yaw: &'a [f64],
+    speed: &'a [f64],
+    lat: &'a [f64],
+}
+
+fn rows(l: &Aligned) -> Option<Rows<'_>> {
+    Some(Rows {
+        steer: l.channels.get("steer_deg")?,
+        yaw: l.channels.get("yaw_dps")?,
+        speed: l.channels.get("speed_kmh")?,
+        lat: l.channels.get("lat_g")?,
+    })
+}
+
+/// Rows in a corner fast enough to read: path curvature (degrees per
+/// metre, unsigned), steering into the turn and lateral G. The G must pull
+/// the way the car yaws: where they disagree the car is changing
+/// direction, and the steering says nothing of its balance.
+fn cornering(r: &Rows, i: usize, sign: f64, lat_sign: f64) -> Option<(f64, f64, f64)> {
+    let (s, y, v, g) = (r.steer[i], r.yaw[i], r.speed[i], r.lat[i]);
+    if !(s.is_finite() && y.is_finite() && v.is_finite() && g.is_finite()) {
+        return None;
+    }
+    if v < MIN_KMH || g.abs() < CORNER_G || y == 0.0 || (g * lat_sign).signum() != y.signum() {
+        return None;
+    }
+    let turn = y.signum();
+    Some((y.abs() / (v / 3.6), s * turn * sign, g.abs()))
+}
+
+/// The gain and gradient of `l`, fitted in the middle of the slow
+/// corners, or of all but the fast ones where too few: none without steering, yaw, speed and
+/// lateral G, or with too few corners to fit.
+pub fn fit(l: &Aligned) -> Option<Gain> {
+    let r = rows(l)?;
+    let n = r.steer.len();
+    let against = |a: &[f64]| {
+        let sum: f64 = (0..n)
+            .filter(|&i| a[i].is_finite() && r.yaw[i].is_finite())
+            .map(|i| a[i] * r.yaw[i])
+            .sum();
+        if sum < 0.0 { -1.0 } else { 1.0 }
+    };
+    let (sign, lat_sign) = (against(r.steer), against(r.lat));
+    // The middle of the slow corners, or of all but the fast ones where
+    // too few: on the pedals and with downforce the balance changes with
+    // what is measured.
+    let mid = |top: f64| -> Vec<(f64, f64, f64)> {
+        (0..n)
+            .filter(|&i| part(l, i) == 1 && r.speed[i] < top)
+            .filter_map(|i| cornering(&r, i, sign, lat_sign))
+            .collect()
+    };
+    let slow = mid(BANDS[0].2);
+    let pts = if slow.len() >= FIT_ROWS {
+        slow
+    } else {
+        mid(BANDS[1].2)
+    };
+    if pts.len() < FIT_ROWS {
+        return None;
+    }
+    let (mut xx, mut xg, mut gg, mut xy, mut gy) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for &(x, y, g) in &pts {
+        xx += x * x;
+        xg += x * g;
+        gg += g * g;
+        xy += x * y;
+        gy += g * y;
+    }
+    let det = xx * gg - xg * xg;
+    if det.abs() <= f64::EPSILON * xx * gg {
+        return None;
+    }
+    Some(Gain {
+        gain: (xy * gg - gy * xg) / det,
+        gradient: (gy * xx - xy * xg) / det,
+        sign,
+        lat_sign,
+    })
+}
+
+/// The part of the corner a row is in.
+fn part(l: &Aligned, i: usize) -> usize {
+    let at = |k: &str| l.channels.get(k).map(|c| c[i]);
+    if at("brake_pct").unwrap_or(0.0) >= PEDAL_ON_PCT {
+        0
+    } else if at("throttle_pct").unwrap_or(0.0) >= POWER_PCT
+        && at("long_g").is_none_or(|g| g.is_nan() || g >= POWER_G)
+    {
+        2
+    } else {
+        1
+    }
+}
+
+fn band(kmh: f64) -> usize {
+    BANDS
+        .iter()
+        .position(|&(_, a, b)| kmh >= a && kmh < b)
+        .unwrap_or(2)
+}
+
+/// Understeer at each row of `l` in steering degrees: NaN off the corners.
+pub fn understeer(l: &Aligned, fit: &Gain) -> Vec<f64> {
+    let Some(r) = rows(l) else {
+        return vec![f64::NAN; l.time.len()];
+    };
+    (0..r.steer.len())
+        .map(|i| {
+            cornering(&r, i, fit.sign, fit.lat_sign).map_or(f64::NAN, |(x, y, _)| y - fit.gain * x)
+        })
+        .collect()
+}
+
+#[derive(Default, Clone, Copy)]
+struct Sum {
+    deg: f64,
+    lat: f64,
+    s: f64,
+}
+
+impl Sum {
+    fn add(&mut self, u: f64, g: f64, dt: f64) {
+        self.deg += u * dt;
+        self.lat += g * dt;
+        self.s += dt;
+    }
+
+    fn cell(&self, need: f64) -> Option<Cell> {
+        (self.s >= need && self.lat > 0.0).then(|| Cell {
+            deg: self.deg / self.s,
+            per_g: self.deg / self.lat,
+            lat_g: self.lat / self.s,
+            seconds: self.s,
+        })
+    }
+}
+
+/// Seconds the row `i` stands for.
+fn dt(time: &[f64], i: usize) -> f64 {
+    let d = time.get(i + 1).map_or(0.0, |t| t - time[i]);
+    if d.is_finite() && d > 0.0 { d } else { 0.0 }
+}
+
+fn sums(laps: &[&Aligned], fit: &Gain, range: (usize, usize)) -> ([[Sum; 3]; 3], [Sum; 3]) {
+    let mut cells = [[Sum::default(); 3]; 3];
+    let mut parts = [Sum::default(); 3];
+    for l in laps {
+        let u = understeer(l, fit);
+        let (Some(v), Some(g)) = (l.channels.get("speed_kmh"), l.channels.get("lat_g")) else {
+            continue;
+        };
+        for i in range.0..range.1.min(u.len()) {
+            if u[i].is_nan() {
+                continue;
+            }
+            let (p, d) = (part(l, i), dt(&l.time, i));
+            cells[p][band(v[i])].add(u[i], g[i].abs(), d);
+            parts[p].add(u[i], g[i].abs(), d);
+        }
+    }
+    (cells, parts)
+}
+
+fn lap_balance(lap: i32, laps: &[&Aligned], fit: &Gain) -> LapBalance {
+    let (cells, parts) = sums(laps, fit, (0, usize::MAX));
+    LapBalance {
+        lap,
+        cells: cells.map(|row| row.map(|c| c.cell(CELL_S))),
+        parts: parts.map(|c| c.cell(CELL_S)),
+    }
+}
+
+/// The balance of every lap of `o` against the steering of the
+/// `reference`, in the corners of `zones`; none where the reference has
+/// no steering to fit.
+pub fn balance(o: &Overlay, zones: &[Zone], reference: usize) -> Option<Balance> {
+    let fit = fit(o.laps.get(reference)?)?;
+    let laps: Vec<LapBalance> = o
+        .laps
+        .iter()
+        .map(|l| lap_balance(l.lap, &[l], &fit))
+        .collect();
+    let every: Vec<&Aligned> = o.laps.iter().collect();
+    let all = lap_balance(0, &every, &fit);
+    let step = o.grid.get(1).map_or(1.0, |s| s - o.grid[0]);
+    let row = |m: f64| ((m - o.grid.first().copied().unwrap_or(0.0)) / step).round() as usize;
+    let corners = zones
+        .iter()
+        .enumerate()
+        .map(|(k, z)| {
+            let to_m = zones
+                .get(k + 1)
+                .map_or(o.grid.last().copied().unwrap_or(z.to_m), |n| n.from_m);
+            let range = (row(z.from_m), row(to_m));
+            CornerBalance {
+                corner: z.corner.clone(),
+                from_m: z.from_m,
+                to_m,
+                laps: o
+                    .laps
+                    .iter()
+                    .map(|l| {
+                        sums(&[l], &fit, range)
+                            .1
+                            .map(|s| s.cell(PART_S).map(|c| c.per_g))
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    let setup = setup(&all);
+    Some(Balance {
+        fit,
+        laps,
+        all,
+        corners,
+        setup,
+    })
+}
+
+/// The difference in gradient that leans the car: [`LEAN_DEG_PER_G`], or
+/// [`LEAN_SHARE`] of the middle of the slow corners where more.
+fn lean(base: f64) -> f64 {
+    LEAN_DEG_PER_G.max(base.abs() * LEAN_SHARE)
+}
+
+/// What the lean of `b` asks of the setup: the fast corners against the
+/// slow ones in the middle of the turn; more understeer on the brakes or
+/// the power than in the middle; oversteer (below zero) on either. Less
+/// understeer on the brakes than in the middle is the car rotating on its
+/// load, not a fault.
+pub fn setup(b: &LapBalance) -> Vec<Setup> {
+    let mut out = Vec::new();
+    let per_g = |c: &Option<Cell>| c.map(|c| c.per_g);
+    let mid = &b.cells[1];
+    let slow = per_g(&mid[0]).or(per_g(&mid[1]));
+    if let (Some(lo), Some(hi)) = (slow, per_g(&mid[2])) {
+        let why = format!("旋回中 高速 {hi:.1}°/G、低速 {lo:.1}°/G");
+        if hi - lo >= lean(lo) {
+            out.push(Setup {
+                symptom: "高速コーナーほどアンダー",
+                change: "空力バランスを前へ（前の車高を下げる、またはリアウイングを 1 段寝かせる）。リアが落ち着いている時だけ、1 段ずつ。全体のダウンフォースは減る",
+                why,
+            });
+        } else if lo - hi >= lean(lo) {
+            out.push(Setup {
+                symptom: "高速コーナーほどリアが軽い",
+                change: "リアウイングを 1 段立てる。直線は遅くなる",
+                why,
+            });
+        }
+    }
+    let base = slow.unwrap_or(0.0);
+    if let Some((e, m)) = against(&b.cells[0], mid) {
+        let why = format!("進入 {e:.1}°/G、旋回 {m:.1}°/G");
+        if e <= 0.0 {
+            out.push(Setup {
+                symptom: "進入でオーバー",
+                change: "ブレーキバランスを前へ 0.5 % ずつ、またはエンジンブレーキを弱く",
+                why,
+            });
+        } else if e - m >= lean(base) {
+            out.push(Setup {
+                symptom: "進入でアンダー",
+                change: "ブレーキバランスを後ろへ 0.5 % ずつ。後輪のロックに注意",
+                why,
+            });
+        }
+    }
+    if let Some((p, m)) = against(&b.cells[2], mid) {
+        let why = format!("立ち上がり {p:.1}°/G、旋回 {m:.1}°/G");
+        if p <= 0.0 {
+            out.push(Setup {
+                symptom: "立ち上がりでオーバー",
+                change: "リアのアンチロールバーを柔らかく、またはトラクションコントロールを 1 段上げる",
+                why,
+            });
+        } else if p - m >= lean(base) {
+            out.push(Setup {
+                symptom: "立ち上がりでアンダー",
+                change: "デフのプリロードを下げる",
+                why,
+            });
+        }
+    }
+    out
+}
+
+/// Gradients of a part and of the middle of the corner, in the speed
+/// bands both have, weighted by the part's time in each: a car pushes
+/// more at speed, and a part driven mostly slow is read against the
+/// middle of the slow corners.
+fn against(part: &[Option<Cell>; 3], mid: &[Option<Cell>; 3]) -> Option<(f64, f64)> {
+    let (mut a, mut b, mut w) = (0.0, 0.0, 0.0);
+    for (p, m) in part.iter().zip(mid) {
+        if let (Some(p), Some(m)) = (p, m) {
+            a += p.per_g * p.seconds;
+            b += m.per_g * p.seconds;
+            w += p.seconds;
+        }
+    }
+    (w > 0.0).then(|| (a / w, b / w))
+}
+
+/// Which way lap `lap` differs from the reference in a part of a corner:
+/// more understeer, oversteer (below zero where the reference is not), or
+/// nothing to say. Less understeer alone is a line or a speed, not a
+/// fault.
+fn differs(r: f64, s: f64) -> Option<bool> {
+    if s - r >= SAME_PER_G {
+        Some(true)
+    } else if s < 0.0 && r - s >= SAME_PER_G {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The parts in which lap `lap` differs the same way in [`SHIFT_SHARE`]
+/// of the corners or more (of at least 3): the car or the tyres, not the
+/// driving. With each, whether it is more understeer.
+pub fn shifts(corners: &[CornerBalance], lap: usize) -> Vec<(usize, bool)> {
+    (0..3)
+        .flat_map(|p| [true, false].map(|more| (p, more)))
+        .filter(|&(p, more)| {
+            let both: Vec<Option<bool>> = corners
+                .iter()
+                .filter_map(|c| Some(differs(c.laps.first()?[p]?, c.laps.get(lap)?[p]?)))
+                .collect();
+            let same = both.iter().filter(|d| **d == Some(more)).count();
+            both.len() >= 3 && same as f64 >= both.len() as f64 * SHIFT_SHARE
+        })
+        .collect()
+}
+
+/// The words for a part that lap `lap` differs in over most corners.
+pub fn shift_text(p: usize, more: bool) -> String {
+    format!(
+        "ほとんどのコーナーの{}で{}。運転より車かタイヤの違い",
+        PHASES[p],
+        if more {
+            "アンダーが強い"
+        } else {
+            "オーバー"
+        }
+    )
+}
+
+/// What lap `lap` does differently in a corner from the reference: the
+/// part that differs most, leaving out the parts in `skip` (said once for
+/// the lap by [`shifts`]).
+pub fn advice(
+    c: &CornerBalance,
+    lap: usize,
+    skip: &[(usize, bool)],
+) -> Option<(&'static str, String)> {
+    let (r, s) = (c.laps.first()?, c.laps.get(lap)?);
+    let (p, more, a, b) = (0..3)
+        .filter_map(|p| {
+            let (a, b) = (s[p]?, r[p]?);
+            let more = differs(b, a)?;
+            (!skip.contains(&(p, more))).then_some((p, more, a, b))
+        })
+        .max_by(|x, y| (x.2 - x.3).abs().total_cmp(&(y.2 - y.3).abs()))?;
+    let what = match (p, more) {
+        (0, true) => "前が逃げている。ブレーキを少し残し、前に荷重を乗せたまま切り始める",
+        (1, true) => "切り足しても曲がっていない。舵を少し戻して前輪のグリップを戻す",
+        (2, true) => "踏むのが早く前が逃げている。舵が戻ってから踏み増す",
+        (0, false) => "リアが出ている。ブレーキをゆるやかに抜く",
+        (1, false) => "リアが出ている。アクセルで荷重を後ろに残す",
+        _ => "踏んでリアが出ている。踏み込みをゆるやかに",
+    };
+    let kind = if more {
+        "アンダーが強い"
+    } else {
+        "オーバー"
+    };
+    Some((
+        PHASES[p],
+        format!("{kind}（{a:.1}°/G、基準 {b:.1}°/G）。{what}"),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    /// A lap of 400 rows in 4 corners of 100: braking, turning, on the
+    /// power, then straight; each faster than the one before. The
+    /// steering is 40 × curvature plus `us(part, band)` per G.
+    fn lap(us: impl Fn(usize, usize) -> f64, sign: f64) -> Aligned {
+        let mut ch: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+        let mut push = |k: &str, v: f64| ch.entry(k.into()).or_default().push(v);
+        for i in 0..400 {
+            let corner = i / 100;
+            let at = i % 100;
+            let kmh = [80.0, 130.0, 200.0, 90.0][corner];
+            let turn = if corner % 2 == 0 { 1.0 } else { -1.0 };
+            let p = [0, 1, 2, 3][at / 25];
+            let g = if p == 3 {
+                0.0
+            } else {
+                1.0 + 0.5 * corner as f64
+            };
+            let curve = g * 9.80665 / (kmh / 3.6) / (kmh / 3.6) * 57.29578;
+            let yaw = turn * curve * kmh / 3.6;
+            let steer = if p == 3 {
+                0.0
+            } else {
+                turn * sign * (40.0 * curve + us(p, band(kmh)) * g)
+            };
+            push("steer_deg", steer);
+            push("yaw_dps", yaw);
+            push("speed_kmh", kmh);
+            push("lat_g", turn * g);
+            push("brake_pct", if p == 0 { 80.0 } else { 0.0 });
+            push("throttle_pct", if p == 2 { 100.0 } else { 20.0 });
+        }
+        Aligned {
+            session: "s".into(),
+            lap: 1,
+            time_s: None,
+            time: (0..400).map(|i| i as f64 * 0.05).collect(),
+            channels: ch,
+        }
+    }
+
+    #[test]
+    fn the_fit_finds_the_gain_and_the_gradient() {
+        let f = fit(&lap(|_, _| 5.0, 1.0)).unwrap();
+        assert!((f.gain - 40.0).abs() < 1e-9, "{f:?}");
+        assert!((f.gradient - 5.0).abs() < 1e-9, "{f:?}");
+        assert_eq!(f.sign, 1.0);
+        let f = fit(&lap(|_, _| 5.0, -1.0)).unwrap();
+        assert!((f.gain - 40.0).abs() < 1e-9, "{f:?}");
+        assert_eq!(f.sign, -1.0);
+        // Fitted in the slow corners: their gradient, whatever the others.
+        let mut l = lap(|_, b| if b == 0 { 6.0 } else { 9.0 }, 1.0);
+        assert!((fit(&l).unwrap().gradient - 6.0).abs() < 1e-9);
+        // With one slow corner, all but the fast ones.
+        for v in &mut l.channels.get_mut("steer_deg").unwrap()[300..] {
+            *v = f64::NAN;
+        }
+        let f = fit(&l).unwrap();
+        assert!(f.gradient > 6.5, "{f:?}");
+        // Straight on: nothing to fit.
+        let mut l = lap(|_, _| 0.0, 1.0);
+        l.channels.insert("lat_g".into(), vec![0.0; 400]);
+        assert_eq!(fit(&l), None);
+        l.channels.remove("lat_g");
+        assert_eq!(fit(&l), None);
+    }
+
+    #[test]
+    fn understeer_is_read_by_part_and_speed() {
+        // More in the fast corner's middle, loose on the brakes, pushing
+        // on the power.
+        let us = |p: usize, b: usize| match (p, b) {
+            (0, _) => -1.0,
+            (1, 2) => 12.0,
+            (1, _) => 6.0,
+            _ => 11.0,
+        };
+        let l = lap(us, 1.0);
+        let f = fit(&l).unwrap();
+        let u = understeer(&l, &f);
+        assert!(u[90].is_nan(), "straight");
+        // G counted the other way round is found; G against the yaw is a
+        // change of direction, not a corner.
+        let mut flip = l.clone();
+        for g in flip.channels.get_mut("lat_g").unwrap() {
+            *g = -*g;
+        }
+        let f2 = fit(&flip).unwrap();
+        assert_eq!(f2.lat_sign, -1.0);
+        assert!((f2.gain - 40.0).abs() < 1e-9);
+        flip.channels.get_mut("lat_g").unwrap()[60] *= -1.0;
+        let u2 = understeer(&flip, &f2);
+        assert!(u2[60].is_nan() && !u2[61].is_nan());
+        // On the power only while pushing forward, where that is recorded.
+        let mut flat = l.clone();
+        flat.channels.insert("long_g".into(), vec![0.0; 400]);
+        assert!(lap_balance(1, &[&flat], &f).parts[2].is_none());
+        flat.channels.insert("long_g".into(), vec![POWER_G; 400]);
+        assert!(lap_balance(1, &[&flat], &f).parts[2].is_some());
+        let o = Overlay {
+            grid: (0..400).map(f64::from).collect(),
+            laps: vec![l.clone(), l],
+        };
+        let zone = |corner: &str, from_m: f64| Zone {
+            corner: corner.into(),
+            from_m,
+            to_m: from_m + 50.0,
+            apex_m: from_m + 50.0,
+            min_kmh: None,
+            phases: Vec::new(),
+            laps: Vec::new(),
+        };
+        let b = balance(&o, &[zone("T1", 0.0), zone("T2", 200.0)], 0).unwrap();
+        // Corners run to the next one, the last to the end of the lap;
+        // per G in each part, the faster and harder corner weighing more.
+        let t: Vec<_> = b.corners.iter().map(|c| (c.from_m, c.to_m)).collect();
+        assert_eq!(t, [(0.0, 200.0), (200.0, 399.0)]);
+        let mid = |k: usize| b.corners[k].laps[0][1].unwrap();
+        assert!((mid(0) - 6.0).abs() < 1e-9, "{}", mid(0));
+        assert!((mid(1) - 39.0 / 4.5).abs() < 1e-9, "{}", mid(1));
+        let c = b.laps[0].cells;
+        // Lateral G: 1.0 slow (80), 1.5 mid (130), 2.0 fast (200), 2.5
+        // slow again (90). Each corner's parts last 25 rows of 0.05 s.
+        let mid_slow = c[1][0].unwrap();
+        assert!((mid_slow.seconds - 2.5).abs() < 1e-9, "{mid_slow:?}");
+        assert!((mid_slow.lat_g - 1.75).abs() < 1e-9);
+        let per = |c: Cell| c.per_g;
+        // Fitted where the gradient is 6, the gain is right and the
+        // angles are the gradients times the G.
+        assert!((f.gain - 40.0).abs() < 1e-9, "{f:?}");
+        assert!((mid_slow.deg - 6.0 * 1.75).abs() < 1e-9, "{mid_slow:?}");
+        assert!((per(mid_slow) - 6.0).abs() < 1e-9);
+        assert!((per(c[1][2].unwrap()) - 12.0).abs() < 1e-9);
+        assert!((per(b.laps[0].parts[0].unwrap()) + 1.0).abs() < 1e-9);
+        assert!((per(b.laps[0].parts[2].unwrap()) - 11.0).abs() < 1e-9);
+        let s = &b.setup;
+        let names: Vec<_> = s.iter().map(|s| s.symptom).collect();
+        assert_eq!(
+            names,
+            [
+                "高速コーナーほどアンダー",
+                "進入でオーバー",
+                "立ち上がりでアンダー"
+            ]
+        );
+        assert!(s[0].why.starts_with("旋回中 高速 "), "{}", s[0].why);
+        // A neutral car asks for nothing.
+        let o = Overlay {
+            grid: (0..400).map(f64::from).collect(),
+            laps: vec![lap(|_, _| 4.0, 1.0)],
+        };
+        assert!(balance(&o, &[], 0).unwrap().setup.is_empty());
+    }
+
+    #[test]
+    fn the_lean_counts_from_its_threshold() {
+        let cell = |per_g| {
+            Some(Cell {
+                deg: 0.0,
+                per_g,
+                lat_g: 1.0,
+                seconds: 1.0,
+            })
+        };
+        let b = |slow: f64, fast: f64, entry: f64, power: f64| LapBalance {
+            lap: 1,
+            cells: [
+                [cell(entry), None, None],
+                [cell(slow), None, cell(fast)],
+                [cell(power), None, None],
+            ],
+            parts: [None; 3],
+        };
+        let names = |s: Vec<Setup>| s.iter().map(|s| s.symptom).collect::<Vec<_>>();
+        assert!(setup(&b(10.0, 12.9, 0.1, 12.9)).is_empty());
+        assert_eq!(
+            names(setup(&b(10.0, 13.0, 0.0, 13.0))),
+            [
+                "高速コーナーほどアンダー",
+                "進入でオーバー",
+                "立ち上がりでアンダー"
+            ]
+        );
+        // A quarter of the slow corners' gradient where more than 3.
+        let s = setup(&b(16.0, 12.0, 19.9, 0.0));
+        assert_eq!(s[0].why, "旋回中 高速 12.0°/G、低速 16.0°/G");
+        assert_eq!(
+            names(s),
+            ["高速コーナーほどリアが軽い", "立ち上がりでオーバー"]
+        );
+        assert_eq!(names(setup(&b(16.0, 12.1, 20.0, 0.1))), ["進入でアンダー"]);
+    }
+
+    #[test]
+    fn advice_names_the_part_that_differs_most() {
+        let c = CornerBalance {
+            corner: "T1".into(),
+            from_m: 0.0,
+            to_m: 100.0,
+            laps: vec![
+                [Some(5.0), Some(8.0), Some(3.0)],
+                [Some(6.9), Some(9.9), None],
+                [Some(5.0), Some(11.0), Some(2.0)],
+                [Some(2.0), Some(8.0), Some(-0.5)],
+            ],
+        };
+        assert_eq!(advice(&c, 1, &[]), None);
+        let (p, said) = advice(&c, 2, &[]).unwrap();
+        assert_eq!(p, "旋回");
+        assert!(
+            said.starts_with("アンダーが強い（11.0°/G、基準 8.0°/G）。切り足しても"),
+            "{said}"
+        );
+        assert_eq!(advice(&c, 2, &[(1, true)]), None);
+        // Less understeer on the way in is not a fault; oversteer out is.
+        let (p, said) = advice(&c, 3, &[]).unwrap();
+        assert_eq!(p, "立ち上がり");
+        assert!(
+            said.starts_with("オーバー（-0.5°/G、基準 3.0°/G）"),
+            "{said}"
+        );
+        assert_eq!(advice(&c, 9, &[]), None);
+        let three = vec![c.clone(), c.clone(), c];
+        assert_eq!(shifts(&three, 2), [(1, true)]);
+        assert_eq!(shifts(&three, 3), [(2, false)]);
+        assert!(shifts(&three, 1).is_empty());
+        assert!(shifts(&three[..2], 2).is_empty());
+        assert_eq!(
+            shift_text(1, true),
+            "ほとんどのコーナーの旋回でアンダーが強い。運転より車かタイヤの違い"
+        );
+    }
+}
