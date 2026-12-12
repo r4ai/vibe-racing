@@ -982,6 +982,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_pace_is_a_line_per_lap_then_the_lines_and_the_notes() {
+        let lap = |lap, time_s, fuel: Option<f64>| vr_lab::pace::PaceLap {
+            lap,
+            time_s,
+            fuel_kg: fuel,
+            corrected_s: fuel.map(|f| time_s - f * 0.03),
+        };
+        let p = vr_lab::pace::Pace {
+            laps: vec![lap(2, 90.5, Some(4.0)), lap(3, 90.6, None)],
+            raw_slope_s: 0.1,
+            fade_s: Some(0.12),
+            spread_s: 0.04,
+            sector_spread_s: vec![Some(0.011), None],
+            sec_per_kg: 0.03,
+        };
+        assert_eq!(
+            pace_text(&p),
+            "lap time / fuel over the last (kg) / at the last lap's fuel (0.030 s a kg)\n  \
+             lap 2 1:30.500 / 4.0 / 1:30.380\n  \
+             lap 3 1:30.600 / -- / --\n\
+             a lap: raw +0.100 s, fuel out +0.120 s | spread 0.040 s, sectors 0.011 / --\n\
+             タイヤが 1 周 0.12 秒ずつ落ちている（燃料が減る分で 0.02 秒は隠れている） -> タイヤの窓（空気圧・キャンバー）と、立ち上がりの空転を見る\n"
+        );
+    }
+
+    #[test]
     fn a_lap_is_named_by_its_session_and_number() {
         assert_eq!(spec("last:5").unwrap(), ("last".into(), 5));
         assert_eq!(

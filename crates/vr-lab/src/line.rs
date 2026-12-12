@@ -158,9 +158,10 @@ fn nearest(line: &[(f64, f64)], p: (f64, f64)) -> Option<usize> {
     let away = |q: &(f64, f64)| (q.0 - p.0).powi(2) + (q.1 - p.1).powi(2);
     let (k, _) = line
         .iter()
+        .map(away)
         .enumerate()
-        .filter(|(_, q)| q.0.is_finite() && q.1.is_finite())
-        .min_by(|a, b| away(a.1).total_cmp(&away(b.1)))?;
+        .filter(|(_, d)| d.is_finite())
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
     (k > 0 && k + 1 < line.len()).then_some(k)
 }
 
@@ -176,7 +177,7 @@ pub fn fit(reference: &[(f64, f64)], lap: &[(f64, f64)]) -> Option<(f64, (f64, f
     let pairs: Vec<_> = reference
         .iter()
         .zip(lap)
-        .filter(|(r, l)| r.0.is_finite() && r.1.is_finite() && l.0.is_finite() && l.1.is_finite())
+        .filter(|(r, l)| [r.0, r.1, l.0, l.1].iter().all(|v| v.is_finite()))
         .collect();
     if pairs.len() < 2 {
         return None;
@@ -229,31 +230,28 @@ pub fn lines(o: &Overlay, zones: &[Zone], reference: usize) -> Vec<CornerLine> {
                 return None;
             }
             let sum: f64 = rc[range.0..range.1].iter().filter(|x| x.is_finite()).sum();
-            let turn = if sum < 0.0 { -1.0 } else { 1.0 };
+            // A stretch with no turn has no peak: `shape` finds none.
+            let turn = sum.signum();
             let rs = shape(&rc, range, turn)?;
-            let (rt, re) = (
-                rs.turn_in.unwrap_or(range.0),
-                rs.exit.unwrap_or(range.1 - 1),
-            );
             // Laid on the reference from before the turn-in to after the
-            // exit.
+            // exit, within the stretch.
             let wide = (
-                row(o.grid[rt] - ANCHOR_M.0).max(range.0),
-                (row(o.grid[re] + FIT_M) + 1).min(range.1),
+                rs.turn_in
+                    .map_or(range.0, |t| row(o.grid[t] - ANCHOR_M.0).max(range.0)),
+                rs.exit
+                    .map_or(range.1, |e| (row(o.grid[e] + FIT_M) + 1).min(range.1)),
             );
             let reference_xy = xy(r, wide);
             // Laid on the reference by the straight before the turn-in, not
             // the whole corner: a fit over the corner pulls a line wider all
             // the way onto the reference and twists the rest (engineer
             // review). The whole stretch where the straight is too short.
+            // `wide` starts where the straight does.
             let anchor = rs
                 .turn_in
-                .map(|t| {
-                    let at = |m: f64| row(m).clamp(wide.0, wide.1) - wide.0;
-                    (at(o.grid[t] - ANCHOR_M.0), at(o.grid[t] - ANCHOR_M.1))
-                })
-                .filter(|(a, b)| b - a >= ANCHOR_ROWS)
-                .unwrap_or((0, wide.1 - wide.0));
+                .map(|t| row(o.grid[t] - ANCHOR_M.1).clamp(wide.0, wide.1) - wide.0)
+                .filter(|&rows| rows >= ANCHOR_ROWS)
+                .unwrap_or(wide.1 - wide.0);
             // The reference's heading at each row: the next row, or the
             // one before at the end.
             let across = |rp: &[(f64, f64)], i: usize| -> Option<(f64, f64)> {
@@ -263,8 +261,9 @@ pub fn lines(o: &Overlay, zones: &[Zone], reference: usize) -> Vec<CornerLine> {
                     _ => return None,
                 };
                 let (hx, hy) = (q.0 - p.0, q.1 - p.1);
+                // NaN where the reference stood still: no heading.
                 let len = hx.hypot(hy);
-                (len > 0.0).then(|| (-hy / len, hx / len))
+                Some((-hy / len, hx / len))
             };
             let mut drawn = Vec::new();
             let mut inside_all = Vec::new();
@@ -274,7 +273,7 @@ pub fn lines(o: &Overlay, zones: &[Zone], reference: usize) -> Vec<CornerLine> {
                 .map(|l| {
                     let s = curvature(l).and_then(|c| shape(&c, range, turn));
                     let placed = reference_xy.as_ref().zip(xy(l, wide)).and_then(|(rp, lp)| {
-                        let (angle, by) = fit(&rp[anchor.0..anchor.1], &lp[anchor.0..anchor.1])?;
+                        let (angle, by) = fit(&rp[..anchor], &lp[..anchor])?;
                         Some(lp.iter().map(|p| place(*p, angle, by)).collect::<Vec<_>>())
                     });
                     // Left of the reference is inside a left turn.
@@ -686,5 +685,163 @@ mod tests {
         none.distance.clear();
         none.time.clear();
         assert!(with_line(none).channels.is_empty(), "no rows, no line");
+    }
+
+    #[test]
+    fn a_lap_is_laid_on_the_reference_by_its_turn_and_move() {
+        let lap = [(0.0, 0.0), (10.0, 1.0), (14.0, -6.0), (3.0, 8.0)];
+        let reference: Vec<_> = lap.iter().map(|p| place(*p, 0.3, (5.0, -7.0))).collect();
+        let (angle, (dx, dy)) = fit(&reference, &lap).unwrap();
+        assert!((angle - 0.3).abs() < 1e-12, "{angle}");
+        assert!(
+            (dx - 5.0).abs() < 1e-9 && (dy + 7.0).abs() < 1e-9,
+            "{dx} {dy}"
+        );
+        // A pair with any coordinate unknown is left out; two pairs fit.
+        let nan = f64::NAN;
+        let mut r = reference.clone();
+        let mut l = lap.to_vec();
+        r.extend([(nan, 0.0), (0.0, nan), (1.0, 1.0), (1.0, 1.0)]);
+        l.extend([(1.0, 1.0), (1.0, 1.0), (nan, 0.0), (0.0, nan)]);
+        let (a, (x, y)) = fit(&r, &l).unwrap();
+        assert!((a - 0.3).abs() < 1e-12 && (x - 5.0).abs() < 1e-9 && (y + 7.0).abs() < 1e-9);
+        let two = fit(&reference[..2], &lap[..2]).unwrap();
+        assert!((two.0 - 0.3).abs() < 1e-12, "{two:?}");
+        assert_eq!(fit(&reference[..1], &lap[..1]), None);
+    }
+
+    #[test]
+    fn the_nearest_point_is_by_distance_unknown_points_left_out() {
+        let line = [(0.0, 9.0), (1.0, 1.0), (2.0, 3.0), (9.0, 9.0)];
+        assert_eq!(nearest(&line, (2.0, 0.0)), Some(1));
+        let gap = [
+            (0.0, 9.0),
+            (1.0, 1.0),
+            (2.0, f64::NAN),
+            (f64::NAN, 0.0),
+            (9.0, 9.0),
+        ];
+        assert_eq!(nearest(&gap, (2.0, 0.0)), Some(1));
+        assert_eq!(nearest(&[(f64::NAN, 0.0)], (0.0, 0.0)), None);
+    }
+
+    #[test]
+    fn a_corner_of_one_radius_has_its_apex_in_the_middle() {
+        // Up over 20 rows, 2 °/m for 30, down over 20.
+        let c: Vec<f64> = (0..100)
+            .map(|i| match i {
+                0..20 => 0.0,
+                20..40 => (i - 20) as f64 * 0.1,
+                40..70 => 2.0,
+                70..90 => (90 - i) as f64 * 0.1,
+                _ => 0.0,
+            })
+            .collect();
+        // 30 % of the peak at 26 and 84; 90 % from 39 to 70 (smoothed).
+        let s = shape(&c, (0, 100), 1.0).unwrap();
+        assert_eq!((s.turn_in, s.apex, s.exit), (Some(26), 55, Some(84)));
+        assert!((s.radius_m - 57.295_78 / 2.0).abs() < 1e-12);
+        // Still tightest at the end of the stretch: to its last row.
+        let end = shape(&c, (10, 61), 1.0).unwrap();
+        assert_eq!((end.turn_in, end.apex, end.exit), (Some(26), 49, None));
+        let right: Vec<f64> = c.iter().map(|x| -x).collect();
+        let r = shape(&right, (0, 100), -1.0).unwrap();
+        assert_eq!((r.turn_in, r.apex, r.exit), (Some(26), 55, Some(84)));
+        assert!(shape(&right, (0, 100), 1.0).is_none(), "no left turn");
+    }
+
+    #[test]
+    fn the_same_laps_turned_and_moved_read_the_same() {
+        // Turned, moved, and drawn `scale` times as large.
+        let laps = |angle: f64, by: (f64, f64), scale: f64| {
+            let mut laps = vec![
+                lap(1, 200.0, 2.0, angle, by),
+                lap(2, 210.0, 2.0, angle, by),
+                lap(3, 195.0, 2.4, angle, by),
+            ];
+            for l in &mut laps {
+                for k in [X, Y] {
+                    for v in l.channels.get_mut(k).unwrap() {
+                        *v *= scale;
+                    }
+                }
+            }
+            Overlay {
+                grid: (0..400).map(f64::from).collect(),
+                laps,
+            }
+        };
+        let read = |o: &Overlay, onset: f64| lines(o, &[zone(20.0, onset)], 0).remove(0);
+        let flat = read(&laps(0.0, (0.0, 0.0), 1.0), 60.0);
+        // From 70 m before the turn-in (165 m) to 50 m after the exit.
+        assert_eq!((flat.grid[0], flat.grid.last()), (95.0, Some(&285.0)));
+        let near = |got: [Option<f64>; 3], want: [f64; 3]| {
+            for (g, w) in got.iter().zip(want) {
+                assert!((g.unwrap() - w).abs() < 1e-9, "{got:?} {want:?}");
+            }
+        };
+        near(
+            flat.laps[1].inside_m,
+            [-0.376264110627297, -6.581138247537, -9.948807088287893],
+        );
+        near(
+            flat.laps[2].inside_m,
+            [0.7225879855907076, 6.741056673325213, 13.327374293575723],
+        );
+        // The last row is read along the reference's heading before it.
+        assert!((flat.inside[2].last().unwrap() - 27.482291609202395).abs() < 1e-9);
+        let moved = read(&laps(0.7, (30.0, 40.0), 1.0), 60.0);
+        let large = read(&laps(0.7, (30.0, 40.0), 2.0), 60.0);
+        for ((a, b), c) in flat.laps.iter().zip(&moved.laps).zip(&large.laps) {
+            for ((x, y), z) in a.inside_m.iter().zip(&b.inside_m).zip(&c.inside_m) {
+                let (x, y, z) = (x.unwrap(), y.unwrap(), z.unwrap());
+                assert!(
+                    (x - y).abs() < 1e-9 && (2.0 * x - z).abs() < 1e-9,
+                    "{x} {y} {z}"
+                );
+            }
+        }
+        assert_eq!((&flat.grid, &flat.grid), (&moved.grid, &large.grid));
+        for ((fx, fy), (mx, my)) in flat.drawn.iter().zip(&moved.drawn) {
+            for i in 0..fx.len() {
+                let p = place((fx[i], fy[i]), 0.7, (30.0, 40.0));
+                assert!((p.0 - mx[i]).abs() < 1e-9 && (p.1 - my[i]).abs() < 1e-9);
+            }
+        }
+        // Braking 15 m before the turn-in: no straight to lay the laps
+        // on, so the whole stretch.
+        let late = read(&laps(0.0, (0.0, 0.0), 1.0), 150.0);
+        assert_eq!((late.grid[0], late.grid.last()), (150.0, Some(&285.0)));
+        near(
+            late.laps[1].inside_m,
+            [1.484707093951039, 0.5925328437711138, -2.4371275166283732],
+        );
+        // Inside a corner, a stretch too short to read, then one that
+        // ends before the corner does.
+        let o = laps(0.0, (0.0, 0.0), 1.0);
+        let short = lines(
+            &o,
+            &[zone(20.0, 199.0), zone(20.0, 200.0), zone(20.0, 230.0)],
+            0,
+        );
+        let ends: Vec<_> = short
+            .iter()
+            .map(|c| {
+                (
+                    c.from_m,
+                    c.to_m,
+                    c.grid[0],
+                    c.grid.last().copied(),
+                    c.laps[0].exit_m,
+                )
+            })
+            .collect();
+        assert_eq!(
+            ends,
+            [
+                (200.0, 230.0, 200.0, Some(229.0), None),
+                (230.0, 399.0, 230.0, Some(294.0), Some(244.0))
+            ]
+        );
     }
 }

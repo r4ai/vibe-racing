@@ -104,8 +104,8 @@ pub(super) fn exits_text(
     out
 }
 
-/// The platform report: ride heights and rake by speed band, the floor,
-/// the dampers, then the changes.
+/// The pace report: each lap with its fuel and its time at the last lap's
+/// fuel, the lines through them, then the notes.
 pub(super) fn pace_text(p: &vr_lab::pace::Pace) -> String {
     use std::fmt::Write;
     let mut out = format!(
@@ -141,6 +141,8 @@ pub(super) fn pace_text(p: &vr_lab::pace::Pace) -> String {
     out
 }
 
+/// The platform report: ride heights and rake by speed band, the floor,
+/// the dampers, then the changes.
 pub(super) fn platform_text(
     p: &vr_lab::platform::Platform,
     changes: &[vr_lab::platform::Change],
