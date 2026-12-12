@@ -97,11 +97,14 @@ impl App {
             let when = vr_engine::fmt_utc(e.started_ms);
             let mut tags = row![].spacing(4).align_y(Center);
             for t in &e.tags {
-                let b = badge(t.as_str()).variant(badge::Variant::Secondary);
+                // Open, a tag says it comes off with a click; outlined, as
+                // the open row's own color is the filled badge's.
                 tags = tags.push(if is_open {
-                    b.on_press(Message::RemoveTag(t.clone()))
+                    badge(format!("{t} ×"))
+                        .variant(badge::Variant::Outline)
+                        .on_press(Message::RemoveTag(t.clone()))
                 } else {
-                    b
+                    badge(t.as_str()).variant(badge::Variant::Secondary)
                 });
             }
             if is_open {
