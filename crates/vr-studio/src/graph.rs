@@ -772,21 +772,22 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                                 .flatten()
                                 .and_then(gap_text);
                             if let Some(g) = gap {
+                                let wide: f32 = g
+                                    .chars()
+                                    .map(|c| if c.is_ascii() { 6.0 } else { 10.0 })
+                                    .sum();
+                                // Right of the mark, or left where the
+                                // strip ends first.
+                                let left = x + 5.0 + wide > r.x + r.width;
                                 let at = Point::new(
-                                    x + 5.0,
+                                    if left { x - 5.0 - wide } else { x + 5.0 },
                                     r.y + r.height * 0.5 - 6.0 + 14.0 * (k - 1) as f32,
                                 );
                                 // On a chip of the background, to be read
                                 // over the traces it crosses.
                                 frame.fill_rectangle(
                                     Point::new(at.x - 2.0, at.y - 1.0),
-                                    Size::new(
-                                        g.chars()
-                                            .map(|c| if c.is_ascii() { 6.0 } else { 10.0 })
-                                            .sum::<f32>()
-                                            + 4.0,
-                                        13.0,
-                                    ),
+                                    Size::new(wide + 4.0, 13.0),
                                     paint::fade(t.background, 0.85),
                                 );
                                 frame.fill_text(paint::text(g, at, color, 10.0));
