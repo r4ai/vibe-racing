@@ -41,12 +41,12 @@ pub const MIN_STEER_DEG: f64 = 2.0;
 /// second press.
 pub const REAPPLY_PCT: f64 = 10.0;
 
-/// The channels the analysis reads: the pedal, speed and G, steering and
-/// yaw, and each wheel's speed, load and brake pressure.
+/// The channels the brake and exit analyses read: the pedals, speed and
+/// G, steering and yaw, and each wheel's speed, load and brake pressure.
 pub fn reads(key: &str) -> bool {
     matches!(
         key,
-        "brake_pct" | "speed_kmh" | "long_g" | "lat_g" | "steer_deg" | "yaw_dps"
+        "brake_pct" | "throttle_pct" | "speed_kmh" | "long_g" | "lat_g" | "steer_deg" | "yaw_dps"
     ) || ["lf_", "rf_", "lr_", "rr_"].iter().any(|w| {
         key.strip_prefix(w)
             .is_some_and(|rest| matches!(rest, "speed_kmh" | "load_n" | "brake_bar"))
@@ -736,6 +736,7 @@ mod tests {
     fn it_reads_the_pedal_the_car_and_each_wheel() {
         for k in [
             "brake_pct",
+            "throttle_pct",
             "speed_kmh",
             "long_g",
             "lat_g",
@@ -748,7 +749,7 @@ mod tests {
         ] {
             assert!(reads(k), "{k}");
         }
-        for k in ["throttle_pct", "lf_temp_m_c", "xx_speed_kmh", "rpm"] {
+        for k in ["gear", "lf_temp_m_c", "xx_speed_kmh", "rpm"] {
             assert!(!reads(k), "{k}");
         }
     }

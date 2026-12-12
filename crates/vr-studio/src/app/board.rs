@@ -37,6 +37,8 @@ pub struct LapPanel {
     pub cache: Cache,
     /// The stops of the laps, for the brake components; empty for others.
     pub brakes: Vec<(vr_lab::brake::Zone, BrakePlot)>,
+    /// The exits after them, for the exit component; empty for others.
+    pub exits: Vec<(vr_lab::exit::Exit, BrakePlot)>,
 }
 
 impl LapPanel {
@@ -381,11 +383,14 @@ pub fn panel(
     let length = overlay.grid.last().copied().unwrap_or(1.0).max(1.0);
     let segments = compare::segments(track, first.length_m);
     let rows = compare::by_segment(&overlay, &segments, 0);
-    let brakes = if matches!(node, Node::BrakeStop { .. } | Node::BrakeBalance { .. }) {
+    let (brakes, exits) = if matches!(
+        node,
+        Node::BrakeStop { .. } | Node::BrakeBalance { .. } | Node::CornerExit { .. }
+    ) {
         let all: Vec<&LapData> = keys.iter().map(|k| data[k].as_ref()).collect();
-        super::brake_zones(&all, &segments)
+        super::corners(&all, &segments)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let names = keys.iter().map(|k| lap_name(k, session)).collect();
     let mut p = LapPanel {
@@ -401,6 +406,7 @@ pub fn panel(
         cursor: None,
         cache: Cache::new(),
         brakes,
+        exits,
     };
     if let Some((a, b)) = window(node) {
         p.set_window(a.min(b), a.max(b));

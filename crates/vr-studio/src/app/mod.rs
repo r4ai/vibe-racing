@@ -180,7 +180,7 @@ impl Mode {
             Mode::Graphs => "グラフ",
             Mode::Sheet => "ランシート",
             Mode::Scatter => "散布図",
-            Mode::Brakes => "ブレーキ",
+            Mode::Brakes => "コーナー",
             Mode::Race => "レース",
             Mode::Setup => "セットアップ",
         }
@@ -254,6 +254,9 @@ pub struct View {
     /// Each stop of the reference and every lap through it, with each
     /// lap's pedal against the time since its brake point.
     pub brakes: Vec<(vr_lab::brake::Zone, BrakePlot)>,
+    /// The exit after each stop, with each lap's throttle and speed
+    /// against the time since it went back on.
+    pub exits: Vec<(vr_lab::exit::Exit, BrakePlot)>,
 }
 
 /// The pedal and the deceleration of each lap through a stop, against the
@@ -280,6 +283,19 @@ pub fn brake_zones(
     data: &[&LapData],
     segments: &[vr_lab::Segment],
 ) -> Vec<(vr_lab::brake::Zone, BrakePlot)> {
+    corners(data, segments).0
+}
+
+/// The stops and the exits of laps, and their plots: the exit plot holds
+/// the throttle where the brake plot holds the pedal, and the speed where
+/// it holds the deceleration.
+pub type Corners = (
+    Vec<(vr_lab::brake::Zone, BrakePlot)>,
+    Vec<(vr_lab::exit::Exit, BrakePlot)>,
+);
+
+/// The stops and the exits of laps, the first lap the reference.
+pub fn corners(data: &[&LapData], segments: &[vr_lab::Segment]) -> Corners {
     let laps: Vec<LapData> = data
         .iter()
         .map(|d| {
@@ -293,26 +309,99 @@ pub fn brake_zones(
         })
         .collect();
     let o = compare::overlay(&laps, 1.0);
-    vr_lab::brake::zones(&o, segments, 0)
+    let zones = vr_lab::brake::zones(&o, segments, 0);
+    let exits = vr_lab::exit::exits(&o, &zones, 0)
+        .into_iter()
+        .map(|e| {
+            let plot = exit_plot(&o, &e);
+            (e, plot)
+        })
+        .collect();
+    let stops = zones
         .into_iter()
         .map(|z| {
             let plot = brake_plot(&o, &z);
             (z, plot)
         })
-        .collect()
+        .collect();
+    (stops, exits)
 }
 
-/// The stop for `corner`, else the one the first lap compared loses most
-/// in (the first of equals; the reference's first alone).
+/// The plot of an exit: from [`PLOT_BEFORE`] ahead of each lap's throttle
+/// going back on to a second past the longest to full; the throttle and
+/// the speed.
+pub fn exit_plot(o: &Overlay, e: &vr_lab::exit::Exit) -> BrakePlot {
+    let after = e
+        .laps
+        .iter()
+        .filter_map(|l| l.shape.as_ref()?.to_full_s)
+        .fold(0.0, f64::max)
+        + 1.0;
+    let n = ((PLOT_BEFORE + after) / PLOT_DT).round() as usize + 1;
+    let grid = (0..n).map(|i| i as f64 * PLOT_DT - PLOT_BEFORE).collect();
+    let mut throttle = Vec::new();
+    let mut speed = Vec::new();
+    for (l, lap) in o.laps.iter().zip(&e.laps) {
+        let read = |key: &str| {
+            lap.shape
+                .as_ref()
+                .and_then(|s| {
+                    vr_lab::brake::pedal_by_time(
+                        l,
+                        s.pickup_m,
+                        &o.grid,
+                        key,
+                        (PLOT_BEFORE, after, PLOT_DT),
+                    )
+                })
+                .unwrap_or_else(|| vec![f64::NAN; n])
+        };
+        throttle.push(read("throttle_pct"));
+        speed.push(read("speed_kmh"));
+    }
+    BrakePlot {
+        grid,
+        brake: throttle,
+        decel: speed,
+    }
+}
+
+/// The stop for `corner`, else the corner the first lap compared loses
+/// most in, its stop and exit together (the first of equals; the
+/// reference's first alone).
 pub fn pick_stop(
     stops: &[(vr_lab::brake::Zone, BrakePlot)],
+    exits: &[(vr_lab::exit::Exit, BrakePlot)],
     corner: Option<&str>,
 ) -> Option<usize> {
     if let Some(i) = corner.and_then(|c| stops.iter().position(|(z, _)| z.corner == c)) {
         return Some(i);
     }
-    let loss = |i: usize| stops[i].0.laps.get(1).map_or(0.0, |l| l.total_s);
+    let loss = |i: usize| corner_loss(&stops[i].0, exits).unwrap_or(0.0);
     (0..stops.len()).max_by(|&a, &b| loss(a).total_cmp(&loss(b)).then(b.cmp(&a)))
+}
+
+/// The exit after a stop: the one that starts where it ends.
+pub fn exit_of<'a>(
+    z: &vr_lab::brake::Zone,
+    exits: &'a [(vr_lab::exit::Exit, BrakePlot)],
+) -> Option<&'a (vr_lab::exit::Exit, BrakePlot)> {
+    exits
+        .iter()
+        .find(|(e, _)| e.corner == z.corner && e.from_m == z.to_m)
+}
+
+/// What the first lap compared loses through a corner: its stop and the
+/// exit after it. None where only the reference is shown.
+pub fn corner_loss(
+    z: &vr_lab::brake::Zone,
+    exits: &[(vr_lab::exit::Exit, BrakePlot)],
+) -> Option<f64> {
+    let stop = z.laps.get(1)?.total_s;
+    let exit = exit_of(z, exits)
+        .and_then(|(e, _)| e.laps.get(1))
+        .map_or(0.0, |l| l.total_s);
+    Some(stop + exit)
 }
 
 pub fn brake_plot(o: &Overlay, z: &vr_lab::brake::Zone) -> BrakePlot {
@@ -567,6 +656,7 @@ pub struct App {
     map_cache: Cache,
     scatter_cache: Cache,
     brake_cache: Cache,
+    exit_cache: Cache,
     /// The stop picked in the brake tab, an index of the view's brakes;
     /// none shows the one the first lap compared loses most in.
     brake_zone: Option<usize>,
@@ -731,6 +821,7 @@ impl App {
             map_cache: Cache::new(),
             scatter_cache: Cache::new(),
             brake_cache: Cache::new(),
+            exit_cache: Cache::new(),
             brake_zone: None,
             brake_corner: None,
             brake_cursor: None,
@@ -1028,6 +1119,7 @@ impl App {
                 self.brake_corner = None;
                 self.brake_cursor = None;
                 self.brake_cache.clear();
+                self.exit_cache.clear();
             }
             // The plot shows the whole stop: only the pointer moves.
             Message::BrakeGraph(Interaction::Hover(at)) => self.brake_cursor = at,
@@ -1728,7 +1820,7 @@ impl App {
                 "ブレーキングを最速の周と比べて、どこを直せばいい？",
             ],
             Mode::Brakes => &[
-                "このコーナーのブレーキの踏み方で、どこを直せばいい？",
+                "このコーナーのブレーキと立ち上がりで、どこを直せばいい？",
                 "ブレーキバランスは前後どちらに動かすべき？根拠と効果も",
             ],
             Mode::Sheet => &[
@@ -1993,23 +2085,13 @@ impl App {
             return None;
         }
         self.brake_zone
-            .or_else(|| pick_stop(&v.brakes, self.brake_corner.as_deref()))
-    }
-
-    /// The stops of the laps and their plots, from the channels the brake
-    /// analysis reads (left out of the graphs' overlay).
-    fn brakes(
-        &self,
-        keys: &[Key],
-        segments: &[vr_lab::Segment],
-    ) -> Vec<(vr_lab::brake::Zone, BrakePlot)> {
-        let laps: Vec<&LapData> = keys.iter().map(|k| self.data[k].as_ref()).collect();
-        brake_zones(&laps, segments)
+            .or_else(|| pick_stop(&v.brakes, &v.exits, self.brake_corner.as_deref()))
     }
 
     /// Puts the loaded laps on one distance again.
     fn rebuild(&mut self) {
         self.brake_cache.clear();
+        self.exit_cache.clear();
         self.graph_cache.clear();
         self.map_cache.clear();
         self.scatter_cache.clear();
@@ -2058,7 +2140,10 @@ impl App {
         let segments = compare::segments(track.as_deref(), reference.length_m);
         let rows = compare::by_segment(&overlay, &segments, 0);
         let ideal = compare::ideal(&rows);
-        let brakes = self.brakes(&keys, &segments);
+        let (brakes, exits) = {
+            let laps: Vec<&LapData> = keys.iter().map(|k| self.data[k].as_ref()).collect();
+            corners(&laps, &segments)
+        };
         let named = |r: &&SegmentRow| {
             !r.segment.name.ends_with("手前") && r.segment.name != vr_server::lake::START_STRAIGHT
         };
@@ -2132,6 +2217,7 @@ impl App {
             adjustments,
             stretches,
             brakes,
+            exits,
         });
         if self
             .view
@@ -2425,11 +2511,24 @@ mod tests {
         assert!(plot.decel[0][zero + 10] > 0.5, "deceleration is positive");
         assert_eq!(plot.grid.len(), plot.brake[1].len());
         // A corner it cannot find shows the stop lost most in.
-        let worst = pick_stop(&v.brakes, None).unwrap();
-        assert_eq!(pick_stop(&v.brakes, Some("nope")), Some(worst));
-        let loss = |i: usize| v.brakes[i].0.laps[1].total_s;
+        let worst = pick_stop(&v.brakes, &v.exits, None).unwrap();
+        assert_eq!(pick_stop(&v.brakes, &v.exits, Some("nope")), Some(worst));
+        let loss = |i: usize| corner_loss(&v.brakes[i].0, &v.exits).unwrap();
         assert!((0..v.brakes.len()).all(|i| loss(i) <= loss(worst)));
-        assert_eq!(pick_stop(&[], None), None);
+        assert_eq!(pick_stop(&[], &[], None), None);
+        // A stop with its exit after it: the loss adds both.
+        let (z, _) = &v.brakes[worst];
+        let (e, eplot) = exit_of(z, &v.exits).unwrap();
+        assert_eq!((e.corner.as_str(), e.from_m), (z.corner.as_str(), z.to_m));
+        assert!((loss(worst) - z.laps[1].total_s - e.laps[1].total_s).abs() < 1e-12);
+        assert_eq!(corner_loss(z, &[]), Some(z.laps[1].total_s));
+        assert_eq!(eplot.brake.len(), 2, "the throttle of each lap");
+        assert!(
+            eplot.brake[0][zero] >= vr_lab::stats::PEDAL_ON_PCT,
+            "back on at 0 s"
+        );
+        assert!(eplot.brake[0][0] < vr_lab::stats::PEDAL_ON_PCT);
+        assert!(eplot.decel[0][zero] > 30.0, "the speed");
         // A stop picked wins over the corner; the pointer moves on hover
         // alone.
         let _ = app.update(Message::BrakeZone(0));
@@ -2729,7 +2828,7 @@ mod tests {
                 "グラフ",
                 "ランシート",
                 "散布図",
-                "ブレーキ",
+                "コーナー",
                 "レース",
                 "セットアップ",
             ]
@@ -3049,11 +3148,12 @@ mod tests {
             app.coach().panels[&id].brakes.is_empty(),
             "a graph has no stops"
         );
-        let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"b\",\"component\":\"BrakeStop\",\"laps\":[\"L3\",\"L2\"],\"corner\":\"T5\"},{\"id\":\"f\",\"component\":\"BrakeBalance\",\"laps\":[\"L3\"]}]}}\n"));
+        let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"b\",\"component\":\"BrakeStop\",\"laps\":[\"L3\",\"L2\"],\"corner\":\"T5\"},{\"id\":\"f\",\"component\":\"BrakeBalance\",\"laps\":[\"L3\"]},{\"id\":\"e\",\"component\":\"CornerExit\",\"laps\":[\"L3\",\"L2\"]}]}}\n"));
         settle(&mut app);
-        for c in ["b", "f"] {
+        for c in ["b", "f", "e"] {
             let p = &app.coach().panels[&("t1".to_string(), c.to_string())];
             assert!(p.brakes.len() >= 8, "{c}: {}", p.brakes.len());
+            assert!(p.exits.len() >= 8, "{c}: {}", p.exits.len());
             assert_eq!(p.brakes[0].0.laps[0].lap, 3);
         }
         // An answer opens in the graphs: its laps, its stretch.
