@@ -388,7 +388,7 @@ fn the_studio_follows_what_the_engineer_does() {
             *c,
             Color {
                 a: strength,
-                ..gain_color(d)
+                ..palette::gain(d)
             }
         );
     }
@@ -1636,11 +1636,11 @@ fn deltas_round_to_milliseconds() {
 
 #[test]
 fn red_is_lost_and_green_gained_beyond_five_milliseconds() {
-    let grey = gain_color(0.0);
-    assert_eq!(gain_color(0.005), grey);
-    assert_eq!(gain_color(-0.005), grey);
-    assert_eq!(gain_color(0.006), Color::from_rgb8(0xf8, 0x71, 0x71));
-    assert_eq!(gain_color(-0.006), Color::from_rgb8(0x4a, 0xde, 0x80));
+    let grey = palette::gain(0.0);
+    assert_eq!(palette::gain(0.005), grey);
+    assert_eq!(palette::gain(-0.005), grey);
+    assert_eq!(palette::gain(0.006), Color::from_rgb8(0xf8, 0x71, 0x71));
+    assert_eq!(palette::gain(-0.006), Color::from_rgb8(0x4a, 0xde, 0x80));
 }
 
 #[test]

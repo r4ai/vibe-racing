@@ -650,8 +650,8 @@ impl App {
                 .spacing(2);
                 if let Some(d) = delta {
                     let color = match tone.as_deref() {
-                        Some("good") => Some(gain_color(-1.0)),
-                        Some("bad") => Some(gain_color(1.0)),
+                        Some("good") => Some(palette::gain(-1.0)),
+                        Some("bad") => Some(palette::gain(1.0)),
                         _ => None,
                     };
                     col = col.push(text(s.text(d)).size(style::text::SM).color_maybe(color));
@@ -692,7 +692,7 @@ impl App {
                 let pid = pid.clone();
                 let graph = Graph {
                     grid: &p.overlay.grid,
-                    colors: &LAP_COLORS[..p.keys.len().min(LAP_COLORS.len())],
+                    colors: &palette::LAPS[..p.keys.len().min(palette::LAPS.len())],
                     names: &p.names,
                     strips,
                     window: p.window,
@@ -719,7 +719,7 @@ impl App {
                     lap_legend(&p.names),
                     canvas::Canvas::new(Scatter {
                         series: p.points(x, y),
-                        colors: &LAP_COLORS[..p.keys.len().min(LAP_COLORS.len())],
+                        colors: &palette::LAPS[..p.keys.len().min(palette::LAPS.len())],
                         x: (ix.label, ix.unit),
                         y: (iy.label, iy.unit),
                         same_scale: same,
@@ -738,7 +738,7 @@ impl App {
                     line: &p.line,
                     window: p.window,
                     cursor: p.cursor,
-                    color: LAP_COLORS[1],
+                    color: palette::LAPS[1],
                     labels: &[],
                     stretches: &[],
                     cache: &p.cache,
@@ -783,7 +783,7 @@ impl App {
                             text(format!("{:+.3}", l.delta_s))
                                 .size(style::text::SM)
                                 .font(font::mono())
-                                .color(gain_color(l.delta_s))
+                                .color(palette::gain(l.delta_s))
                                 .width(Fill),
                         );
                     }
@@ -1020,7 +1020,7 @@ impl App {
                 let mut col =
                     column![text(s.text(label)).size(style::text::XS).style(muted)].spacing(3);
                 for (i, m) in super::board::measured(node, p).into_iter().enumerate() {
-                    let swatch = LAP_COLORS[i.min(LAP_COLORS.len() - 1)];
+                    let swatch = palette::LAPS[i.min(palette::LAPS.len() - 1)];
                     let mut line = row![
                         text(m.name).size(style::text::SM).color(swatch).width(30),
                         text(m.value)
@@ -1035,7 +1035,7 @@ impl App {
                             text(d)
                                 .size(style::text::XS)
                                 .font(font::mono())
-                                .color_maybe(gain.map(gain_color))
+                                .color_maybe(gain.map(palette::gain))
                                 .wrapping(iced::widget::text::Wrapping::None),
                         );
                     }
@@ -1074,7 +1074,7 @@ impl App {
                     let mut bars = column![].spacing(1).width(Fill);
                     for (i, lap) in shares.iter().enumerate() {
                         let share = lap.get(k).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-                        let color = LAP_COLORS[i.min(LAP_COLORS.len() - 1)];
+                        let color = palette::LAPS[i.min(palette::LAPS.len() - 1)];
                         let filled = (share * 1000.0).round() as u16;
                         bars = bars.push(
                             row![
@@ -1169,7 +1169,7 @@ impl App {
                             text(d)
                                 .size(style::text::XS)
                                 .font(font::mono())
-                                .color(Color::from_rgb8(0xfb, 0xbf, 0x24))
+                                .color(crate::palette::MARK)
                                 .width(70)
                                 .align_x(iced::alignment::Horizontal::Right),
                         );

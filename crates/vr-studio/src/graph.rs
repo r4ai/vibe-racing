@@ -636,7 +636,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                     ));
                 }
             }
-            let amber = Color::from_rgb8(0xfb, 0xbf, 0x24);
+            let amber = crate::palette::MARK;
             for (at, what) in self.events {
                 if *at < self.window.0 || *at > self.window.1 {
                     continue;

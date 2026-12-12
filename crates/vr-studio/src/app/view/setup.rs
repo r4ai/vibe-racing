@@ -39,7 +39,7 @@ impl App {
             .height(Fill)
             .into();
         };
-        let amber = Color::from_rgb8(0xfb, 0xbf, 0x24);
+        let amber = crate::palette::MARK;
         let rows = self.setup_rows();
         let title = format!("セットアップ {}", setup.name.as_deref().unwrap_or(""));
         let mut items = column![text(title).font(font::semibold())].spacing(4);
@@ -197,8 +197,8 @@ pub(super) fn platform_body<'a>(
     }
     // The dampers: a bar each, fast rebound to fast bump.
     let shades = [0.9_f32, 0.45, 0.45, 0.9];
-    let blue = Color::from_rgb8(0x60, 0xa5, 0xfa);
-    let amber = Color::from_rgb8(0xfb, 0xbf, 0x24);
+    let blue = crate::palette::COLD;
+    let amber = crate::palette::MARK;
     let mut dampers = column![row![
         Space::new().width(first),
         text("← 伸び")
@@ -299,8 +299,8 @@ pub(super) fn tyre_body<'a>(
             .style(muted)
             .into();
     }
-    let cold = Color::from_rgb8(0x60, 0xa5, 0xfa);
-    let hot = Color::from_rgb8(0xf8, 0x71, 0x71);
+    let cold = crate::palette::COLD;
+    let hot = crate::palette::HOT;
     let temp = |c: f64| {
         text(format!("{c:.0}"))
             .size(if narrow {

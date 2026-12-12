@@ -42,7 +42,7 @@ impl App {
                 text(loss(z).map_or("--".into(), |d| format!("{d:+.3}")))
                     .size(style::text::SM)
                     .font(font::mono())
-                    .color_maybe(loss(z).map(gain_color)),
+                    .color_maybe(loss(z).map(palette::gain)),
             ]
             .spacing(8)
             .align_y(Center);
@@ -410,7 +410,7 @@ pub(super) fn stop_graph<'a>(
     };
     let graph = Graph {
         grid: &plot.grid,
-        colors: &LAP_COLORS[..plot.brake.len().min(LAP_COLORS.len())],
+        colors: &palette::LAPS[..plot.brake.len().min(palette::LAPS.len())],
         names,
         strips: vec![
             Strip {
@@ -487,13 +487,13 @@ pub(super) fn losses_table<'a>(
     for (k, p) in parts.iter().enumerate() {
         table = table.push(laps.iter().skip(1).fold(row![label(p)], |r, (losses, _)| {
             let d = losses.get(k).copied().unwrap_or(0.0);
-            r.push(cell(format!("{d:+.3}"), gain_color(d)))
+            r.push(cell(format!("{d:+.3}"), palette::gain(d)))
         }));
     }
     table
         .push(laps.iter().skip(1).fold(
             row![text("合計").size(style::text::SM).font(font::semibold()).width(110)],
-            |r, (_, total)| r.push(cell(format!("{total:+.3}"), gain_color(*total))),
+            |r, (_, total)| r.push(cell(format!("{total:+.3}"), palette::gain(*total))),
         ))
         .into()
 }
@@ -605,7 +605,7 @@ pub(super) fn line_map<'a>(c: &'a vr_lab::line::CornerLine, height: f32) -> Elem
         marks: (0..c.laps.len())
             .map(|i| vr_lab::line::marks(c, i))
             .collect(),
-        colors: &LAP_COLORS,
+        colors: &palette::LAPS,
     })
     .width(Fill)
     .height(height);
@@ -621,7 +621,7 @@ pub(super) fn line_offsets<'a>(
     canvas::Canvas::new(crate::corner_line::Offsets {
         grid: &c.grid,
         inside: &c.inside,
-        colors: &LAP_COLORS,
+        colors: &palette::LAPS,
         marks: [r.and_then(|r| r.turn_in_m), r.and_then(|r| r.apex_m)],
     })
     .width(Fill)
@@ -676,7 +676,7 @@ pub(super) fn line_table<'a>(
         table = table.push(row![
             text(n.clone())
                 .size(style::text::SM)
-                .color(LAP_COLORS[i % LAP_COLORS.len()])
+                .color(palette::LAPS[i % palette::LAPS.len()])
                 .width(60),
             cell(if first {
                 at(l.turn_in_m)
@@ -712,7 +712,7 @@ pub(super) fn line_table<'a>(
                 row![
                     text(n.clone())
                         .size(style::text::SM)
-                        .color(LAP_COLORS[i % LAP_COLORS.len()])
+                        .color(palette::LAPS[i % palette::LAPS.len()])
                         .width(40),
                     badge("ライン").variant(badge::Variant::Outline),
                     text(said)
@@ -756,7 +756,7 @@ pub(super) fn corner_turning<'a>(
             row![
                 text(n.clone())
                     .size(style::text::SM)
-                    .color(LAP_COLORS[i % LAP_COLORS.len()])
+                    .color(palette::LAPS[i % palette::LAPS.len()])
                     .width(110)
             ],
             |r, d| {
@@ -782,7 +782,7 @@ pub(super) fn corner_turning<'a>(
                 row![
                     text(n.clone())
                         .size(style::text::SM)
-                        .color(LAP_COLORS[i % LAP_COLORS.len()])
+                        .color(palette::LAPS[i % palette::LAPS.len()])
                         .width(40),
                     badge(part).variant(badge::Variant::Outline),
                     text(said)
@@ -810,13 +810,13 @@ pub(super) fn advice_list<'a>(
                 row![
                     text(n.clone())
                         .size(style::text::SM)
-                        .color(LAP_COLORS[i % LAP_COLORS.len()])
+                        .color(palette::LAPS[i % palette::LAPS.len()])
                         .width(40),
                     badge(a.phase).variant(badge::Variant::Outline),
                     text(format!("{:+.3} s", a.loss_s))
                         .size(style::text::SM)
                         .font(font::mono())
-                        .color(gain_color(a.loss_s)),
+                        .color(palette::gain(a.loss_s)),
                     text(a.said)
                         .size(style::text::SM)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),

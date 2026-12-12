@@ -5,7 +5,7 @@ use iced::widget::column;
 
 impl App {
     pub(super) fn lap_list(&self) -> Element<'_, Message> {
-        let colors = LAP_COLORS;
+        let colors = palette::LAPS;
         let best = self
             .laps
             .iter()
@@ -175,7 +175,7 @@ impl App {
         }
         let scatter = Scatter {
             series: points,
-            colors: &LAP_COLORS[..v.keys.len().min(LAP_COLORS.len())],
+            colors: &palette::LAPS[..v.keys.len().min(palette::LAPS.len())],
             x: (ix.label, ix.unit),
             y: (iy.label, iy.unit),
             same_scale: self.pair.same_scale(),
@@ -187,7 +187,7 @@ impl App {
             legend = legend.push(
                 text(name.clone())
                     .size(style::text::XS)
-                    .color(LAP_COLORS[i % LAP_COLORS.len()]),
+                    .color(palette::LAPS[i % palette::LAPS.len()]),
             );
         }
         column![
@@ -295,7 +295,7 @@ impl App {
         let strips = lap_strips(&v.overlay, &v.delta, &self.channels);
         let graph = Graph {
             grid: &v.overlay.grid,
-            colors: &LAP_COLORS[..v.keys.len().min(LAP_COLORS.len())],
+            colors: &palette::LAPS[..v.keys.len().min(palette::LAPS.len())],
             names: &v.names,
             strips,
             window: self.window,
@@ -322,7 +322,7 @@ impl App {
         let Some(v) = &self.view else {
             return (Space::new().into(), Space::new().into());
         };
-        let colors = LAP_COLORS;
+        let colors = palette::LAPS;
         let map = Map {
             line: &v.line,
             window: self.window,
@@ -384,7 +384,7 @@ impl App {
                     text(signed(l.delta_s))
                         .size(style::text::SM)
                         .font(font::mono())
-                        .color(gain_color(l.delta_s))
+                        .color(palette::gain(l.delta_s))
                         .width(62),
                 );
             }
@@ -399,7 +399,13 @@ impl App {
             }
             table = table.push(container(cell).padding([2, 6]).width(Fill).style(
                 move |_: &Theme| container::Style {
-                    background: hot.then(|| Color::from_rgba8(0xf8, 0x71, 0x71, 0.12).into()),
+                    background: hot.then(|| {
+                        Color {
+                            a: 0.12,
+                            ..crate::palette::LOSS
+                        }
+                        .into()
+                    }),
                     border: iced::border::rounded(4),
                     ..Default::default()
                 },
@@ -473,7 +479,7 @@ impl App {
     /// The zoomed stretch, lap by lap: the time through it first, then
     /// each channel's mean (by time), lowest and highest.
     pub(super) fn window_panel<'a>(&'a self, v: &'a View) -> Element<'a, Message> {
-        let colors = LAP_COLORS;
+        let colors = palette::LAPS;
         // A column a lap, the reference first: the laps side by side.
         let cell = |t: String, k: usize| {
             text(t)
@@ -630,7 +636,7 @@ pub(super) fn lap_legend(names: &[String]) -> Element<'_, Message> {
                 })
                 .size(style::text::XS)
                 .font(font::mono())
-                .color(LAP_COLORS[i % LAP_COLORS.len()]),
+                .color(palette::LAPS[i % palette::LAPS.len()]),
             )
         })
         .into()

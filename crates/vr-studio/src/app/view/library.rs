@@ -90,7 +90,7 @@ impl App {
         let shown = self.shown_sessions();
         // The best lap of each track and car, in the color of a best.
         let bests = vr_lab::library::personal_bests(entries);
-        let purple = Color::from_rgb8(0xc0, 0x84, 0xfc);
+        let purple = crate::palette::BEST;
         for e in &shown {
             let this_track = e.track.as_deref().unwrap_or("--");
             let is_open = open == Some(e.id.as_str());

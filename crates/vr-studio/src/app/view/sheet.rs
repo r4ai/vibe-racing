@@ -16,7 +16,7 @@ impl App {
             .filter(|k| self.record.as_ref().is_some_and(|r| r.id == k.session))
             .map(|k| k.lap)
             .collect();
-        let purple = Color::from_rgb8(0xc0, 0x84, 0xfc);
+        let purple = crate::palette::BEST;
         let head = |t: &'static str, w: f32| {
             text(t)
                 .size(style::text::XS)
@@ -173,11 +173,11 @@ pub(super) fn tyres<'a>(t: Option<[f64; 4]>) -> Element<'a, Message> {
     };
     let one = |c: f64| {
         let color = if c < 70.0 {
-            Color::from_rgb8(0x60, 0xa5, 0xfa)
+            crate::palette::COLD
         } else if c > 100.0 {
-            Color::from_rgb8(0xf8, 0x71, 0x71)
+            crate::palette::HOT
         } else {
-            Color::from_rgb8(0xe4, 0xe4, 0xe7)
+            crate::palette::FINE
         };
         text(format!("{c:.0}"))
             .size(style::text::XS)
@@ -252,7 +252,7 @@ pub(super) fn lap_times_chart<'a>(
     (clean.len() > 1).then(|| {
         const COLORS: [Color; 3] = [
             Color::from_rgb8(0xfa, 0xfa, 0xfa),
-            Color::from_rgb8(0x60, 0xa5, 0xfa),
+            crate::palette::DERIVED,
             Color::from_rgb8(0xd4, 0xd4, 0xd8),
         ];
         canvas::Canvas::new(Scatter {

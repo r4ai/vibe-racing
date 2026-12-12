@@ -127,10 +127,7 @@ impl App {
         let log = self.race_log();
         let [ahead, behind] = vr_lab::race::gaps(&log);
         let gaps = (ahead.len() + behind.len() > 2).then(|| {
-            const COLORS: [Color; 2] = [
-                Color::from_rgb8(0xfb, 0xbf, 0x24),
-                Color::from_rgb8(0x38, 0xbd, 0xf8),
-            ];
+            const COLORS: [Color; 2] = [crate::palette::MARK, crate::palette::LAPS[2]];
             column![
                 row![
                     text("差の推移").font(font::semibold()),

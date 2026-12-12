@@ -8,4 +8,5 @@ pub mod fonts;
 pub mod graph;
 pub mod map;
 mod paint;
+pub mod palette;
 pub mod scatter;

@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::palette;
 use iced::widget::canvas::{self, Cache};
 use iced::widget::{Space, container, row, text};
 use iced::{Center, Color, Element, Fill, Task, Theme};
@@ -524,16 +525,6 @@ pub struct App {
     /// The lap list and the side panel (map, stretches) shown.
     pub panels: (bool, bool),
 }
-
-/// The colors of the laps, the reference first: white, then colors that
-/// stay apart on a dark background.
-pub const LAP_COLORS: [Color; 5] = [
-    Color::from_rgb8(0xf4, 0xf4, 0xf5),
-    Color::from_rgb8(0xf9, 0x73, 0x16),
-    Color::from_rgb8(0x38, 0xbd, 0xf8),
-    Color::from_rgb8(0xa3, 0xe6, 0x35),
-    Color::from_rgb8(0xe8, 0x79, 0xf9),
-];
 
 const MAX_LAPS: usize = 5;
 
@@ -1502,7 +1493,7 @@ impl App {
             .filter_map(|r| {
                 let d = r.laps.get(1)?.delta_s;
                 let strength = (d.abs() / 0.05).clamp(0.25, 1.0) as f32;
-                let c = gain_color(d);
+                let c = palette::gain(d);
                 Some((r.segment.from_m, r.segment.to_m, Color { a: strength, ..c }))
             })
             .collect();
@@ -1610,17 +1601,6 @@ pub fn signed(d: f64) -> String {
         "0.000".into()
     } else {
         format!("{d:+.3}")
-    }
-}
-
-/// Red for time lost, green for time gained, grey within 5 ms.
-fn gain_color(d: f64) -> Color {
-    if d > 0.005 {
-        Color::from_rgb8(0xf8, 0x71, 0x71)
-    } else if d < -0.005 {
-        Color::from_rgb8(0x4a, 0xde, 0x80)
-    } else {
-        Color::from_rgb8(0xa1, 0xa1, 0xaa)
     }
 }
 
