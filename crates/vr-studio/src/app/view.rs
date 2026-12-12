@@ -2438,7 +2438,13 @@ fn lap_strips<'a>(
                 "gear" => 0.6,
                 _ => 1.0,
             },
-            onset: (key == "brake_pct").then_some(vr_lab::stats::PEDAL_ON_PCT),
+            // Where the brake goes on and the throttle full: the points the
+            // stretch table tells in metres.
+            onset: match key.as_str() {
+                "brake_pct" => Some(vr_lab::stats::PEDAL_ON_PCT),
+                "throttle_pct" => Some(vr_lab::stats::FULL_THROTTLE_PCT),
+                _ => None,
+            },
         });
     }
     strips
