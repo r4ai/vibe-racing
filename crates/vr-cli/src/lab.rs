@@ -345,10 +345,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
         }
         LabCmd::Laps { session } => {
             let r = store.find(&session)?;
-            let laps = lap::laps(store, &r.id)?;
-            let lake = vr_server::lake::folder(store.dir(), &r.id)
-                .join("telemetry")
-                .is_dir();
+            let laps = lap::kept(store, &r.id)?;
             #[derive(serde::Serialize)]
             struct Line {
                 lap: i32,
@@ -356,20 +353,15 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 pit: bool,
                 source: lap::Source,
             }
-            let traced: Vec<i32> = store.traces(&r.id).iter().map(|t| t.lap).collect();
             let lines: Vec<Line> = laps
                 .iter()
-                .map(|&n| {
+                .map(|&(n, source)| {
                     let rec = r.laps.iter().find(|l| l.lap == n);
                     Line {
                         lap: n,
                         time_s: rec.and_then(|l| l.time_s),
                         pit: rec.is_some_and(|l| l.pit),
-                        source: if lake || !traced.contains(&n) {
-                            lap::Source::Lake
-                        } else {
-                            lap::Source::Trace
-                        },
+                        source,
                     }
                 })
                 .collect();
@@ -486,6 +478,10 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 .with_context(|| format!("lap {} has no {channel}", l.lap))?;
             // The bands over what was asked, the rest from the values.
             let range = stats::stats(values).map(|s| (from.unwrap_or(s.min), to.unwrap_or(s.max)));
+            if let Some((lo, hi)) = range.filter(|(lo, hi)| hi <= lo) {
+                anyhow::bail!("the range {lo} .. {hi} is empty: --to must be above --from");
+            }
+            anyhow::ensure!(bins > 0, "--bins must be at least 1");
             let h = stats::histogram(values, bins, range);
             match fmt {
                 Format::Json => crate::out::json(&h)?,

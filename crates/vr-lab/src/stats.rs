@@ -175,7 +175,8 @@ pub fn pedals(lap: &LapData) -> Option<Pedals> {
         return None;
     }
     let (mut full, mut braking, mut coasting, mut overlap, mut total) = (0.0, 0.0, 0.0, 0.0, 0.0);
-    for i in 0..n - 1 {
+    // Each row holds until the next time; the last time has no next.
+    for i in 0..n {
         let Some(dt) = crate::lap::row_seconds(&lap.time, i) else {
             continue;
         };
@@ -318,6 +319,12 @@ mod tests {
             (p.full_throttle, p.braking, p.coasting),
             (0.0, 0.0, 3.5 / 4.5)
         );
+        // Pedals cut short: their last row still holds until the next time.
+        l.time = vec![0.0, 1.0, 3.0];
+        l.channels.insert("throttle_pct".into(), vec![100.0, 0.0]);
+        l.channels.insert("brake_pct".into(), vec![0.0, 0.0]);
+        let p = pedals(&l).unwrap();
+        assert_eq!((p.full_throttle, p.coasting), (1.0 / 3.0, 2.0 / 3.0));
         let mut two = lap();
         two.time.truncate(2);
         assert_eq!(pedals(&two).unwrap().full_throttle, 1.0);

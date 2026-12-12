@@ -152,12 +152,13 @@ pub fn platform(laps: &[&LapData]) -> Option<Platform> {
         }),
         bottom_m: bottom,
         lowest_mm: lowest,
+        // A wheel is only counted with time in a band: the sum is above 0.
         dampers: damper.map(|d| {
-            d.and_then(|d| {
+            d.map(|d| {
                 let s: f64 = d.iter().sum();
-                (s > 0.0).then(|| Damper {
+                Damper {
                     share: d.map(|x| x / s),
-                })
+                }
             })
         }),
     })
@@ -214,10 +215,14 @@ pub fn changes(p: &Platform) -> Vec<Change> {
                 at: WHEELS[k].1,
                 symptom: format!(
                     "ダンパーが{}側に {:.0} % 多く動いている",
-                    if side > 0.0 { "縮み" } else { "伸び" },
+                    if side.is_sign_positive() {
+                        "縮み"
+                    } else {
+                        "伸び"
+                    },
                     side.abs() * 100.0
                 ),
-                change: if side > 0.0 {
+                change: if side.is_sign_positive() {
                     "車高が下がり続けていないか確かめ、伸び側の減衰を弱める"
                 } else {
                     "伸び側の減衰を強める"

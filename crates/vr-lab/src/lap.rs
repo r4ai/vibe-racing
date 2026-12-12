@@ -446,8 +446,13 @@ pub fn from_trace(session: &str, t: &LapTrace) -> LapData {
 /// The laps of a session there is something to draw for: in the lake or as
 /// a trace.
 pub fn laps(store: &SessionStore, id: &str) -> Result<Vec<i32>> {
+    Ok(kept(store, id)?.into_iter().map(|(n, _)| n).collect())
+}
+
+/// Each lap kept and where [`load`] reads it from: the lake first.
+pub fn kept(store: &SessionStore, id: &str) -> Result<Vec<(i32, Source)>> {
     let record = store.find(id)?;
-    let mut out: Vec<i32> = store.traces(&record.id).iter().map(|t| t.lap).collect();
+    let mut out: Vec<(i32, Source)> = Vec::new();
     let lake = vr_server::lake::folder(store.dir(), &record.id).join("telemetry");
     if lake.is_dir() {
         let db = Connection::open_in_memory()?;
@@ -459,13 +464,15 @@ pub fn laps(store: &SessionStore, id: &str) -> Result<Vec<i32>> {
             "SELECT DISTINCT lap FROM {files} WHERE lap IS NOT NULL AND lap > 0 ORDER BY lap"
         )) {
             let rows = st.query_map([], |r| r.get::<_, i32>(0))?;
-            for r in rows.flatten() {
-                out.push(r);
-            }
+            out.extend(rows.flatten().map(|n| (n, Source::Lake)));
         }
     }
-    out.sort_unstable();
-    out.dedup();
+    for t in store.traces(&record.id) {
+        if !out.iter().any(|&(n, _)| n == t.lap) {
+            out.push((t.lap, Source::Trace));
+        }
+    }
+    out.sort_unstable_by_key(|&(n, _)| n);
     if out.is_empty() {
         bail!("no lap of {} was kept", record.id);
     }

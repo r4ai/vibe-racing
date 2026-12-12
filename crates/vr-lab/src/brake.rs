@@ -330,6 +330,8 @@ pub fn zones(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Zone> {
     let speed = r.channels.get("speed_kmh");
     let n = o.grid.len();
     let rows = |m: f64| crate::compare::row_at(&o.grid, m);
+    // The first row with the pedal off.
+    let off_of = |b: usize| (b + 1).min(n - 1);
     let all = presses(brake);
     // The slowest point after each press, up to the next press at most:
     // two stops never share metres. Trailing the brake to the apex, the
@@ -338,7 +340,7 @@ pub fn zones(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Zone> {
         .iter()
         .enumerate()
         .map(|(k, &(a, b))| {
-            let off = (b + 1).min(n - 1);
+            let off = off_of(b);
             let far = rows(o.grid[off] + APEX_M);
             let reach = all
                 .get(k + 1)
@@ -353,7 +355,7 @@ pub fn zones(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Zone> {
         .iter()
         .enumerate()
         .map(|(k, &(a, b))| {
-            let off = (b + 1).min(n - 1);
+            let off = off_of(b);
             let apex = apexes[k];
             let (first, last, _) = peak_rows(brake, (a, b));
             // From where the stop before ends at most.
@@ -385,15 +387,12 @@ pub fn zones(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Zone> {
                         .windows(2)
                         .map(|c| (l.time[c[1]] - l.time[c[0]]) - (r.time[c[1]] - r.time[c[0]]))
                         .collect();
+                    let gap = |p: &(usize, usize)| (o.grid[p.0] - o.grid[a]).abs();
                     let press = l.channels.get("brake_pct").and_then(|lb| {
                         presses(lb)
                             .into_iter()
-                            .filter(|p| (o.grid[p.0] - o.grid[a]).abs() <= REACH_M)
-                            .min_by(|p, q| {
-                                (o.grid[p.0] - o.grid[a])
-                                    .abs()
-                                    .total_cmp(&(o.grid[q.0] - o.grid[a]).abs())
-                            })
+                            .filter(|p| gap(p) <= REACH_M)
+                            .min_by(|p, q| gap(p).total_cmp(&gap(q)))
                     });
                     LapBrake {
                         lap: l.lap,

@@ -272,12 +272,8 @@ pub(super) fn balance_text(
     let cell = |c: &Option<vr_lab::balance::Cell>| {
         c.map_or("      -".to_string(), |c| format!("{:>7.1}", c.per_g))
     };
-    for l in b.laps.iter().chain([&b.all]) {
-        let name = if l.lap == 0 {
-            "all laps".to_string()
-        } else {
-            format!("lap {}", l.lap)
-        };
+    let named = b.laps.iter().map(|l| (format!("lap {}", l.lap), l));
+    for (name, l) in named.chain([("all laps".to_string(), &b.all)]) {
         let _ = writeln!(
             out,
             "{name} (deg/G){}",
