@@ -168,7 +168,12 @@ pub fn bands(node: &Node, p: &LapPanel) -> Option<(Vec<String>, Vec<Vec<f64>>)> 
     };
     let (a, b) = window.unwrap_or((0.0, p.length));
     let bins = bins.unwrap_or(10).clamp(2, 40);
-    let (edges, shares) = compare::histogram(&p.overlay, (a.min(b), a.max(b)), channel, bins)?;
+    let window = (a.min(b), a.max(b));
+    let (edges, shares) = if pedal(channel) {
+        compare::pedal_histogram(&p.overlay, window, channel, bins)?
+    } else {
+        compare::histogram(&p.overlay, window, channel, bins)?
+    };
     let fine = edges
         .get(1)
         .zip(edges.first())
@@ -179,6 +184,11 @@ pub fn bands(node: &Node, p: &LapPanel) -> Option<(Vec<String>, Vec<Vec<f64>>)> 
         .map(|e| format!("{:.digits$}–{:.digits$}", e[0], e[1]))
         .collect();
     Some((labels, shares))
+}
+
+/// A pedal: its histogram is of the time it is pressed.
+pub fn pedal(channel: &str) -> bool {
+    matches!(channel, "brake_pct" | "throttle_pct" | "clutch_pct")
 }
 
 /// The laps of a histogram differ by less than [`ALIKE`] in every band:
@@ -833,18 +843,21 @@ mod tests {
         };
         let h = |channel: &str, bins: serde_json::Value, window: serde_json::Value| json!({"id": "root", "component": "Histogram", "laps": ["L1", "L2"], "channel": channel, "bins": bins, "window": window});
         // Brake rises to 100 % at 200 m and back to 0 at 300 m, at a
-        // steady speed: 149 of the 300 metres under half.
+        // steady speed: a pedal counts only while pressed (5 % or more),
+        // and of that time a little under half is below 50 %.
         let (labels, shares) = at(h("brake_pct", json!(2), json!([300.0, 0.0]))).unwrap();
         assert_eq!(labels, ["0–50", "50–100"]);
-        let metres: Vec<f64> = shares[1].iter().map(|s| (s * 300.0).round()).collect();
-        assert_eq!(metres, [149.0, 151.0]);
+        let per_mille: Vec<f64> = shares[1].iter().map(|s| (s * 1000.0).round()).collect();
+        assert_eq!(per_mille, [472.0, 528.0]);
+        assert!(pedal("throttle_pct") && pedal("clutch_pct") && !pedal("speed_kmh"));
         assert_eq!(
             at(h("brake_pct", json!(1), json!(null))).unwrap().0.len(),
             2
         );
         assert_eq!(
             at(h("brake_pct", json!(99), json!(null))).unwrap().0.len(),
-            40
+            38,
+            "40 at most: 2.5 wide from 5 %"
         );
         assert_eq!(
             at(h("brake_pct", json!(null), json!(null)))

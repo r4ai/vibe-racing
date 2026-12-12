@@ -311,9 +311,31 @@ pub const STATS: [&str; 4] = ["time", "min", "max", "mean"];
 /// Unlike [`stats::histogram`], which counts rows, this weighs by time.
 pub fn histogram(
     o: &Overlay,
+    window: (f64, f64),
+    channel: &str,
+    bins: usize,
+) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
+    histogram_of(o, window, channel, bins, f64::NEG_INFINITY)
+}
+
+/// [`histogram`] of a pedal over the time it is pressed
+/// ([`stats::PEDAL_ON_PCT`] or more): off it says nothing of how it was
+/// pressed, and would fill the lowest band.
+pub fn pedal_histogram(
+    o: &Overlay,
+    window: (f64, f64),
+    channel: &str,
+    bins: usize,
+) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
+    histogram_of(o, window, channel, bins, stats::PEDAL_ON_PCT)
+}
+
+fn histogram_of(
+    o: &Overlay,
     (a, b): (f64, f64),
     channel: &str,
     bins: usize,
+    least: f64,
 ) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
     let lo = o.grid.partition_point(|g| *g < a);
     let hi = o.grid.partition_point(|g| *g <= b);
@@ -322,7 +344,7 @@ pub fn histogram(
             return Vec::new();
         };
         (lo..hi.min(v.len()).min(l.time.len()))
-            .filter(|i| v[*i].is_finite())
+            .filter(|i| v[*i].is_finite() && v[*i] >= least)
             .map(|i| {
                 let dt = l
                     .time
@@ -491,6 +513,19 @@ mod tests {
             grid: o.grid.clone(),
             laps: vec![o.laps[0].clone()],
         };
+        // A pedal over the time it is pressed: the zeros left out.
+        let (edges, shares) = pedal_histogram(&o, (0.0, 30.0), "v", 2).unwrap();
+        assert_eq!(edges, [10.0, 15.0, 20.0]);
+        assert_eq!(shares, [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]]);
+        // Anything else keeps every value, below zero too.
+        let mut below = o.clone();
+        below.laps[0]
+            .channels
+            .insert("v".into(), vec![-10.0, 0.0, 10.0, 20.0]);
+        assert_eq!(
+            histogram(&below, (0.0, 30.0), "v", 2).unwrap().0,
+            [-20.0, 0.0, 20.0]
+        );
         let flat = histogram(&one, (10.0, 20.0), "v", 3).unwrap();
         assert_eq!(flat.0, [10.0, 10.0, 10.0, 10.0]);
         assert_eq!(flat.1[0], [1.0, 0.0, 0.0]);

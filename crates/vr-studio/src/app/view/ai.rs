@@ -1061,9 +1061,18 @@ impl App {
                 let shares = if same { shares[..1].to_vec() } else { shares };
                 let mut t = column![
                     lap_legend(&p.names),
-                    text(format!("{}（{}）ごとの時間の割合", info.label, info.unit))
-                        .size(style::text::XS)
-                        .style(muted),
+                    text(format!(
+                        "{}（{}）ごとの時間の割合{}",
+                        info.label,
+                        info.unit,
+                        if super::board::pedal(channel) {
+                            "（踏んでいる間）"
+                        } else {
+                            ""
+                        }
+                    ))
+                    .size(style::text::XS)
+                    .style(muted),
                 ]
                 .spacing(3);
                 for (k, label) in labels.into_iter().enumerate() {
