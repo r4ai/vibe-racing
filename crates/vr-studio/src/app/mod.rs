@@ -2781,6 +2781,9 @@ mod tests {
         assert_eq!(app.picked, std::slice::from_ref(&best));
         assert_eq!(app.window, (480.0, 620.0));
         assert_eq!(app.ai, Ai::Side);
+        // A longer corner: 15 % of it either side.
+        let _ = app.update(Message::ShowStretch(vec![best.clone()], (500.0, 900.0)));
+        assert_eq!(app.window, (440.0, 960.0));
         let _ = app.update(Message::ShowStretch(Vec::new(), (0.0, 10.0)));
         assert_eq!(
             app.picked,
@@ -3063,6 +3066,9 @@ mod tests {
         assert_eq!(app.ai, Ai::Full, "a question keeps the board where it is");
         let _ = app.update(Message::Mode(Mode::Sheet));
         assert_eq!((app.mode, app.ai), (Mode::Sheet, Ai::Side));
+        // Opening puts the cursor in the box to ask; closing does not.
+        assert_eq!(app.update(Message::Ai(Ai::Closed)).units(), 0);
+        assert_eq!(app.update(Message::Ai(Ai::Full)).units(), 1);
         let _ = app.update(Message::Ai(Ai::Closed));
         let _ = app.update(Message::Nav(Nav::Ai));
         assert_eq!(app.ai, Ai::Side);
