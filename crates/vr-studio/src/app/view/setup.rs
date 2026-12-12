@@ -410,6 +410,6 @@ pub(super) fn tyre_body<'a>(
 }
 
 /// The game's `7 deg` as `7°`, as the rest of the studio writes an angle.
-fn degrees(s: &str) -> String {
+pub(super) fn degrees(s: &str) -> String {
     s.replace(" deg", "°")
 }

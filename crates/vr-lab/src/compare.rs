@@ -337,8 +337,17 @@ pub fn histogram(
     let values = || all.iter().flatten().map(|(v, _)| *v);
     let min = values().reduce(f64::min)?;
     let max = values().fold(min, f64::max);
-    let bins = bins.max(1);
-    let width = (max - min) / bins as f64;
+    // Round bands (0-20-40, not 0-19.6-39.2): the step is the round
+    // number at or above an even split, from a whole step at or below the
+    // least value; at most `bins` bands, one more where the floor moved.
+    let asked = bins.max(1);
+    let (min, width, bins) = match round_step((max - min) / asked as f64) {
+        Some(w) => {
+            let lo = (min / w).floor() * w;
+            (lo, w, (((max - lo) / w).ceil() as usize).max(1))
+        }
+        None => (min, 0.0, asked),
+    };
     let edges = (0..=bins).map(|k| min + width * k as f64).collect();
     let shares = all
         .iter()
@@ -357,6 +366,19 @@ pub fn histogram(
         })
         .collect();
     Some((edges, shares))
+}
+
+/// The round number (1, 2, 2.5 or 5 times a power of ten) at or above
+/// `raw`; none for nothing to split.
+pub fn round_step(raw: f64) -> Option<f64> {
+    if !(raw > 0.0 && raw.is_finite()) {
+        return None;
+    }
+    let p = 10f64.powf(raw.log10().floor());
+    [1.0, 2.0, 2.5, 5.0, 10.0]
+        .into_iter()
+        .map(|k| k * p)
+        .find(|s| *s >= raw * (1.0 - 1e-9))
 }
 
 /// The best of each stretch over the laps: the lap a driver could drive.
@@ -474,6 +496,42 @@ mod tests {
         assert_eq!(flat.1[0], [1.0, 0.0, 0.0]);
         assert_eq!(histogram(&o, (0.0, 30.0), "w", 2), None);
         assert_eq!(histogram(&o, (0.0, 30.0), "v", 0).unwrap().0, [0.0, 20.0]);
+        assert_eq!(
+            histogram(&o, (0.0, 30.0), "v", 3).unwrap().0,
+            [0.0, 10.0, 20.0]
+        );
+    }
+
+    #[test]
+    fn bands_are_round_numbers() {
+        assert_eq!(round_step(19.6), Some(20.0));
+        assert_eq!(round_step(20.0), Some(20.0));
+        assert_eq!(round_step(2.1), Some(2.5));
+        assert_eq!(round_step(0.3), Some(0.5));
+        assert_eq!(round_step(6.0), Some(10.0));
+        assert_eq!(round_step(1.0), Some(1.0));
+        assert_eq!(round_step(0.0), None);
+        assert_eq!(round_step(f64::NAN), None);
+        // A pedal from 0 to 98 in five: 0-20 … 80-100.
+        let o = Overlay {
+            grid: vec![0.0, 1.0, 2.0],
+            laps: vec![Aligned {
+                session: "s".into(),
+                lap: 1,
+                time_s: None,
+                time: vec![0.0, 1.0, 2.0],
+                channels: BTreeMap::from([("b".to_string(), vec![0.0, 98.0, 3.0])]),
+            }],
+        };
+        let (edges, _) = histogram(&o, (0.0, 2.0), "b", 5).unwrap();
+        assert_eq!(edges, [0.0, 20.0, 40.0, 60.0, 80.0, 100.0]);
+        // Counted from a whole step at or below the least value.
+        let mut up = o.clone();
+        up.laps[0]
+            .channels
+            .insert("b".into(), vec![15.0, 98.0, 30.0]);
+        let (edges, _) = histogram(&up, (0.0, 2.0), "b", 5).unwrap();
+        assert_eq!(edges, [0.0, 20.0, 40.0, 60.0, 80.0, 100.0]);
     }
 
     #[test]

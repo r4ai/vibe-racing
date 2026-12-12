@@ -458,9 +458,17 @@ impl App {
                 .size(button::Size::IconSm)
                 .on_press(Message::Unfold(s.id.clone()))
         });
+        // Every chart, table and number a panel draws is worked out by the
+        // studio from the laps: said once, here, not under each part. An
+        // answer's own number with no source has its own mark.
+        let checked = tooltip(
+            container(lucide::BADGE_CHECK.sized(14).style(muted)).padding([6, 6]),
+            "グラフ・表・数は画面がデータから計算した値。AI が書いた出典のない数には ? が付きます",
+        );
         let top = row![
             fold,
             head,
+            checked,
             open,
             raise,
             icon_button(lucide::X)
@@ -856,7 +864,6 @@ impl App {
                     ),
                     stop_losses(z, &p.names),
                     stop_advice(z, &p.names),
-                    verified("画面で計算".into()),
                 ]
                 .push(missing)
                 .spacing(8)
@@ -914,7 +921,6 @@ impl App {
                     ),
                     exit_losses(e, &p.names),
                     exit_advice(e, &p.names),
-                    verified("画面で計算".into()),
                 ]
                 .push(missing)
                 .spacing(8)
@@ -975,44 +981,34 @@ impl App {
                     lap_legend(&p.names),
                     pictures,
                     line_table(c, &p.names),
-                    verified("画面で計算".into()),
                 ]
                 .push(missing)
                 .spacing(8)
                 .into()
             }),
             Node::Platform { .. } => lap_panel(&|p: &'a LapPanel| {
-                column![
-                    platform_body(p.platform.as_ref(), self.ai == Ai::Side),
-                    verified("画面で計算".into()),
-                ]
-                .spacing(8)
-                .into()
+                column![platform_body(p.platform.as_ref(), self.ai == Ai::Side),]
+                    .spacing(8)
+                    .into()
             }),
             Node::TyreWindow { .. } => lap_panel(&|p: &'a LapPanel| {
-                column![
-                    tyre_body(&p.tyres, self.ai == Ai::Side),
-                    verified("画面で計算".into()),
-                ]
-                .spacing(8)
-                .into()
+                column![tyre_body(&p.tyres, self.ai == Ai::Side),]
+                    .spacing(8)
+                    .into()
             }),
             Node::Understeer { .. } => lap_panel(&|p: &'a LapPanel| {
-                column![
-                    balance_body(p.balance.as_ref(), self.ai == Ai::Side),
-                    verified("画面で計算".into()),
-                ]
-                .spacing(8)
-                .into()
+                column![balance_body(p.balance.as_ref(), self.ai == Ai::Side),]
+                    .spacing(8)
+                    .into()
             }),
             Node::BrakeBalance { .. } => lap_panel(&|p: &'a LapPanel| {
                 let zones: Vec<vr_lab::brake::Zone> =
                     p.brakes.iter().map(|(z, _)| z.clone()).collect();
                 let bias = vr_lab::brake::setup_bias(&self.setup_rows());
-                column![
-                    bias_body(vr_lab::brake::try_bias(&zones, bias), self.ai == Ai::Side),
-                    verified("画面で計算".into()),
-                ]
+                column![bias_body(
+                    vr_lab::brake::try_bias(&zones, bias),
+                    self.ai == Ai::Side
+                ),]
                 .spacing(8)
                 .into()
             }),
@@ -1049,12 +1045,8 @@ impl App {
                 // its badge already says.
                 let w = (a.min(*b), a.max(*b));
                 let own = super::board::focus_of(s).is_some_and(|(_, f)| f == w);
-                col.push(verified(if own {
-                    "画面で計算".into()
-                } else {
-                    format!("{:.0}–{:.0} m", w.0, w.1)
-                }))
-                .into()
+                col.push((!own).then(|| verified(format!("{:.0}–{:.0} m", w.0, w.1))))
+                    .into()
             }),
             Node::Histogram { channel, .. } => lap_panel(&|p: &'a LapPanel| {
                 let Some((labels, shares)) = super::board::bands(node, p) else {
@@ -1126,7 +1118,6 @@ impl App {
                         .size(style::text::XS)
                         .style(muted)
                 }))
-                .push(verified("画面で計算".into()))
                 .into()
             }),
             Node::SetupDiff { .. } => {
@@ -1160,17 +1151,21 @@ impl App {
                     .align_y(Center);
                     if let Some(b) = r.before {
                         line = line.push(
-                            text(b)
+                            text(degrees(&b))
                                 .size(style::text::SM)
                                 .font(font::mono())
                                 .style(muted),
                         );
                         line = line.push(text("→").size(style::text::SM).style(muted));
                     }
-                    line = line.push(text(r.value).size(style::text::SM).font(font::mono()));
+                    line = line.push(
+                        text(degrees(&r.value))
+                            .size(style::text::SM)
+                            .font(font::mono()),
+                    );
                     if let Some(d) = r.delta {
                         line = line.push(
-                            text(d)
+                            text(degrees(&d))
                                 .size(style::text::XS)
                                 .font(font::mono())
                                 .color(crate::palette::MARK)
@@ -1282,6 +1277,8 @@ pub(super) fn unsourced<'a>() -> Element<'a, Message> {
 
 /// A mark that the studio worked the numbers out itself from the laps,
 /// not copied them from the answer.
+/// What a panel's numbers were worked out over, where that is not the
+/// panel's own laps and stretch: the window measured, the stretches kept.
 pub(super) fn verified<'a>(what: String) -> Element<'a, Message> {
     tooltip(
         row![
