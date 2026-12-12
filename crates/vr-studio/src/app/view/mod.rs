@@ -67,3 +67,17 @@ fn muted(theme: &Theme) -> text::Style {
         color: Some(shadcn_iced::tokens(theme).palette.muted_foreground),
     }
 }
+
+/// A legend's entry: a short line in the series' color, then its name.
+pub(super) fn swatch<'a>(color: Color, name: &'a str) -> Element<'a, Message> {
+    row![
+        container(Space::new().width(12).height(2)).style(move |_: &Theme| container::Style {
+            background: Some(color.into()),
+            ..Default::default()
+        }),
+        text(name).size(style::text::XS).style(muted),
+    ]
+    .spacing(6)
+    .align_y(Center)
+    .into()
+}

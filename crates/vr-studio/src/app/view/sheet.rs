@@ -131,12 +131,10 @@ impl App {
             .iter()
             .map(|v| v.map_or("--".into(), |v| format!("{v:.3}")))
             .collect();
-        let foot = text(format!(
-            "ベスト {} · ベストセクター {} · 理論ベスト: セクター {} / コーナー {}　（クリーンな周から。{}。ペダルは {:.0}% から踏んだ、全開は {:.0}% から。紫は最速。行をクリックで比較に追加）",
-            s.best_s.map_or("--".into(), fmt_lap),
-            sectors.join(" / "),
-            s.ideal_s.map_or("--".into(), fmt_lap),
-            s.ideal_by_corner_s.map_or("--".into(), fmt_lap),
+        // The session's bests in one line; how they are read, one hover
+        // away.
+        let how = format!(
+            "クリーンな周から。{}。ペダルは {:.0}% から踏んだ、全開は {:.0}% から。紫は最速。行をクリックで比較に追加",
             if s.game_sectors {
                 "セクターはゲームの区切り"
             } else {
@@ -144,20 +142,52 @@ impl App {
             },
             vr_lab::stats::PEDAL_ON_PCT,
             vr_lab::stats::FULL_THROTTLE_PCT,
-        ))
-        .size(style::text::XS)
-        .style(muted);
-        // The run's lap times under the table: the pace of the clean laps
-        // joined, the others (first lap, pits, flags) as grey points.
-        let trend = lap_times_chart(s, &self.trend_cache, 220.0);
-        let mut page = column![scroll_area(rows.padding(12)).height(Fill)];
-        if let Some(t) = trend {
-            page = page.push(separator()).push(container(t).padding([8, 12]));
+        );
+        let foot = row![
+            text(format!(
+                "ベスト {} · ベストセクター {} · 理論ベスト セクター {} / コーナー {}",
+                s.best_s.map_or("--".into(), fmt_lap),
+                sectors.join(" / "),
+                s.ideal_s.map_or("--".into(), fmt_lap),
+                s.ideal_by_corner_s.map_or("--".into(), fmt_lap),
+            ))
+            .size(style::text::XS)
+            .style(muted),
+            tooltip(lucide::INFO.sized(14).style(muted), how),
+        ]
+        .spacing(8)
+        .align_y(Center);
+        // The table as tall as its laps, the lap times below it taking the
+        // rest; a long run scrolls its table and keeps the chart in view.
+        let many = s.rows.len() > 14;
+        let table =
+            scroll_area(rows.padding(12)).height(if many { Fill } else { iced::Length::Shrink });
+        let mut page = column![table, container(foot).padding([0, 24])].spacing(4);
+        let pace = vr_lab::pace::pace(&s.rows);
+        if let Some(t) = lap_times_chart(s, &self.trend_cache, 220.0) {
+            let legend = row![
+                swatch(Color::from_rgb8(0xfa, 0xfa, 0xfa), "タイム"),
+                swatch(crate::palette::DERIVED, "最終周の燃料に直したタイム"),
+                swatch(Color::from_rgb8(0xd4, 0xd4, 0xd8), "クリーンでない周"),
+            ]
+            .spacing(16);
+            page = page.push(separator()).push(
+                column![
+                    legend,
+                    t.height(if many {
+                        iced::Length::Fixed(220.0)
+                    } else {
+                        Fill
+                    })
+                ]
+                .spacing(8)
+                .padding([8, 12]),
+            );
         }
-        if let Some(p) = vr_lab::pace::pace(&s.rows) {
-            page = page.push(container(pace_line(&p)).padding([0, 12]));
+        if let Some(p) = pace {
+            page = page.push(container(pace_line(&p)).padding(iced::Padding::new(12.0).top(0.0)));
         }
-        page.push(container(foot).padding([8, 12])).into()
+        page.into()
     }
 }
 
@@ -215,12 +245,9 @@ pub(super) fn pace_line<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
         text("ペース").size(style::text::SM),
         text(format!("{fade} · ばらつき {:.2} 秒{loose}", p.spread_s)).size(style::text::SM),
         Space::new().width(Fill),
-        text(format!(
-            "白 タイム　青 最終周の燃料に直したタイム（1 kg {:.3} 秒）",
-            p.sec_per_kg
-        ))
-        .size(style::text::XS)
-        .style(muted),
+        text(format!("燃料 1 kg = {:.3} 秒", p.sec_per_kg))
+            .size(style::text::XS)
+            .style(muted),
     ]
     .spacing(12)
     .align_y(Center);
