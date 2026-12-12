@@ -2398,6 +2398,7 @@ fn lap_strips<'a>(
             against_first: false,
             share: None,
             weight: 1.5,
+            onset: None,
         });
     }
     for key in channels {
@@ -2427,6 +2428,7 @@ fn lap_strips<'a>(
                 "gear" => 0.6,
                 _ => 1.0,
             },
+            onset: (key == "brake_pct").then_some(vr_lab::stats::PEDAL_ON_PCT),
         });
     }
     strips

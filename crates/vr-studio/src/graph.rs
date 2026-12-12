@@ -47,6 +47,9 @@ pub struct Strip<'a> {
     /// Its height against the others': speed and the time behind more,
     /// gear less.
     pub weight: f32,
+    /// A pedal is on from this value: where each lap puts it on is marked,
+    /// with how much later or earlier than the first lap.
+    pub onset: Option<f64>,
 }
 
 /// The graph of one view: laps' colors, the grid, the strips.
@@ -362,6 +365,39 @@ fn steps_over((a, b): (f64, f64), step: f64) -> Vec<f64> {
 fn tick(u: f64, step: f64) -> String {
     let digits = (-step.log10().floor()).clamp(0.0, 3.0) as usize;
     format!("{u:.digits$}")
+}
+
+/// Where a pedal goes on within rows: the rows where it reaches `on`
+/// from below.
+pub fn onsets(grid: &[f64], values: &[f64], on: f64, (lo, hi): (usize, usize)) -> Vec<f64> {
+    let hi = hi.min(values.len()).min(grid.len());
+    (lo.max(1)..hi)
+        .filter(|&i| values[i - 1] < on && values[i] >= on)
+        .map(|i| grid[i])
+        .collect()
+}
+
+/// Metres a pedal is put on before (-) or after (+) the reference's
+/// nearest, when that one is within [`ONSET_REACH`]: `None` where the
+/// reference has none near.
+pub fn onset_gap(reference: &[f64], at: f64) -> Option<f64> {
+    reference
+        .iter()
+        .map(|r| at - r)
+        .filter(|d| d.abs() <= ONSET_REACH)
+        .min_by(|a, b| a.abs().total_cmp(&b.abs()))
+}
+
+/// How far apart two laps' brake points can be and still be the same
+/// corner's.
+pub const ONSET_REACH: f64 = 60.0;
+
+/// `2 m 遅い`, `3 m 早い`, as the stretch table says it (a sign is easy
+/// to read the wrong way); nothing when the same to the metre, which
+/// would only be noise to read.
+pub fn gap_text(d: f64) -> Option<String> {
+    let m = d.round();
+    (m != 0.0).then(|| format!("{:.0} m {}", m.abs(), if m > 0.0 { "遅い" } else { "早い" }))
 }
 
 fn first_from(grid: &[f64], m: f64) -> usize {
@@ -696,6 +732,68 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         );
                     }
                 });
+                // Where each lap puts the pedal on: a tick in its color at
+                // the top, and, zoomed in, how far from the first lap's.
+                if let Some(on) = strip.onset {
+                    let first: Vec<f64> = strip
+                        .series
+                        .first()
+                        .map(|v| onsets(self.grid, v, on, rows))
+                        .unwrap_or_default();
+                    let near = self.window.1 - self.window.0 <= 800.0;
+                    for (k, series) in strip.series.iter().enumerate() {
+                        let color = self
+                            .colors
+                            .get(k + strip.first_color)
+                            .copied()
+                            .unwrap_or(t.foreground);
+                        for at in onsets(self.grid, series, on, rows) {
+                            if at < self.window.0 || at > self.window.1 {
+                                continue;
+                            }
+                            let x = axis.x(at);
+                            frame.fill(
+                                &Path::new(|p| {
+                                    p.move_to(Point::new(x - 4.0, r.y));
+                                    p.line_to(Point::new(x + 4.0, r.y));
+                                    p.line_to(Point::new(x, r.y + 6.0));
+                                    p.close();
+                                }),
+                                color,
+                            );
+                            frame.stroke(
+                                &Path::line(Point::new(x, r.y), Point::new(x, r.y + r.height)),
+                                Stroke::default()
+                                    .with_color(paint::fade(color, 0.35))
+                                    .with_width(1.0),
+                            );
+                            let gap = (k > 0 && near)
+                                .then(|| onset_gap(&first, at))
+                                .flatten()
+                                .and_then(gap_text);
+                            if let Some(g) = gap {
+                                let at = Point::new(
+                                    x + 5.0,
+                                    r.y + r.height * 0.5 - 6.0 + 14.0 * (k - 1) as f32,
+                                );
+                                // On a chip of the background, to be read
+                                // over the traces it crosses.
+                                frame.fill_rectangle(
+                                    Point::new(at.x - 2.0, at.y - 1.0),
+                                    Size::new(
+                                        g.chars()
+                                            .map(|c| if c.is_ascii() { 6.0 } else { 10.0 })
+                                            .sum::<f32>()
+                                            + 4.0,
+                                        13.0,
+                                    ),
+                                    paint::fade(t.background, 0.85),
+                                );
+                                frame.fill_text(paint::text(g, at, color, 10.0));
+                            }
+                        }
+                    }
+                }
             }
         });
 
@@ -934,7 +1032,49 @@ mod tests {
             against_first: false,
             share: None,
             weight: 1.0,
+            onset: None,
         }
+    }
+
+    #[test]
+    fn pedal_onsets_are_where_it_reaches_the_threshold_from_below() {
+        let g = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
+        let b = [0.0, 4.9, 5.0, 80.0, 0.0, 5.0, 5.0];
+        assert_eq!(onsets(&g, &b, 5.0, (0, 7)), [20.0, 50.0]);
+        assert_eq!(
+            onsets(&g, &b, 5.0, (3, 7)),
+            [50.0],
+            "rows before lo left out"
+        );
+        assert_eq!(onsets(&g, &b, 5.0, (0, 5)), [20.0], "rows from hi left out");
+        assert_eq!(
+            onsets(&g, &b, 5.0, (2, 7)),
+            [20.0, 50.0],
+            "row lo against the one before"
+        );
+        assert_eq!(onsets(&g, &b[..3], 5.0, (0, 7)), [20.0], "a short series");
+        assert_eq!(
+            onsets(&g, &[5.0, 9.0], 5.0, (0, 7)),
+            Vec::<f64>::new(),
+            "on from the start"
+        );
+    }
+
+    #[test]
+    fn a_brake_point_is_told_against_the_nearest_of_the_reference() {
+        let r = [100.0, 400.0];
+        assert_eq!(onset_gap(&r, 102.0), Some(2.0));
+        assert_eq!(onset_gap(&r, 397.0), Some(-3.0));
+        assert_eq!(onset_gap(&r, 160.0), Some(60.0), "at the reach");
+        assert_eq!(onset_gap(&r, 160.5), None, "beyond it");
+        assert_eq!(onset_gap(&r, 40.0), Some(-60.0));
+        assert_eq!(onset_gap(&[], 1.0), None);
+        assert_eq!(onset_gap(&[0.0, 50.0], 30.0), Some(-20.0), "the nearer");
+        assert_eq!(gap_text(2.4).as_deref(), Some("2 m 遅い"));
+        assert_eq!(gap_text(-2.6).as_deref(), Some("3 m 早い"));
+        assert_eq!(gap_text(0.6).as_deref(), Some("1 m 遅い"));
+        assert_eq!(gap_text(0.4), None);
+        assert_eq!(gap_text(-0.4), None);
     }
 
     #[test]
