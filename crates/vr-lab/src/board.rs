@@ -165,6 +165,21 @@ pub enum Node {
     CornerTable {
         laps: Vec<String>,
     },
+    /// One stop of the brake analysis: the pedal of each lap from its
+    /// brake point, the time lost in each part and what to do, worked out
+    /// by the studio. The stop is the one for `corner` (`T5`,
+    /// `T7 2 回目`), else the one the second lap loses most in.
+    BrakeStop {
+        laps: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        corner: Option<String>,
+    },
+    /// Which end of the car reaches its limit first under braking over
+    /// every stop of the laps, and the brake bias that follows, with its
+    /// assumptions and certainty. Worked out by the studio.
+    BrakeBalance {
+        laps: Vec<String>,
+    },
     /// Laps overlaid against distance, the time behind on top.
     LapGraph {
         laps: Vec<String>,
@@ -240,6 +255,8 @@ impl Node {
             | Node::Scatter { laps, .. }
             | Node::TrackMap { laps, .. }
             | Node::CornerTable { laps }
+            | Node::BrakeStop { laps, .. }
+            | Node::BrakeBalance { laps }
             | Node::Measure { laps, .. }
             | Node::Histogram { laps, .. } => laps,
             _ => &[],
@@ -742,6 +759,8 @@ pub fn catalog() -> Value {
         component("Histogram", "share of time at each level of a channel (bins, 10 by default) over window, each lap; computed by the studio", serde_json::json!({"laps": laps, "channel": {"type": "string"}, "bins": {"type": "integer", "minimum": 2, "maximum": 40}, "window": window}), &["laps", "channel"]),
         component("SetupDiff", "the setup against the session before on the same car and track: what moved (all: every item); from the records", serde_json::json!({"all": {"type": "boolean"}}), &[]),
         component("CornerTable", "time gained or lost per corner against the first lap, computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
+        component("BrakeStop", "one braking zone (corner, else the worst): each lap's pedal from its brake point, time lost per part (before, onset, hold, release, turn-in) and what to do; computed by the studio", serde_json::json!({"laps": laps, "corner": {"type": "string"}}), &["laps"]),
+        component("BrakeBalance", "which axle reaches the limit first under braking over every stop, and the brake bias step that follows with its assumptions and certainty; computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
     ]
     .into_iter()
     .collect();
@@ -768,6 +787,8 @@ Button{child,action:{event:{name,userMessage,context}}}（押すと name と con
 Callout{text,tone:action|warning}（各パネルの先頭に「次の走行で試すこと」を 1 つ。根拠より先に結論）
 Stat{label,value,delta,tone:good|bad,source} Table{columns:[…],rows:[[…]],source}（source に数を出した `vr lab` コマンドを書く）
 CornerTable{laps}（コーナーごとの損。画面が周から計算するので、数を写すより確か）
+BrakeStop{laps,corner}（1 つのブレーキの踏み方を重ね、踏み込み・保持・抜きなどの区間ごとの損と直し方を画面が計算。corner は `vr lab brake` のコーナー名）
+BrakeBalance{laps}（前後どちらが先に限界か、ブレーキバランスの提案と前提・確度。画面が全部のブレーキから計算）
 Measure{label,laps,stat:time|min|max|mean,channel,window:[m,m]}（区間の通過時間や最低速を画面が周から計算。Stat に数を写すより、これを使う。window は前向きに、ラインをまたぐなら 2 つに分ける）
 LapGraph{laps:[\"L3\",\"best\",\"SESSION:LAP\"],channels:[…],window:[m,m]}（タイム差と波形。データは画面が周から描く）
 Scatter{laps,x,y,window} TrackMap{laps,window} LapTimes{}（周回タイムの推移）
@@ -1085,7 +1106,11 @@ mod tests {
         let c = catalog();
         assert_eq!(c["catalogId"], CATALOG_ID);
         let names: Vec<&String> = c["components"].as_object().unwrap().keys().collect();
-        assert_eq!(names.len(), 17);
+        assert_eq!(names.len(), 19);
+        assert_eq!(
+            c["components"]["BrakeStop"]["required"],
+            json!(["id", "component", "laps"])
+        );
         assert_eq!(
             c["components"]["LapGraph"]["required"],
             json!(["id", "component", "laps", "channels"])
@@ -1105,7 +1130,9 @@ mod tests {
             json!({"version": "1.0", "updateComponents": {"surfaceId": "a", "components": [
                 {"id": "root", "component": "Column", "children": ["c", "t"]},
                 {"id": "c", "component": "Callout", "text": "T5 で 2 m 奥まで"},
-                {"id": "t", "component": "CornerTable", "laps": ["best", "L2"]}
+                {"id": "t", "component": "CornerTable", "laps": ["best", "L2"]},
+                {"id": "b", "component": "BrakeStop", "laps": ["best", "L2"], "corner": "T5"},
+                {"id": "f", "component": "BrakeBalance", "laps": ["best", "L2"]}
             ]}}),
         ))
         .unwrap();
@@ -1117,6 +1144,8 @@ mod tests {
         .unwrap();
         assert_eq!(b.surfaces[0].question.as_deref(), Some("Q"));
         assert_eq!(b.surfaces[0].components["t"].laps(), ["best", "L2"]);
+        assert_eq!(b.surfaces[0].components["b"].laps(), ["best", "L2"]);
+        assert_eq!(b.surfaces[0].components["f"].laps(), ["best", "L2"]);
         let lines = b.to_lines();
         assert_eq!(lines.lines().count(), 6);
         assert!(lines.ends_with('\n'));

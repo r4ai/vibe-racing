@@ -12,7 +12,7 @@ use vr_lab::compare::{self, Overlay, SegmentRow};
 use vr_lab::lap::LapData;
 use vr_lab::math::Definition;
 
-use super::{CloneWithout, Key, LapRow};
+use super::{BrakePlot, CloneWithout, Key, LapRow};
 use crate::graph::Interaction;
 use crate::map;
 
@@ -35,6 +35,8 @@ pub struct LapPanel {
     pub window: (f64, f64),
     pub cursor: Option<f64>,
     pub cache: Cache,
+    /// The stops of the laps, for the brake components; empty for others.
+    pub brakes: Vec<(vr_lab::brake::Zone, BrakePlot)>,
 }
 
 impl LapPanel {
@@ -377,7 +379,14 @@ pub fn panel(
         .map(|l| compare::delta(&overlay.laps[0], l))
         .collect();
     let length = overlay.grid.last().copied().unwrap_or(1.0).max(1.0);
-    let rows = compare::by_segment(&overlay, &compare::segments(track, first.length_m), 0);
+    let segments = compare::segments(track, first.length_m);
+    let rows = compare::by_segment(&overlay, &segments, 0);
+    let brakes = if matches!(node, Node::BrakeStop { .. } | Node::BrakeBalance { .. }) {
+        let all: Vec<&LapData> = keys.iter().map(|k| data[k].as_ref()).collect();
+        super::brake_zones(&all, &segments)
+    } else {
+        Vec::new()
+    };
     let names = keys.iter().map(|k| lap_name(k, session)).collect();
     let mut p = LapPanel {
         node: node.clone(),
@@ -391,6 +400,7 @@ pub fn panel(
         window: (0.0, length),
         cursor: None,
         cache: Cache::new(),
+        brakes,
     };
     if let Some((a, b)) = window(node) {
         p.set_window(a.min(b), a.max(b));

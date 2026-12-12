@@ -583,50 +583,17 @@ impl App {
         ]
         .spacing(12)
         .align_y(Center);
-        let strip = |label: &str, unit: &'static str, series: &'a Vec<Vec<f64>>, range| Strip {
-            label: label.into(),
-            unit,
-            series: series.iter().map(Vec::as_slice).collect(),
-            range,
-            stepped: false,
-            zero: false,
-            first_color: 0,
-            against_first: true,
-            share: None,
-            weight: 1.0,
-            onset: None,
-        };
-        let graph = Graph {
-            grid: &plot.grid,
-            colors: &LAP_COLORS[..v.keys.len().min(LAP_COLORS.len())],
-            names: &v.names,
-            strips: vec![
-                Strip {
-                    weight: 1.4,
-                    ..strip(
-                        "ブレーキ",
-                        "%（踏み始めから）",
-                        &plot.brake,
-                        Some((-4.0, 104.0)),
-                    )
-                },
-                strip("減速", "G", &plot.decel, None),
-            ],
-            window: (
-                plot.grid.first().copied().unwrap_or(0.0),
-                plot.grid.last().copied().unwrap_or(1.0),
-            ),
-            cursor: self.brake_cursor,
-            marks: &[],
-            events: &[],
-            cache: &self.brake_cache,
-            on: Box::new(Message::BrakeGraph),
-            time: Some(&plot.grid),
-        };
-        let shape = canvas::Canvas::new(graph).width(Fill).height(300);
+        let shape = stop_graph(
+            plot,
+            &v.names,
+            v.keys.len(),
+            self.brake_cursor,
+            &self.brake_cache,
+            Box::new(Message::BrakeGraph),
+            300.0,
+        );
 
-        // Where the time went: each part of the stop, each lap against the
-        // reference.
+        let parts = stop_losses(z, &v.names);
         let cell = |t: String, color: Option<Color>| {
             text(t)
                 .size(style::text::SM)
@@ -635,35 +602,7 @@ impl App {
                 .width(Fill)
                 .align_x(iced::alignment::Horizontal::Right)
         };
-        let label = |t: &str| text(t.to_string()).size(style::text::SM).width(110);
-        let mut parts = column![v.names.iter().skip(1).fold(
-            row![text("損（+ 遅い）").size(style::text::XS).style(muted).width(110)],
-            |r, n| {
-                r.push(
-                    text(n.clone())
-                        .size(style::text::XS)
-                        .style(muted)
-                        .width(Fill)
-                        .align_x(iced::alignment::Horizontal::Right),
-                )
-            }
-        )]
-        .spacing(4);
-        for (k, p) in z.phases.iter().enumerate() {
-            parts = parts.push(z.laps.iter().skip(1).fold(row![label(p.name)], |r, l| {
-                let d = l.losses.get(k).copied().unwrap_or(0.0);
-                r.push(cell(format!("{d:+.3}"), Some(gain_color(d))))
-            }));
-        }
-        parts = parts.push(z.laps.iter().skip(1).fold(
-            row![text("合計").size(style::text::SM).font(font::semibold()).width(110)],
-            |r, l| {
-                r.push(cell(
-                    format!("{:+.3}", l.total_s),
-                    Some(gain_color(l.total_s)),
-                ))
-            },
-        ));
+        let label = |t: &str| text(t.to_string()).size(style::text::SM).width(130);
 
         // The pedal of each lap, the reference first.
         let shapes: Vec<Option<&vr_lab::brake::Shape>> =
@@ -677,7 +616,7 @@ impl App {
         let r0 = shapes.first().copied().flatten();
         let pedal = column![
             v.names.iter().fold(
-                row![text("踏み方").size(style::text::XS).style(muted).width(110)],
+                row![text("踏み方").size(style::text::XS).style(muted).width(130)],
                 |r, n| r.push(
                     text(n.clone())
                         .size(style::text::XS)
@@ -693,12 +632,11 @@ impl App {
                 }
                 _ => format!("{:.0} m", s.onset_m),
             }),
-            metric("踏み始めの速度", &|s| opt(
-                s.entry_kmh,
-                &|k| format!("{k:.0} km/h")
-            )),
-            metric("最低速度", &|s| opt(s.min_kmh, &|k| format!(
-                "{k:.0} km/h"
+            metric("進入速度 km/h", &|s| opt(s.entry_kmh, &|k| format!(
+                "{k:.0}"
+            ))),
+            metric("最低速度 km/h", &|s| opt(s.min_kmh, &|k| format!(
+                "{k:.0}"
             ))),
             metric("ピーク", &|s| format!("{:.0} %", s.peak_pct)),
             metric("ピークまで", &|s| format!("{:.2} s", s.to_peak_s)),
@@ -712,42 +650,19 @@ impl App {
             )),
             metric("限界 前/後", &|s| match (s.front_slip_m, s.rear_slip_m) {
                 (None, None) => "--".into(),
-                (f, r) => format!("{:.0} / {:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
+                (f, r) => format!("{:.0}/{:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
             }),
             metric("ロック 前/後", &|s| match (s.front_lock_m, s.rear_lock_m) {
                 (None, None) => "--".into(),
-                (f, r) => format!("{:.0} / {:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
+                (f, r) => format!("{:.0}/{:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
             }),
-            metric("ヨー / 舵角", &|s| opt(s.turn, &|t| format!(
-                "{t:.2} °/s/°"
+            metric("ヨー/舵角 °/s/°", &|s| opt(s.turn, &|t| format!(
+                "{t:.2}"
             ))),
         ]
         .spacing(4);
 
-        // What each lap compared would do first.
-        let mut advice = column![].spacing(6);
-        for (i, n) in v.names.iter().enumerate().skip(1) {
-            if let Some(a) = vr_lab::brake::advice(z, i) {
-                advice = advice.push(
-                    row![
-                        text(n.clone())
-                            .size(style::text::SM)
-                            .color(LAP_COLORS[i % LAP_COLORS.len()])
-                            .width(40),
-                        badge(a.phase).variant(badge::Variant::Outline),
-                        text(format!("{:+.3} s", a.loss_s))
-                            .size(style::text::SM)
-                            .font(font::mono())
-                            .color(gain_color(a.loss_s)),
-                        text(a.said)
-                            .size(style::text::SM)
-                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                    ]
-                    .spacing(10)
-                    .align_y(Center),
-                );
-            }
-        }
+        let advice = stop_advice(z, &v.names);
 
         let card = |title: &'static str, body: Element<'a, Message>| {
             container(column![text(title).font(font::semibold()), body].spacing(10))
@@ -765,13 +680,14 @@ impl App {
         let detail = column![
             head,
             shape,
+            // The pedal has a column more (the reference): more room.
             row![
-                card("どこで失ったか", parts.into()),
-                card("踏み方", pedal.into())
+                card("どこで失ったか", parts).width(iced::Length::FillPortion(2)),
+                card("踏み方", pedal.into()).width(iced::Length::FillPortion(3))
             ]
             .spacing(12),
         ]
-        .push((v.names.len() > 1).then(|| card("次の走行で", advice.into())))
+        .push((v.names.len() > 1).then(|| card("次の走行で", advice)))
         .push(card("前後バランスとブレーキバランス", self.bias_card(v)))
         .spacing(12)
         .padding(12);
@@ -784,100 +700,7 @@ impl App {
     fn bias_card<'a>(&'a self, v: &'a View) -> Element<'a, Message> {
         let zones: Vec<vr_lab::brake::Zone> = v.brakes.iter().map(|(z, _)| z.clone()).collect();
         let bias = vr_lab::brake::setup_bias(&self.setup_rows());
-        let Some(t) = vr_lab::brake::try_bias(&zones, bias) else {
-            return text("ブレーキバランスがわかりません（ブレーキ圧もセットアップもない）")
-                .size(style::text::SM)
-                .style(muted)
-                .into();
-        };
-        let pct = |x: f64| format!("{:.1} %", x * 100.0);
-        let line = |k: &str, val: String, note: String| {
-            row![
-                text(k.to_string()).size(style::text::SM).width(150),
-                text(val)
-                    .size(style::text::SM)
-                    .font(font::mono())
-                    .width(120),
-                text(note).size(style::text::XS).style(muted),
-            ]
-            .spacing(10)
-            .align_y(Center)
-        };
-        let sure = match t.certainty {
-            vr_lab::brake::Certainty::Medium => "確からしさ 中",
-            vr_lab::brake::Certainty::Low => "確からしさ 低",
-        };
-        let mut assumptions = column![].spacing(2);
-        for a in &t.assumptions {
-            assumptions = assumptions.push(
-                text(format!("・{a}"))
-                    .size(style::text::XS)
-                    .style(muted)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-            );
-        }
-        let (title, sub) = match t.suggest {
-            Some(s) => (
-                format!("ブレーキバランス {} → {}", pct(t.now), pct(s)),
-                match t.gain_s {
-                    Some(g) => format!("見積もり 1 周 最大 {:+.3} s · {sure}", -g),
-                    None => format!("効果は見積もらない（見たブレーキが少ない）· {sure}"),
-                },
-            ),
-            None => (
-                format!("ブレーキバランス {} のまま", pct(t.now)),
-                "前後どちらかが先に限界に達する様子がはっきりしない".to_string(),
-            ),
-        };
-        column![
-            line(
-                "先に限界 前 / 後",
-                format!("{} / {} 回", t.front_first, t.rear_first),
-                format!("{} 回のブレーキのうち · ABS が効いた側", t.stops),
-            ),
-            line(
-                "ロック 前 / 後",
-                format!("{:.0} / {:.0} m", t.front_lock_m, t.rear_lock_m),
-                "ABS を超えて止まりかけた距離".to_string(),
-            ),
-            line(
-                "ブレーキバランス",
-                pct(t.now),
-                format!("{}から", t.now_from)
-            ),
-        ]
-        .push(t.load.map(|l| {
-            line(
-                "前の荷重の割合",
-                pct(l),
-                "最も強く止まる所で · 参考（圧の配分とは比べられない）".to_string(),
-            )
-        }))
-        .push(
-            container(
-                row![
-                    lucide::FLASK_CONICAL.sized(16),
-                    column![
-                        text(title).font(font::semibold()),
-                        text(sub).size(style::text::SM),
-                        assumptions,
-                    ]
-                    .spacing(4)
-                ]
-                .spacing(10),
-            )
-            .padding(12)
-            .width(Fill)
-            .style(|theme: &Theme| {
-                let t = shadcn_iced::tokens(theme).palette;
-                container::Style {
-                    border: iced::border::rounded(8).color(t.border).width(1),
-                    ..Default::default()
-                }
-            }),
-        )
-        .spacing(6)
-        .into()
+        bias_body(vr_lab::brake::try_bias(&zones, bias), false)
     }
 
     fn race_view(&self) -> Element<'_, Message> {
@@ -1973,6 +1796,76 @@ impl App {
                     .spacing(6)
                     .into()
             }),
+            Node::BrakeStop { corner, .. } => lap_panel(&|p: &'a LapPanel| {
+                let Some(i) = super::pick_stop(&p.brakes, corner.as_deref()) else {
+                    return text("ブレーキを踏んだ所がありません")
+                        .size(style::text::XS)
+                        .style(muted)
+                        .into();
+                };
+                let (z, plot) = &p.brakes[i];
+                // Asked for a corner it cannot find: says so, shows the worst.
+                let missing = corner.as_deref().filter(|c| *c != z.corner).map(|c| {
+                    text(format!(
+                        "{c} のブレーキは見つかりません。損の大きい所を出しています"
+                    ))
+                    .size(style::text::XS)
+                    .style(muted)
+                });
+                let head = row![
+                    text(z.corner.clone()).font(font::semibold()),
+                    text(format!(
+                        "{:.0}–{:.0} m · 最低 {}",
+                        z.from_m,
+                        z.to_m,
+                        z.min_kmh.map_or("--".into(), |k| format!("{k:.0} km/h"))
+                    ))
+                    .size(style::text::XS)
+                    .style(muted),
+                    Space::new().width(Fill),
+                    tooltip(
+                        icon_button(lucide::CHART_LINE)
+                            .variant(Variant::Ghost)
+                            .size(button::Size::IconSm)
+                            .on_press(Message::ShowStop(p.keys.clone(), Some(z.corner.clone()))),
+                        "ブレーキのタブで開く",
+                    ),
+                ]
+                .spacing(10)
+                .align_y(Center);
+                column![
+                    head,
+                    lap_legend(&p.names),
+                    // The plot is of the stop alone: the pointer does not
+                    // move the board's, which is on distance.
+                    stop_graph(
+                        plot,
+                        &p.names,
+                        p.keys.len(),
+                        None,
+                        &p.cache,
+                        Box::new(|_| Message::BrakeGraph(Interaction::Reset)),
+                        if self.ai == Ai::Side { 180.0 } else { 240.0 },
+                    ),
+                    stop_losses(z, &p.names),
+                    stop_advice(z, &p.names),
+                    verified("画面で計算".into()),
+                ]
+                .push(missing)
+                .spacing(8)
+                .into()
+            }),
+            Node::BrakeBalance { .. } => lap_panel(&|p: &'a LapPanel| {
+                let zones: Vec<vr_lab::brake::Zone> =
+                    p.brakes.iter().map(|(z, _)| z.clone()).collect();
+                let bias = vr_lab::brake::setup_bias(&self.setup_rows());
+                column![
+                    bias_body(vr_lab::brake::try_bias(&zones, bias), self.ai == Ai::Side),
+                    verified("画面で計算".into()),
+                ]
+                .spacing(8)
+                .into()
+            }),
             Node::Measure {
                 label,
                 window: (a, b),
@@ -2982,4 +2875,228 @@ fn verified<'a>(what: String) -> Element<'a, Message> {
         "画面がデータから計算した値",
     )
     .into()
+}
+
+/// Which end reaches its limit first, the bias, and the step off it with
+/// its estimate and assumptions.
+fn bias_body<'a>(t: Option<vr_lab::brake::BiasTrial>, narrow: bool) -> Element<'a, Message> {
+    let Some(t) = t else {
+        return text("ブレーキバランスがわかりません（ブレーキ圧もセットアップもない）")
+            .size(style::text::SM)
+            .style(muted)
+            .into();
+    };
+    let pct = |x: f64| format!("{:.1} %", x * 100.0);
+    // Narrow, the note goes under the number rather than squeezed beside.
+    let line = move |k: &str, val: String, note: String| -> Element<'a, Message> {
+        let key = text(k.to_string()).size(style::text::SM).width(150);
+        let val = text(val).size(style::text::SM).font(font::mono());
+        let note = text(note)
+            .size(style::text::XS)
+            .style(muted)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
+        if narrow {
+            column![row![key, val].spacing(10), note].spacing(2).into()
+        } else {
+            row![key, val.width(120), note]
+                .spacing(10)
+                .align_y(Center)
+                .into()
+        }
+    };
+    let sure = match t.certainty {
+        vr_lab::brake::Certainty::Medium => "確からしさ 中",
+        vr_lab::brake::Certainty::Low => "確からしさ 低",
+    };
+    let mut assumptions = column![].spacing(2);
+    for a in &t.assumptions {
+        assumptions = assumptions.push(
+            text(format!("・{a}"))
+                .size(style::text::XS)
+                .style(muted)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        );
+    }
+    let (title, sub) = match t.suggest {
+        Some(s) => (
+            format!("ブレーキバランス {} → {}", pct(t.now), pct(s)),
+            match t.gain_s {
+                Some(g) => format!("見積もり 1 周 最大 {:+.3} s · {sure}", -g),
+                None => format!("効果は見積もらない（見たブレーキが少ない）· {sure}"),
+            },
+        ),
+        None => (
+            format!("ブレーキバランス {} のまま", pct(t.now)),
+            "前後どちらかが先に限界に達する様子がはっきりしない".to_string(),
+        ),
+    };
+    column![
+        line(
+            "先に限界 前 / 後",
+            format!("{} / {} 回", t.front_first, t.rear_first),
+            format!("{} 回のブレーキのうち · ABS が効いた側", t.stops),
+        ),
+        line(
+            "ロック 前 / 後",
+            format!("{:.0} / {:.0} m", t.front_lock_m, t.rear_lock_m),
+            "ABS を超えて止まりかけた距離".to_string(),
+        ),
+        line(
+            "ブレーキバランス",
+            pct(t.now),
+            format!("{}から", t.now_from)
+        ),
+    ]
+    .push(t.load.map(|l| {
+        line(
+            "前の荷重の割合",
+            pct(l),
+            "最も強く止まる所で · 参考（圧の配分とは比べられない）".to_string(),
+        )
+    }))
+    .push(
+        container(
+            row![
+                lucide::FLASK_CONICAL.sized(16),
+                column![
+                    text(title).font(font::semibold()),
+                    text(sub).size(style::text::SM),
+                    assumptions,
+                ]
+                .spacing(4)
+            ]
+            .spacing(10),
+        )
+        .padding(12)
+        .width(Fill)
+        .style(|theme: &Theme| {
+            let t = shadcn_iced::tokens(theme).palette;
+            container::Style {
+                border: iced::border::rounded(8).color(t.border).width(1),
+                ..Default::default()
+            }
+        }),
+    )
+    .spacing(6)
+    .into()
+}
+
+/// The pedal and the deceleration of each lap through a stop, from each
+/// lap's own brake point.
+fn stop_graph<'a>(
+    plot: &'a BrakePlot,
+    names: &'a [String],
+    laps: usize,
+    cursor: Option<f64>,
+    cache: &'a Cache,
+    on: Box<dyn Fn(Interaction) -> Message + 'a>,
+    height: f32,
+) -> Element<'a, Message> {
+    let strip = |label: &str, unit: &'static str, series: &'a Vec<Vec<f64>>, range| Strip {
+        label: label.into(),
+        unit,
+        series: series.iter().map(Vec::as_slice).collect(),
+        range,
+        stepped: false,
+        zero: false,
+        first_color: 0,
+        against_first: true,
+        share: None,
+        weight: 1.0,
+        onset: None,
+    };
+    let graph = Graph {
+        grid: &plot.grid,
+        colors: &LAP_COLORS[..laps.min(LAP_COLORS.len())],
+        names,
+        strips: vec![
+            Strip {
+                weight: 1.4,
+                ..strip(
+                    "ブレーキ",
+                    "%（踏み始めから）",
+                    &plot.brake,
+                    Some((-4.0, 104.0)),
+                )
+            },
+            strip("減速", "G", &plot.decel, None),
+        ],
+        window: (
+            plot.grid.first().copied().unwrap_or(0.0),
+            plot.grid.last().copied().unwrap_or(1.0),
+        ),
+        cursor,
+        marks: &[],
+        events: &[],
+        cache,
+        on,
+        time: Some(&plot.grid),
+    };
+    canvas::Canvas::new(graph).width(Fill).height(height).into()
+}
+
+/// The time each lap compared lost in each part of a stop, and in all.
+fn stop_losses<'a>(z: &vr_lab::brake::Zone, names: &[String]) -> Element<'a, Message> {
+    let cell = |t: String, color: Color| {
+        text(t)
+            .size(style::text::SM)
+            .font(font::mono())
+            .color(color)
+            .width(Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+    };
+    let label = |t: &str| text(t.to_string()).size(style::text::SM).width(110);
+    let mut parts = column![names.iter().skip(1).fold(
+        row![text("損（+ 遅い）").size(style::text::XS).style(muted).width(110)],
+        |r, n| {
+            r.push(
+                text(n.clone())
+                    .size(style::text::XS)
+                    .style(muted)
+                    .width(Fill)
+                    .align_x(iced::alignment::Horizontal::Right),
+            )
+        }
+    )]
+    .spacing(4);
+    for (k, p) in z.phases.iter().enumerate() {
+        parts = parts.push(z.laps.iter().skip(1).fold(row![label(p.name)], |r, l| {
+            let d = l.losses.get(k).copied().unwrap_or(0.0);
+            r.push(cell(format!("{d:+.3}"), gain_color(d)))
+        }));
+    }
+    parts
+        .push(z.laps.iter().skip(1).fold(
+            row![text("合計").size(style::text::SM).font(font::semibold()).width(110)],
+            |r, l| r.push(cell(format!("{:+.3}", l.total_s), gain_color(l.total_s))),
+        ))
+        .into()
+}
+
+/// What each lap compared would do first in a stop, as a target.
+fn stop_advice<'a>(z: &vr_lab::brake::Zone, names: &[String]) -> Element<'a, Message> {
+    let mut advice = column![].spacing(6);
+    for (i, n) in names.iter().enumerate().skip(1) {
+        if let Some(a) = vr_lab::brake::advice(z, i) {
+            advice = advice.push(
+                row![
+                    text(n.clone())
+                        .size(style::text::SM)
+                        .color(LAP_COLORS[i % LAP_COLORS.len()])
+                        .width(40),
+                    badge(a.phase).variant(badge::Variant::Outline),
+                    text(format!("{:+.3} s", a.loss_s))
+                        .size(style::text::SM)
+                        .font(font::mono())
+                        .color(gain_color(a.loss_s)),
+                    text(a.said)
+                        .size(style::text::SM)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(10)
+                .align_y(Center),
+            );
+        }
+    }
+    advice.into()
 }

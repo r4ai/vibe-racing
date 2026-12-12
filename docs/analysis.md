@@ -208,12 +208,13 @@ sequenceDiagram
 ````
 
 - 答えは [A2UI](https://a2ui.org/specification/v1.0-a2ui/) v1.0 のメッセージ（`createSurface`・`updateComponents`・`updateDataModel`・`deleteSurface`）。部品は id で互いを指す平らな一覧で、値は JSON Pointer（`{"@path": "/x"}`）でデータに結ぶ
-- 部品はこのアプリのカタログ `vr:telemetry/1`（[`board.rs`](../crates/vr-lab/src/board.rs)）。A2UI の基本カタログから配置の部品（Text・Row・Column・Card・Divider・Button）を借り、テレメトリの部品を足す: Callout（次の走行で試すこと）・Stat・Table・LapGraph・Scatter・TrackMap・CornerTable・Measure・Histogram・SetupDiff・LapTimes
+- 部品はこのアプリのカタログ `vr:telemetry/1`（[`board.rs`](../crates/vr-lab/src/board.rs)）。A2UI の基本カタログから配置の部品（Text・Row・Column・Card・Divider・Button）を借り、テレメトリの部品を足す: Callout（次の走行で試すこと）・Stat・Table・LapGraph・Scatter・TrackMap・CornerTable・Measure・Histogram・SetupDiff・LapTimes・BrakeStop・BrakeBalance
 - 周を描く部品は周の名前（`L5`・`best`・`SESSION:LAP`）とチャンネルだけを受け取り、データは画面が保存先から読む。エージェントが数千点を書き写さずに済み、描く値は画面のグラフと同じになる
 - CornerTable のコーナーごとの損も画面が計算する。エージェントが写した数より確かなため
 - Measure は区間（`window`）の通過時間か、チャンネルの最小・最大・平均（時間で重み付け）を周ごとに画面が計算し、先頭の周との差を並べる。AI は「どこの何を測るか」だけを書き、数は書かない。画面が計算した数には緑の検証済みマークを付ける。逆向きの区間（ラインをまたぐもの）と、ギアのような段の平均は `board check` が断る
 - SetupDiff は前回の同じ車・コースからのセットアップ変更を、画面が記録から出す。AI が変更を書き写さずに済む
 - Histogram はチャンネルの値ごとに過ごした時間の割合を周ごとに並べる（スロットルの踏み方、ステアの量）。行の数ではなく時間で重み付けするので、遅い所ほど重く数える。これも画面が計算する。どの帯でも周の差が 1 % 未満なら、棒は 1 組だけにして「2 周とも差は 1 % 未満」と書く。同じ棒を並べても読むことが増えるだけのため（レーサー役のレビュー）
+- BrakeStop は 1 つのブレーキ（`corner` で指定、なければ損の大きい所）の踏み方の重ね描き・区間ごとの損・直し方を、BrakeBalance は前後どちらが先に限界かとブレーキバランスの提案を、どちらも画面が「ブレーキ」タブと同じ計算で出す。BrakeStop の右上からそのブレーキをタブで開ける。答えとタブの数が食い違わないため
 - Stat と Table には `source`（数を出した `vr lab` コマンド）を書かせ、「出典」として下に出す。AI の数がどこから来たかを確かめるため。出典のない Stat は「出典なし（未確認の数）」と黄色で出す。推測は「推測:」と書かせる
 - パネルを閉じる・先頭へ動かす（全画面のときだけ）・新しい答えでボードが変わる前の状態を 20 回分覚え、「元に戻す」で戻せる。何も作らなかった答えは数えない
 - 答えは流れてくるそばから描く。改行で終わった行だけを適用し、書きかけの行は待つ。1 つのメッセージは全部適用するか何もしないかで、間違った行は「パネルを作れません」と理由を出して残りを続ける

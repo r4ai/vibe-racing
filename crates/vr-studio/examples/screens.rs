@@ -321,4 +321,35 @@ fn main() {
     let _ = app.update(Message::Ai(Ai::Full));
     let _ = app.update(Message::ShowLog(true));
     render("board-log", &app, &theme);
+    // A brake question answered with the brake analysis' own panels.
+    let _ = app.update(agent(AgentEvent::TurnEnd {
+        turn: 2,
+        stop: "end_turn".into(),
+        usage: None,
+    }));
+    let _ = app.update(Message::ShowLog(false));
+    let _ = app.update(Message::Ai(Ai::Side));
+    let _ = app.update(Message::CoachInput(
+        "ブレーキの踏み方と前後バランス、どこを直せばいい？".into(),
+    ));
+    let _ = app.update(Message::Ask);
+    let brakes = r#"T5 でピークが 5 ポイント低く、保持で 0.05 秒失っています。前輪だけが先に限界に達しています。
+```a2ui
+{"version":"1.0","createSurface":{"surfaceId":"brakes","catalogId":"vr:telemetry/1","metadata":{"title":"T5 のブレーキと前後バランス"}}}
+{"version":"1.0","updateComponents":{"surfaceId":"brakes","components":[{"id":"root","component":"Column","children":["todo","stop","balance"]},{"id":"todo","component":"Callout","text":"次の走行: T5 はピークまで 98 % を踏み切る。ブレーキバランスは 0.5 % 後ろへ"},{"id":"stop","component":"BrakeStop","laps":["best","L5"],"corner":"T5"},{"id":"balance","component":"BrakeBalance","laps":["best","L2","L3","L5"]}]}}
+```
+"#;
+    let _ = app.update(agent(AgentEvent::Chunk {
+        turn: 3,
+        text: brakes.into(),
+    }));
+    settle(&mut app, &store);
+    let _ = app.update(agent(AgentEvent::TurnEnd {
+        turn: 3,
+        stop: "end_turn".into(),
+        usage: None,
+    }));
+    let _ = app.update(Message::Mode(Show::Brakes));
+    render("dock-brakes", &app, &theme);
+    render_at("dock-brakes-tall", &app, &theme, 1700.0);
 }
