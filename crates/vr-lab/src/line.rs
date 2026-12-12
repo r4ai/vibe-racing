@@ -112,7 +112,7 @@ fn smooth(v: &[f64], i: usize) -> f64 {
 /// Turn-in, apex, exit rows and the tightest radius of `l` in rows
 /// `range`, turning `turn`.
 fn shape(c: &[f64], (a, b): (usize, usize), turn: f64) -> Option<Shape> {
-    let k: Vec<f64> = (a..b).map(|i| smooth(c, i) * turn).collect();
+    let k: Vec<f64> = (a..b).map(|i| into(smooth(c, i), turn)).collect();
     let (apex, peak) = k
         .iter()
         .copied()
@@ -150,6 +150,11 @@ struct Shape {
     apex: usize,
     exit: Option<usize>,
     radius_m: f64,
+}
+
+/// `v` as seen turning `turn` (1 left, -1 right): above zero into the turn.
+fn into(v: f64, turn: f64) -> f64 {
+    if turn.is_sign_negative() { -v } else { v }
 }
 
 /// The point of `line` nearest to `p`: none where that is an end of it,
@@ -192,7 +197,9 @@ pub fn fit(reference: &[(f64, f64)], lap: &[(f64, f64)]) -> Option<(f64, (f64, f
     }
     let (mut dot, mut cross) = (0.0, 0.0);
     for (r, l) in &pairs {
-        let (ax, ay) = (l.0 - lx, l.1 - ly);
+        // The reference's points less their mean add up to zero, so
+        // taking the lap's mean off its points would change no sum.
+        let (ax, ay) = *l;
         let (bx, by) = (r.0 - rx, r.1 - ry);
         dot += ax * bx + ay * by;
         cross += ax * by - ay * bx;
@@ -289,7 +296,7 @@ pub fn lines(o: &Overlay, zones: &[Zone], reference: usize) -> Vec<CornerLine> {
                                 return f64::NAN;
                             };
                             across(rp, i).map_or(f64::NAN, |(nx, ny)| {
-                                ((lp[k].0 - rp[i].0) * nx + (lp[k].1 - rp[i].1) * ny) * turn
+                                into((lp[k].0 - rp[i].0) * nx + (lp[k].1 - rp[i].1) * ny, turn)
                             })
                         })
                         .collect();
