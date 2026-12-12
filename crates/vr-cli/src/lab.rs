@@ -78,6 +78,13 @@ pub enum LabCmd {
         /// Id, the beginning of one, `last`, or a number (1 is the newest).
         session: String,
     },
+    /// The pace of a run: each clean lap put back to the last one's fuel,
+    /// how fast the tyres fade once the fuel is out, and how far the laps
+    /// and each sector stray from that line.
+    Pace {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest).
+        session: String,
+    },
     /// Laps side by side, corner by corner: the time each gained or lost
     /// against the first, its slowest speed, and the best of each corner
     /// put together.
@@ -499,6 +506,28 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             match fmt {
                 Format::Json => crate::out::json(&sheet)?,
                 Format::Text => print!("{}", sheet_text(&sheet)),
+            }
+        }
+        LabCmd::Pace { session } => {
+            let sheet = vr_lab::sheet::sheet(store, &session)?;
+            let p = vr_lab::pace::pace(&sheet.rows).with_context(|| {
+                format!(
+                    "fewer than {} clean laps after the first",
+                    vr_lab::pace::MIN_LAPS
+                )
+            })?;
+            #[derive(serde::Serialize)]
+            struct Out<'a> {
+                #[serde(flatten)]
+                pace: &'a vr_lab::pace::Pace,
+                notes: Vec<String>,
+            }
+            match fmt {
+                Format::Json => crate::out::json(&Out {
+                    pace: &p,
+                    notes: vr_lab::pace::notes(&p),
+                })?,
+                Format::Text => print!("{}", pace_text(&p)),
             }
         }
         LabCmd::Exits { laps } => {
@@ -1051,6 +1080,41 @@ fn exits_text(
 
 /// The platform report: ride heights and rake by speed band, the floor,
 /// the dampers, then the changes.
+fn pace_text(p: &vr_lab::pace::Pace) -> String {
+    use std::fmt::Write;
+    let mut out = format!(
+        "lap time / fuel over the last (kg) / at the last lap's fuel ({:.3} s a kg)\n",
+        p.sec_per_kg
+    );
+    for l in &p.laps {
+        let _ = writeln!(
+            out,
+            "  lap {} {} / {} / {}",
+            l.lap,
+            fmt_lap(l.time_s),
+            l.fuel_kg.map_or("--".into(), |k| format!("{k:.1}")),
+            l.corrected_s.map_or("--".into(), fmt_lap)
+        );
+    }
+    let spread: Vec<String> = p
+        .sector_spread_s
+        .iter()
+        .map(|s| s.map_or("--".into(), |s| format!("{s:.3}")))
+        .collect();
+    let _ = writeln!(
+        out,
+        "a lap: raw {:+.3} s, fuel out {} | spread {:.3} s, sectors {}",
+        p.raw_slope_s,
+        p.fade_s.map_or("--".into(), |f| format!("{f:+.3} s")),
+        p.spread_s,
+        spread.join(" / ")
+    );
+    for n in vr_lab::pace::notes(p) {
+        let _ = writeln!(out, "{n}");
+    }
+    out
+}
+
 fn platform_text(p: &vr_lab::platform::Platform, changes: &[vr_lab::platform::Change]) -> String {
     use std::fmt::Write;
     use vr_lab::platform::{BANDS, NAMES};

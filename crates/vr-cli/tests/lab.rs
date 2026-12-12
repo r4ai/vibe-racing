@@ -186,6 +186,14 @@ fn lab_commands_print_the_kept_race() {
         ),
         "{tyres}"
     );
+    // Two clean laps after the first: too few for a line.
+    let pace = lab(dir, &["pace", ID]);
+    assert!(!pace.status.success());
+    assert!(
+        String::from_utf8_lossy(&pace.stderr).contains("fewer than 3 clean laps after the first"),
+        "{}",
+        String::from_utf8_lossy(&pace.stderr)
+    );
     let platform = out(dir, &["platform", &lap1, &lap2]);
     assert_eq!(
         platform,

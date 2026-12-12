@@ -2427,6 +2427,9 @@ impl App {
         if let Some(t) = trend {
             page = page.push(separator()).push(container(t).padding([8, 12]));
         }
+        if let Some(p) = vr_lab::pace::pace(&s.rows) {
+            page = page.push(container(pace_line(&p)).padding([0, 12]));
+        }
         page.push(container(foot).padding([8, 12])).into()
     }
 
@@ -3041,6 +3044,42 @@ fn lap_legend(names: &[String]) -> Element<'_, Message> {
         .into()
 }
 
+/// The pace of the run in one line under the lap times, and what it asks
+/// for: the fade with the fuel taken out, the spread, the loosest sector.
+fn pace_line<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
+    let fade = p.fade_s.map_or_else(
+        || format!("1 周 {:+.2} 秒（燃料の記録なし）", p.raw_slope_s),
+        |f| {
+            format!(
+                "燃料を除いて 1 周 {f:+.2} 秒（そのままなら {:+.2}）",
+                p.raw_slope_s
+            )
+        },
+    );
+    let loose = vr_lab::pace::loosest(p).map_or(String::new(), |(i, s)| {
+        format!("、一番ばらつく S{} {s:.2} 秒", i + 1)
+    });
+    let head = row![
+        text("ペース").size(style::text::SM),
+        text(format!("{fade} · ばらつき {:.2} 秒{loose}", p.spread_s)).size(style::text::SM),
+        Space::new().width(Fill),
+        text(format!(
+            "白 タイム　青 最終周の燃料に直したタイム（1 kg {:.3} 秒）",
+            p.sec_per_kg
+        ))
+        .size(style::text::XS)
+        .style(muted),
+    ]
+    .spacing(12)
+    .align_y(Center);
+    vr_lab::pace::notes(p)
+        .into_iter()
+        .fold(column![head].spacing(4), |c, n| {
+            c.push(text(n).size(style::text::SM).style(muted))
+        })
+        .into()
+}
+
 /// The run's lap times: the pace of the clean laps joined, the others
 /// (first lap, pits, flags) as grey points.
 fn lap_times_chart<'a>(
@@ -3049,18 +3088,29 @@ fn lap_times_chart<'a>(
     height: f32,
 ) -> Option<iced::widget::Canvas<Scatter<'a>, Message>> {
     let [clean, other] = vr_lab::sheet::trend(&s.rows);
+    // The clean laps put back to the last one's fuel: the line the tyres
+    // alone draw.
+    let corrected: Vec<(f64, f64)> = vr_lab::pace::pace(&s.rows)
+        .map(|p| {
+            p.laps
+                .iter()
+                .filter_map(|l| l.corrected_s.map(|c| (f64::from(l.lap), c)))
+                .collect()
+        })
+        .unwrap_or_default();
     (clean.len() > 1).then(|| {
-        const COLORS: [Color; 2] = [
+        const COLORS: [Color; 3] = [
             Color::from_rgb8(0xfa, 0xfa, 0xfa),
+            Color::from_rgb8(0x60, 0xa5, 0xfa),
             Color::from_rgb8(0xd4, 0xd4, 0xd8),
         ];
         canvas::Canvas::new(Scatter {
-            series: vec![clean, other],
+            series: vec![clean, corrected, other],
             colors: &COLORS,
             x: ("周".into(), ""),
             y: ("タイム".into(), crate::scatter::LAP),
             same_scale: false,
-            joined: 1,
+            joined: 2,
             cache,
         })
         .width(Fill)

@@ -1,0 +1,303 @@
+//! The pace of a run: how steady the clean laps are, and how fast they
+//! fade once the fuel burnt off is taken out.
+//!
+//! A car gets lighter every lap, so the raw lap times hide part of the
+//! tyres' fade: the lighter car gains what the tyres lose. Each lap is put
+//! back to the fuel of the run's last clean lap, by a stated rate per
+//! kilogram, and a line through those times gives the fade of the tyres.
+//! What the line does not explain is the driver's spread.
+
+use serde::Serialize;
+
+use crate::sheet::SheetRow;
+
+/// Kilograms in a litre of race fuel.
+pub const FUEL_KG_PER_L: f64 = 0.75;
+/// Seconds a kilogram costs for each minute of lap: about 0.03 s a kg on
+/// a 90 s lap. A rule of thumb for GT and single-seaters; the game's own
+/// figure is better when known.
+pub const SEC_PER_KG_PER_MIN: f64 = 0.022;
+/// Fewest clean laps to draw a line through.
+pub const MIN_LAPS: usize = 3;
+/// The tyres fade (or the pace rises) when the line moves this many
+/// seconds a lap.
+pub const FADE_S: f64 = 0.05;
+/// The driver is unsteady when the laps sit this far off the line.
+pub const SPREAD_S: f64 = 0.3;
+
+/// One lap of the pace.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PaceLap {
+    pub lap: i32,
+    pub time_s: f64,
+    /// Fuel aboard over the last clean lap's, in kilograms.
+    pub fuel_kg: Option<f64>,
+    /// The time at the last clean lap's fuel.
+    pub corrected_s: Option<f64>,
+}
+
+/// The pace of a run.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Pace {
+    pub laps: Vec<PaceLap>,
+    /// Seconds a lap the raw times move by.
+    pub raw_slope_s: f64,
+    /// Seconds a lap the fuel-corrected times move by: the tyres.
+    pub fade_s: Option<f64>,
+    /// Spread of the laps around the line (standard deviation).
+    pub spread_s: f64,
+    /// Spread of each sector's times around its own line.
+    pub sector_spread_s: Vec<Option<f64>>,
+    /// The time a kilogram costs on this lap length.
+    pub sec_per_kg: f64,
+}
+
+/// A line through points: (slope, intercept), or `None` with fewer than
+/// two different x.
+pub fn line(points: &[(f64, f64)]) -> Option<(f64, f64)> {
+    let n = points.len() as f64;
+    let (sx, sy) = points
+        .iter()
+        .fold((0.0, 0.0), |(a, b), (x, y)| (a + x, b + y));
+    let (mx, my) = (sx / n, sy / n);
+    let mut sxx = 0.0;
+    let mut sxy = 0.0;
+    for (x, y) in points {
+        sxx += (x - mx) * (x - mx);
+        sxy += (x - mx) * (y - my);
+    }
+    if sxx == 0.0 {
+        return None;
+    }
+    let slope = sxy / sxx;
+    Some((slope, my - slope * mx))
+}
+
+/// How far points sit off their line (standard deviation, n − 2: two
+/// numbers were fitted).
+pub fn off_line(points: &[(f64, f64)]) -> Option<f64> {
+    let (a, b) = line(points)?;
+    if points.len() < MIN_LAPS {
+        return None;
+    }
+    let ss: f64 = points.iter().map(|(x, y)| (y - (a * x + b)).powi(2)).sum();
+    Some((ss / (points.len() - 2) as f64).sqrt())
+}
+
+/// The pace of the clean laps of a run (not the first), or `None` with
+/// fewer than [`MIN_LAPS`].
+pub fn pace(rows: &[SheetRow]) -> Option<Pace> {
+    let used: Vec<&SheetRow> = rows
+        .iter()
+        .filter(|r| r.clean && !r.first && r.time_s.is_some())
+        .collect();
+    if used.len() < MIN_LAPS {
+        return None;
+    }
+    let last = used[used.len() - 1].lap;
+    let mean_s = used.iter().filter_map(|r| r.time_s).sum::<f64>() / used.len() as f64;
+    let sec_per_kg = SEC_PER_KG_PER_MIN * mean_s / 60.0;
+    // The fuel burnt from the start of a lap to the start of the last:
+    // every lap between, clean or not.
+    let fuel_kg = |lap: i32| -> Option<f64> {
+        rows.iter()
+            .filter(|r| r.lap >= lap && r.lap < last)
+            .try_fold(0.0, |kg, r| r.fuel_l.map(|l| kg + l * FUEL_KG_PER_L))
+    };
+    let laps: Vec<PaceLap> = used
+        .iter()
+        .map(|r| {
+            let time_s = r.time_s.unwrap_or_default();
+            let fuel_kg = fuel_kg(r.lap);
+            PaceLap {
+                lap: r.lap,
+                time_s,
+                fuel_kg,
+                corrected_s: fuel_kg.map(|kg| time_s - kg * sec_per_kg),
+            }
+        })
+        .collect();
+    let raw: Vec<(f64, f64)> = laps.iter().map(|l| (f64::from(l.lap), l.time_s)).collect();
+    let corrected: Option<Vec<(f64, f64)>> = laps
+        .iter()
+        .map(|l| l.corrected_s.map(|c| (f64::from(l.lap), c)))
+        .collect();
+    let (raw_slope_s, _) = line(&raw)?;
+    let fade_s = corrected.as_deref().and_then(line).map(|(a, _)| a);
+    let spread_s = off_line(&raw)?;
+    let sectors = used.iter().map(|r| r.sectors.len()).min().unwrap_or(0);
+    let sector_spread_s = (0..sectors)
+        .map(|i| {
+            let points: Option<Vec<(f64, f64)>> = used
+                .iter()
+                .map(|r| r.sectors[i].map(|s| (f64::from(r.lap), s)))
+                .collect();
+            off_line(&points?)
+        })
+        .collect();
+    Some(Pace {
+        laps,
+        raw_slope_s,
+        fade_s,
+        spread_s,
+        sector_spread_s,
+        sec_per_kg,
+    })
+}
+
+/// The sector (from 0) whose times stray most, with its spread.
+pub fn loosest(p: &Pace) -> Option<(usize, f64)> {
+    p.sector_spread_s
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| s.map(|s| (i, s)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// What the pace says, worst first: the fade of the tyres, then the
+/// driver's spread.
+pub fn notes(p: &Pace) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(f) = p.fade_s {
+        if f >= FADE_S {
+            let hidden = if p.raw_slope_s < f - 0.01 {
+                format!("（燃料が減る分で {:.2} 秒は隠れている）", f - p.raw_slope_s)
+            } else {
+                String::new()
+            };
+            out.push(format!(
+                "タイヤが 1 周 {f:.2} 秒ずつ落ちている{hidden} -> タイヤの窓（空気圧・キャンバー）と、立ち上がりの空転を見る"
+            ));
+        } else if f <= -FADE_S {
+            out.push(format!(
+                "燃料を除いても 1 周 {:.2} 秒ずつ速くなっている: タイヤか路面が良くなっている、またはドライバーが慣れてきた",
+                -f
+            ));
+        }
+    }
+    if p.spread_s >= SPREAD_S {
+        let sector = loosest(p).map_or(String::new(), |(i, s)| {
+            format!("。一番ばらつくのは S{}（{s:.2} 秒）", i + 1)
+        });
+        out.push(format!(
+            "周ごとのばらつき {:.2} 秒{sector} -> その区間のブレーキと立ち上がりを周ごとに重ねて見る",
+            p.spread_s
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(lap: i32, time: f64, fuel: Option<f64>) -> SheetRow {
+        SheetRow {
+            lap,
+            time_s: Some(time),
+            gap_s: None,
+            sectors: vec![Some(time / 2.0), Some(time / 2.0)],
+            top_kmh: None,
+            min_kmh: None,
+            full_throttle: None,
+            braking: None,
+            coasting: None,
+            fuel_l: fuel,
+            tyres_c: None,
+            pit: false,
+            invalid: false,
+            caution: false,
+            first: lap == 1,
+            clean: true,
+        }
+    }
+
+    #[test]
+    fn a_line_through_points() {
+        assert_eq!(
+            line(&[(1.0, 2.0), (2.0, 4.0), (3.0, 6.0)]),
+            Some((2.0, 0.0))
+        );
+        assert_eq!(line(&[(1.0, 2.0), (1.0, 4.0)]), None);
+        assert_eq!(off_line(&[(1.0, 2.0), (2.0, 4.0)]), None);
+        // Off by +1, -2, +1 around a flat line at 1.
+        let s = off_line(&[(1.0, 2.0), (2.0, -1.0), (3.0, 2.0)]).unwrap();
+        assert!((s - 6.0_f64.sqrt()).abs() < 1e-12, "{s}");
+    }
+
+    #[test]
+    fn fuel_is_taken_back_to_the_last_clean_lap() {
+        // 60 s laps, 2 L each: 1.5 kg a lap at 0.022 s a kg.
+        let mut rows: Vec<SheetRow> = (1..=5)
+            .map(|l| row(l, 60.0 + 0.1 * f64::from(l), Some(2.0)))
+            .collect();
+        rows[3].clean = false;
+        let p = pace(&rows).unwrap();
+        assert_eq!(
+            p.laps.iter().map(|l| l.lap).collect::<Vec<_>>(),
+            vec![2, 3, 5]
+        );
+        let mean = (60.2 + 60.3 + 60.5) / 3.0;
+        assert!((p.sec_per_kg - 0.022 * mean / 60.0).abs() < 1e-12);
+        // Lap 2 carries laps 2, 3 and 4 of fuel over lap 5: 4.5 kg.
+        assert_eq!(p.laps[0].fuel_kg, Some(4.5));
+        assert_eq!(p.laps[1].fuel_kg, Some(3.0));
+        assert_eq!(p.laps[2].fuel_kg, Some(0.0));
+        let c = p.laps[0].corrected_s.unwrap();
+        assert!((c - (60.2 - 4.5 * p.sec_per_kg)).abs() < 1e-12);
+        assert!((p.raw_slope_s - 0.1).abs() < 1e-12);
+        // 1.5 kg a lap more taken off the earlier laps: the fade is steeper.
+        let fade = p.fade_s.unwrap();
+        assert!((fade - (0.1 + 1.5 * p.sec_per_kg)).abs() < 1e-9, "{fade}");
+        assert!(p.spread_s < 1e-9);
+        assert_eq!(p.sector_spread_s.len(), 2);
+    }
+
+    #[test]
+    fn no_fuel_figure_no_correction() {
+        let mut rows: Vec<SheetRow> = (1..=4).map(|l| row(l, 60.0, Some(2.0))).collect();
+        rows[2].fuel_l = None;
+        let p = pace(&rows).unwrap();
+        assert_eq!(p.laps[0].fuel_kg, None);
+        assert_eq!(p.laps[2].fuel_kg, Some(0.0));
+        assert_eq!(p.fade_s, None);
+        assert!(notes(&p).is_empty());
+        // Two clean laps after the first are too few.
+        rows[3].clean = false;
+        assert_eq!(pace(&rows), None);
+    }
+
+    #[test]
+    fn notes_at_their_edges() {
+        let mut p = Pace {
+            laps: vec![],
+            raw_slope_s: 0.02,
+            fade_s: Some(FADE_S),
+            spread_s: SPREAD_S,
+            sector_spread_s: vec![Some(0.1), None, Some(0.25)],
+            sec_per_kg: 0.03,
+        };
+        assert_eq!(loosest(&p), Some((2, 0.25)));
+        assert_eq!(
+            notes(&p),
+            vec![
+                "タイヤが 1 周 0.05 秒ずつ落ちている（燃料が減る分で 0.03 秒は隠れている） -> タイヤの窓（空気圧・キャンバー）と、立ち上がりの空転を見る",
+                "周ごとのばらつき 0.30 秒。一番ばらつくのは S3（0.25 秒） -> その区間のブレーキと立ち上がりを周ごとに重ねて見る",
+            ]
+        );
+        p.raw_slope_s = 0.045;
+        assert!(notes(&p)[0].starts_with("タイヤが 1 周 0.05 秒ずつ落ちている ->"));
+        p.fade_s = Some(-FADE_S);
+        p.spread_s = SPREAD_S - 0.001;
+        assert_eq!(
+            notes(&p),
+            vec![
+                "燃料を除いても 1 周 0.05 秒ずつ速くなっている: タイヤか路面が良くなっている、またはドライバーが慣れてきた"
+            ]
+        );
+        p.fade_s = Some(FADE_S - 0.001);
+        assert!(notes(&p).is_empty());
+        p.fade_s = Some(-FADE_S + 0.001);
+        assert!(notes(&p).is_empty());
+    }
+}
