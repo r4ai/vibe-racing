@@ -86,6 +86,8 @@ pub fn platform(laps: &[&LapData]) -> Option<Platform> {
     let mut bottom = [None::<f64>; 4];
     let mut lowest = [None::<f64>; 4];
     let mut damper = [None::<[f64; 4]>; 4];
+    // Seconds each damper was read moving: what its shares are of.
+    let mut read = [0.0; 4];
     let mut any = false;
     for l in laps {
         let Some(speed) = l.channel("speed_kmh") else {
@@ -131,6 +133,7 @@ pub fn platform(laps: &[&LapData]) -> Option<Platform> {
                         3
                     };
                     d[j] += dt;
+                    read[k] += dt;
                 }
             }
             let axle = |a: usize, b: usize| Some((at(a)? + at(b)?) / 2.0);
@@ -152,13 +155,9 @@ pub fn platform(laps: &[&LapData]) -> Option<Platform> {
         }),
         bottom_m: bottom,
         lowest_mm: lowest,
-        // A wheel is only counted with time in a band: the sum is above 0.
-        dampers: damper.map(|d| {
-            d.map(|d| {
-                let s: f64 = d.iter().sum();
-                Damper {
-                    share: d.map(|x| x / s),
-                }
+        dampers: std::array::from_fn(|k| {
+            damper[k].map(|d| Damper {
+                share: d.map(|x| x / read[k]),
             })
         }),
     })
