@@ -780,7 +780,7 @@ impl App {
                             .spacing(10);
                     for l in r.laps.iter().skip(1) {
                         line = line.push(
-                            text(format!("{:+.3}", l.delta_s))
+                            text(signed(l.delta_s))
                                 .size(style::text::SM)
                                 .font(font::mono())
                                 .color(palette::gain(l.delta_s))

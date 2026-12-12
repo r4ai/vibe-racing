@@ -81,7 +81,7 @@ impl App {
             };
             let delta = match (l.time_s, best) {
                 (Some(t), Some(b)) if (t - b).abs() < 1e-6 => "最速".to_string(),
-                (Some(t), Some(b)) => format!("{:+.3}", t - b),
+                (Some(t), Some(b)) => signed(t - b),
                 _ => String::new(),
             };
             // Pit and invalid laps say so in place of the gap to the best.

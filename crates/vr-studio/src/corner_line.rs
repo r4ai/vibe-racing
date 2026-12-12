@@ -183,7 +183,11 @@ impl<Message> canvas::Program<Message> for Offsets<'_> {
                     })
                     .with_width(1.0),
             );
-            label(&mut f, format!("{v:+.0} m"), Point::new(left - 6.0, p.y));
+            label(
+                &mut f,
+                format!("{} m", crate::num::signed_to(v, 0)),
+                Point::new(left - 6.0, p.y),
+            );
         }
         f.fill_text(paint::text(
             "内側",

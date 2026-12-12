@@ -1596,14 +1596,7 @@ fn share(key: &str) -> Option<&'static str> {
     })
 }
 
-/// `+0.042`, `-0.010`, and `0.000` for what rounds to nothing.
-pub fn signed(d: f64) -> String {
-    if d.abs() < 0.0005 {
-        "0.000".into()
-    } else {
-        format!("{d:+.3}")
-    }
-}
+pub use crate::num::{signed, signed_to};
 
 trait CloneWithout {
     fn clone_without_channels(&self) -> LapData;

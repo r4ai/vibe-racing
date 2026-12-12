@@ -78,7 +78,7 @@ impl App {
                 text(r.gap_s.map_or("--".into(), |g| if g.abs() < 0.0005 {
                     "最速".into()
                 } else {
-                    format!("{g:+.3}")
+                    signed(g)
                 }))
                 .size(style::text::SM)
                 .font(font::mono())
@@ -199,11 +199,12 @@ pub(super) fn tyres<'a>(t: Option<[f64; 4]>) -> Element<'a, Message> {
 /// for: the fade with the fuel taken out, the spread, the loosest sector.
 pub(super) fn pace_line<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
     let fade = p.fade_s.map_or_else(
-        || format!("1 周 {:+.2} 秒（燃料の記録なし）", p.raw_slope_s),
+        || format!("1 周 {} 秒（燃料の記録なし）", signed_to(p.raw_slope_s, 2)),
         |f| {
             format!(
-                "燃料を除いて 1 周 {f:+.2} 秒（そのままなら {:+.2}）",
-                p.raw_slope_s
+                "燃料を除いて 1 周 {} 秒（そのままなら {}）",
+                signed_to(f, 2),
+                signed_to(p.raw_slope_s, 2)
             )
         },
     );

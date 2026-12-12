@@ -1667,14 +1667,6 @@ fn keys_move_the_cursor_zoom_and_open_tabs() {
 }
 
 #[test]
-fn deltas_round_to_milliseconds() {
-    assert_eq!(signed(0.0004), "0.000");
-    assert_eq!(signed(-0.0004), "0.000");
-    assert_eq!(signed(0.0005), "+0.001");
-    assert_eq!(signed(-0.042), "-0.042");
-}
-
-#[test]
 fn red_is_lost_and_green_gained_beyond_five_milliseconds() {
     let grey = palette::gain(0.0);
     assert_eq!(palette::gain(0.005), grey);

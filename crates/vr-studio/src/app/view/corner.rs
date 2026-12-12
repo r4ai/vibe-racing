@@ -39,7 +39,7 @@ impl App {
             let picked = Some(i) == self.stop();
             let line = row![
                 text(z.corner.clone()).size(style::text::SM).width(Fill),
-                text(loss(z).map_or("--".into(), |d| format!("{d:+.3}")))
+                text(loss(z).map_or("--".into(), signed))
                     .size(style::text::SM)
                     .font(font::mono())
                     .color_maybe(loss(z).map(palette::gain)),
@@ -324,7 +324,7 @@ pub(super) fn bias_body<'a>(
         Some(s) => (
             format!("ブレーキバランス {} → {}", pct(t.now), pct(s)),
             match t.gain_s {
-                Some(g) => format!("見積もり 1 周 最大 {:+.3} s · {sure}", -g),
+                Some(g) => format!("見積もり 1 周 最大 {} s · {sure}", signed(-g)),
                 None => format!("効果は見積もらない（見たブレーキが少ない）· {sure}"),
             },
         ),
@@ -487,13 +487,13 @@ pub(super) fn losses_table<'a>(
     for (k, p) in parts.iter().enumerate() {
         table = table.push(laps.iter().skip(1).fold(row![label(p)], |r, (losses, _)| {
             let d = losses.get(k).copied().unwrap_or(0.0);
-            r.push(cell(format!("{d:+.3}"), palette::gain(d)))
+            r.push(cell(signed(d), palette::gain(d)))
         }));
     }
     table
         .push(laps.iter().skip(1).fold(
             row![text("合計").size(style::text::SM).font(font::semibold()).width(110)],
-            |r, (_, total)| r.push(cell(format!("{total:+.3}"), palette::gain(*total))),
+            |r, (_, total)| r.push(cell(signed(*total), palette::gain(*total))),
         ))
         .into()
 }
@@ -813,7 +813,7 @@ pub(super) fn advice_list<'a>(
                         .color(palette::LAPS[i % palette::LAPS.len()])
                         .width(40),
                     badge(a.phase).variant(badge::Variant::Outline),
-                    text(format!("{:+.3} s", a.loss_s))
+                    text(format!("{} s", signed(a.loss_s)))
                         .size(style::text::SM)
                         .font(font::mono())
                         .color(palette::gain(a.loss_s)),

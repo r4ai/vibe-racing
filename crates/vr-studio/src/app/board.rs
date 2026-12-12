@@ -136,11 +136,14 @@ pub fn measured(node: &Node, p: &LapPanel) -> Vec<Measured> {
         .enumerate()
         .map(|(i, (name, v))| Measured {
             name: name.clone(),
-            value: v.map_or_else(|| "—".to_string(), |v| format!("{v:.digits$} {unit}")),
+            value: v.map_or_else(|| "--".to_string(), |v| format!("{v:.digits$} {unit}")),
             against: match (i, values[0], v) {
                 (1.., Some(first), Some(v)) => {
                     let d = v - first;
-                    Some((format!("{d:+.digits$} {unit}"), time.then_some(d)))
+                    Some((
+                        format!("{} {unit}", crate::num::signed_to(d, digits)),
+                        time.then_some(d),
+                    ))
                 }
                 _ => None,
             },
@@ -721,7 +724,7 @@ mod tests {
             at("g"),
             [
                 line("L1", "100.0 %", None),
-                line("L2", "100.0 %", Some(("+0.0 %", None)))
+                line("L2", "100.0 %", Some(("0.0 %", None)))
             ]
         );
         let graph = board(json!([{"id": "root", "component": "TrackMap", "laps": ["L1"]}]));
@@ -729,7 +732,7 @@ mod tests {
         let p = panel(node, keys.clone(), &data, &[], "s", None).unwrap();
         assert!(measured(node, &p).is_empty());
         // No such channel, or a window over the line: nothing to show.
-        let gone = [line("L1", "—", None), line("L2", "—", None)];
+        let gone = [line("L1", "--", None), line("L2", "--", None)];
         for (channel, window) in [("rpm", [100.0, 200.0]), ("speed_kmh", [200.0, 100.0])] {
             let none = board(
                 json!([{"id": "root", "component": "Measure", "label": "N", "laps": ["L1", "L2"], "stat": "min", "channel": channel, "window": window}]),
@@ -790,7 +793,7 @@ mod tests {
         let (node, p) = at(
             json!({"id": "root", "component": "Measure", "label": "T", "laps": ["L1"], "stat": "time", "window": [100.0, 100.0]}),
         );
-        assert_eq!(measured(&node, &p)[0].value, "—");
+        assert_eq!(measured(&node, &p)[0].value, "--");
         // Bands a whole unit wide are whole numbers.
         let (node, p) = at(
             json!({"id": "root", "component": "Histogram", "laps": ["L1"], "channel": "gear", "bins": 2}),

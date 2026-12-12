@@ -7,6 +7,7 @@ pub mod corner_line;
 pub mod fonts;
 pub mod graph;
 pub mod map;
+pub mod num;
 mod paint;
 pub mod palette;
 pub mod scatter;
