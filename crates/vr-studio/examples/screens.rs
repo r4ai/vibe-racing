@@ -207,6 +207,13 @@ fn main() {
     let _ = app.update(Message::Pair(Pair::Braking));
     render("braking", &app, &theme);
 
+    // How each lap brakes: the stop that cost the most, the pointer on
+    // its shape.
+    let _ = app.update(Message::Mode(Show::Brakes));
+    let _ = app.update(Message::BrakeGraph(Interaction::Hover(Some(0.4))));
+    render("brakes", &app, &theme);
+    render_at("brakes-tall", &app, &theme, 1700.0);
+
     let _ = app.update(Message::Mode(Show::Sheet));
     render("sheet", &app, &theme);
     let _ = app.update(Message::Mode(Show::Race));

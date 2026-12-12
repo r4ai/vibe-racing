@@ -38,6 +38,18 @@ pub const MIN_STEER_DEG: f64 = 2.0;
 /// second press.
 pub const REAPPLY_PCT: f64 = 10.0;
 
+/// The channels the analysis reads: the pedal, speed and G, steering and
+/// yaw, and each wheel's speed, load and brake pressure.
+pub fn reads(key: &str) -> bool {
+    matches!(
+        key,
+        "brake_pct" | "speed_kmh" | "long_g" | "lat_g" | "steer_deg" | "yaw_dps"
+    ) || ["lf_", "rf_", "lr_", "rr_"].iter().any(|w| {
+        key.strip_prefix(w)
+            .is_some_and(|rest| matches!(rest, "speed_kmh" | "load_n" | "brake_bar"))
+    })
+}
+
 /// The parts of a stop, in order.
 pub const PHASES: [&str; 5] = ["ブレーキ前", "踏み込み", "保持", "抜き", "旋回"];
 
@@ -694,6 +706,27 @@ mod tests {
         assert_eq!(presses(&[4.9, 100.0, 4.9]), [(1, 1)]);
         assert_eq!(presses(&[19.9, 19.9]), Vec::<(usize, usize)>::new());
         assert_eq!(presses(&[20.0]), [(0, 0)]);
+    }
+
+    #[test]
+    fn it_reads_the_pedal_the_car_and_each_wheel() {
+        for k in [
+            "brake_pct",
+            "speed_kmh",
+            "long_g",
+            "lat_g",
+            "steer_deg",
+            "yaw_dps",
+            "lf_speed_kmh",
+            "rf_load_n",
+            "lr_brake_bar",
+            "rr_speed_kmh",
+        ] {
+            assert!(reads(k), "{k}");
+        }
+        for k in ["throttle_pct", "lf_temp_m_c", "xx_speed_kmh", "rpm"] {
+            assert!(!reads(k), "{k}");
+        }
     }
 
     #[test]

@@ -129,6 +129,8 @@ pub enum Mode {
     Sheet,
     /// One channel against another.
     Scatter,
+    /// How each lap brakes for each corner.
+    Brakes,
     /// The session as it went: each lap, its place and what happened.
     Race,
     /// The garage setup, against the last run of the car on the track.
@@ -156,13 +158,19 @@ impl Mode {
     /// The modes about the laps compared, with the lap list and the map
     /// beside them; the others are tables of the whole session.
     pub fn beside(self) -> bool {
+        matches!(self, Mode::Graphs | Mode::Scatter | Mode::Brakes)
+    }
+
+    /// Drawn along the distance, so a zoomed stretch is part of it.
+    pub fn on_distance(self) -> bool {
         matches!(self, Mode::Graphs | Mode::Scatter)
     }
 
-    pub const ALL: [Mode; 5] = [
+    pub const ALL: [Mode; 6] = [
         Mode::Graphs,
         Mode::Sheet,
         Mode::Scatter,
+        Mode::Brakes,
         Mode::Race,
         Mode::Setup,
     ];
@@ -172,6 +180,7 @@ impl Mode {
             Mode::Graphs => "グラフ",
             Mode::Sheet => "ランシート",
             Mode::Scatter => "散布図",
+            Mode::Brakes => "ブレーキ",
             Mode::Race => "レース",
             Mode::Setup => "セットアップ",
         }
@@ -242,6 +251,60 @@ pub struct View {
     /// Each stretch in the color of what the first lap compared lost or
     /// gained there.
     pub stretches: Vec<(f64, f64, Color)>,
+    /// Each stop of the reference and every lap through it, with each
+    /// lap's pedal against the time since its brake point.
+    pub brakes: Vec<(vr_lab::brake::Zone, BrakePlot)>,
+}
+
+/// The pedal and the deceleration of each lap through a stop, against the
+/// time since its own brake point: one shape over another.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrakePlot {
+    /// Seconds from the brake point, every [`PLOT_DT`].
+    pub grid: Vec<f64>,
+    pub brake: Vec<Vec<f64>>,
+    pub decel: Vec<Vec<f64>>,
+}
+
+/// Seconds between two points of a brake plot.
+pub const PLOT_DT: f64 = 0.02;
+/// Seconds drawn before the brake point.
+pub const PLOT_BEFORE: f64 = 0.3;
+
+/// The plot of a stop: from [`PLOT_BEFORE`] ahead of each lap's brake
+/// point to half a second past the longest press. Laps with no press there
+/// are NaN.
+pub fn brake_plot(o: &Overlay, z: &vr_lab::brake::Zone) -> BrakePlot {
+    let after = z
+        .laps
+        .iter()
+        .filter_map(|l| l.shape.as_ref())
+        .map(|s| s.to_peak_s + s.hold_s + s.release_s)
+        .fold(0.0, f64::max)
+        + 0.5;
+    let n = ((PLOT_BEFORE + after) / PLOT_DT).round() as usize + 1;
+    let grid = (0..n).map(|i| i as f64 * PLOT_DT - PLOT_BEFORE).collect();
+    let mut brake = Vec::new();
+    let mut decel = Vec::new();
+    for (l, lap) in o.laps.iter().zip(&z.laps) {
+        let read = |key: &str| {
+            lap.shape
+                .as_ref()
+                .and_then(|s| {
+                    vr_lab::brake::pedal_by_time(
+                        l,
+                        s.onset_m,
+                        &o.grid,
+                        key,
+                        (PLOT_BEFORE, after, PLOT_DT),
+                    )
+                })
+                .unwrap_or_else(|| vec![f64::NAN; n])
+        };
+        brake.push(read("brake_pct"));
+        decel.push(read("long_g").into_iter().map(|g| -g).collect());
+    }
+    BrakePlot { grid, brake, decel }
 }
 
 #[derive(Debug, Clone)]
@@ -266,6 +329,10 @@ pub enum Message {
     Preset(Preset),
     Mode(Mode),
     Pair(Pair),
+    /// Shows this stop in the brake tab.
+    BrakeZone(usize),
+    /// Pointing on the brake plot: seconds from the brake point.
+    BrakeGraph(Interaction),
     Sheet(String, Result<Box<Sheet>, String>),
     MathInput(String),
     AddMath,
@@ -456,6 +523,11 @@ pub struct App {
     graph_cache: Cache,
     map_cache: Cache,
     scatter_cache: Cache,
+    brake_cache: Cache,
+    /// The stop picked in the brake tab, an index of the view's brakes;
+    /// none shows the one the first lap compared loses most in.
+    brake_zone: Option<usize>,
+    pub brake_cursor: Option<f64>,
     trend_cache: Cache,
     gaps_cache: Cache,
     error: Option<String>,
@@ -612,6 +684,9 @@ impl App {
             graph_cache: Cache::new(),
             map_cache: Cache::new(),
             scatter_cache: Cache::new(),
+            brake_cache: Cache::new(),
+            brake_zone: None,
+            brake_cursor: None,
             trend_cache: Cache::new(),
             gaps_cache: Cache::new(),
             error,
@@ -901,6 +976,14 @@ impl App {
                     self.set_window(m - half, m + half);
                 }
             }
+            Message::BrakeZone(i) => {
+                self.brake_zone = Some(i);
+                self.brake_cursor = None;
+                self.brake_cache.clear();
+            }
+            // The plot shows the whole stop: only the pointer moves.
+            Message::BrakeGraph(Interaction::Hover(at)) => self.brake_cursor = at,
+            Message::BrakeGraph(_) => {}
             Message::Segment(i) => {
                 if let Some(r) = self.view.as_ref().and_then(|v| v.rows.get(i)) {
                     let (a, b) = (r.segment.from_m, r.segment.to_m);
@@ -1585,6 +1668,10 @@ impl App {
                 "一番タイムを失っているコーナーを、ベストと比べて見せて",
                 "ブレーキングを最速の周と比べて、どこを直せばいい？",
             ],
+            Mode::Brakes => &[
+                "このコーナーのブレーキの踏み方で、どこを直せばいい？",
+                "ブレーキバランスは前後どちらに動かすべき？根拠と効果も",
+            ],
             Mode::Sheet => &[
                 "周回ごとのペースの落ち方と、その原因になりそうなもの",
                 "タイヤ温度の推移と、前後のバランス",
@@ -1611,7 +1698,7 @@ impl App {
     pub fn ai_context(&self) -> String {
         let names = self.view.as_ref().map_or(&[][..], |v| &v.names[..]);
         let screen = self.screen_name();
-        if !self.mode.beside() {
+        if !self.mode.on_distance() {
             // A table of every lap: no stretch to speak of.
             let laps = context_line(names, None, None);
             let laps = laps.trim_end_matches(" · 1 周全体");
@@ -1678,7 +1765,7 @@ impl App {
     /// The tables (run sheet, race, setup) hold every lap whatever the
     /// zoom.
     pub fn on_stretch(&self) -> bool {
-        self.mode.beside() && self.zoomed()
+        self.mode.on_distance() && self.zoomed()
     }
 
     pub fn zoomed(&self) -> bool {
@@ -1839,8 +1926,52 @@ impl App {
             .collect()
     }
 
+    /// The stop shown in the brake tab: the one picked, else the one the
+    /// first lap compared loses most in (the reference's first alone).
+    pub fn stop(&self) -> Option<usize> {
+        let v = self.view.as_ref()?;
+        if v.brakes.is_empty() {
+            return None;
+        }
+        self.brake_zone.or_else(|| {
+            let loss = |i: usize| v.brakes[i].0.laps.get(1).map_or(0.0, |l| l.total_s);
+            (0..v.brakes.len()).max_by(|&a, &b| loss(a).total_cmp(&loss(b)).then(b.cmp(&a)))
+        })
+    }
+
+    /// The stops of the laps and their plots, from the channels the brake
+    /// analysis reads (left out of the graphs' overlay).
+    fn brakes(
+        &self,
+        keys: &[Key],
+        segments: &[vr_lab::Segment],
+    ) -> Vec<(vr_lab::brake::Zone, BrakePlot)> {
+        let laps: Vec<LapData> = keys
+            .iter()
+            .map(|k| {
+                let d = &self.data[k];
+                let mut l = d.clone_without_channels();
+                for (c, v) in &d.channels {
+                    if vr_lab::brake::reads(c) {
+                        l.channels.insert(c.clone(), v.clone());
+                    }
+                }
+                l
+            })
+            .collect();
+        let o = compare::overlay(&laps, 1.0);
+        vr_lab::brake::zones(&o, segments, 0)
+            .into_iter()
+            .map(|z| {
+                let plot = brake_plot(&o, &z);
+                (z, plot)
+            })
+            .collect()
+    }
+
     /// Puts the loaded laps on one distance again.
     fn rebuild(&mut self) {
+        self.brake_cache.clear();
         self.graph_cache.clear();
         self.map_cache.clear();
         self.scatter_cache.clear();
@@ -1889,6 +2020,7 @@ impl App {
         let segments = compare::segments(track.as_deref(), reference.length_m);
         let rows = compare::by_segment(&overlay, &segments, 0);
         let ideal = compare::ideal(&rows);
+        let brakes = self.brakes(&keys, &segments);
         let named = |r: &&SegmentRow| {
             !r.segment.name.ends_with("手前") && r.segment.name != vr_server::lake::START_STRAIGHT
         };
@@ -1961,7 +2093,15 @@ impl App {
             labels,
             adjustments,
             stretches,
+            brakes,
         });
+        if self
+            .view
+            .as_ref()
+            .is_some_and(|v| self.brake_zone.is_some_and(|i| i >= v.brakes.len()))
+        {
+            self.brake_zone = None;
+        }
         if !same {
             self.window = (0.0, length);
         }
@@ -2486,7 +2626,14 @@ mod tests {
         assert_eq!(Pair::Steering.keys(), ("speed_kmh", "steer_deg"));
         assert_eq!(
             Mode::ALL.map(Mode::label),
-            ["グラフ", "ランシート", "散布図", "レース", "セットアップ",]
+            [
+                "グラフ",
+                "ランシート",
+                "散布図",
+                "ブレーキ",
+                "レース",
+                "セットアップ",
+            ]
         );
         let _ = app.update(Message::Mode(Mode::Sheet));
         assert_eq!(app.mode, Mode::Sheet);
@@ -3471,10 +3618,10 @@ mod tests {
         assert_eq!(Nav::of(&c("["), false), Some(Nav::Stretch(-1)));
         assert_eq!(Nav::of(&c("]"), false), Some(Nav::Stretch(1)));
         assert_eq!(Nav::of(&c("1"), false), Some(Nav::Mode(Mode::Graphs)));
-        assert_eq!(Nav::of(&c("5"), false), Some(Nav::Mode(Mode::Setup)));
+        assert_eq!(Nav::of(&c("6"), false), Some(Nav::Mode(Mode::Setup)));
         assert_eq!(Nav::of(&c("/"), true), Some(Nav::Ai));
         assert_eq!(Nav::of(&c("0"), false), None);
-        assert_eq!(Nav::of(&c("6"), false), None);
+        assert_eq!(Nav::of(&c("7"), false), None);
         assert_eq!(Nav::of(&c("a"), false), None);
         assert_eq!(Nav::of(&K::Named(Named::Enter), false), None);
         let pressed = |key| iced::keyboard::Event::KeyPressed {

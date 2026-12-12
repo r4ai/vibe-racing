@@ -236,6 +236,9 @@ struct Demo {
     brakes: [f64; 4],
     /// Tyre surfaces, °C.
     tyres: [f64; 4],
+    /// The brake pedal, 0 to 1: it takes the driver a moment to press it
+    /// to what the lap asks.
+    pedal: f64,
 }
 
 /// Pit lane speed limit, m/s (80 km/h).
@@ -255,6 +258,7 @@ impl Demo {
             stopped_on: None,
             brakes: [300.0; 4],
             tyres: [80.0; 4],
+            pedal: 0.0,
         }
     }
 
@@ -284,9 +288,17 @@ impl Demo {
         if pit_road { v.min(PIT_LIMIT_MPS) } else { v }
     }
 
-    /// Heats the brakes and the tyres for `dt` seconds.
+    /// Heats the brakes and the tyres for `dt` seconds, and moves the
+    /// pedal toward what the lap asks: up at 5 to 10 a second (quicker on
+    /// some laps), off at once.
     fn heat(&mut self, pct: f64, dt: f64) {
         let s = self.circuit.sample(&self.lap, pct);
+        let rate = 5.0 + 5.0 * noise(self.lap_no as u64 + 800, 5).abs();
+        self.pedal = if s.brake <= self.pedal {
+            s.brake
+        } else {
+            (self.pedal + rate * dt).min(s.brake)
+        };
         let v = s.speed_mps;
         let bias = [0.58, 0.58, 0.42, 0.42];
         for (i, b) in self.brakes.iter_mut().enumerate() {
@@ -659,7 +671,7 @@ impl SynthSource {
         ];
         let stiffness = [120_000.0, 120_000.0, 140_000.0, 140_000.0];
         let base_ride = [0.045, 0.045, 0.060, 0.060];
-        let brake_bar = if held { 0.0 } else { s.brake * 120.0 };
+        let brake_bar = if held { 0.0 } else { d.pedal * 120.0 };
         let wheel = |k: usize| {
             let travel = load[k] / stiffness[k] + road(k as u64);
             // Faster through the turn on the outside.
@@ -668,7 +680,7 @@ impl SynthSource {
                 * (1.0 - side * 0.8 * d.circuit.curvature[i as usize % d.circuit.curvature.len()]);
             // At the top of the pedal the fronts slip under ABS, more on
             // some laps than others; the rears a little.
-            let slip = if held || s.brake < 0.95 {
+            let slip = if held || d.pedal < 0.95 {
                 0.0
             } else if k < 2 {
                 0.06 + 0.05 * noise(d.lap_no as u64 + 700, 3).abs()
@@ -695,7 +707,7 @@ impl SynthSource {
         };
         p.speed_mps = Some(v + jitter(1, 0.02));
         p.throttle = Some(if held { 0.0 } else { s.throttle });
-        p.brake = Some(if held { 0.0 } else { s.brake });
+        p.brake = Some(if held { 0.0 } else { d.pedal });
         p.gear = Some(if v < 0.5 { 1 } else { s.gear });
         p.rpm = Some(
             if v < 0.5 {
