@@ -139,6 +139,28 @@ fn lab_commands_print_the_kept_race() {
             "#".repeat(81)
         )
     );
+    // An empty range is refused, not printed as nothing.
+    let empty = lab(
+        dir,
+        &[
+            "histogram",
+            &lap2,
+            "--channel",
+            "gear",
+            "--from",
+            "4",
+            "--to",
+            "2",
+        ],
+    );
+    assert!(!empty.status.success());
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("the range 4 .. 2 is empty"));
+    // A kept expression this lap cannot compute fails only what uses it.
+    std::fs::write(dir.join("math.txt"), "lost = no_such_channel * 2\n").unwrap();
+    assert!(h(&["--bins", "2", "--from", "2"]).starts_with("ギア (gear) lap 2\n"));
+    let lost = lab(dir, &["histogram", &lap2, "--channel", "lost"]);
+    assert!(!lost.status.success());
+    std::fs::remove_file(dir.join("math.txt")).unwrap();
 
     // Corner by corner, with where the brakes and the throttle moved.
     assert_eq!(

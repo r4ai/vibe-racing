@@ -1426,7 +1426,8 @@ impl App {
         let mut need: Vec<&str> = self.channels.iter().map(String::as_str).collect();
         let (px, py) = self.pair.keys();
         need.extend(["speed_kmh", "brake_pct", "throttle_pct", px, py]);
-        let raw = vr_lab::math::needs(&need, &self.math);
+        let math = vr_lab::math::reached(&need, &self.math);
+        let raw = vr_lab::math::needs(&need, &math);
         let mut failed = None;
         let laps: Vec<LapData> = keys
             .iter()
@@ -1438,7 +1439,7 @@ impl App {
                         l.channels.insert(c.clone(), v.clone());
                     }
                 }
-                if let Err(e) = vr_lab::math::apply(&mut l, &self.math) {
+                if let Err(e) = vr_lab::math::apply(&mut l, &math) {
                     failed = Some(format!("数式: {e}"));
                 }
                 l

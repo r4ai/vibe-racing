@@ -357,6 +357,7 @@ pub fn panel(
 ) -> Result<LapPanel, String> {
     let want = channels(node);
     let need: Vec<&str> = want.iter().map(String::as_str).collect();
+    let math = &vr_lab::math::reached(&need, math);
     let raw = vr_lab::math::needs(&need, math);
     let mut laps = Vec::new();
     for k in &keys {

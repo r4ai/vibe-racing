@@ -417,6 +417,24 @@ pub fn needs(keys: &[&str], defs: &[Definition]) -> Vec<String> {
     out
 }
 
+/// The definitions `keys` use, directly or through another, in order. Only
+/// these are computed: one that cannot be for a lap fails only what uses it.
+pub fn reached(keys: &[&str], defs: &[Definition]) -> Vec<Definition> {
+    let mut want: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+    let mut used = vec![false; defs.len()];
+    for (i, d) in defs.iter().enumerate().rev() {
+        if want.contains(&d.name) {
+            used[i] = true;
+            want.extend(d.expr.channels());
+        }
+    }
+    defs.iter()
+        .zip(used)
+        .filter(|&(_, u)| u)
+        .map(|(d, _)| d.clone())
+        .collect()
+}
+
 /// Adds the channels `defs` define, in order: a definition may use the
 /// ones before it.
 pub fn apply(lap: &mut LapData, defs: &[Definition]) -> Result<(), String> {
@@ -447,6 +465,28 @@ mod tests {
             x: Vec::new(),
             y: Vec::new(),
         }
+    }
+
+    #[test]
+    fn only_the_definitions_asked_for_are_computed() {
+        let defs = definitions(&[
+            "mps = speed_kmh / 3.6".into(),
+            "broken = no_such_channel * 2".into(),
+            "kms = mps / 1000".into(),
+            "pressed = brake_pct / 100".into(),
+        ])
+        .unwrap();
+        let names = |keys: &[&str]| -> Vec<String> {
+            reached(keys, &defs).into_iter().map(|d| d.name).collect()
+        };
+        assert_eq!(names(&["kms"]), ["mps", "kms"]);
+        assert_eq!(names(&["speed_kmh", "pressed"]), ["pressed"]);
+        assert!(names(&["speed_kmh"]).is_empty());
+        let mut l = lap();
+        assert!(apply(&mut l, &defs).is_err());
+        let mut l = lap();
+        apply(&mut l, &reached(&["kms"], &defs)).unwrap();
+        assert_eq!(l.channel("kms").unwrap()[0], 0.01);
     }
 
     fn eval(text: &str) -> Vec<f64> {

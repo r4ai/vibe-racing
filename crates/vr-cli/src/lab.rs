@@ -229,10 +229,11 @@ fn load_math(
     keys: &[&str],
     defs: &[vr_lab::math::Definition],
 ) -> anyhow::Result<lap::LapData> {
-    let need = vr_lab::math::needs(keys, defs);
+    let defs = vr_lab::math::reached(keys, defs);
+    let need = vr_lab::math::needs(keys, &defs);
     let need: Vec<&str> = need.iter().map(String::as_str).collect();
     let mut l = load(store, s, &lap::Want::only(&need))?;
-    vr_lab::math::apply(&mut l, defs).map_err(anyhow::Error::msg)?;
+    vr_lab::math::apply(&mut l, &defs).map_err(anyhow::Error::msg)?;
     Ok(l)
 }
 
