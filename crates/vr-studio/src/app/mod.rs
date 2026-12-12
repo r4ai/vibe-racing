@@ -932,6 +932,16 @@ impl App {
                 Interaction::Zoom { at, factor } => self.zoom(at, factor),
                 Interaction::Pan(dm) => self.pan(dm),
                 Interaction::Reset => self.reset(),
+                Interaction::Remove(k) => {
+                    if let Some(key) = self.channels.get(k).cloned() {
+                        let math = self.math.iter().any(|m| m.name == key);
+                        return self.update(if math {
+                            Message::RemoveMath(key)
+                        } else {
+                            Message::RemoveChannel(key)
+                        });
+                    }
+                }
             },
             Message::Pick(m) => {
                 self.cursor = Some(m);

@@ -687,7 +687,11 @@ impl App {
                 t.into()
             }
             Node::LapGraph { channels, .. } => lap_panel(&|p: &'a LapPanel| {
-                let strips = lap_strips(&p.overlay, &p.delta, channels);
+                // The answer's strips stay: none is taken off here.
+                let strips: Vec<_> = lap_strips(&p.overlay, &p.delta, channels)
+                    .into_iter()
+                    .map(|s| Strip { channel: None, ..s })
+                    .collect();
                 let n = strips.len().max(1) as f32;
                 let pid = pid.clone();
                 let graph = Graph {

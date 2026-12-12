@@ -208,29 +208,6 @@ impl App {
             }
             s.width(170)
         };
-        let mut chips: Vec<Element<'_, Message>> = Vec::new();
-        for key in &self.channels {
-            let math = self.math.iter().any(|m| m.name == *key);
-            let label = if math {
-                format!("ƒ {key}")
-            } else {
-                vr_lab::channels::info(key).label
-            };
-            chips.push(
-                badge(label)
-                    .variant(if math {
-                        badge::Variant::Secondary
-                    } else {
-                        badge::Variant::Outline
-                    })
-                    .on_press(if math {
-                        Message::RemoveMath(key.clone())
-                    } else {
-                        Message::RemoveChannel(key.clone())
-                    })
-                    .into(),
-            );
-        }
         let formula = container(
             input("ƒ 数式 名前 = 式", &self.math_input)
                 .on_input(Message::MathInput)
@@ -241,23 +218,12 @@ impl App {
             select(self.preset, Message::Preset).placeholder("自分の組み合わせ"),
             |s, p| s.option(p, p.label()),
         );
-        // Always one line: the set on the left, how to draw more on the
-        // right, and what is drawn (a click takes it off) scrolling between.
-        let mut drawn = row![].spacing(6).align_y(Center).padding([6, 0]);
-        for chip in chips {
-            drawn = drawn.push(chip);
-        }
-        let drawn = iced::widget::scrollable(drawn)
-            .direction(iced::widget::scrollable::Direction::Horizontal(
-                iced::widget::scrollable::Scrollbar::new()
-                    .width(3)
-                    .scroller_width(3),
-            ))
-            .width(Fill);
+        // One line: the set on the left, how to draw more on the right.
+        // A strip is taken off by its name on the graph.
         let bar = container(
             row![
                 container(presets).width(150),
-                drawn,
+                Space::new().width(Fill),
                 // Distance, or the reference lap's time: a slow corner
                 // as wide as the time it takes.
                 button(if self.time_axis {
@@ -581,9 +547,10 @@ pub(super) fn lap_strips<'a>(
             share: None,
             weight: 1.5,
             onset: None,
+            channel: None,
         });
     }
-    for key in channels {
+    for (k, key) in channels.iter().enumerate() {
         let info = vr_lab::channels::info(key);
         let series: Vec<&[f64]> = overlay
             .laps
@@ -617,6 +584,7 @@ pub(super) fn lap_strips<'a>(
                 "throttle_pct" => Some(vr_lab::stats::FULL_THROTTLE_PCT),
                 _ => None,
             },
+            channel: Some(k),
         });
     }
     strips

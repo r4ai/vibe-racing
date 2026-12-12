@@ -62,6 +62,8 @@ impl LapPanel {
                 self.set_window(a + dm, b + dm);
             }
             Interaction::Reset => self.set_window(0.0, self.length),
+            // A panel's strips are the answer's: none is taken off.
+            Interaction::Remove(_) => return,
         }
         self.cache.clear();
     }

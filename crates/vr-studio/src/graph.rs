@@ -22,6 +22,9 @@ pub enum Interaction {
     Pan(f64),
     /// Show the whole lap.
     Reset,
+    /// Take off the strip of this channel (its place in the strips' own
+    /// list of channels): a click on its name.
+    Remove(usize),
 }
 
 /// One strip: a channel of every lap.
@@ -50,6 +53,8 @@ pub struct Strip<'a> {
     /// A pedal is on from this value: where each lap puts it on is marked,
     /// with how much later or earlier than the first lap.
     pub onset: Option<f64>,
+    /// Its place in the channels drawn, for a strip that can be taken off.
+    pub channel: Option<usize>,
 }
 
 /// The graph of one view: laps' colors, the grid, the strips.
@@ -82,6 +87,8 @@ const GAP: f32 = 6.0;
 pub struct State {
     drag: Option<(f32, (f64, f64))>,
     last_click: Option<Instant>,
+    /// The strip whose name the pointer is on, when it can be taken off.
+    over_name: Option<usize>,
 }
 
 /// Where each strip is drawn: the height less the gaps and the distances,
@@ -483,8 +490,28 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
             return None;
         };
         let inside = cursor.position_in(bounds);
+        // The strip whose name is under the pointer, if it can go.
+        let name_at = |p: Point| {
+            let weights: Vec<f32> = self.strips.iter().map(|s| s.weight).collect();
+            let rects = strips_at(bounds.size(), &weights);
+            (p.x < LEFT)
+                .then(|| {
+                    rects
+                        .iter()
+                        .position(|r| p.y >= r.y && p.y < r.y + r.height)
+                })
+                .flatten()
+                .filter(|k| self.strips[*k].channel.is_some())
+        };
         match e {
             mouse::Event::CursorMoved { .. } => {
+                let over = inside.and_then(name_at);
+                if over != state.over_name {
+                    state.over_name = over;
+                    if state.drag.is_none() {
+                        return Some(canvas::Action::request_redraw());
+                    }
+                }
                 if let (Some((x0, window)), Some(p)) = (state.drag, cursor.position_in(bounds)) {
                     let start = Axis {
                         from: window.0,
@@ -502,6 +529,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
             }
             mouse::Event::CursorLeft => {
                 state.drag = None;
+                state.over_name = None;
                 publish(Interaction::Hover(None))
             }
             mouse::Event::WheelScrolled { delta } => {
@@ -521,6 +549,12 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 let p = inside?;
+                if let Some(c) = name_at(p).and_then(|k| self.strips[k].channel) {
+                    state.over_name = None;
+                    return Some(
+                        canvas::Action::publish((self.on)(Interaction::Remove(c))).and_capture(),
+                    );
+                }
                 let now = Instant::now();
                 if state
                     .last_click
@@ -549,6 +583,8 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
     ) -> mouse::Interaction {
         if state.drag.is_some() {
             mouse::Interaction::Grabbing
+        } else if state.over_name.is_some() {
+            mouse::Interaction::Pointer
         } else if cursor.is_over(bounds) {
             mouse::Interaction::Crosshair
         } else {
@@ -558,7 +594,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
 
     fn draw(
         &self,
-        _state: &State,
+        state: &State,
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
@@ -864,6 +900,16 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                 11.0,
             )));
         }
+        // A name that can go: an × where the pointer is, and the name
+        // struck faint.
+        if let Some(r) = state.over_name.and_then(|k| rects.get(k)) {
+            over.fill_text(paint::right(paint::text(
+                "×",
+                Point::new(LEFT - 8.0, r.y),
+                t.foreground,
+                16.0,
+            )));
+        }
         vec![traces, over.into_geometry()]
     }
 }
@@ -1034,6 +1080,7 @@ mod tests {
             share: None,
             weight: 1.0,
             onset: None,
+            channel: None,
         }
     }
 
@@ -1237,6 +1284,65 @@ mod tests {
             let (m, _, s) = a.into_inner();
             (m, s)
         })
+    }
+
+    #[test]
+    fn a_strip_that_can_go_is_taken_off_by_its_name() {
+        use iced::event::Status::{Captured, Ignored};
+        let cache = Cache::new();
+        let a = [1.0, 2.0];
+        // 300 px high: 274 px for two strips, 137 px each and 6 between.
+        let g = Graph {
+            grid: &[0.0, 1.0],
+            colors: &[],
+            names: &[],
+            strips: vec![
+                strip(vec![&a]),
+                Strip {
+                    channel: Some(3),
+                    ..strip(vec![&a])
+                },
+            ],
+            window: (0.0, 1.0),
+            cursor: None,
+            marks: &[],
+            events: &[],
+            cache: &cache,
+            on: Box::new(Got::I),
+            time: None,
+        };
+        let mut st = State::default();
+        let moved = mouse::Event::CursorMoved {
+            position: Point::ORIGIN,
+        };
+        let press = mouse::Event::ButtonPressed(mouse::Button::Left);
+        assert_eq!(
+            act(&g, &mut st, moved, Point::new(10.0, 143.0)),
+            Some((None, Ignored))
+        );
+        assert_eq!(st.over_name, Some(1));
+        assert_eq!(
+            act(&g, &mut st, moved, Point::new(10.0, 200.0)),
+            None,
+            "the same name"
+        );
+        assert_eq!(
+            act(&g, &mut st, press, Point::new(10.0, 200.0)),
+            Some((Some(Got::I(Interaction::Remove(3))), Captured))
+        );
+        assert_eq!(st.over_name, None);
+        // The first strip stays; past the names, on the plot, too.
+        act(&g, &mut st, moved, Point::new(10.0, 50.0));
+        assert_eq!(st.over_name, None);
+        act(&g, &mut st, moved, Point::new(LEFT, 200.0));
+        assert_eq!(st.over_name, None);
+        act(&g, &mut st, moved, Point::new(10.0, 142.0));
+        assert_eq!(st.over_name, None, "between the strips");
+        assert_eq!(
+            act(&g, &mut st, press, Point::new(10.0, 50.0)),
+            Some((None, Captured)),
+            "a drag, as on the plot"
+        );
     }
 
     #[test]

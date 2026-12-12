@@ -407,6 +407,7 @@ pub(super) fn stop_graph<'a>(
         share: None,
         weight: 1.0,
         onset: None,
+        channel: None,
     };
     let graph = Graph {
         grid: &plot.grid,

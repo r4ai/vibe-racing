@@ -468,6 +468,15 @@ fn the_studio_follows_what_the_engineer_does() {
     assert_eq!(app.window, (0.0, length));
     let _ = app.update(Message::Pick(3000.0));
     assert_eq!(app.window, (0.0, length), "the whole lap stays");
+    // A strip's name takes it off; a place past the channels does nothing.
+    let kept = app.channels.clone();
+    let last = kept.last().unwrap().clone();
+    let _ = app.update(Message::Graph(Interaction::Remove(kept.len() - 1)));
+    assert_eq!(app.channels, kept[..kept.len() - 1]);
+    let _ = app.update(Message::Graph(Interaction::Remove(99)));
+    assert_eq!(app.channels, kept[..kept.len() - 1]);
+    let _ = app.update(Message::AddChannel(last));
+    assert_eq!(app.channels, kept);
     let t1_index = app
         .view
         .as_ref()
