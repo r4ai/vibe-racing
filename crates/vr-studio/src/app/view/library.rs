@@ -175,7 +175,7 @@ impl App {
 
     /// One session's analysis: a single bar on top, the rest for the work.
     pub(super) fn session<'a>(&'a self, r: &'a SessionRecord) -> Element<'a, Message> {
-        let best = r.best_lap_s();
+        let best = self.best_s().or(r.best_lap_s());
         let modes = toggle_group(&[self.mode], Message::Mode).size(shadcn_iced::toggle::Size::Sm);
         let modes = Mode::ALL
             .into_iter()

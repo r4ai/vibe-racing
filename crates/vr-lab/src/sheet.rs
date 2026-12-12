@@ -211,6 +211,16 @@ pub fn ideal_by_corner(track: Option<&str>, laps: &[LapData]) -> Option<f64> {
     compare::ideal(&compare::by_segment(&o, &segments, 0)).map(|i| i.time_s)
 }
 
+/// Whether each lap of a session counts for pace, the rule of every
+/// screen: clean, and not the first.
+pub fn counts(r: &vr_engine::SessionRecord) -> Vec<bool> {
+    r.laps
+        .iter()
+        .enumerate()
+        .map(|(k, l)| k > 0 && l.is_clean())
+        .collect()
+}
+
 /// The run sheet of a kept session. Laps whose data was not kept show what
 /// their record tells.
 pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
@@ -219,10 +229,10 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
     let want = Want::only(&CHANNELS);
     let mut clean = Vec::new();
     let mut rows = Vec::new();
-    for (k, l) in record.laps.iter().enumerate() {
+    for (l, counts) in record.laps.iter().zip(counts(&record)) {
         let data = lap::load(store, &record.id, l.lap, &want).ok();
         rows.push(row(l, data.as_ref(), &starts));
-        if let Some(d) = data.filter(|_| k > 0 && l.is_clean()) {
+        if let Some(d) = data.filter(|_| counts) {
             clean.push(d);
         }
     }

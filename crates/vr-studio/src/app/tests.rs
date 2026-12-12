@@ -392,7 +392,13 @@ fn the_studio_follows_what_the_engineer_does() {
     let _ = app.update(Message::Library(load_library(&app.store)));
     assert_eq!(app.opening.as_deref(), Some(ID), "the newest opens");
     let record = open_session(&app.store, ID).unwrap();
-    let mut clean: Vec<_> = record.laps.iter().filter(|l| l.is_clean()).collect();
+    // The laps that count for pace: clean, and not the first.
+    let mut clean: Vec<_> = record
+        .laps
+        .iter()
+        .skip(1)
+        .filter(|l| l.is_clean())
+        .collect();
     clean.sort_by(|a, b| a.time_s.unwrap().total_cmp(&b.time_s.unwrap()));
     assert!(clean.len() >= 6, "{clean:?}");
     let _ = app.update(Message::Opened(Ok(record.clone())));
@@ -958,7 +964,7 @@ fn answers_build_the_board_as_they_stream_in() {
         .unwrap();
     assert_eq!(
         app.card_scope(t1).as_deref(),
-        Some("L3・L1 · T1 手前 100–300 m")
+        Some(format!("L3・L{} · T1 手前 100–300 m", best.lap).as_str())
     );
     // A corner of an answer's table: those laps, the corner with 20 m
     // either side.

@@ -209,14 +209,14 @@ pub fn setup_shown(node: &Node, rows: Vec<vr_lab::race::SetupRow>) -> Vec<vr_lab
 }
 
 /// The lap an answer names, in the session open: `best` is its fastest
-/// lap outside the pits and not taken away.
+/// lap that counts for pace, as on every screen.
 pub fn key_of(r: &LapRef, session: &str, laps: &[LapRow]) -> Option<Key> {
     let (session, lap) = match r {
         LapRef::Lap(n) => (session.to_string(), laps.iter().find(|l| l.lap == *n)?.lap),
         LapRef::Of(s, n) => (s.clone(), *n),
         LapRef::Best => (
             session.to_string(),
-            vr_lab::board::best(laps.iter().map(|l| (l.lap, l.time_s, !l.pit && !l.invalid)))?,
+            vr_lab::board::best(laps.iter().map(|l| (l.lap, l.time_s, l.clean)))?,
         ),
     };
     Some(Key { session, lap })
@@ -462,6 +462,8 @@ mod tests {
             time_s: t,
             pit,
             invalid,
+            clean: t.is_some() && !pit && !invalid,
+            first: false,
         }
     }
 

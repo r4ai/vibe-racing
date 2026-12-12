@@ -6,12 +6,7 @@ use iced::widget::column;
 impl App {
     pub(super) fn lap_list(&self) -> Element<'_, Message> {
         let colors = palette::LAPS;
-        let best = self
-            .laps
-            .iter()
-            .filter(|l| !l.pit && !l.invalid)
-            .filter_map(|l| l.time_s)
-            .min_by(f64::total_cmp);
+        let best = self.best_s();
         let session = self
             .record
             .as_ref()
@@ -89,6 +84,8 @@ impl App {
                 "PIT".to_string()
             } else if l.invalid {
                 "無効".to_string()
+            } else if l.first {
+                "1周目".to_string()
             } else {
                 delta
             };

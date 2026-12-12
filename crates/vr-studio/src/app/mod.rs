@@ -51,6 +51,9 @@ pub struct LapRow {
     pub time_s: Option<f64>,
     pub pit: bool,
     pub invalid: bool,
+    /// Counts for pace ([`vr_lab::sheet::counts`]): the best is of these.
+    pub clean: bool,
+    pub first: bool,
 }
 
 /// Channels shown together, the way an engineer looks at one thing.
@@ -617,6 +620,16 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 impl App {
+    /// The best of the session open among the laps that count for pace:
+    /// the header, the lap list and the run sheet agree.
+    pub fn best_s(&self) -> Option<f64> {
+        self.laps
+            .iter()
+            .filter(|l| l.clean)
+            .filter_map(|l| l.time_s)
+            .min_by(f64::total_cmp)
+    }
+
     pub fn new(store: SessionStore) -> Self {
         // The expressions kept from before, drawn as they were left.
         let (math, error) = match vr_lab::math::load(store.dir()) {
@@ -779,17 +792,20 @@ impl App {
                 self.laps = r
                     .laps
                     .iter()
-                    .map(|l| LapRow {
+                    .zip(vr_lab::sheet::counts(&r))
+                    .enumerate()
+                    .map(|(k, (l, clean))| LapRow {
                         lap: l.lap,
                         time_s: l.time_s,
                         pit: l.pit,
                         invalid: l.invalid,
+                        clean,
+                        first: k == 0,
                     })
                     .collect();
                 self.tracks.insert(r.id.clone(), r.track.clone());
                 // The best lap against the next best: where the time is.
-                let mut clean: Vec<&vr_engine::LapRecord> =
-                    r.laps.iter().filter(|l| l.is_clean()).collect();
+                let mut clean: Vec<&LapRow> = self.laps.iter().filter(|l| l.clean).collect();
                 clean.sort_by(|a, b| {
                     a.time_s
                         .unwrap_or(f64::MAX)
