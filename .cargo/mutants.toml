@@ -11,7 +11,7 @@
 # vr-forza/src/fake.rs: the same for Forza.
 # vr-dirt/src/fake.rs: the same for DiRT.
 # vr-lfs/src/fake.rs: the same for Live for Speed's packets.
-# vr-studio/src/app/view.rs and main.rs: layout, styling and window options,
+# vr-studio/src/app/view/ and main.rs: layout, styling and window options,
 # like vr-radio's. What the studio shows is worked out and tested in
 # app/mod.rs; the look is reviewed with `cargo run -p vr-studio --example screens`.
 # vr-studio/src/paint.rs: how the canvases write and color (text size,
@@ -32,7 +32,7 @@ exclude_globs = [
     "crates/vr-forza/src/fake.rs",
     "crates/vr-dirt/src/fake.rs",
     "crates/vr-lfs/src/fake.rs",
-    "crates/vr-studio/src/app/view.rs",
+    "crates/vr-studio/src/app/view/*.rs",
     "crates/vr-studio/src/main.rs",
     "crates/vr-studio/src/paint.rs",
     "crates/vr-studio/src/corner_line.rs",

@@ -1,0 +1,202 @@
+//! Corners of the laps on show: the stops and exits of each, the plots
+//! of their pedals, and the line, put together for the views.
+
+use super::*;
+
+/// The pedal and the deceleration of each lap through a stop, against the
+/// time since its own brake point: one shape over another.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrakePlot {
+    /// Seconds from the brake point, every [`PLOT_DT`].
+    pub grid: Vec<f64>,
+    pub brake: Vec<Vec<f64>>,
+    pub decel: Vec<Vec<f64>>,
+}
+
+/// Seconds between two points of a brake plot.
+pub const PLOT_DT: f64 = 0.02;
+/// Seconds drawn before the brake point.
+pub const PLOT_BEFORE: f64 = 0.3;
+
+/// The plot of a stop: from [`PLOT_BEFORE`] ahead of each lap's brake
+/// point to half a second past the longest press. Laps with no press there
+/// are NaN.
+/// The stops of laps and their plots, from the channels the brake
+/// analysis reads, the first lap the reference.
+pub fn brake_zones(
+    data: &[&LapData],
+    segments: &[vr_lab::Segment],
+) -> Vec<(vr_lab::brake::Zone, BrakePlot)> {
+    corners(data, segments).stops
+}
+
+/// The stops and the exits of laps, and their plots: the exit plot holds
+/// the throttle where the brake plot holds the pedal, and the speed where
+/// it holds the deceleration. With them, how the car turns in each.
+#[derive(Debug, Clone, Default)]
+pub struct Corners {
+    pub stops: Vec<(vr_lab::brake::Zone, BrakePlot)>,
+    pub exits: Vec<(vr_lab::exit::Exit, BrakePlot)>,
+    pub balance: Option<vr_lab::balance::Balance>,
+    pub lines: Vec<vr_lab::line::CornerLine>,
+}
+
+/// The stops and the exits of laps, the first lap the reference.
+pub fn corners(data: &[&LapData], segments: &[vr_lab::Segment]) -> Corners {
+    let laps: Vec<LapData> = data
+        .iter()
+        .map(|d| {
+            let mut l = d.clone_without_channels();
+            for (c, v) in &d.channels {
+                if vr_lab::brake::reads(c) {
+                    l.channels.insert(c.clone(), v.clone());
+                }
+            }
+            l.x.clone_from(&d.x);
+            l.y.clone_from(&d.y);
+            vr_lab::line::with_line(l)
+        })
+        .collect();
+    let o = compare::overlay(&laps, 1.0);
+    let zones = vr_lab::brake::zones(&o, segments, 0);
+    let exits = vr_lab::exit::exits(&o, &zones, 0)
+        .into_iter()
+        .map(|e| {
+            let plot = exit_plot(&o, &e);
+            (e, plot)
+        })
+        .collect();
+    let balance = vr_lab::balance::balance(&o, &zones, 0);
+    let lines = vr_lab::line::lines(&o, &zones, 0);
+    let stops = zones
+        .into_iter()
+        .map(|z| {
+            let plot = brake_plot(&o, &z);
+            (z, plot)
+        })
+        .collect();
+    Corners {
+        stops,
+        exits,
+        balance,
+        lines,
+    }
+}
+
+/// The plot of an exit: from [`PLOT_BEFORE`] ahead of each lap's throttle
+/// going back on to a second past the longest to full; the throttle and
+/// the speed.
+pub fn exit_plot(o: &Overlay, e: &vr_lab::exit::Exit) -> BrakePlot {
+    let after = e
+        .laps
+        .iter()
+        .filter_map(|l| l.shape.as_ref()?.to_full_s)
+        .fold(0.0, f64::max)
+        + 1.0;
+    let n = ((PLOT_BEFORE + after) / PLOT_DT).round() as usize + 1;
+    let grid = (0..n).map(|i| i as f64 * PLOT_DT - PLOT_BEFORE).collect();
+    let mut throttle = Vec::new();
+    let mut speed = Vec::new();
+    for (l, lap) in o.laps.iter().zip(&e.laps) {
+        let read = |key: &str| {
+            lap.shape
+                .as_ref()
+                .and_then(|s| {
+                    vr_lab::brake::pedal_by_time(
+                        l,
+                        s.pickup_m,
+                        &o.grid,
+                        key,
+                        (PLOT_BEFORE, after, PLOT_DT),
+                    )
+                })
+                .unwrap_or_else(|| vec![f64::NAN; n])
+        };
+        throttle.push(read("throttle_pct"));
+        speed.push(read("speed_kmh"));
+    }
+    BrakePlot {
+        grid,
+        brake: throttle,
+        decel: speed,
+    }
+}
+
+/// The stop for `corner`, else the corner the first lap compared loses
+/// most in, its stop and exit together (the first of equals; the
+/// reference's first alone).
+pub fn pick_stop(
+    stops: &[(vr_lab::brake::Zone, BrakePlot)],
+    exits: &[(vr_lab::exit::Exit, BrakePlot)],
+    corner: Option<&str>,
+) -> Option<usize> {
+    if let Some(i) = corner.and_then(|c| stops.iter().position(|(z, _)| z.corner == c)) {
+        return Some(i);
+    }
+    let loss = |i: usize| corner_loss(&stops[i].0, exits).unwrap_or(0.0);
+    (0..stops.len()).max_by(|&a, &b| loss(a).total_cmp(&loss(b)).then(b.cmp(&a)))
+}
+
+/// The exit after a stop: the one that starts where it ends.
+pub fn exit_of<'a>(
+    z: &vr_lab::brake::Zone,
+    exits: &'a [(vr_lab::exit::Exit, BrakePlot)],
+) -> Option<&'a (vr_lab::exit::Exit, BrakePlot)> {
+    exits
+        .iter()
+        .find(|(e, _)| e.corner == z.corner && e.from_m == z.to_m)
+}
+
+/// The line through the corner of a stop.
+pub fn line_of<'a>(
+    z: &vr_lab::brake::Zone,
+    lines: &'a [vr_lab::line::CornerLine],
+) -> Option<&'a vr_lab::line::CornerLine> {
+    lines.iter().find(|c| c.corner == z.corner)
+}
+
+/// What the first lap compared loses through a corner: its stop and the
+/// exit after it. None where only the reference is shown.
+pub fn corner_loss(
+    z: &vr_lab::brake::Zone,
+    exits: &[(vr_lab::exit::Exit, BrakePlot)],
+) -> Option<f64> {
+    let stop = z.laps.get(1)?.total_s;
+    let exit = exit_of(z, exits)
+        .and_then(|(e, _)| e.laps.get(1))
+        .map_or(0.0, |l| l.total_s);
+    Some(stop + exit)
+}
+
+pub fn brake_plot(o: &Overlay, z: &vr_lab::brake::Zone) -> BrakePlot {
+    let after = z
+        .laps
+        .iter()
+        .filter_map(|l| l.shape.as_ref())
+        .map(|s| s.to_peak_s + s.hold_s + s.release_s)
+        .fold(0.0, f64::max)
+        + 0.5;
+    let n = ((PLOT_BEFORE + after) / PLOT_DT).round() as usize + 1;
+    let grid = (0..n).map(|i| i as f64 * PLOT_DT - PLOT_BEFORE).collect();
+    let mut brake = Vec::new();
+    let mut decel = Vec::new();
+    for (l, lap) in o.laps.iter().zip(&z.laps) {
+        let read = |key: &str| {
+            lap.shape
+                .as_ref()
+                .and_then(|s| {
+                    vr_lab::brake::pedal_by_time(
+                        l,
+                        s.onset_m,
+                        &o.grid,
+                        key,
+                        (PLOT_BEFORE, after, PLOT_DT),
+                    )
+                })
+                .unwrap_or_else(|| vec![f64::NAN; n])
+        };
+        brake.push(read("brake_pct"));
+        decel.push(read("long_g").into_iter().map(|g| -g).collect());
+    }
+    BrakePlot { grid, brake, decel }
+}

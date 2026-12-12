@@ -1,0 +1,1697 @@
+use vr_core::Capabilities;
+use vr_engine::{RaceState, SourceKind};
+use vr_replay::{SynthConfig, synth_frames};
+use vr_server::lake::Writer;
+
+use super::*;
+
+const ID: &str = "20261210-090000-race-demo-raceway";
+
+/// A demo race of `laps` laps kept in `dir` as `vr serve` keeps it.
+fn keep(dir: &std::path::Path, laps: i32) {
+    keep_as(dir, ID, laps, 1_797_000_000_000);
+}
+
+fn keep_as(dir: &std::path::Path, id: &str, laps: i32, epoch_ms: i64) {
+    let cfg = SynthConfig {
+        laps,
+        cars: 2,
+        epoch_ms,
+        ..SynthConfig::demo()
+    };
+    let mut state = RaceState::new("synthetic", SourceKind::Synthetic, Capabilities::ALL);
+    let mut lake = Writer::new().unwrap();
+    for f in synth_frames(cfg, Some(f64::from(laps) * 91.0)) {
+        lake.push(&f);
+        state.ingest(f);
+    }
+    lake.flush(dir, id).unwrap();
+    let mut r = SessionRecord::of(&state).unwrap();
+    r.id = id.into();
+    SessionStore::new(dir).save(r).unwrap();
+}
+
+/// Does what the tasks of the last messages would do, here and now.
+fn settle(app: &mut App) {
+    for k in app.pending() {
+        let r = load_lap(&app.store, &k);
+        let _ = app.update(Message::Loaded(k, r));
+    }
+}
+
+fn key(lap: i32) -> Key {
+    Key {
+        session: ID.into(),
+        lap,
+    }
+}
+
+fn close(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+}
+
+#[test]
+fn sessions_are_chosen_on_their_own_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(SessionStore::new(dir.path()));
+    assert_eq!(app.screen, Screen::Library);
+    let _ = app.update(Message::Screen(Screen::Analysis));
+    assert_eq!(app.screen, Screen::Library, "nothing open yet");
+    keep(dir.path(), 3);
+    keep_as(
+        dir.path(),
+        "20261211-090000-race-demo-raceway",
+        3,
+        1_797_100_000_000,
+    );
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    // The newest opens straight away, on the analysis.
+    assert_eq!(
+        app.opening.as_deref(),
+        Some("20261211-090000-race-demo-raceway")
+    );
+    assert_eq!(app.screen, Screen::Analysis);
+    let _ = app.update(Message::Screen(Screen::Library));
+    assert_eq!(app.screen, Screen::Library);
+    let _ = app.update(Message::Screen(Screen::Analysis));
+    assert_eq!(app.screen, Screen::Analysis, "back to the session opening");
+    let ids =
+        |app: &App| -> Vec<String> { app.shown_sessions().iter().map(|e| e.id.clone()).collect() };
+    assert_eq!(ids(&app), ["20261211-090000-race-demo-raceway", ID]);
+    let _ = app.update(Message::Filter("1210".into()));
+    assert_eq!(ids(&app), [ID]);
+    let _ = app.update(Message::Filter("DEMO".into()));
+    assert_eq!(ids(&app).len(), 2, "any case, the track too");
+    let _ = app.update(Message::Filter("wet".into()));
+    assert!(ids(&app).is_empty());
+    // The panels beside the analysis give their room and take it back.
+    assert_eq!(app.panels, (true, true));
+    let _ = app.update(Message::Panel(Panel::Laps));
+    assert_eq!(app.panels, (false, true));
+    let _ = app.update(Message::Panel(Panel::Side));
+    assert_eq!(app.panels, (false, false));
+    let _ = app.update(Message::Panel(Panel::Laps));
+    assert_eq!(app.panels, (true, false));
+}
+
+#[test]
+fn sessions_list_by_track_with_the_fastest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(SessionStore::new(dir.path()));
+    let e = |id: &str, track: &str, best: Option<f64>| Entry {
+        id: id.into(),
+        game: "demo".into(),
+        started_ms: 0,
+        duration_s: 0.0,
+        kind: vr_core::SessionKind::Practice,
+        track: Some(track.into()),
+        car: Some("gt3".into()),
+        laps: 0,
+        best_lap_s: best,
+        clean_lap_s: None,
+        note: None,
+        tags: Vec::new(),
+        has_lake: false,
+        bytes: 0,
+    };
+    app.library = Some(vec![
+        e("new", "spa", None),
+        e("mid", "monza", Some(110.0)),
+        e("old", "spa", Some(140.0)),
+        e("older", "spa", Some(139.0)),
+        e("oldest", "spa", Some(139.0)),
+        e("first", "monza", Some(109.0)),
+    ]);
+    let ids =
+        |app: &App| -> Vec<String> { app.shown_sessions().iter().map(|e| e.id.clone()).collect() };
+    assert_eq!(ids(&app), ["new", "mid", "old", "older", "oldest", "first"]);
+    let _ = app.update(Message::Order(Order::Track));
+    assert_eq!(ids(&app), ["first", "mid", "older", "oldest", "old", "new"]);
+    let _ = app.update(Message::Order(Order::Newest));
+    assert_eq!(ids(&app)[0], "new");
+}
+
+#[test]
+fn presets_name_their_channels() {
+    assert_eq!(Preset::Driver.channels(), vr_lab::channels::DEFAULT);
+    assert_eq!(
+        Preset::Tyres.channels(),
+        [
+            "speed_kmh",
+            "lf_temp_m_c",
+            "rf_temp_m_c",
+            "lr_temp_m_c",
+            "rr_temp_m_c"
+        ]
+    );
+    assert_eq!(
+        Preset::Suspension.channels(),
+        [
+            "speed_kmh",
+            "lf_ride_mm",
+            "rr_ride_mm",
+            "lf_shock_mps",
+            "rr_shock_mps"
+        ]
+    );
+    assert_eq!(
+        Preset::Engine.channels(),
+        ["speed_kmh", "rpm", "gear", "throttle_pct", "water_temp_c"]
+    );
+    assert_eq!(err("no such session"), "no such session");
+    assert!(same_length(4600.0, 4600.5) && same_length(4600.5, 4600.0));
+    assert!(!same_length(4600.0, 4601.0) && !same_length(4601.0, 4600.0));
+}
+
+#[test]
+fn the_brake_tab_shows_a_stop_and_opens_from_an_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    keep(dir.path(), 5);
+    let mut app = App::new(SessionStore::new(dir.path()));
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    let _ = app.update(Message::Opened(Ok(open_session(&app.store, ID).unwrap())));
+    settle(&mut app);
+    let _ = app.update(Message::ShowStop(Vec::new(), Some("T5".into())));
+    assert_eq!(app.mode, Mode::Graphs, "no laps: nothing opens");
+    let _ = app.update(Message::Ai(Ai::Full));
+    let _ = app.update(Message::ShowStop(vec![key(3), key(2)], Some("T5".into())));
+    assert_eq!((app.mode, app.ai), (Mode::Brakes, Ai::Side));
+    settle(&mut app);
+    assert_eq!(app.picked, [key(3), key(2)]);
+    let v = app.view.as_ref().unwrap();
+    let names: Vec<&str> = v.brakes.iter().map(|(z, _)| z.corner.as_str()).collect();
+    assert!(names.len() >= 8, "{names:?}");
+    let t5 = names.iter().position(|n| *n == "T5").unwrap();
+    assert_eq!(app.stop(), Some(t5));
+    let (z, plot) = &v.brakes[t5];
+    assert_eq!(z.laps.iter().map(|l| l.lap).collect::<Vec<_>>(), [3, 2]);
+    // The plot runs from just before each lap's brake point.
+    assert!((plot.grid[0] + PLOT_BEFORE).abs() < 1e-9);
+    assert!((plot.grid[1] - plot.grid[0] - PLOT_DT).abs() < 1e-9);
+    let zero = (PLOT_BEFORE / PLOT_DT).round() as usize;
+    assert_eq!((plot.brake.len(), plot.decel.len()), (2, 2));
+    assert!(
+        plot.brake[0][zero] >= vr_lab::stats::PEDAL_ON_PCT,
+        "{}",
+        plot.brake[0][zero]
+    );
+    assert!(plot.brake[0][0] < vr_lab::stats::PEDAL_ON_PCT);
+    assert!(plot.decel[0][zero + 10] > 0.5, "deceleration is positive");
+    assert_eq!(plot.grid.len(), plot.brake[1].len());
+    // A corner it cannot find shows the stop lost most in.
+    let worst = pick_stop(&v.brakes, &v.exits, None).unwrap();
+    assert_eq!(pick_stop(&v.brakes, &v.exits, Some("nope")), Some(worst));
+    let loss = |i: usize| corner_loss(&v.brakes[i].0, &v.exits).unwrap();
+    assert!((0..v.brakes.len()).all(|i| loss(i) <= loss(worst)));
+    assert_eq!(pick_stop(&[], &[], None), None);
+    // A stop with its exit after it: the loss adds both.
+    let (z, _) = &v.brakes[worst];
+    let (e, eplot) = exit_of(z, &v.exits).unwrap();
+    assert_eq!((e.corner.as_str(), e.from_m), (z.corner.as_str(), z.to_m));
+    assert!((loss(worst) - z.laps[1].total_s - e.laps[1].total_s).abs() < 1e-12);
+    assert_eq!(corner_loss(z, &[]), Some(z.laps[1].total_s));
+    // How the car turns, in the same corners.
+    let b = v.balance.as_ref().unwrap();
+    assert_eq!(b.corners.len(), v.brakes.len());
+    assert_eq!(b.corners[worst].corner, z.corner);
+    // And the line through it, each lap's laid on the reference's.
+    let line = line_of(z, &v.lines).unwrap();
+    assert_eq!(line.laps.len(), 2);
+    assert_eq!(line.drawn.len(), 2);
+    assert!(line.drawn[1].0.len() > 10, "{line:?}");
+    assert!(line_of(z, &[]).is_none());
+    assert_eq!(eplot.brake.len(), 2, "the throttle of each lap");
+    assert!(
+        eplot.brake[0][zero] >= vr_lab::stats::PEDAL_ON_PCT,
+        "back on at 0 s"
+    );
+    assert!(eplot.brake[0][0] < vr_lab::stats::PEDAL_ON_PCT);
+    assert!(eplot.decel[0][zero] > 30.0, "the speed");
+    // A stop picked wins over the corner; the pointer moves on hover
+    // alone.
+    let _ = app.update(Message::BrakeZone(0));
+    assert_eq!((app.stop(), app.brake_corner.as_deref()), (Some(0), None));
+    let _ = app.update(Message::BrakeGraph(Interaction::Hover(Some(0.4))));
+    let _ = app.update(Message::BrakeGraph(Interaction::Reset));
+    assert_eq!(app.brake_cursor, Some(0.4));
+    let _ = app.update(Message::BrakeZone(1));
+    assert_eq!(app.brake_cursor, None);
+    // A stop that is no more is let go of when the laps change.
+    let _ = app.update(Message::BrakeZone(999));
+    let _ = app.update(Message::Pair(app.pair));
+    assert_eq!(app.stop(), Some(worst));
+    assert!(
+        app.suggestions()
+            .iter()
+            .any(|q| q.contains("ブレーキバランス"))
+    );
+}
+
+#[test]
+fn a_pick_moves_the_window_only_when_zoomed() {
+    let dir = tempfile::tempdir().unwrap();
+    keep(dir.path(), 5);
+    let mut app = App::new(SessionStore::new(dir.path()));
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    let record = open_session(&app.store, ID).unwrap();
+    let _ = app.update(Message::Opened(Ok(record.clone())));
+
+    // A lap is read once, however often it is asked for.
+    let first = app.picked[0].clone();
+    assert_eq!(app.load(first.clone()).units(), 0, "already being read");
+    settle(&mut app);
+    assert_eq!(app.load(first).units(), 0, "already read");
+    let other = record
+        .laps
+        .iter()
+        .map(|l| key(l.lap))
+        .find(|k| !app.picked.contains(k))
+        .unwrap();
+    assert_eq!(app.load(other.clone()).units(), 1);
+    assert_eq!(app.load(other).units(), 0);
+    settle(&mut app);
+
+    let l = app.length();
+    assert!(l > 4000.0, "{l}");
+    assert!(!app.zoomed());
+    let _ = app.update(Message::Pick(1000.0));
+    assert_eq!((app.cursor, app.window), (Some(1000.0), (0.0, l)));
+    // Within 2 % of the lap is the whole lap.
+    app.window = (0.0, l * 0.98);
+    assert!(!app.zoomed());
+    app.window = (l * 0.01, l);
+    assert!(!app.zoomed());
+    app.window = (l * 0.5, l * 0.6);
+    assert!(app.zoomed());
+    app.window = (1000.0, 1200.0);
+    let _ = app.update(Message::Pick(2000.0));
+    assert_eq!(app.window, (1900.0, 2100.0), "centred on the pick");
+
+    // A zoom keeps the point under the pointer where it is.
+    app.window = (1000.0, 2000.0);
+    let _ = app.update(Message::Graph(Interaction::Zoom {
+        at: 1500.0,
+        factor: 0.5,
+    }));
+    assert_eq!(app.window, (1250.0, 1750.0));
+    // The rows of a window: from the first at or after its start.
+    let g = app.view.as_ref().unwrap().overlay.grid.clone();
+    app.window = (g[10], g[20]);
+    assert_eq!(app.window_rows(app.view.as_ref().unwrap()), 10..21);
+    app.window = (g[10], g[10]);
+    assert!(
+        app.window_times().iter().all(Option::is_none),
+        "one row: no time"
+    );
+
+    // Taking one expression away leaves the others.
+    for text in ["p = throttle_pct - brake_pct", "q = 2 * brake_pct"] {
+        let _ = app.update(Message::MathInput(text.into()));
+        let _ = app.update(Message::AddMath);
+    }
+    let _ = app.update(Message::RemoveMath("q".into()));
+    assert_eq!(
+        app.math.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+        ["p"]
+    );
+    assert!(app.channels.iter().any(|c| c == "p"));
+    assert!(!app.channels.iter().any(|c| c == "q"));
+}
+
+#[test]
+fn the_studio_follows_what_the_engineer_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(SessionStore::new(dir.path()));
+    assert_eq!(app.title(), "vr studio");
+    let _ = app.update(Message::Library(Ok(Vec::new())));
+    assert_eq!(app.library.as_ref().map(Vec::len), Some(0));
+    assert!(app.opening.is_none(), "nothing to open");
+
+    keep(dir.path(), 8);
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    assert_eq!(app.opening.as_deref(), Some(ID), "the newest opens");
+    let record = open_session(&app.store, ID).unwrap();
+    let mut clean: Vec<_> = record.laps.iter().filter(|l| l.is_clean()).collect();
+    clean.sort_by(|a, b| a.time_s.unwrap().total_cmp(&b.time_s.unwrap()));
+    assert!(clean.len() >= 6, "{clean:?}");
+    let _ = app.update(Message::Opened(Ok(record.clone())));
+    assert!(app.opening.is_none());
+    assert_eq!(app.laps.len(), record.laps.len());
+    assert_eq!(
+        app.picked,
+        [key(clean[0].lap), key(clean[1].lap)],
+        "the best lap against the next best"
+    );
+    assert!(app.view.is_none(), "nothing read yet");
+    assert_eq!(app.pending().len(), 2);
+    settle(&mut app);
+    assert!(app.pending().is_empty());
+    assert!(app.title().contains("Demo Raceway"), "{}", app.title());
+
+    let v = app.view.clone().unwrap();
+    assert_eq!(v.keys, app.picked);
+    assert_eq!(
+        v.names,
+        [format!("L{}", clean[0].lap), format!("L{}", clean[1].lap)]
+    );
+    let length = v.length;
+    assert!((length - 4602.0).abs() < 5.0, "{length}");
+    assert_eq!(app.window, (0.0, length));
+    assert_eq!(v.delta.len(), 2);
+    assert!(v.delta[0].iter().all(|d| *d == 0.0));
+    assert!(
+        v.marks
+            .iter()
+            .all(|(n, _)| !n.ends_with("手前") && n != "ホームストレート")
+    );
+    assert_eq!(v.marks[0].0, "T1");
+    let t1 = v
+        .rows
+        .iter()
+        .find(|r| r.segment.name == "T1")
+        .unwrap()
+        .clone();
+    assert_eq!(v.marks[0].1, t1.segment.from_m);
+    assert_eq!(
+        v.labels[0],
+        (
+            "T1".to_string(),
+            (t1.segment.from_m + t1.segment.to_m) / 2.0
+        )
+    );
+    assert_eq!(v.stretches.len(), v.rows.len());
+    for ((from, to, c), r) in v.stretches.iter().zip(&v.rows) {
+        let d = r.laps[1].delta_s;
+        assert_eq!((*from, *to), (r.segment.from_m, r.segment.to_m));
+        let strength = (d.abs() / 0.05).clamp(0.25, 1.0) as f32;
+        assert_eq!(
+            *c,
+            Color {
+                a: strength,
+                ..gain_color(d)
+            }
+        );
+    }
+    assert!(v.ideal.is_some());
+    assert_eq!(v.line.distance, app.data[&app.picked[0]].distance);
+
+    // Zooming, panning, picking on the map and a corner of the table.
+    let _ = app.update(Message::Graph(Interaction::Zoom {
+        at: 1000.0,
+        factor: 0.5,
+    }));
+    assert!(
+        close(app.window, (500.0, 500.0 + length / 2.0)),
+        "{:?}",
+        app.window
+    );
+    let _ = app.update(Message::Graph(Interaction::Pan(100.0)));
+    assert!(close(app.window, (600.0, 600.0 + length / 2.0)));
+    let _ = app.update(Message::Graph(Interaction::Pan(1e6)));
+    assert!(close(app.window, (length / 2.0, length)), "held at the end");
+    let _ = app.update(Message::Graph(Interaction::Zoom {
+        at: 2000.0,
+        factor: 1e-6,
+    }));
+    assert!(
+        (app.window.1 - app.window.0 - 20.0).abs() < 1e-6,
+        "20 m at least"
+    );
+    let _ = app.update(Message::Pick(3000.0));
+    assert!(close(app.window, (2990.0, 3010.0)), "{:?}", app.window);
+    assert_eq!(app.cursor, Some(3000.0));
+    let _ = app.update(Message::Graph(Interaction::Hover(Some(12.0))));
+    assert_eq!(app.cursor, Some(12.0));
+    let _ = app.update(Message::Graph(Interaction::Hover(None)));
+    assert_eq!(app.cursor, None);
+    let _ = app.update(Message::Graph(Interaction::Reset));
+    assert_eq!(app.window, (0.0, length));
+    let _ = app.update(Message::Pick(3000.0));
+    assert_eq!(app.window, (0.0, length), "the whole lap stays");
+    let t1_index = app
+        .view
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .position(|r| r.segment.name == "T1")
+        .unwrap();
+    let _ = app.update(Message::Segment(t1_index));
+
+    // The stretches by time lost, the most first and gains last, unless
+    // asked round the lap.
+    let rows = app.view.as_ref().unwrap().rows.len();
+    assert!(app.by_loss, "by loss first: what to work on");
+    let _ = app.update(Message::TimeAxis(true));
+    assert!(app.time_axis);
+    let _ = app.update(Message::TimeAxis(false));
+    assert!(!app.time_axis);
+    let _ = app.update(Message::ByLoss(false));
+    assert_eq!(app.stretch_order(), (0..rows).collect::<Vec<_>>());
+    let _ = app.update(Message::ByLoss(true));
+    let lost: Vec<f64> = app
+        .stretch_order()
+        .iter()
+        .map(|&i| app.view.as_ref().unwrap().rows[i].laps[1].delta_s)
+        .collect();
+    assert_eq!(lost.len(), rows);
+    assert!(lost.windows(2).all(|w| w[0] >= w[1]), "{lost:?}");
+    assert!(lost[0] > 0.0 && lost[rows - 1] < 0.0, "{lost:?}");
+    let _ = app.update(Message::ByLoss(false));
+    assert!(!app.by_loss);
+    assert!(App::new(app.store.clone()).stretch_order().is_empty());
+    let pad = ((t1.segment.to_m - t1.segment.from_m) * 0.15).max(20.0);
+    assert!(close(
+        app.window,
+        (t1.segment.from_m - pad, t1.segment.to_m + pad)
+    ));
+    let zoomed = app.window;
+
+    // What the window holds: each channel's spread and the pair's points.
+    let stats = app.window_stats();
+    assert_eq!(
+        stats.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+        app.channels.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    let (k, laps) = &stats[0];
+    assert_eq!(k, "speed_kmh");
+    let v = app.view.clone().unwrap();
+    let rows: Vec<f64> = v
+        .overlay
+        .grid
+        .iter()
+        .zip(&v.overlay.laps[0].channels["speed_kmh"])
+        .filter(|(m, _)| **m >= zoomed.0 && **m <= zoomed.1)
+        .map(|(_, s)| *s)
+        .collect();
+    let times: Vec<f64> = v
+        .overlay
+        .grid
+        .iter()
+        .zip(&v.overlay.laps[0].time)
+        .filter(|(m, _)| **m >= zoomed.0 && **m <= zoomed.1)
+        .map(|(_, t)| *t)
+        .collect();
+    assert_eq!(laps[0], vr_lab::stats::span(&times, &rows));
+    assert_eq!(laps.len(), 2);
+    let through = app.window_times();
+    assert_eq!(through.len(), 2);
+    assert_eq!(through[0], Some(times[times.len() - 1] - times[0]));
+    let points = app.scatter_points(0);
+    assert_eq!(points.len(), 2);
+    assert_eq!(points[0].len(), rows.len(), "every row in the window");
+    let few = app.scatter_points(10);
+    assert_eq!(few[0].len(), 10);
+    assert_eq!(few[0][0], points[0][0]);
+    assert_eq!(few[0][1], points[0][points[0].len() / 10]);
+    let _ = app.update(Message::Pair(Pair::Braking));
+    let braking = app.scatter_points(0);
+    assert!(!braking[0].is_empty(), "T1 is a braking zone");
+    assert!(
+        braking[0].iter().all(|(b, _)| *b >= 5.0),
+        "only braking: {:?}",
+        braking[0]
+    );
+    assert!(Pair::Braking.keeps(5.0) && !Pair::Braking.keeps(4.9));
+    assert!(Pair::Grip.keeps(0.0));
+    assert_eq!(Pair::Braking.keys(), ("brake_pct", "long_g"));
+    let gg = Pair::Grip.keys();
+    assert_eq!(gg, ("lat_g", "long_g"));
+    assert!(Pair::Grip.same_scale() && !Pair::Braking.same_scale());
+    assert_eq!(Pair::ALL.map(Pair::label)[1], "速度と舵角");
+    assert_eq!(Pair::Steering.keys(), ("speed_kmh", "steer_deg"));
+    assert_eq!(
+        Mode::ALL.map(Mode::label),
+        [
+            "グラフ",
+            "ランシート",
+            "散布図",
+            "コーナー",
+            "レース",
+            "セットアップ",
+        ]
+    );
+    let _ = app.update(Message::Mode(Mode::Sheet));
+    assert_eq!(app.mode, Mode::Sheet);
+
+    // The run sheet, for the open session only.
+    assert!(app.sheet.is_none());
+    let _ = app.update(Message::Sheet("other".into(), load_sheet(&app.store, ID)));
+    assert!(app.sheet.is_none());
+    let _ = app.update(Message::Sheet(ID.into(), load_sheet(&app.store, ID)));
+    assert_eq!(app.sheet.as_ref().unwrap().rows.len(), record.laps.len());
+    let _ = app.update(Message::Sheet(ID.into(), Err("slow".into())));
+    assert_eq!(app.error.as_deref(), Some("slow"));
+
+    // A channel worked out from two others, then redefined and dropped.
+    let _ = app.update(Message::MathInput("p = throttle_pct - brake_pct".into()));
+    let _ = app.update(Message::AddMath);
+    assert_eq!(app.math_input, "");
+    assert_eq!(app.error, None);
+    assert_eq!(app.channels.last().map(String::as_str), Some("p"));
+    assert_eq!(app.preset, None);
+    let v = app.view.clone().unwrap();
+    let l = &v.overlay.laps[0].channels;
+    assert_eq!(l["p"][500], l["throttle_pct"][500] - l["brake_pct"][500]);
+    let _ = app.update(Message::MathInput("p = 2 * brake_pct".into()));
+    let _ = app.update(Message::AddMath);
+    assert_eq!(app.math.len(), 1);
+    assert_eq!(app.channels.iter().filter(|c| *c == "p").count(), 1);
+    let l = app.view.as_ref().unwrap().overlay.laps[0].channels.clone();
+    assert_eq!(l["p"][500], 2.0 * l["brake_pct"][500]);
+    // Kept for the next start, drawn as left.
+    let next = App::new(app.store.clone());
+    assert_eq!(next.math, app.math);
+    assert_eq!(next.channels.last().map(String::as_str), Some("p"));
+    assert_eq!((next.preset, next.error), (None, None));
+    let _ = app.update(Message::MathInput("q = nope".into()));
+    let _ = app.update(Message::AddMath);
+    assert_eq!(app.error.as_deref(), Some("数式: the lap has no nope"));
+    let _ = app.update(Message::RemoveMath("q".into()));
+    let _ = app.update(Message::MathInput("bad".into()));
+    let _ = app.update(Message::AddMath);
+    assert_eq!(
+        app.error.as_deref(),
+        Some("数式: expected NAME = EXPRESSION: bad")
+    );
+    assert_eq!(app.math_input, "bad", "kept to be fixed");
+    let _ = app.update(Message::RemoveMath("p".into()));
+    assert!(app.math.is_empty() && !app.channels.iter().any(|c| c == "p"));
+    let next = App::new(app.store.clone());
+    assert!(next.math.is_empty());
+    assert_eq!(next.preset, Some(Preset::Driver));
+    std::fs::write(app.store.dir().join(vr_lab::math::FILE), "bad\n").unwrap();
+    let next = App::new(app.store.clone());
+    assert!(next.math.is_empty());
+    assert_eq!(
+        next.error.as_deref(),
+        Some("数式: math.txt:1: expected NAME = EXPRESSION: bad")
+    );
+    std::fs::remove_file(app.store.dir().join(vr_lab::math::FILE)).unwrap();
+    assert!(
+        !app.view.as_ref().unwrap().overlay.laps[0]
+            .channels
+            .contains_key("p")
+    );
+    let _ = app.update(Message::Mode(Mode::Graphs));
+    app.error = None;
+
+    // A third lap: the window stays.
+    let third = clean[2].lap;
+    let _ = app.update(Message::Toggle(third));
+    assert_eq!(app.pending(), [key(third)]);
+    settle(&mut app);
+    assert_eq!(app.view.as_ref().unwrap().keys.len(), 3);
+    assert_eq!(app.window, zoomed);
+    // Five at most.
+    for l in &clean[3..] {
+        let _ = app.update(Message::Toggle(l.lap));
+    }
+    assert_eq!(app.picked.len(), MAX_LAPS);
+    settle(&mut app);
+    let _ = app.update(Message::Toggle(third));
+    assert_eq!(app.picked.len(), MAX_LAPS - 1);
+    assert!(!app.picked.contains(&key(third)));
+    assert_eq!(app.view.as_ref().unwrap().keys.len(), MAX_LAPS - 1);
+
+    // Another reference.
+    let second = app.picked[1].clone();
+    let _ = app.update(Message::Reference(second.clone()));
+    assert_eq!(app.picked[0], second);
+    assert_eq!(app.view.as_ref().unwrap().keys[0], second);
+    let _ = app.update(Message::Reference(key(999)));
+    assert_eq!(app.picked[0], second);
+
+    // A lap of another session is named with its session.
+    let other = Key {
+        session: "20260101-000000-race-x".into(),
+        lap: 4,
+    };
+    app.data
+        .insert(other.clone(), app.data[&app.picked[0]].clone());
+    app.picked.push(other);
+    app.rebuild();
+    assert_eq!(
+        app.view.as_ref().unwrap().names.last().unwrap(),
+        "20260101 L4"
+    );
+
+    // A lap that cannot be read is dropped and said.
+    let gone = key(clean[0].lap);
+    let _ = app.update(Message::Loaded(gone.clone(), Err("broken".into())));
+    assert!(!app.picked.contains(&gone));
+    assert_eq!(app.error.as_deref(), Some("broken"));
+
+    // Channels.
+    let _ = app.update(Message::Preset(Preset::Tyres));
+    assert_eq!(app.channels, Preset::Tyres.channels());
+    assert_eq!(app.preset, Some(Preset::Tyres));
+    let _ = app.update(Message::AddChannel("rpm".into()));
+    let _ = app.update(Message::AddChannel("rpm".into()));
+    assert_eq!(app.channels.iter().filter(|c| *c == "rpm").count(), 1);
+    assert_eq!(app.preset, None);
+    let _ = app.update(Message::Preset(Preset::Engine));
+    let _ = app.update(Message::RemoveChannel("rpm".into()));
+    assert!(!app.channels.iter().any(|c| c == "rpm"));
+    assert_eq!(app.preset, None);
+    let _ = app.update(Message::AddChannel("gear".into()));
+    assert_eq!(app.preset, None);
+
+    // Tags, as the store answers.
+    let _ = app.update(Message::TagInput("Wet".into()));
+    assert_eq!(app.tag_input, "Wet");
+    let _ = app.update(Message::AddTag);
+    assert_eq!(app.tag_input, "");
+    let tagged = app.store.tag(ID, &["wet"], &[]).unwrap();
+    let _ = app.update(Message::Tagged(Ok(Box::new(tagged.clone()))));
+    assert_eq!(app.record.as_ref().unwrap().tags, ["wet"]);
+    assert_eq!(app.library.as_ref().unwrap()[0].tags, ["wet"]);
+    let mut elsewhere = tagged;
+    elsewhere.id = "20260101-000000-race-x".into();
+    elsewhere.tags = vec!["other".into()];
+    let _ = app.update(Message::Tagged(Ok(Box::new(elsewhere))));
+    assert_eq!(app.record.as_ref().unwrap().tags, ["wet"]);
+    let _ = app.update(Message::Tagged(Err("read only".into())));
+    assert_eq!(app.error.as_deref(), Some("read only"));
+
+    // A new list keeps the open session.
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    assert!(app.opening.is_none());
+    let _ = app.update(Message::Filter("demo".into()));
+    assert_eq!(app.filter, "demo");
+    let _ = app.update(Message::Library(Err("gone".into())));
+    assert_eq!(app.error.as_deref(), Some("gone"));
+    let _ = app.update(Message::Open(ID.into()));
+    let _ = app.update(Message::Opened(Err("no such".into())));
+    assert!(app.opening.is_none());
+    assert_eq!(app.error.as_deref(), Some("no such"));
+    // Every lap off: nothing drawn.
+    app.picked.clear();
+    app.rebuild();
+    assert!(app.view.is_none());
+}
+
+#[test]
+fn answers_build_the_board_as_they_stream_in() {
+    let dir = tempfile::tempdir().unwrap();
+    keep(dir.path(), 4);
+    let mut app = App::new(SessionStore::new(dir.path())).with_coach(Arc::new(|| {
+        vr_agent::agent::AgentLink::failed(String::new())
+    }));
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    let _ = app.update(Message::Opened(open_session(&app.store, ID)));
+    settle(&mut app);
+    let _ = app.update(Message::Sheet(ID.into(), load_sheet(&app.store, ID)));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let _ = app.update(Message::Coach(coach::Event::Ready(tx)));
+    let agent = |e| Message::Coach(coach::Event::Agent(e));
+    let chunk = |turn, text: &str| {
+        agent(AgentEvent::Chunk {
+            turn,
+            text: text.into(),
+        })
+    };
+    let end = |turn| {
+        agent(AgentEvent::TurnEnd {
+            turn,
+            stop: "end_turn".into(),
+            usage: None,
+        })
+    };
+    // An example question asks at once, and what it was about is kept
+    // with it.
+    let told = app.ai_context();
+    let _ = app.update(Message::AskThis("T1 は？".into()));
+    assert_eq!(app.coach().asked_with.get("T1 は？"), Some(&told));
+    let Ok(AgentCmd::Prompt { turn: 1, text, .. }) = rx.try_recv() else {
+        panic!("asked");
+    };
+    assert!(text.ends_with("質問: T1 は？\n"), "{text}");
+    let _ = app.update(chunk(1, "T1 で 0.1 秒。\n```a2ui\n"));
+    let _ = app.update(chunk(
+        1,
+        r#"{"version":"1.0","createSurface":{"surfaceId":"t1","catalogId":"vr:telemetry/1","metadata":{"title":"T1"}}}
+{"version":"1.0","updateComponents":{"surfaceId":"t1","components":[{"id":"root","component":"Column","children":["g","times","more"]},{"id":"g","component":"LapGraph","laps":["L2","best"],"channels":["speed_kmh"]},{"id":"times","component":"LapTimes"},{"id":"more","component":"Button","child":"more_label","action":{"event":{"name":"deeper","userMessage":"もっと詳しく","context":{"lap":{"@path":"/lap"}}}}},{"id":"more_label","component":"Text","text":"もっと詳しく"}]}}
+{"version":"1.0","updateDataModel":{"surfaceId":"t1","path":"/lap","value":2}}
+{"version":"1.0","updateComponents""#,
+    ));
+    // What came is on the board; the line being written waits.
+    assert_eq!(app.coach().board.surfaces.len(), 1);
+    assert_eq!(app.coach.applied, 3);
+    assert_eq!(
+        app.coach().board.surfaces[0].question.as_deref(),
+        Some("T1 は？")
+    );
+    assert_eq!(
+        app.coach().log.last().unwrap(),
+        &(Who::Coach, "T1 で 0.1 秒。".to_string())
+    );
+    let id = ("t1".to_string(), "g".to_string());
+    assert!(
+        app.coach().panels.contains_key(&id),
+        "its laps were read already"
+    );
+    let times = ("t1".to_string(), "times".to_string());
+    assert!(app.coach().trends.contains_key(&times));
+    settle(&mut app);
+    let p = &app.coach().panels[&id];
+    assert_eq!(p.keys[0], key(2));
+    assert_eq!(p.names.len(), 2);
+    let _ = app.update(Message::BoardGraph(
+        id.clone(),
+        Interaction::Hover(Some(10.0)),
+    ));
+    assert_eq!(app.coach().panels[&id].cursor, Some(10.0));
+    // A wrong line says why; the rest of the answer still comes.
+    let _ = app.update(chunk(
+        1,
+        ":{}}\n{\"version\":\"1.0\",\"deleteSurface\":{\"surfaceId\":\"nope\"}}\n```\n",
+    ));
+    let notes: Vec<&String> = app
+        .coach()
+        .log
+        .iter()
+        .filter(|(w, _)| *w == Who::Note)
+        .map(|(_, s)| s)
+        .collect();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[1].ends_with("no surface nope"), "{notes:?}");
+    // A button is busy while the agent answers, then asks with its
+    // context.
+    let _ = app.update(Message::BoardAction("t1".into(), "more".into()));
+    assert!(rx.try_recv().is_err());
+    let _ = app.update(end(1));
+    // Kept for the next time the session opens.
+    let kept = vr_lab::board::path(app.store.dir(), ID);
+    let lines = std::fs::read_to_string(&kept).unwrap();
+    assert_eq!(vr_lab::board::Board::from_lines(&lines), app.coach().board);
+    let board = app.coach().board.clone();
+    let _ = app.update(Message::BoardKept("other".into(), Default::default()));
+    assert_eq!(app.coach().board, board, "for another session");
+    let _ = app.update(Message::Opened(open_session(&app.store, ID)));
+    assert!(app.coach().board.surfaces.is_empty() && app.coach().panels.is_empty());
+    let _ = app.update(Message::BoardKept(
+        ID.into(),
+        vr_lab::board::Board::from_lines(&lines),
+    ));
+    settle(&mut app);
+    assert_eq!(app.coach().board, board);
+    assert!(app.coach().panels.contains_key(&id));
+    let _ = app.update(Message::BoardAction("t1".into(), "g".into()));
+    let _ = app.update(Message::BoardAction("gone".into(), "more".into()));
+    assert!(rx.try_recv().is_err(), "only buttons ask");
+    let _ = app.update(Message::BoardAction("t1".into(), "more".into()));
+    let Ok(AgentCmd::Prompt { turn: 2, text, .. }) = rx.try_recv() else {
+        panic!("the button asks");
+    };
+    assert!(
+        text.ends_with(
+            "質問: ダッシュボードの操作: surfaceId=t1 name=deeper context={\"lap\":2}\n"
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        app.coach().log[app.coach().log.len() - 2],
+        (Who::User, "もっと詳しく".to_string())
+    );
+    // A panel asked again is drawn again: a lap not of the session
+    // says so; laps are read first; one that cannot be read is not
+    // asked for again.
+    let graph = |laps: &str| {
+        chunk(
+            2,
+            &format!(
+                "{{\"version\":\"1.0\",\"updateComponents\":{{\"surfaceId\":\"t1\",\"components\":[{{\"id\":\"g\",\"component\":\"LapGraph\",\"laps\":[{laps}],\"channels\":[\"speed_kmh\"]}}]}}}}\n"
+            ),
+        )
+    };
+    let _ = app.update(chunk(2, "```a2ui\n"));
+    let _ = app.update(graph("\"L3\",\"L99\""));
+    assert_eq!(app.coach().problems[&id], "L99: no such lap");
+    assert!(!app.coach().panels.contains_key(&id));
+    let _ = app.update(graph("\"L3\",\"other:1\""));
+    let other = Key {
+        session: "other".into(),
+        lap: 1,
+    };
+    assert!(app.pending().contains(&other) && !app.coach().problems.contains_key(&id));
+    app.loading.remove(&other);
+    let _ = app.update(Message::Loaded(other.clone(), Err("no lap".into())));
+    assert_eq!(app.coach().problems[&id], "L1 を読めません");
+    assert!(!app.pending().contains(&other), "not asked for again");
+    let _ = app.update(graph("\"L3\""));
+    settle(&mut app);
+    assert_eq!(app.coach().panels[&id].keys, [key(3)]);
+    assert!(
+        app.coach().panels[&id].brakes.is_empty(),
+        "a graph has no stops"
+    );
+    assert!(app.coach().panels[&id].balance.is_none());
+    let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"b\",\"component\":\"BrakeStop\",\"laps\":[\"L3\",\"L2\"],\"corner\":\"T5\"},{\"id\":\"f\",\"component\":\"BrakeBalance\",\"laps\":[\"L3\"]},{\"id\":\"e\",\"component\":\"CornerExit\",\"laps\":[\"L3\",\"L2\"]},{\"id\":\"u\",\"component\":\"Understeer\",\"laps\":[\"L3\",\"L2\"]}]}}\n"));
+    settle(&mut app);
+    for c in ["b", "f", "e", "u"] {
+        let p = &app.coach().panels[&("t1".to_string(), c.to_string())];
+        assert!(p.brakes.len() >= 8, "{c}: {}", p.brakes.len());
+        assert!(p.exits.len() >= 8, "{c}: {}", p.exits.len());
+        let b = p.balance.as_ref().unwrap();
+        assert_eq!(b.corners.len(), p.brakes.len(), "{c}");
+        assert_eq!(p.brakes[0].0.laps[0].lap, 3);
+    }
+    // An answer opens in the graphs: its laps, its stretch.
+    let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"g\",\"component\":\"LapGraph\",\"laps\":[\"L3\",\"best\"],\"channels\":[\"speed_kmh\"],\"window\":[100.0,300.0]}]}}\n"));
+    let best = board::key_of(&vr_lab::board::LapRef::Best, ID, &app.laps).unwrap();
+    let _ = app.update(Message::Ai(Ai::Full));
+    let _ = app.update(Message::Mode(Mode::Race));
+    let _ = app.update(Message::Ai(Ai::Full));
+    let _ = app.update(Message::OpenInGraphs("gone".into()));
+    assert_eq!((app.mode, app.ai), (Mode::Race, Ai::Full));
+    let _ = app.update(Message::OpenInGraphs("t1".into()));
+    settle(&mut app);
+    assert_eq!(app.picked, [key(3), best.clone()]);
+    assert_eq!((app.mode, app.ai), (Mode::Graphs, Ai::Side));
+    assert_eq!(app.window, (100.0, 300.0));
+    assert_eq!(app.cursor, None);
+    // The card says what it is about, in the header's words: `best` as
+    // the lap it is.
+    let t1 = app
+        .coach()
+        .board
+        .surfaces
+        .iter()
+        .find(|s| s.id == "t1")
+        .unwrap();
+    assert_eq!(
+        app.card_scope(t1).as_deref(),
+        Some("L3・L1 · T1 手前 100–300 m")
+    );
+    // A corner of an answer's table: those laps, the corner with 20 m
+    // either side.
+    let _ = app.update(Message::Ai(Ai::Full));
+    let _ = app.update(Message::ShowStretch(vec![best.clone()], (500.0, 600.0)));
+    settle(&mut app);
+    assert_eq!(app.picked, std::slice::from_ref(&best));
+    assert_eq!(app.window, (480.0, 620.0));
+    assert_eq!(app.ai, Ai::Side);
+    // A longer corner: 15 % of it either side.
+    let _ = app.update(Message::ShowStretch(vec![best.clone()], (500.0, 900.0)));
+    assert_eq!(app.window, (440.0, 960.0));
+    let _ = app.update(Message::ShowStretch(Vec::new(), (0.0, 10.0)));
+    assert_eq!(
+        app.picked,
+        std::slice::from_ref(&best),
+        "no laps: nothing changes"
+    );
+    let _ = app.update(Message::OpenInGraphs("t1".into()));
+    settle(&mut app);
+    // Another answer leaves this panel as it is, pointed at; new
+    // channels for the same laps draw it again; closing the other takes
+    // only its drawing.
+    let _ = app.update(Message::BoardGraph(
+        id.clone(),
+        Interaction::Hover(Some(150.0)),
+    ));
+    let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"t2\",\"catalogId\":\"vr:telemetry/1\"}}\n{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t2\",\"components\":[{\"id\":\"h\",\"component\":\"LapGraph\",\"laps\":[\"L3\"],\"channels\":[\"speed_kmh\"]}]}}\n"));
+    let other = ("t2".to_string(), "h".to_string());
+    assert!(app.coach().panels.contains_key(&other));
+    assert_eq!(app.coach().panels[&id].cursor, Some(150.0));
+    // Beside the graphs, the two point at the same place both ways;
+    // over the middle, the board keeps to itself.
+    assert_eq!(app.ai, Ai::Side);
+    assert_eq!(app.cursor, Some(150.0));
+    let _ = app.update(Message::Graph(Interaction::Hover(Some(120.0))));
+    assert_eq!(app.coach().panels[&id].cursor, Some(120.0));
+    let _ = app.update(Message::Graph(Interaction::Hover(Some(400.0))));
+    assert_eq!(
+        app.coach().panels[&id].cursor,
+        Some(120.0),
+        "outside the panel's window"
+    );
+    let _ = app.update(Message::Graph(Interaction::Hover(Some(300.0))));
+    assert_eq!(app.coach().panels[&id].cursor, Some(300.0), "its end");
+    let _ = app.update(Message::Graph(Interaction::Hover(Some(100.0))));
+    assert_eq!(app.coach().panels[&id].cursor, Some(100.0), "its start");
+    let _ = app.update(Message::Graph(Interaction::Hover(None)));
+    assert_eq!(app.coach().panels[&id].cursor, Some(100.0));
+    let _ = app.update(Message::BoardGraph(
+        id.clone(),
+        Interaction::Hover(Some(1e9)),
+    ));
+    assert_eq!(app.cursor, Some(app.length()), "on the lap");
+    let _ = app.update(Message::BoardGraph(
+        id.clone(),
+        Interaction::Hover(Some(-5.0)),
+    ));
+    assert_eq!(app.cursor, Some(0.0));
+    let _ = app.update(Message::BoardGraph(id.clone(), Interaction::Hover(None)));
+    assert_eq!(app.cursor, Some(0.0));
+    let _ = app.update(Message::Ai(Ai::Full));
+    let _ = app.update(Message::BoardGraph(
+        id.clone(),
+        Interaction::Hover(Some(150.0)),
+    ));
+    assert_eq!(app.cursor, Some(0.0));
+    let _ = app.update(Message::Graph(Interaction::Hover(Some(200.0))));
+    assert_eq!(app.coach().panels[&id].cursor, Some(150.0));
+    let _ = app.update(Message::Ai(Ai::Side));
+    let _ = app.update(Message::BoardGraph(
+        id.clone(),
+        Interaction::Hover(Some(150.0)),
+    ));
+    let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"g\",\"component\":\"LapGraph\",\"laps\":[\"L3\",\"best\"],\"channels\":[\"brake_pct\"],\"window\":[100.0,300.0]}]}}\n"));
+    assert!(matches!(
+        &app.coach().panels[&id].node,
+        vr_lab::board::Node::LapGraph { channels, .. } if channels == &["brake_pct"]
+    ));
+    let _ = app.update(Message::ClosePanel("t2".into()));
+    assert!(app.coach().panels.contains_key(&id));
+    assert!(!app.coach().panels.contains_key(&other));
+    // An earlier answer is opened and folded again.
+    let _ = app.update(Message::Unfold("t1".into()));
+    assert!(app.coach().unfolded.contains("t1"));
+    let _ = app.update(Message::Unfold("t1".into()));
+    assert!(app.coach().unfolded.is_empty());
+    let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"g\",\"component\":\"LapGraph\",\"laps\":[\"x\"],\"channels\":[]}]}}\n"));
+    assert!(app.coach().problems[&id].starts_with("x: not a lap"));
+    // Taking a panel away takes its drawings too.
+    let _ = app.update(Message::ClosePanel("t1".into()));
+    assert!(app.coach().board.surfaces.is_empty());
+    assert!(!kept.exists(), "an empty board is not kept");
+    app.error = None;
+    let _ = app.update(Message::ClosePanel("t1".into()));
+    assert!(app.error.is_none());
+    assert!(app.coach().trends.is_empty() && app.coach().problems.is_empty());
+    assert!(app.coach().panels.is_empty());
+    // Nothing kept is nothing to take away; what cannot be taken away
+    // says so.
+    app.keep_board();
+    assert_eq!(app.error, None);
+    std::fs::create_dir_all(&kept).unwrap();
+    app.keep_board();
+    assert!(
+        app.error
+            .take()
+            .unwrap()
+            .starts_with("ダッシュボードを保存できません")
+    );
+    std::fs::remove_dir(&kept).unwrap();
+    let _ = app.update(Message::ShowLog(true));
+    assert!(app.coach().show_log);
+    // Undo waits for the answer, then puts the panel back, kept again.
+    let _ = app.update(Message::UndoBoard);
+    assert!(app.coach().board.surfaces.is_empty(), "not while answering");
+    app.coach.busy = false;
+    let _ = app.update(Message::UndoBoard);
+    assert_eq!(app.coach().board.surfaces[0].id, "t1");
+    assert!(kept.exists(), "kept again");
+    // A panel put first; the first stays where it is.
+    app.coach
+        .board
+        .apply(
+            serde_json::from_str(r#"{"version":"1.0","createSurface":{"surfaceId":"t2"}}"#)
+                .unwrap(),
+        )
+        .unwrap();
+    let depth = app.coach().before.len();
+    let _ = app.update(Message::RaisePanel("t1".into()));
+    assert_eq!(app.coach().before.len(), depth, "already first");
+    let _ = app.update(Message::RaisePanel("t2".into()));
+    let ids = |app: &App| -> Vec<String> {
+        app.coach()
+            .board
+            .surfaces
+            .iter()
+            .map(|s| s.id.clone())
+            .collect()
+    };
+    assert_eq!(ids(&app), ["t2", "t1"]);
+    assert_eq!(app.coach().before.len(), depth + 1);
+    let _ = app.update(Message::UndoBoard);
+    assert_eq!(ids(&app), ["t1", "t2"]);
+    // Undo reaches back only so far.
+    for _ in 0..30 {
+        app.remember();
+    }
+    assert_eq!(app.coach().before.len(), UNDO_DEPTH);
+    app.coach.before.clear();
+    let _ = app.update(Message::UndoBoard);
+    assert_eq!(ids(&app), ["t1", "t2"], "nothing to go back to");
+}
+
+#[test]
+fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(SessionStore::new(dir.path()));
+    // Nothing open: nothing to ask about.
+    let _ = app.update(Message::Ask);
+    assert!(app.coach().log.is_empty());
+    keep(dir.path(), 4);
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    let _ = app.update(Message::Opened(open_session(&app.store, ID)));
+    settle(&mut app);
+    let _ = app.update(Message::Sheet(ID.into(), load_sheet(&app.store, ID)));
+
+    // The race lap by lap, and the setup against the last run.
+    app.record.as_mut().unwrap().setup = Some(vr_core::Setup {
+        name: None,
+        modified: None,
+        passed_tech: None,
+        items: vec![
+            vr_core::SetupItem {
+                path: "Chassis/Front/ArbBlades".into(),
+                value: "3".into(),
+            },
+            vr_core::SetupItem {
+                path: "Chassis/Rear/WingAngle".into(),
+                value: "7 deg".into(),
+            },
+        ],
+        unavailable: vec![],
+    });
+    let record = app.record.clone().unwrap();
+    assert_eq!(app.race_log(), vr_lab::race::log(&record));
+    assert!(app.race_log().len() >= record.laps.len());
+    assert!(previous(&app.store, &record).is_none(), "the only run");
+    let mut earlier = record.clone();
+    earlier.id = "earlier".into();
+    earlier.started_ms -= 1000;
+    app.store.save(earlier).unwrap();
+    assert_eq!(
+        previous(&app.store, &record).map(|r| r.id),
+        Some("earlier".to_string())
+    );
+    assert!(app.setup_rows().iter().all(|r| r.before.is_none()));
+    assert_eq!(
+        app.setup_rows().len(),
+        record.setup.as_ref().unwrap().items.len()
+    );
+    let mut before = record.clone();
+    before.setup.as_mut().unwrap().items[0].value = "old".into();
+    let _ = app.update(Message::Previous(
+        "other".into(),
+        Some(Box::new(before.clone())),
+    ));
+    assert!(app.previous.is_none(), "for another session");
+    let _ = app.update(Message::Previous(ID.into(), Some(Box::new(before))));
+    assert_eq!(app.setup_rows()[0].before.as_deref(), Some("old"));
+    // The coach is told what changed in the garage.
+    let b = app.brief("x");
+    assert!(
+        b.contains("セットアップ変更:\n- ArbBlades old → 3\n"),
+        "{b}"
+    );
+
+    // A lap of the log opens in the graphs against the reference.
+    let reference = app.picked[0].clone();
+    let _ = app.update(Message::Mode(Mode::Race));
+    let lap = if reference.lap == 2 { 3 } else { 2 };
+    let _ = app.update(Message::Inspect(lap));
+    settle(&mut app);
+    assert_eq!(app.mode, Mode::Graphs);
+    assert_eq!(
+        app.picked,
+        [
+            reference.clone(),
+            Key {
+                session: ID.into(),
+                lap
+            }
+        ]
+    );
+    assert_eq!(app.view.as_ref().unwrap().names.len(), 2);
+    // A change of brake bias on that lap, drawn where it was made.
+    let end = record
+        .laps
+        .iter()
+        .find(|l| l.lap == lap)
+        .unwrap()
+        .session_time_s;
+    app.record.as_mut().unwrap().adjustments = vec![vr_engine::Adjustment {
+        session_time_s: end - 0.001,
+        lap: Some(lap),
+        control: "BB".into(),
+        from: 56.5,
+        to: 56.0,
+    }];
+    app.rebuild();
+    let marks = &app.view.as_ref().unwrap().adjustments;
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].1, format!("L{lap} BB 56.5 → 56"));
+    assert!(marks[0].0 > app.length() - 50.0, "{marks:?}");
+    let b = app.brief("x");
+    let told = format!("走行中の調整:\n- L{lap} {:.0} m BB 56.5 → 56\n", marks[0].0);
+    assert!(b.contains(&told), "{b}");
+    app.record.as_mut().unwrap().adjustments.clear();
+    // The reference itself: only the reference.
+    let _ = app.update(Message::Inspect(reference.lap));
+    assert_eq!(app.picked, [reference]);
+    assert_eq!(app.view.as_ref().unwrap().names.len(), 1);
+    let _ = app.update(Message::Inspect(lap));
+    settle(&mut app);
+    assert!(Mode::Graphs.beside() && Mode::Scatter.beside());
+    assert!(!Mode::Sheet.beside() && !Mode::Race.beside() && !Mode::Setup.beside());
+
+    // The AI is told the laps and the stretch; asked about the
+    // stretch, it opens beside the analysis.
+    let names = app.view.as_ref().unwrap().names.join("・");
+    assert_eq!(app.ai_context(), format!("グラフ · {names} · 1 周全体"));
+    assert_eq!(app.selection_question(), None);
+    let seg = app.view.as_ref().unwrap().rows[1].segment.clone();
+    let _ = app.update(Message::Segment(1));
+    let (a, b) = app.window;
+    assert_eq!(
+        app.ai_context(),
+        format!("グラフ · {names} · {} {a:.0}–{b:.0} m", seg.name)
+    );
+    let asked = about_window(Some(&seg.name), app.window);
+    assert_eq!(app.selection_question(), Some(asked.clone()));
+    assert_eq!(app.ai, Ai::Closed);
+    let _ = app.update(Message::AskAbout(asked));
+    assert_eq!(app.ai, Ai::Side);
+    assert_eq!(
+        app.coach().log.last().map(|(w, _)| *w),
+        Some(Who::Note),
+        "no agent here: said so where the question was asked"
+    );
+    let _ = app.update(Message::Ai(Ai::Full));
+    let _ = app.update(Message::AskAbout("x".into()));
+    assert_eq!(app.ai, Ai::Full, "a question keeps the board where it is");
+    let _ = app.update(Message::Mode(Mode::Sheet));
+    assert_eq!((app.mode, app.ai), (Mode::Sheet, Ai::Side));
+    // A table holds every lap: zoomed or not, no stretch to ask about.
+    assert!(app.zoomed());
+    assert_eq!(app.ai_context(), format!("ランシート · {names}"));
+    assert_eq!(app.selection_question(), None);
+    assert!(!app.brief("x").contains(&format!("{a:.0}")));
+    // Opening puts the cursor in the box to ask; closing does not.
+    assert_eq!(app.update(Message::Ai(Ai::Closed)).units(), 0);
+    assert_eq!(app.update(Message::Ai(Ai::Full)).units(), 1);
+    let _ = app.update(Message::Ai(Ai::Closed));
+    let _ = app.update(Message::Nav(Nav::Ai));
+    assert_eq!(app.ai, Ai::Side);
+    let _ = app.update(Message::Ai(Ai::Full));
+    let _ = app.update(Message::Nav(Nav::Ai));
+    assert_eq!(app.ai, Ai::Full, "/ does not shrink the board");
+    let _ = app.update(Message::Ai(Ai::Closed));
+    let _ = app.update(Message::Mode(Mode::Graphs));
+    assert_eq!(app.ai, Ai::Closed, "a tab does not open the AI");
+    // The questions to start from follow the tab, the stretch first.
+    assert_eq!(app.suggestions()[0], app.selection_question().unwrap());
+    assert_eq!(app.suggestions().len(), 3);
+    assert_eq!(app.screen_name(), "グラフ");
+    assert!(app.brief("x").contains("画面は「グラフ」を見ています。\n"));
+    let _ = app.update(Message::Mode(Mode::Setup));
+    assert_eq!(
+        app.suggestions(),
+        [
+            "前回からのセットアップ変更は、タイムと挙動にどう効いた？",
+            "次に試すセットアップ変更を、理由と一緒に 1 つ",
+            "一番タイムを失っているコーナーを、ベストと比べて見せて",
+        ]
+    );
+    let _ = app.update(Message::Ai(Ai::Full));
+    assert_eq!(app.screen_name(), "AI のボード");
+    let _ = app.update(Message::Ai(Ai::Closed));
+    let _ = app.update(Message::Mode(Mode::Graphs));
+    let _ = app.update(Message::Nav(Nav::Reset));
+    assert_eq!(
+        app.suggestions(),
+        [
+            "一番タイムを失っているコーナーを、ベストと比べて見せて",
+            "ブレーキングを最速の周と比べて、どこを直せばいい？",
+        ],
+        "the same question once"
+    );
+    let _ = app.update(Message::Mode(Mode::Race));
+    assert_eq!(app.suggestions().len(), 3);
+    assert_eq!(app.suggestions()[0], "順位や差が動いた周に、何があった？");
+    let _ = app.update(Message::Mode(Mode::Sheet));
+    assert_eq!(app.suggestions()[1], "タイヤ温度の推移と、前後のバランス");
+    let _ = app.update(Message::Mode(Mode::Scatter));
+    assert_eq!(
+        app.suggestions()[1],
+        "ブレーキングを最速の周と比べて、どこを直せばいい？"
+    );
+    let _ = app.update(Message::Mode(Mode::Graphs));
+    let _ = app.update(Message::Segment(1));
+    let _ = app.update(Message::Nav(Nav::Reset));
+    let mut bare = App::new(app.store.clone());
+    assert!(bare.race_log().is_empty() && bare.setup_rows().is_empty());
+    let _ = bare.update(Message::Opened(Ok(Box::new(record))));
+    assert!(bare.previous.is_none());
+
+    // What is told can be looked at before asking.
+    assert!(!app.coach().show_brief);
+    let _ = app.update(Message::ShowBrief(true));
+    assert!(app.coach().show_brief);
+    let _ = app.update(Message::ShowBrief(false));
+    assert!(!app.coach().show_brief);
+
+    // The brief: the laps by their spec, the corners, the sheet.
+    let v = app.view.clone().unwrap();
+    let b = app.brief("T1 は？");
+    let specs: Vec<String> = v.keys.iter().map(|k| format!("{ID}:{}", k.lap)).collect();
+    assert!(
+        b.contains(&format!("`vr lab compare {}`", specs.join(" "))),
+        "{b}"
+    );
+    assert!(b.contains("Demo Raceway"), "{b}");
+    assert!(b.contains("区間ごとの差"), "{b}");
+    assert!(b.contains("ランシート"), "{b}");
+    assert!(!b.contains("拡大"), "the whole lap: {b}");
+    assert!(b.ends_with("質問: T1 は？\n"), "{b}");
+    let _ = app.update(Message::Graph(Interaction::Zoom {
+        at: 1000.0,
+        factor: 0.25,
+    }));
+    assert!(app.brief("?").contains("を拡大して見ています"));
+
+    // No agent set up: says so.
+    let _ = app.update(Message::Ask);
+    assert!(!app.coach().busy);
+    assert_eq!(
+        app.coach().log.last().unwrap(),
+        &(
+            Who::Note,
+            "AI コーチのエージェントが設定されていません".to_string()
+        )
+    );
+
+    // The first question starts the agent and waits for it.
+    let mut app = app.with_coach(Arc::new(|| {
+        vr_agent::agent::AgentLink::failed(String::new())
+    }));
+    app.coach.log.clear();
+    let _ = app.update(Message::CoachInput("  ".into()));
+    let _ = app.update(Message::Ask);
+    assert!(app.coach().busy && app.coach.started);
+    // Nothing typed, zoomed on a stretch: the stretch is asked about.
+    assert_eq!(
+        app.coach().log,
+        [
+            (Who::User, about_window(None, (750.0, 1900.0))),
+            (Who::Coach, String::new())
+        ]
+    );
+    assert_eq!(app.coach().input, "");
+    // Asking again while it thinks does nothing.
+    let _ = app.update(Message::Ask);
+    assert_eq!(app.coach().log.len(), 2);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let _ = app.update(Message::Coach(coach::Event::Ready(tx)));
+    let Ok(AgentCmd::Prompt {
+        turn: 1,
+        text,
+        keep: true,
+    }) = rx.try_recv()
+    else {
+        panic!("the waiting question goes out");
+    };
+    assert_eq!(text, app.brief(&about_window(None, (750.0, 1900.0))));
+    let agent = |e| Message::Coach(coach::Event::Agent(e));
+    let _ = app.update(agent(AgentEvent::Ready {
+        name: "claude".into(),
+    }));
+    assert_eq!(app.coach().agent.as_deref(), Some("claude"));
+    let tool = |state, title: Option<&str>| {
+        agent(AgentEvent::Tool {
+            turn: 1,
+            id: "t".into(),
+            title: title.map(str::to_string),
+            state,
+        })
+    };
+    let _ = app.update(tool(ToolState::Running, Some("vr lab compare")));
+    let _ = app.update(tool(ToolState::Running, None));
+    assert_eq!(app.coach().tool.as_deref(), Some("vr lab compare"));
+    let _ = app.update(tool(ToolState::Done, None));
+    assert_eq!(app.coach().tool, None);
+    let _ = app.update(tool(ToolState::Running, Some("x")));
+    let _ = app.update(tool(ToolState::Failed, None));
+    assert_eq!(app.coach().tool, None);
+    // A tool of an earlier turn is not this one's.
+    let _ = app.update(agent(AgentEvent::Tool {
+        turn: 0,
+        id: "old".into(),
+        title: Some("old".into()),
+        state: ToolState::Running,
+    }));
+    assert_eq!(app.coach().tool, None);
+    let chunk = |turn, text: &str| {
+        agent(AgentEvent::Chunk {
+            turn,
+            text: text.into(),
+        })
+    };
+    let _ = app.update(chunk(1, "T1 の"));
+    let _ = app.update(chunk(0, "古い答え"));
+    let _ = app.update(chunk(1, "ブレーキを 5 m 奥へ。"));
+    let _ = app.update(agent(AgentEvent::Permission {
+        turn: 1,
+        title: "rm -rf".into(),
+        allowed: false,
+    }));
+    let _ = app.update(agent(AgentEvent::Permission {
+        turn: 1,
+        title: "vr lab".into(),
+        allowed: true,
+    }));
+    let _ = app.update(agent(AgentEvent::TurnEnd {
+        turn: 0,
+        stop: "end_turn".into(),
+        usage: None,
+    }));
+    assert!(app.coach().busy, "an old turn does not end this one");
+    let _ = app.update(agent(AgentEvent::TurnEnd {
+        turn: 1,
+        stop: "end_turn".into(),
+        usage: None,
+    }));
+    assert!(!app.coach().busy);
+    assert!(
+        app.coach().before.is_empty(),
+        "nothing built, nothing to undo"
+    );
+    assert_eq!(
+        app.coach().log[1..],
+        [
+            (Who::Coach, "T1 のブレーキを 5 m 奥へ。".to_string()),
+            (Who::Note, "許可しませんでした: rm -rf".to_string())
+        ]
+    );
+
+    // The next question goes straight out; stopping cancels it.
+    let _ = app.update(Message::CoachInput("T2 は？".into()));
+    let _ = app.update(Message::Ask);
+    let Ok(AgentCmd::Prompt { turn: 2, text, .. }) = rx.try_recv() else {
+        panic!("asked at once");
+    };
+    assert!(text.ends_with("質問: T2 は？\n"));
+    let _ = app.update(chunk(2, "T2"));
+    // While it answers, what is typed waits in the box.
+    let _ = app.update(Message::CoachInput("T3 は？".into()));
+    let _ = app.update(Message::Ask);
+    assert_eq!(app.coach().input, "T3 は？");
+    let _ = app.update(Message::CoachInput(String::new()));
+    let _ = app.update(Message::StopCoach);
+    assert_eq!(rx.try_recv(), Ok(AgentCmd::Cancel));
+    let _ = app.update(agent(AgentEvent::TurnFailed {
+        turn: 1,
+        error: "old".into(),
+    }));
+    assert!(app.coach().busy);
+    let _ = app.update(agent(AgentEvent::TurnFailed {
+        turn: 2,
+        error: "cancelled".into(),
+    }));
+    assert!(!app.coach().busy);
+    assert_eq!(
+        app.coach().log.last().unwrap(),
+        &(Who::Note, "cancelled".to_string())
+    );
+    // A turn cut off before a word leaves no empty answer.
+    let _ = app.update(Message::Ask);
+    let _ = app.update(agent(AgentEvent::TurnEnd {
+        turn: 3,
+        stop: "cancelled".into(),
+        usage: None,
+    }));
+    assert_eq!(app.coach().log.last().unwrap().0, Who::User);
+
+    // The agent goes away: the next question starts it again.
+    let _ = app.update(Message::Ask);
+    let _ = app.update(agent(AgentEvent::Closed {
+        error: Some("exit 1".into()),
+    }));
+    assert!(!app.coach().busy && !app.coach.started && app.coach.tx.is_none());
+    assert_eq!(
+        app.coach().log.last().unwrap(),
+        &(Who::Note, "エージェントが終了しました: exit 1".to_string())
+    );
+    let _ = app.update(agent(AgentEvent::Closed { error: None }));
+    assert_eq!(
+        app.coach().log.last().unwrap().1,
+        "エージェントが終了しました"
+    );
+    let _ = app.update(Message::Ask);
+    assert!(app.coach.started && app.coach.waiting.is_some());
+    // A sender whose session is gone.
+    drop(rx);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    drop(rx);
+    let _ = app.update(Message::Coach(coach::Event::Ready(tx)));
+    assert!(!app.coach().busy && app.coach.tx.is_none() && !app.coach.started);
+    assert_eq!(
+        app.coach().log.last().unwrap().1,
+        "エージェントとの接続が切れました"
+    );
+    // The agent is started once, however often it is asked.
+    assert_eq!(app.update(Message::Ask).units(), 1);
+    app.coach.busy = false;
+    assert_eq!(app.update(Message::Ask).units(), 0, "already starting");
+}
+
+#[test]
+fn a_pinned_reference_stays_for_the_next_run_of_the_track() {
+    const NEXT: &str = "20261211-090000-race-demo-raceway";
+    let dir = tempfile::tempdir().unwrap();
+    keep(dir.path(), 3);
+    keep_as(dir.path(), NEXT, 3, 1_797_086_400_000);
+    let mut app = App::new(SessionStore::new(dir.path()));
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    let _ = app.update(Message::Opened(open_session(&app.store, ID)));
+    settle(&mut app);
+    let reference = app.picked[0].clone();
+    assert_eq!(app.pinned(), None);
+    let _ = app.update(Message::Pin(true));
+    assert_eq!(app.pinned(), Some(&reference));
+
+    // The next run: its best against the pinned lap.
+    let _ = app.update(Message::Opened(open_session(&app.store, NEXT)));
+    assert_eq!(app.picked.len(), 2);
+    assert_eq!(app.picked[0], reference);
+    assert_eq!(app.picked[1].session, NEXT);
+    settle(&mut app);
+    let v = app.view.clone().unwrap();
+    assert_eq!(v.names[0], format!("{} L{}", &ID[..8], reference.lap));
+    assert!(app.brief("?").contains(&format!("{ID}:{}", reference.lap)));
+
+    // Letting go drops it from this run's comparison.
+    let _ = app.update(Message::Pin(false));
+    assert_eq!(app.pinned(), None);
+    assert_eq!(app.picked.len(), 1);
+    assert_eq!(app.picked[0].session, NEXT);
+    assert_eq!(app.view.as_ref().unwrap().keys, app.picked);
+    // Within its own session a pin let go stays compared.
+    let _ = app.update(Message::Pin(true));
+    let _ = app.update(Message::Pin(false));
+    assert_eq!(app.picked.len(), 1);
+
+    // Another track: the pin is kept but not used.
+    let _ = app.update(Message::Pin(true));
+    assert_eq!(app.pinned().unwrap().session, NEXT);
+    app.tracks.insert(NEXT.into(), Some("Elsewhere".into()));
+    let _ = app.update(Message::Opened(open_session(&app.store, ID)));
+    assert!(app.picked.iter().all(|k| k.session == ID));
+    assert!(app.pinned().is_some());
+    let _ = app.update(Message::Opened(open_session(&app.store, NEXT)));
+    assert!(
+        app.picked.iter().all(|k| k.session == NEXT),
+        "its own session: {:?}",
+        app.picked
+    );
+}
+
+#[test]
+fn keys_move_the_cursor_zoom_and_open_tabs() {
+    use iced::keyboard::{Key as K, key::Named};
+    let c = |s: &str| K::Character(s.into());
+    assert_eq!(
+        Nav::of(&K::Named(Named::ArrowLeft), false),
+        Some(Nav::Step(-10.0))
+    );
+    assert_eq!(
+        Nav::of(&K::Named(Named::ArrowRight), true),
+        Some(Nav::Step(100.0))
+    );
+    assert_eq!(
+        Nav::of(&K::Named(Named::ArrowRight), false),
+        Some(Nav::Step(10.0))
+    );
+    assert_eq!(
+        Nav::of(&K::Named(Named::ArrowUp), false),
+        Some(Nav::Zoom(0.8))
+    );
+    assert_eq!(
+        Nav::of(&K::Named(Named::ArrowDown), false),
+        Some(Nav::Zoom(1.25))
+    );
+    assert_eq!(Nav::of(&K::Named(Named::Escape), false), Some(Nav::Reset));
+    assert_eq!(Nav::of(&c("["), false), Some(Nav::Stretch(-1)));
+    assert_eq!(Nav::of(&c("]"), false), Some(Nav::Stretch(1)));
+    assert_eq!(Nav::of(&c("1"), false), Some(Nav::Mode(Mode::Graphs)));
+    assert_eq!(Nav::of(&c("6"), false), Some(Nav::Mode(Mode::Setup)));
+    assert_eq!(Nav::of(&c("/"), true), Some(Nav::Ai));
+    assert_eq!(Nav::of(&c("0"), false), None);
+    assert_eq!(Nav::of(&c("7"), false), None);
+    assert_eq!(Nav::of(&c("a"), false), None);
+    assert_eq!(Nav::of(&K::Named(Named::Enter), false), None);
+    let pressed = |key| iced::keyboard::Event::KeyPressed {
+        key,
+        modified_key: c("x"),
+        physical_key: iced::keyboard::key::Physical::Unidentified(
+            iced::keyboard::key::NativeCode::Unidentified,
+        ),
+        location: iced::keyboard::Location::Standard,
+        modifiers: iced::keyboard::Modifiers::SHIFT,
+        text: None,
+        repeat: false,
+    };
+    assert!(matches!(
+        key_pressed(pressed(K::Named(Named::ArrowLeft))),
+        Some(Message::Nav(Nav::Step(-100.0)))
+    ));
+    assert!(key_pressed(pressed(c("a"))).is_none());
+    assert!(
+        key_pressed(iced::keyboard::Event::ModifiersChanged(
+            iced::keyboard::Modifiers::SHIFT
+        ))
+        .is_none()
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(SessionStore::new(dir.path()));
+    // Nothing open: nothing moves.
+    let _ = app.update(Message::Nav(Nav::Stretch(1)));
+    assert_eq!(app.cursor, None);
+    keep(dir.path(), 3);
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    let _ = app.update(Message::Opened(open_session(&app.store, ID)));
+    settle(&mut app);
+    let len = app.length();
+    let rows: Vec<(f64, f64)> = app
+        .view
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .map(|r| (r.segment.from_m, r.segment.to_m))
+        .collect();
+
+    // From the middle of the lap, then along it; never past the ends.
+    let _ = app.update(Message::Nav(Nav::Step(10.0)));
+    assert_eq!(app.cursor, Some(len / 2.0 + 10.0));
+    let _ = app.update(Message::Nav(Nav::Step(-1e9)));
+    assert_eq!(app.cursor, Some(0.0));
+    let _ = app.update(Message::Nav(Nav::Step(1e9)));
+    assert_eq!(app.cursor, Some(len));
+
+    // Zoomed round the cursor; the window follows the cursor out.
+    app.cursor = Some(1000.0);
+    let _ = app.update(Message::Nav(Nav::Zoom(0.5)));
+    assert_eq!(app.window, (500.0, 500.0 + len / 2.0));
+    let _ = app.update(Message::Nav(Nav::Step(-600.0)));
+    assert_eq!(
+        (app.cursor, app.window),
+        (Some(400.0), (400.0, 400.0 + len / 2.0))
+    );
+    let _ = app.update(Message::Nav(Nav::Step(len / 2.0 + 10.0)));
+    assert_eq!(app.window, (410.0, 410.0 + len / 2.0));
+    let _ = app.update(Message::Nav(Nav::Reset));
+    assert_eq!(app.window, (0.0, len));
+
+    // Stretch to stretch from the one at the cursor.
+    app.cursor = Some(rows[1].0 + 1.0);
+    let _ = app.update(Message::Nav(Nav::Stretch(1)));
+    assert_eq!(app.cursor, Some((rows[2].0 + rows[2].1) / 2.0));
+    let pad = ((rows[2].1 - rows[2].0) * 0.15).max(20.0);
+    assert_eq!(app.window, (rows[2].0 - pad, rows[2].1 + pad));
+    let _ = app.update(Message::Nav(Nav::Stretch(-1)));
+    assert_eq!(app.cursor, Some((rows[1].0 + rows[1].1) / 2.0));
+    // Exactly at a stretch's end is already the next one.
+    app.cursor = Some(rows[1].1);
+    let _ = app.update(Message::Nav(Nav::Stretch(1)));
+    assert_eq!(app.cursor, Some((rows[3].0 + rows[3].1) / 2.0));
+    // Before the first and after the last: nowhere to go.
+    app.cursor = Some(1.0);
+    let _ = app.update(Message::Nav(Nav::Stretch(-1)));
+    assert_eq!(app.cursor, Some(1.0));
+    app.cursor = Some(len);
+    let _ = app.update(Message::Nav(Nav::Stretch(1)));
+    assert_eq!(app.cursor, Some(len));
+    let _ = app.update(Message::Nav(Nav::Stretch(-1)));
+    let last = rows.len() - 2;
+    assert_eq!(app.cursor, Some((rows[last].0 + rows[last].1) / 2.0));
+
+    let _ = app.update(Message::Nav(Nav::Mode(Mode::Sheet)));
+    assert_eq!(app.mode, Mode::Sheet);
+}
+
+#[test]
+fn deltas_round_to_milliseconds() {
+    assert_eq!(signed(0.0004), "0.000");
+    assert_eq!(signed(-0.0004), "0.000");
+    assert_eq!(signed(0.0005), "+0.001");
+    assert_eq!(signed(-0.042), "-0.042");
+}
+
+#[test]
+fn red_is_lost_and_green_gained_beyond_five_milliseconds() {
+    let grey = gain_color(0.0);
+    assert_eq!(gain_color(0.005), grey);
+    assert_eq!(gain_color(-0.005), grey);
+    assert_eq!(gain_color(0.006), Color::from_rgb8(0xf8, 0x71, 0x71));
+    assert_eq!(gain_color(-0.006), Color::from_rgb8(0x4a, 0xde, 0x80));
+}
+
+#[test]
+fn the_four_wheels_share_a_scale() {
+    assert_eq!(share("lf_temp_m_c"), Some("tyre_temp"));
+    assert_eq!(share("rr_core_c"), Some("tyre_temp"));
+    assert_eq!(share("rf_hot_kpa"), Some("pressure"));
+    assert_eq!(share("lr_ride_mm"), Some("ride"));
+    assert_eq!(share("lf_shock_mps"), Some("shock"));
+    assert_eq!(share("lf_travel_mm"), Some("travel"));
+    assert_eq!(share("lf_load_n"), Some("load"));
+    assert_eq!(share("lf_brake_temp_c"), Some("brake_temp"));
+    assert_eq!(share("lf_speed_kmh"), Some("wheel_speed"));
+    assert_eq!(share("lf_camber_deg"), None);
+    assert_eq!(share("speed_kmh"), None);
+    assert_eq!(Preset::ALL.map(Preset::label)[1], "タイヤ");
+}
+
+#[test]
+fn the_ai_is_told_the_laps_and_the_stretch_in_a_line() {
+    let names = ["L3".to_string(), "L5".to_string()];
+    assert_eq!(context_line(&names, None, None), "L3・L5 · 1 周全体");
+    assert_eq!(
+        context_line(&names[..1], Some((1200.4, 1799.6)), None),
+        "L3 · 1200–1800 m"
+    );
+    assert_eq!(
+        context_line(&names[..1], Some((1200.0, 1800.0)), Some("T4")),
+        "L3 · T4 1200–1800 m"
+    );
+    assert_eq!(
+        context_line(&[], None, None),
+        "周を選んでいません · 1 周全体"
+    );
+    assert_eq!(
+        about_window(Some("T1"), (100.0, 250.0)),
+        "T1（100–250 m）で、基準の周との差はどこから来ている？次の走行で試すことは？"
+    );
+    assert_eq!(
+        about_window(None, (100.0, 250.0)),
+        "100–250 m の区間で、基準の周との差はどこから来ている？次の走行で試すことは？"
+    );
+    // 100 m picked shows 20 m either side: 140 m, one more for
+    // rounding, is still the stretch; wider is the lap round it.
+    let spans = [("T1", 0.0, 100.0), ("T2", 100.0, 300.0)];
+    assert_eq!(stretch_named(spans, (-20.0, 120.0)), Some("T1"));
+    assert_eq!(stretch_named(spans, (-20.5, 120.5)), Some("T1"));
+    assert_eq!(stretch_named(spans, (-21.0, 120.1)), None);
+    assert_eq!(stretch_named(spans, (90.0, 110.0)), Some("T2"));
+    assert_eq!(stretch_named(spans, (300.0, 320.0)), None);
+    // 200 m: 15 % is 30 m.
+    assert_eq!(stretch_named(spans, (70.0, 330.0)), Some("T2"));
+    assert_eq!(stretch_named(spans, (69.0, 331.0)), None);
+}
