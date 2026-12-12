@@ -28,8 +28,11 @@ pub const LEAD_M: f64 = 100.0;
 pub const REACH_M: f64 = 80.0;
 /// How far past the release the slowest point of the turn is looked for.
 pub const APEX_M: f64 = 200.0;
-/// A wheel this much slower than the car is locking (or held by ABS).
-pub const LOCK_SLIP: f64 = 0.08;
+/// A wheel this much slower than the car is locking: past what ABS holds.
+pub const LOCK_SLIP: f64 = 0.20;
+/// Slip of a wheel on the brake at its limit: ABS works about here (8 to
+/// 15 %), so a wheel this slow is at the limit, not locked.
+pub const LIMIT_SLIP: f64 = 0.08;
 /// Lateral G from which the car is turning while it brakes.
 pub const TURN_G: f64 = 0.3;
 /// Steering below this many degrees says nothing about the balance.
@@ -80,8 +83,13 @@ pub struct Shape {
     pub trail_m: f64,
     /// Second presses after a lift.
     pub reapplies: usize,
-    pub peak_decel_g: Option<f64>,
-    /// Metres with a front or a rear wheel locking, on the brake.
+    /// Mean deceleration while the pedal is held at the peak.
+    pub hold_decel_g: Option<f64>,
+    /// Metres with a front or a rear wheel at its limit ([`LIMIT_SLIP`]:
+    /// ABS working), on the brake.
+    pub front_slip_m: Option<f64>,
+    pub rear_slip_m: Option<f64>,
+    /// Metres with a front or a rear wheel locking ([`LOCK_SLIP`]).
     pub front_lock_m: Option<f64>,
     pub rear_lock_m: Option<f64>,
     /// Yaw rate per degree of steering from the peak to the apex: lower
@@ -93,6 +101,8 @@ pub struct Shape {
     /// Front share of the brake pressure, where it is recorded.
     pub front_pressure: Option<f64>,
     pub entry_kmh: Option<f64>,
+    /// Lowest speed from the brake point to the apex.
+    pub min_kmh: Option<f64>,
 }
 
 /// One lap through one stop.
@@ -187,10 +197,10 @@ pub fn reapplies(brake: &[f64]) -> usize {
     count
 }
 
-/// Metres (rows of the grid) where an axle's slower wheel turns
-/// [`LOCK_SLIP`] slower than the car, on the brake. None where the axle's
-/// wheel speeds are not recorded.
-fn locked(l: &Aligned, rows: (usize, usize), axle: [&str; 2], step: f64) -> Option<f64> {
+/// Metres (rows of the grid) where an axle's slower wheel turns `slip`
+/// slower than the car, on the brake. None where the axle's wheel speeds
+/// are not recorded.
+fn locked(l: &Aligned, rows: (usize, usize), axle: [&str; 2], step: f64, slip: f64) -> Option<f64> {
     let speed = l.channels.get("speed_kmh")?;
     let brake = l.channels.get("brake_pct")?;
     let wheels: Vec<&Vec<f64>> = axle
@@ -206,7 +216,7 @@ fn locked(l: &Aligned, rows: (usize, usize), axle: [&str; 2], step: f64) -> Opti
                 && speed[i] > 10.0
                 && wheels
                     .iter()
-                    .any(|w| w[i].is_finite() && w[i] < speed[i] * (1.0 - LOCK_SLIP))
+                    .any(|w| w[i].is_finite() && w[i] < speed[i] * (1.0 - slip))
         })
         .count();
     Some(n as f64 * step)
@@ -247,6 +257,10 @@ fn shape(grid: &[f64], l: &Aligned, (a, b): (usize, usize), apex: usize) -> Opti
     let step = grid.get(1).map_or(1.0, |s| s - grid[0]);
     let long = l.channels.get("long_g");
     let lat = l.channels.get("lat_g");
+    let speed = l.channels.get("speed_kmh");
+    let hardest = long.map_or((first + last) / 2, |g| {
+        (a..=b).min_by(|&i, &j| g[i].total_cmp(&g[j])).unwrap_or(a)
+    });
     Some(Shape {
         onset_m: grid[a],
         release_m: grid[off],
@@ -259,18 +273,24 @@ fn shape(grid: &[f64], l: &Aligned, (a, b): (usize, usize), apex: usize) -> Opti
             (a..=b).filter(|&i| g[i].abs() >= TURN_G).count() as f64 * step
         }),
         reapplies: reapplies(&brake[first..=b]),
-        peak_decel_g: long.map(|g| {
-            g[a..=b]
-                .iter()
-                .map(|v| -v)
-                .fold(f64::NEG_INFINITY, f64::max)
-        }),
-        front_lock_m: locked(l, (a, b), ["lf", "rf"], step),
-        rear_lock_m: locked(l, (a, b), ["lr", "rr"], step),
+        hold_decel_g: long
+            .map(|g| -g[first..=last].iter().sum::<f64>() / (last - first + 1) as f64),
+        front_slip_m: locked(l, (a, b), ["lf", "rf"], step, LIMIT_SLIP),
+        rear_slip_m: locked(l, (a, b), ["lr", "rr"], step, LIMIT_SLIP),
+        front_lock_m: locked(l, (a, b), ["lf", "rf"], step, LOCK_SLIP),
+        rear_lock_m: locked(l, (a, b), ["lr", "rr"], step, LOCK_SLIP),
         turn: turn(l, (first, apex.max(first))),
-        front_load: front_share(l, "load_n", (first + last) / 2),
+        // Where it stops hardest: the load moves forward most there.
+        front_load: front_share(l, "load_n", hardest),
         front_pressure: front_share(l, "brake_bar", (first + last) / 2),
-        entry_kmh: l.channels.get("speed_kmh").map(|v| v[a]),
+        entry_kmh: speed.map(|v| v[a]),
+        min_kmh: speed.and_then(|v| {
+            v[a..=apex.max(b).min(v.len() - 1)]
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .min_by(f64::total_cmp)
+        }),
     })
 }
 
@@ -287,18 +307,34 @@ pub fn zones(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Zone> {
     let n = o.grid.len();
     let step = o.grid.get(1).map_or(1.0, |s| s - o.grid[0]);
     let rows = |m: f64| (m / step).round().clamp(0.0, (n - 1) as f64) as usize;
-    let mut out: Vec<Zone> = presses(brake)
-        .into_iter()
-        .map(|(a, b)| {
+    let all = presses(brake);
+    // The slowest point after each press, up to the next press at most:
+    // two stops never share metres. Trailing the brake to the apex, the
+    // slowest point can come before the pedal is off.
+    let apexes: Vec<usize> = all
+        .iter()
+        .enumerate()
+        .map(|(k, &(a, b))| {
             let off = (b + 1).min(n - 1);
-            let reach = rows(o.grid[off] + APEX_M);
-            // Trailing the brake to the apex, the slowest point can come
-            // before the pedal is off.
-            let apex = speed
+            let next = all.get(k + 1).map_or(n - 1, |p| p.0.saturating_sub(1));
+            let reach = rows(o.grid[off] + APEX_M).min(next).max(off);
+            speed
                 .and_then(|v| (a..=reach).min_by(|&i, &j| v[i].total_cmp(&v[j])))
-                .unwrap_or(off);
+                .unwrap_or(off)
+        })
+        .collect();
+    let mut out: Vec<Zone> = all
+        .iter()
+        .enumerate()
+        .map(|(k, &(a, b))| {
+            let off = (b + 1).min(n - 1);
+            let apex = apexes[k];
             let (first, last, _) = peak_rows(brake, (a, b));
-            let lead = rows(o.grid[a] - LEAD_M);
+            // From where the stop before ends at most.
+            let before = k
+                .checked_sub(1)
+                .map_or(0, |p| apexes[p].max((all[p].1 + 1).min(n - 1)));
+            let lead = rows(o.grid[a] - LEAD_M).max(before).min(a);
             let cuts = [lead, a, first, last, off, apex.max(off)];
             let phases: Vec<Phase> = PHASES
                 .iter()
@@ -417,183 +453,141 @@ fn median(mut v: Vec<f64>) -> Option<f64> {
     }
 }
 
-/// Share of the best stop a bias gives, in a model where each axle can
-/// brake in proportion to the load on it: the axle that runs out first
-/// sets the limit. 1 at the ideal (the front share of the load).
-pub fn limit(bias: f64, ideal: f64) -> f64 {
-    (ideal / bias).min((1.0 - ideal) / (1.0 - bias))
-}
-
-/// Front share of the load at the limit where the loads are not recorded:
-/// a front-engined GT car (47 % on the front standing) with its centre of
-/// gravity at 15 % of its wheelbase high, at `decel_g`.
-pub fn assumed_ideal(decel_g: f64) -> f64 {
-    ASSUMED_FRONT + ASSUMED_HEIGHT * decel_g
-}
-
-/// Front share of the weight standing, assumed.
-pub const ASSUMED_FRONT: f64 = 0.47;
-/// Height of the centre of gravity over the wheelbase, assumed.
-pub const ASSUMED_HEIGHT: f64 = 0.15;
 /// The step a bias is moved by: half a point.
 pub const BIAS_STEP: f64 = 0.005;
 
 /// How sure an estimate is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Certainty {
-    /// Measured from the car and seen in more than one corner.
+    /// Seen the same way in several corners.
     Medium,
-    /// Leans on assumptions, or seen once.
+    /// Seen in few stops, or both ends reach the limit.
     Low,
 }
 
-/// Moving the brake bias, and what the model says it would do.
+/// Which end of the car runs out of grip first on the brakes, and what
+/// half a point of bias off it would do.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BiasTrial {
     /// Front share of the braking now, and where it was read.
     pub now: f64,
     pub now_from: &'static str,
-    /// Front share of the load at the limit, and where it was read.
-    pub ideal: f64,
-    pub ideal_from: &'static str,
-    pub suggest: f64,
-    /// Metres a lap with a front or rear wheel locking.
+    /// Front share of the load where it stops hardest, where recorded: for
+    /// reading only (the pressure and the load are not the same quantity:
+    /// a bar makes a different torque front and rear).
+    pub load: Option<f64>,
+    /// Stops where only the front wheels, or only the rear, reach the limit.
+    pub front_first: usize,
+    pub rear_first: usize,
+    /// Stops in all, over every lap.
+    pub stops: usize,
+    /// Metres locked ([`LOCK_SLIP`]) front and rear, over every lap.
     pub front_lock_m: f64,
     pub rear_lock_m: f64,
-    /// How the gain is worked out: the load on each end, or the locking.
-    pub model: &'static str,
-    /// The limit of the stop after against now: 1.01 is 1 % more (1 where
-    /// the locking sets the gain).
-    pub decel_ratio: f64,
-    /// Seconds a lap the model gives back.
-    pub gain_s: f64,
+    /// None where neither end reaches the limit clearly first.
+    pub suggest: Option<f64>,
+    /// Seconds a lap at most, the mean over the laps; only where the
+    /// certainty is medium.
+    pub gain_s: Option<f64>,
     pub certainty: Certainty,
     pub assumptions: Vec<String>,
 }
 
-/// What half a point of brake bias would do for lap `lap` (an index of the
-/// zones' laps). The end that locks has too much: the bias moves off it.
-/// With no locking, it moves toward the front share of the load.
+/// The bias for the session: over every stop of every lap, the end that
+/// reaches the limit ([`LIMIT_SLIP`]) alone has too much, and the bias
+/// moves [`BIAS_STEP`] off it where it does so at least twice as often as
+/// the other end, and twice or more.
 ///
-/// The gain: where the load agrees with the locking (or nothing locks),
-/// by [`limit`], the time held at the peak shortened as the limit rises,
-/// in the stops at the limit. Where the load says the other way (the
-/// tyres of the end with less load grip more than its load gives them, as
-/// wide rear tyres do), the load cannot tell how far: the time locked
-/// costs [`LOCK_COST`] of the stop, and half a point halves it.
+/// The gain, an upper bound: the end at its limit keeps its force and the
+/// other end adds the step, so the stop is `now / (now - step)` (front
+/// first) harder, held at the peak; until the other end reaches its limit
+/// too. Medium certainty where it is seen in 3 stops or more of 2
+/// corners or more, and the other end never reaches the limit first.
 ///
 /// None where neither the brake pressures nor `setup_bias` tell the bias.
-pub fn try_bias(zones: &[Zone], lap: usize, setup_bias: Option<f64>) -> Option<BiasTrial> {
-    let shapes: Vec<&Shape> = zones
+pub fn try_bias(zones: &[Zone], setup_bias: Option<f64>) -> Option<BiasTrial> {
+    let stops: Vec<(usize, &Shape)> = zones
         .iter()
-        .filter_map(|z| z.laps.get(lap)?.shape.as_ref())
+        .enumerate()
+        .flat_map(|(z, zone)| {
+            zone.laps
+                .iter()
+                .filter_map(move |l| Some((z, l.shape.as_ref()?)))
+        })
         .collect();
-    let (now, now_from) = match median(shapes.iter().filter_map(|s| s.front_pressure).collect()) {
+    let laps = zones.iter().map(|z| z.laps.len()).max().unwrap_or(0).max(1);
+    let (now, now_from) = match median(stops.iter().filter_map(|(_, s)| s.front_pressure).collect())
+    {
         Some(p) => (p, "ブレーキ圧"),
         None => (setup_bias?, "セットアップ"),
     };
-    let decel = median(shapes.iter().filter_map(|s| s.peak_decel_g).collect()).unwrap_or(1.0);
-    let (ideal, ideal_from) = match median(shapes.iter().filter_map(|s| s.front_load).collect()) {
-        Some(l) => (l, "荷重"),
-        None => (assumed_ideal(decel), "仮定"),
+    let load = median(stops.iter().filter_map(|(_, s)| s.front_load).collect());
+    let alone = |mine: Option<f64>, other: Option<f64>| {
+        mine.unwrap_or(0.0) > 0.0 && other.unwrap_or(0.0) == 0.0
     };
-    let front: f64 = shapes.iter().filter_map(|s| s.front_lock_m).sum();
-    let rear: f64 = shapes.iter().filter_map(|s| s.rear_lock_m).sum();
-    let locks = front + rear > 0.0;
-    let forward = if front != rear {
-        rear > front
-    } else {
-        ideal > now
-    };
-    let suggest = if forward {
-        now + BIAS_STEP
-    } else {
-        now - BIAS_STEP
-    };
-    // The locking of the end that has too much, in each stop.
-    let too_much = |s: &Shape| {
-        if forward {
-            s.rear_lock_m
-        } else {
-            s.front_lock_m
-        }
-        .unwrap_or(0.0)
-    };
-    let at_limit: Vec<&&Shape> = shapes
+    let front: Vec<&(usize, &Shape)> = stops
         .iter()
-        .filter(|s| !locks || too_much(s) > 0.0)
+        .filter(|(_, s)| alone(s.front_slip_m, s.rear_slip_m))
         .collect();
-    let agrees = !locks || (ideal > now) == forward;
-    let mut assumptions = Vec::new();
-    let (model, ratio, gain_s) = if agrees {
-        assumptions.push("車輪ごとのグリップは荷重に比例し、前後で同じ".to_string());
-        assumptions.push("縮むのはピークを保っている時間だけ（踏み込みと抜きは同じ）".to_string());
-        let ratio = (limit(suggest, ideal) / limit(now, ideal)).max(1.0);
-        let gain = at_limit
-            .iter()
-            .map(|s| s.hold_s * (1.0 - 1.0 / ratio))
-            .sum();
-        ("荷重", ratio, gain)
+    let rear: Vec<&(usize, &Shape)> = stops
+        .iter()
+        .filter(|(_, s)| alone(s.rear_slip_m, s.front_slip_m))
+        .collect();
+    let clear = |a: usize, b: usize| a >= 2 && a >= 2 * b;
+    let (limited, other, suggest, per_s) = if clear(front.len(), rear.len()) {
+        (&front, rear.len(), Some(now - BIAS_STEP), BIAS_STEP / now)
+    } else if clear(rear.len(), front.len()) {
+        (
+            &rear,
+            front.len(),
+            Some(now + BIAS_STEP),
+            BIAS_STEP / (1.0 - now),
+        )
     } else {
-        assumptions.push(format!(
-            "ロックしている間は減速が {:.0} % 落ちる",
-            LOCK_COST * 100.0
-        ));
-        assumptions.push("半ポイントでロックが半分になる".to_string());
-        assumptions.push(
-            "荷重の配分ではこのロックを説明できない（ロックしない側のタイヤに余裕がある）"
-                .to_string(),
-        );
-        let gain = at_limit
-            .iter()
-            .map(|s| {
-                let locked = if s.hold_m > 0.0 {
-                    (too_much(s) / s.hold_m).min(1.0)
-                } else {
-                    0.0
-                };
-                s.hold_s * locked * LOCK_COST * 0.5
-            })
-            .sum();
-        ("ロック", 1.0, gain)
+        (&front, 0, None, 0.0)
     };
-    if !locks {
-        assumptions.push("どのブレーキでも限界まで踏めている（ロックの記録がない）".to_string());
-    }
-    if ideal_from == "仮定" {
-        assumptions.push(format!(
-            "前の重量配分 {:.0} %、重心の高さはホイールベースの {:.0} %（荷重の記録がない）",
-            ASSUMED_FRONT * 100.0,
-            ASSUMED_HEIGHT * 100.0
-        ));
-    }
-    if now_from == "セットアップ" {
-        assumptions.push("前後の制動力の比はセットアップのブレーキバランスのまま".to_string());
-    }
-    let certainty = if model == "荷重" && ideal_from == "荷重" && locks && at_limit.len() > 1 {
+    let corners = {
+        let mut z: Vec<usize> = limited.iter().map(|(z, _)| *z).collect();
+        z.dedup();
+        z.len()
+    };
+    let certainty = if suggest.is_some() && limited.len() >= 3 && corners >= 2 && other == 0 {
         Certainty::Medium
     } else {
         Certainty::Low
     };
+    let gain_s = (certainty == Certainty::Medium)
+        .then(|| limited.iter().map(|(_, s)| s.hold_s * per_s).sum::<f64>() / laps as f64);
+    let mut assumptions = Vec::new();
+    if suggest.is_some() {
+        assumptions.push(
+            "片方だけが限界（ABS が効く）なら、もう片方のタイヤにはグリップが残っている"
+                .to_string(),
+        );
+        assumptions.push(
+            "限界の側の力はそのまま、もう片方が増やした分だけ減速が増える（上限: もう片方も限界に達すると止まる）"
+                .to_string(),
+        );
+        assumptions.push("縮むのはピークを保っている時間だけ".to_string());
+    }
+    if now_from == "セットアップ" {
+        assumptions.push("前後の制動力の比はセットアップのブレーキバランスのまま".to_string());
+    }
     Some(BiasTrial {
         now,
         now_from,
-        ideal,
-        ideal_from,
+        load,
+        front_first: front.len(),
+        rear_first: rear.len(),
+        stops: stops.len(),
+        front_lock_m: stops.iter().filter_map(|(_, s)| s.front_lock_m).sum(),
+        rear_lock_m: stops.iter().filter_map(|(_, s)| s.rear_lock_m).sum(),
         suggest,
-        front_lock_m: front,
-        rear_lock_m: rear,
-        model,
-        decel_ratio: ratio,
         gain_s,
         certainty,
         assumptions,
     })
 }
-
-/// What locking costs of the stop while it lasts, assumed: a tyre past
-/// its peak slip grips a little less.
-pub const LOCK_COST: f64 = 0.03;
 
 /// The bias of a setup, as a front share: `56.5 %`, `56.5` and `0.565`
 /// read the same. None where the setup has no brake bias.
@@ -620,10 +614,19 @@ pub struct Advice {
 
 /// Losses under this are noise.
 pub const MIN_LOSS_S: f64 = 0.01;
+/// Differences of the pedal under these are the same: seconds to the
+/// peak or off it, seconds held, metres on the brake turning, G held.
+pub const SAME_S: f64 = 0.03;
+pub const SAME_M: f64 = 5.0;
+pub const SAME_G: f64 = 0.03;
+
+/// What a lap says where its pedal is the reference's.
+pub const SAME_PEDAL: &str = "踏み方は基準と同じ。差は速度かライン";
 
 /// The part of a stop lap `lap` loses most in against the reference, and
-/// what its pedal did there, in words. None where it loses under
-/// [`MIN_LOSS_S`] in every part, or has no press near the reference's.
+/// what to do with the pedal there, as a target. None where it loses
+/// under [`MIN_LOSS_S`] in every part, or has no press near the
+/// reference's.
 pub fn advice(z: &Zone, lap: usize) -> Option<Advice> {
     let l = z.laps.get(lap)?;
     let (r, s) = (z.laps.first()?.shape.as_ref()?, l.shape.as_ref()?);
@@ -637,29 +640,50 @@ pub fn advice(z: &Zone, lap: usize) -> Option<Advice> {
         return None;
     }
     let early = r.onset_m - s.onset_m;
+    let same = SAME_PEDAL.to_string();
     let said = match PHASES[i] {
-        "ブレーキ前" if early >= 1.0 => format!("{early:.0} m 早く踏み始めている"),
-        "ブレーキ前" => "ブレーキまでの速度が低い（前の立ち上がり）".to_string(),
-        "踏み込み" => format!(
-            "ピークまで {:.2} s（基準 {:.2} s）。もっと素早く踏み込む",
-            s.to_peak_s, r.to_peak_s
+        "ブレーキ前" if early >= 1.0 => format!(
+            "{early:.0} m 早く踏み始めている。基準の {:.0} m まで待つ",
+            r.onset_m
+        ),
+        "ブレーキ前" => {
+            "ブレーキまでの速度が低い: 前のコーナーの立ち上がりで失っている".to_string()
+        }
+        "踏み込み" if s.to_peak_s - r.to_peak_s >= SAME_S => format!(
+            "ピークまで {:.2} s（基準 {:.2} s）。{:.2} s でピークまで踏み込む",
+            s.to_peak_s, r.to_peak_s, r.to_peak_s
         ),
         "保持" if s.peak_pct < r.peak_pct - 5.0 => format!(
-            "ピークが {:.0} %（基準 {:.0} %）。もっと強く踏む",
-            s.peak_pct, r.peak_pct
+            "ピークが {:.0} %（基準 {:.0} %）。{:.0} % まで踏む",
+            s.peak_pct, r.peak_pct, r.peak_pct
         ),
-        "保持" => match (s.peak_decel_g, r.peak_decel_g) {
-            (Some(a), Some(b)) if a < b - 0.03 => {
-                format!("最大減速 {a:.2} G（基準 {b:.2} G）。止める力が足りない")
-            }
-            _ => format!("ピークを {:.2} s 保持（基準 {:.2} s）", s.hold_s, r.hold_s),
+        "保持" if r.hold_s - s.hold_s >= SAME_S => format!(
+            "ピークの保持 {:.2} s（基準 {:.2} s）。{:.2} s まで保つ",
+            s.hold_s, r.hold_s, r.hold_s
+        ),
+        "保持" => match (s.hold_decel_g, r.hold_decel_g) {
+            (Some(a), Some(b)) if a < b - SAME_G => format!(
+                "保持中の減速 {a:.2} G（基準 {b:.2} G）。踏力は同じ: 進入の速度かラインの差"
+            ),
+            _ => same,
         },
-        "抜き" if s.reapplies > 0 => format!("抜く途中で {} 回踏み直している", s.reapplies),
-        "抜き" => format!("抜きに {:.2} s（基準 {:.2} s）", s.release_s, r.release_s),
-        _ => format!(
-            "旋回中のブレーキ {:.0} m（基準 {:.0} m）",
+        "抜き" if s.reapplies > 0 => format!(
+            "抜く途中で {} 回踏み直している。一度で滑らかに抜く",
+            s.reapplies
+        ),
+        "抜き" if (s.release_s - r.release_s).abs() >= SAME_S => format!(
+            "抜きに {:.2} s（基準 {:.2} s）。{:.0} m で離し終える",
+            s.release_s, r.release_s, r.release_m
+        ),
+        "旋回" if r.trail_m - s.trail_m >= SAME_M => format!(
+            "旋回中のブレーキ {:.0} m（基準 {:.0} m）。頂点の近くまで少し残す",
             s.trail_m, r.trail_m
         ),
+        "旋回" if s.trail_m - r.trail_m >= SAME_M => format!(
+            "旋回中のブレーキ {:.0} m（基準 {:.0} m）。もっと早く抜く",
+            s.trail_m, r.trail_m
+        ),
+        _ => same,
     };
     Some(Advice {
         phase: PHASES[i],
@@ -840,17 +864,48 @@ mod tests {
         assert!((s.hold_s - 1.6).abs() < 1e-9, "{}", s.hold_s);
         assert!((s.release_s - 0.94).abs() < 1e-9, "{}", s.release_s);
         assert_eq!(s.trail_m, 10.0);
-        assert_eq!(s.peak_decel_g, Some(2.0));
+        // Held from 114 to 130: 100 % for 16 rows, then 91 %.
+        let held = (16.0 * 100.0 + 91.0) / 17.0 / 50.0;
+        assert!((s.hold_decel_g.unwrap() - held).abs() < 1e-12);
+        assert_eq!((s.front_slip_m, s.rear_slip_m), (Some(0.0), Some(0.0)));
         assert_eq!((s.front_lock_m, s.rear_lock_m), (Some(0.0), Some(0.0)));
+        assert_eq!(s.min_kmh, Some(26.0));
         assert_eq!(s.turn, Some(1.5));
         assert_eq!((s.front_load, s.front_pressure), (None, None));
         assert_eq!(s.entry_kmh, Some(36.0));
         let other = z.laps[1].shape.as_ref().unwrap();
         assert_eq!(other.onset_m, 105.0);
-        assert_eq!(other.front_lock_m, Some(16.0));
-        assert_eq!(other.rear_lock_m, Some(0.0), "lr turns; rr not recorded");
+        assert_eq!(other.front_slip_m, Some(16.0), "10 % slow: ABS, not locked");
+        assert_eq!(other.front_lock_m, Some(0.0));
+        assert_eq!(other.rear_slip_m, Some(0.0), "lr turns; rr not recorded");
         assert_eq!(z.laps[1].lap, 2);
         assert!((z.laps[1].total_s - z.laps[1].losses.iter().sum::<f64>()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn two_stops_for_one_corner_never_share_metres() {
+        // Brakes at 60 and again at 110; the slowest point is at 135,
+        // after the second.
+        let l = lap(200, 1, |i| {
+            let mut v = stop(110, false)(i);
+            if (60..70).contains(&i) {
+                v[0].1 = 50.0;
+            }
+            v
+        });
+        let o = Overlay {
+            grid: (0..200).map(|i| i as f64).collect(),
+            laps: vec![l],
+        };
+        let z = zones(&o, &[], 0);
+        assert_eq!(z.len(), 2);
+        // Every row from 100 to 109 is as slow: the first is the apex.
+        assert_eq!((z[0].from_m, z[0].apex_m, z[0].to_m), (0.0, 100.0, 100.0));
+        assert_eq!(
+            (z[1].from_m, z[1].apex_m),
+            (100.0, 135.0),
+            "from the stop before"
+        );
     }
 
     #[test]
@@ -905,13 +960,16 @@ mod tests {
             release_s: 0.5,
             trail_m: 10.0,
             reapplies: 0,
-            peak_decel_g: Some(2.0),
+            hold_decel_g: Some(2.0),
+            front_slip_m: Some(0.0),
+            rear_slip_m: Some(0.0),
             front_lock_m: Some(0.0),
             rear_lock_m: Some(0.0),
             turn: None,
             front_load: Some(0.55),
             front_pressure: Some(0.58),
             entry_kmh: None,
+            min_kmh: None,
         };
         f(&mut s);
         s
@@ -939,70 +997,69 @@ mod tests {
     }
 
     #[test]
-    fn the_axle_that_runs_out_first_sets_the_limit() {
-        assert_eq!(limit(0.5, 0.5), 1.0);
-        assert!(
-            (limit(0.6, 0.5) - 0.5 / 0.6).abs() < 1e-12,
-            "too much front"
-        );
-        assert!((limit(0.4, 0.5) - 0.5 / 0.6).abs() < 1e-12, "too much rear");
-        assert!((assumed_ideal(2.0) - 0.77).abs() < 1e-12);
+    fn the_middle_value() {
         assert_eq!(median(vec![3.0, f64::NAN, 1.0, 2.0]), Some(2.0));
         assert_eq!(median(vec![4.0, 1.0]), Some(2.5));
         assert_eq!(median(vec![]), None);
     }
 
-    #[test]
-    fn the_end_that_locks_gets_less_brake() {
-        let front = |m: f64| shaped(|s| s.front_lock_m = Some(m));
-        let z = vec![
-            zone(vec![(vec![0.0; 5], front(5.0))]),
-            zone(vec![(vec![0.0; 5], front(3.0))]),
-            zone(vec![(vec![0.0; 5], front(0.0))]),
-        ];
-        let t = try_bias(&z, 0, Some(0.6)).unwrap();
-        assert_eq!(
-            (t.now, t.now_from, t.ideal, t.ideal_from),
-            (0.58, "ブレーキ圧", 0.55, "荷重")
-        );
-        assert!((t.suggest - 0.575).abs() < 1e-12);
-        assert_eq!((t.front_lock_m, t.rear_lock_m), (8.0, 0.0));
-        let ratio = limit(0.575, 0.55) / limit(0.58, 0.55);
-        assert!((t.decel_ratio - ratio).abs() < 1e-12);
-        // Two stops lock: a second held at the peak each, shortened.
-        assert!(
-            (t.gain_s - 2.0 * (1.0 - 1.0 / ratio)).abs() < 1e-12,
-            "{}",
-            t.gain_s
-        );
-        assert_eq!(t.certainty, Certainty::Medium);
-        assert_eq!(t.assumptions.len(), 2);
-        // Seen once: low.
-        assert_eq!(
-            try_bias(&z[..1], 0, None).unwrap().certainty,
-            Certainty::Low
-        );
-        assert_eq!(t.model, "荷重");
-        // The rear locks though the load says the front has too much: the
-        // locking sets the way and the gain.
-        let rear = vec![
-            zone(vec![(vec![0.0; 5], shaped(|s| s.rear_lock_m = Some(10.0)))]),
-            zone(vec![(vec![0.0; 5], shaped(|s| s.rear_lock_m = Some(80.0)))]),
-            zone(vec![(vec![0.0; 5], shaped(|s| s.hold_m = 0.0))]),
-        ];
-        let t = try_bias(&rear, 0, None).unwrap();
-        assert!((t.suggest - 0.585).abs() < 1e-12);
-        assert_eq!((t.model, t.decel_ratio), ("ロック", 1.0));
-        // A quarter of a second's hold locked, then all of it.
-        let want = (0.25 + 1.0) * LOCK_COST * 0.5;
-        assert!((t.gain_s - want).abs() < 1e-12, "{}", t.gain_s);
-        assert_eq!(t.assumptions.len(), 3);
-        assert_eq!(t.certainty, Certainty::Low);
-        assert_eq!(try_bias(&rear, 1, None), None, "no such lap");
+    /// A stop where the front (`f`) or the rear reaches the limit for
+    /// `m` metres.
+    fn slips(f: f64, r: f64) -> Shape {
+        shaped(|s| {
+            s.front_slip_m = Some(f);
+            s.rear_slip_m = Some(r);
+        })
     }
 
     #[test]
-    fn with_no_locking_the_load_says_which_way() {
+    fn the_end_that_reaches_the_limit_alone_gets_less_brake() {
+        let laps = |a: Shape, b: Shape| zone(vec![(vec![0.0; 5], a), (vec![0.0; 5], b)]);
+        let z = vec![
+            laps(slips(5.0, 0.0), slips(3.0, 0.0)),
+            laps(slips(4.0, 0.0), slips(0.0, 0.0)),
+            laps(slips(2.0, 2.0), shaped(|s| s.front_lock_m = Some(6.0))),
+        ];
+        let t = try_bias(&z, Some(0.6)).unwrap();
+        assert_eq!(
+            (t.now, t.now_from, t.load),
+            (0.58, "ブレーキ圧", Some(0.55))
+        );
+        assert_eq!((t.front_first, t.rear_first, t.stops), (3, 0, 6));
+        assert_eq!((t.front_lock_m, t.rear_lock_m), (6.0, 0.0));
+        assert!((t.suggest.unwrap() - 0.575).abs() < 1e-12);
+        assert_eq!(t.certainty, Certainty::Medium);
+        // Three stops held a second each, a step of 0.5 / 58 harder, over
+        // two laps.
+        let want = 3.0 * (0.005 / 0.58) / 2.0;
+        assert!((t.gain_s.unwrap() - want).abs() < 1e-12, "{:?}", t.gain_s);
+        assert_eq!(t.assumptions.len(), 3);
+        // One corner only: low, and no seconds.
+        let one = try_bias(&z[..1], None).unwrap();
+        assert_eq!((one.front_first, one.certainty), (2, Certainty::Low));
+        assert_eq!(one.suggest.map(|b| (b * 1000.0).round()), Some(575.0));
+        assert_eq!(one.gain_s, None);
+        // Twice as often is enough; less is not.
+        let rear = vec![
+            laps(slips(0.0, 3.0), slips(0.0, 3.0)),
+            laps(slips(1.0, 0.0), slips(0.0, 0.0)),
+        ];
+        let t = try_bias(&rear, None).unwrap();
+        assert!((t.suggest.unwrap() - 0.585).abs() < 1e-12, "off the rear");
+        assert_eq!(t.certainty, Certainty::Low, "the front was first once");
+        let even = vec![
+            laps(slips(0.0, 3.0), slips(0.0, 3.0)),
+            laps(slips(1.0, 0.0), slips(1.0, 0.0)),
+        ];
+        let t = try_bias(&even, None).unwrap();
+        assert_eq!((t.suggest, t.gain_s), (None, None));
+        assert!(t.assumptions.is_empty());
+        let once = vec![laps(slips(1.0, 0.0), slips(0.0, 0.0))];
+        assert_eq!(try_bias(&once, None).unwrap().suggest, None, "seen once");
+    }
+
+    #[test]
+    fn with_no_pressure_the_setup_tells_the_bias() {
         let z = vec![zone(vec![(
             vec![0.0; 5],
             shaped(|s| {
@@ -1010,16 +1067,12 @@ mod tests {
                 s.front_load = None;
             }),
         )])];
-        assert_eq!(try_bias(&z, 0, None), None, "no bias known");
-        let t = try_bias(&z, 0, Some(0.70)).unwrap();
-        assert_eq!((t.now_from, t.ideal_from), ("セットアップ", "仮定"));
-        assert!((t.ideal - 0.77).abs() < 1e-12);
-        assert!((t.suggest - 0.705).abs() < 1e-12, "toward the ideal");
-        assert!(t.gain_s > 0.0, "every stop counts with no locking");
-        assert_eq!(t.assumptions.len(), 5);
-        assert_eq!(t.certainty, Certainty::Low);
-        let back = try_bias(&z, 0, Some(0.80)).unwrap();
-        assert!((back.suggest - 0.795).abs() < 1e-12);
+        assert_eq!(try_bias(&z, None), None, "no bias known");
+        let t = try_bias(&z, Some(0.70)).unwrap();
+        assert_eq!((t.now, t.now_from, t.load), (0.70, "セットアップ", None));
+        assert_eq!(t.suggest, None, "nothing at the limit");
+        assert_eq!(t.assumptions.len(), 1);
+        assert_eq!(try_bias(&[], Some(0.5)).unwrap().stops, 0);
     }
 
     #[test]
@@ -1044,88 +1097,83 @@ mod tests {
     fn advice_names_the_part_lost_most_in() {
         let r = shaped(|_| {});
         let z = |losses: Vec<f64>, s: Shape| zone(vec![(vec![0.0; 5], r.clone()), (losses, s)]);
-        let said = |losses: Vec<f64>, s: Shape| advice(&z(losses, s), 1).map(|a| (a.phase, a.said));
+        let said = |losses: Vec<f64>, s: Shape| {
+            advice(&z(losses, s), 1).map(|a| a.said).unwrap_or_default()
+        };
+        let part = |i: usize| {
+            let mut v = vec![0.0; 5];
+            v[i] = 0.03;
+            v
+        };
         assert_eq!(
-            said(vec![0.02, 0.0, 0.0, 0.0, 0.0], shaped(|s| s.onset_m = 97.0)),
-            Some(("ブレーキ前", "3 m 早く踏み始めている".into()))
+            advice(&z(part(0), shaped(|s| s.onset_m = 99.0)), 1).map(|a| (a.phase, a.said)),
+            Some((
+                "ブレーキ前",
+                "1 m 早く踏み始めている。基準の 100 m まで待つ".into()
+            ))
+        );
+        assert_eq!(
+            said(part(0), shaped(|s| s.onset_m = 99.1)),
+            "ブレーキまでの速度が低い: 前のコーナーの立ち上がりで失っている"
+        );
+        assert_eq!(
+            said(part(1), shaped(|s| s.to_peak_s = 0.13)),
+            "ピークまで 0.13 s（基準 0.10 s）。0.10 s でピークまで踏み込む"
+        );
+        assert_eq!(said(part(1), shaped(|s| s.to_peak_s = 0.129)), SAME_PEDAL);
+        assert_eq!(
+            said(part(2), shaped(|s| s.peak_pct = 94.9)),
+            "ピークが 95 %（基準 100 %）。100 % まで踏む"
         );
         assert_eq!(
             said(
-                vec![0.02, 0.0, 0.0, 0.0, 0.0],
-                shaped(|s| s.onset_m = 100.0)
-            )
-            .unwrap()
-            .1,
-            "ブレーキまでの速度が低い（前の立ち上がり）"
+                part(2),
+                shaped(|s| {
+                    s.peak_pct = 95.0;
+                    s.hold_s = 0.97;
+                })
+            ),
+            "ピークの保持 0.97 s（基準 1.00 s）。1.00 s まで保つ"
+        );
+        assert_eq!(
+            said(part(2), shaped(|s| s.hold_decel_g = Some(1.969))),
+            "保持中の減速 1.97 G（基準 2.00 G）。踏力は同じ: 進入の速度かラインの差"
         );
         assert_eq!(
             said(
-                vec![0.0, 0.03, 0.01, 0.0, 0.0],
-                shaped(|s| s.to_peak_s = 0.25)
-            )
-            .unwrap()
-            .1,
-            "ピークまで 0.25 s（基準 0.10 s）。もっと素早く踏み込む"
+                part(2),
+                shaped(|s| {
+                    s.hold_decel_g = Some(1.971);
+                    s.hold_s = 0.971;
+                })
+            ),
+            SAME_PEDAL,
+            "under 3 hundredths of a G and of a second"
+        );
+        assert_eq!(said(part(2), shaped(|s| s.hold_decel_g = None)), SAME_PEDAL);
+        assert_eq!(
+            said(part(3), shaped(|s| s.reapplies = 2)),
+            "抜く途中で 2 回踏み直している。一度で滑らかに抜く"
         );
         assert_eq!(
-            said(
-                vec![0.0, 0.0, 0.03, 0.0, 0.0],
-                shaped(|s| s.peak_pct = 94.9)
-            )
-            .unwrap()
-            .1,
-            "ピークが 95 %（基準 100 %）。もっと強く踏む"
+            said(part(3), shaped(|s| s.release_s = 0.47)),
+            "抜きに 0.47 s（基準 0.50 s）。150 m で離し終える"
+        );
+        assert_eq!(said(part(3), shaped(|s| s.release_s = 0.471)), SAME_PEDAL);
+        assert_eq!(
+            said(part(4), shaped(|s| s.trail_m = 5.0)),
+            "旋回中のブレーキ 5 m（基準 10 m）。頂点の近くまで少し残す"
         );
         assert_eq!(
-            said(
-                vec![0.0, 0.0, 0.03, 0.0, 0.0],
-                shaped(|s| s.peak_pct = 95.0)
-            )
-            .unwrap()
-            .1,
-            "ピークを 1.00 s 保持（基準 1.00 s）"
+            said(part(4), shaped(|s| s.trail_m = 15.0)),
+            "旋回中のブレーキ 15 m（基準 10 m）。もっと早く抜く"
         );
+        assert_eq!(said(part(4), shaped(|s| s.trail_m = 14.9)), SAME_PEDAL);
+        assert_eq!(said(part(4), shaped(|s| s.trail_m = 5.1)), SAME_PEDAL);
         assert_eq!(
-            said(
-                vec![0.0, 0.0, 0.03, 0.0, 0.0],
-                shaped(|s| s.peak_decel_g = Some(1.96))
-            )
-            .unwrap()
-            .1,
-            "最大減速 1.96 G（基準 2.00 G）。止める力が足りない"
+            advice(&z(vec![0.0099, 0.0, 0.0, 0.0, 0.0], shaped(|_| {})), 1),
+            None
         );
-        assert_eq!(
-            said(
-                vec![0.0, 0.0, 0.03, 0.0, 0.0],
-                shaped(|s| s.peak_decel_g = Some(1.97))
-            )
-            .unwrap()
-            .1,
-            "ピークを 1.00 s 保持（基準 1.00 s）",
-            "3 hundredths of a G is the same"
-        );
-        assert_eq!(
-            said(vec![0.0, 0.0, 0.0, 0.03, 0.0], shaped(|s| s.reapplies = 2))
-                .unwrap()
-                .1,
-            "抜く途中で 2 回踏み直している"
-        );
-        assert_eq!(
-            said(
-                vec![0.0, 0.0, 0.0, 0.03, 0.0],
-                shaped(|s| s.release_s = 0.8)
-            )
-            .unwrap()
-            .1,
-            "抜きに 0.80 s（基準 0.50 s）"
-        );
-        assert_eq!(
-            said(vec![0.0, 0.0, 0.0, 0.0, 0.03], shaped(|s| s.trail_m = 4.0))
-                .unwrap()
-                .1,
-            "旋回中のブレーキ 4 m（基準 10 m）"
-        );
-        assert_eq!(said(vec![0.0099, 0.0, 0.0, 0.0, 0.0], shaped(|_| {})), None);
         let a = advice(&z(vec![0.01, 0.0, 0.0, 0.0, 0.0], shaped(|_| {})), 1).unwrap();
         assert_eq!(a.loss_s, 0.01);
         let mut none = z(vec![0.5; 5], shaped(|_| {}));

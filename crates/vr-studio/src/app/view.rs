@@ -693,20 +693,34 @@ impl App {
                 }
                 _ => format!("{:.0} m", s.onset_m),
             }),
+            metric("踏み始めの速度", &|s| opt(
+                s.entry_kmh,
+                &|k| format!("{k:.0} km/h")
+            )),
+            metric("最低速度", &|s| opt(s.min_kmh, &|k| format!(
+                "{k:.0} km/h"
+            ))),
             metric("ピーク", &|s| format!("{:.0} %", s.peak_pct)),
             metric("ピークまで", &|s| format!("{:.2} s", s.to_peak_s)),
             metric("保持", &|s| format!("{:.2} s", s.hold_s)),
             metric("抜き", &|s| format!("{:.2} s", s.release_s)),
             metric("旋回中", &|s| format!("{:.0} m", s.trail_m)),
             metric("踏み直し", &|s| format!("{}", s.reapplies)),
-            metric("最大減速", &|s| opt(s.peak_decel_g, &|g| format!(
-                "{g:.2} G"
-            ))),
+            metric("保持中の減速", &|s| opt(
+                s.hold_decel_g,
+                &|g| format!("{g:.2} G")
+            )),
+            metric("限界 前/後", &|s| match (s.front_slip_m, s.rear_slip_m) {
+                (None, None) => "--".into(),
+                (f, r) => format!("{:.0} / {:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
+            }),
             metric("ロック 前/後", &|s| match (s.front_lock_m, s.rear_lock_m) {
                 (None, None) => "--".into(),
                 (f, r) => format!("{:.0} / {:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
             }),
-            metric("曲がり", &|s| opt(s.turn, &|t| format!("{t:.2}"))),
+            metric("ヨー / 舵角", &|s| opt(s.turn, &|t| format!(
+                "{t:.2} °/s/°"
+            ))),
         ]
         .spacing(4);
 
@@ -764,14 +778,13 @@ impl App {
         scroll_area(detail).height(Fill).into()
     }
 
-    /// The balance of the car under braking over every stop, and what half
-    /// a point of brake bias would do for the first lap compared (the
-    /// reference alone).
+    /// Which end of the car reaches its limit first under braking, over
+    /// every stop of every lap shown, and what half a point of brake bias
+    /// off it would do.
     fn bias_card<'a>(&'a self, v: &'a View) -> Element<'a, Message> {
         let zones: Vec<vr_lab::brake::Zone> = v.brakes.iter().map(|(z, _)| z.clone()).collect();
-        let lap = if v.names.len() > 1 { 1 } else { 0 };
         let bias = vr_lab::brake::setup_bias(&self.setup_rows());
-        let Some(t) = vr_lab::brake::try_bias(&zones, lap, bias) else {
+        let Some(t) = vr_lab::brake::try_bias(&zones, bias) else {
             return text("ブレーキバランスがわかりません（ブレーキ圧もセットアップもない）")
                 .size(style::text::SM)
                 .style(muted)
@@ -794,12 +807,6 @@ impl App {
             vr_lab::brake::Certainty::Medium => "確からしさ 中",
             vr_lab::brake::Certainty::Low => "確からしさ 低",
         };
-        let ends = match (t.front_lock_m > 0.0, t.rear_lock_m > 0.0) {
-            (true, false) => "前がロックしやすい（前が先に限界）",
-            (false, true) => "後ろがロックしやすい（後ろが先に限界）",
-            (true, true) => "前後ともロックしている",
-            (false, false) => "ロックの記録なし",
-        };
         let mut assumptions = column![].spacing(2);
         for a in &t.assumptions {
             assumptions = assumptions.push(
@@ -809,49 +816,55 @@ impl App {
                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
             );
         }
+        let (title, sub) = match t.suggest {
+            Some(s) => (
+                format!("ブレーキバランス {} → {}", pct(t.now), pct(s)),
+                match t.gain_s {
+                    Some(g) => format!("見積もり 1 周 最大 {:+.3} s · {sure}", -g),
+                    None => format!("効果は見積もらない（見たブレーキが少ない）· {sure}"),
+                },
+            ),
+            None => (
+                format!("ブレーキバランス {} のまま", pct(t.now)),
+                "前後どちらかが先に限界に達する様子がはっきりしない".to_string(),
+            ),
+        };
         column![
+            line(
+                "先に限界 前 / 後",
+                format!("{} / {} 回", t.front_first, t.rear_first),
+                format!("{} 回のブレーキのうち · ABS が効いた側", t.stops),
+            ),
             line(
                 "ロック 前 / 後",
                 format!("{:.0} / {:.0} m", t.front_lock_m, t.rear_lock_m),
-                format!("{} · {}", v.names[lap], ends),
+                "ABS を超えて止まりかけた距離".to_string(),
             ),
             line(
                 "ブレーキバランス",
                 pct(t.now),
                 format!("{}から", t.now_from)
             ),
+        ]
+        .push(t.load.map(|l| {
             line(
                 "前の荷重の割合",
-                pct(t.ideal),
-                format!(
-                    "ピークで · {}",
-                    if t.ideal_from == "荷重" {
-                        "記録から"
-                    } else {
-                        "仮定"
-                    }
-                ),
-            ),
+                pct(l),
+                "最も強く止まる所で · 参考（圧の配分とは比べられない）".to_string(),
+            )
+        }))
+        .push(
             container(
                 row![
                     lucide::FLASK_CONICAL.sized(16),
                     column![
-                        text(format!(
-                            "ブレーキバランス {} → {}",
-                            pct(t.now),
-                            pct(t.suggest)
-                        ))
-                        .font(font::semibold()),
-                        text(format!(
-                            "見積もり 1 周 {:+.3} s（{}の見方）· {sure}",
-                            -t.gain_s, t.model
-                        ))
-                        .size(style::text::SM),
+                        text(title).font(font::semibold()),
+                        text(sub).size(style::text::SM),
                         assumptions,
                     ]
                     .spacing(4)
                 ]
-                .spacing(10)
+                .spacing(10),
             )
             .padding(12)
             .width(Fill)
@@ -862,7 +875,7 @@ impl App {
                     ..Default::default()
                 }
             }),
-        ]
+        )
         .spacing(6)
         .into()
     }

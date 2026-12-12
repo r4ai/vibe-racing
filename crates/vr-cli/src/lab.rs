@@ -485,14 +485,15 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 session: String,
                 lap: i32,
                 advice: Vec<(String, Option<vr_lab::brake::Advice>)>,
-                bias: Option<vr_lab::brake::BiasTrial>,
             }
             #[derive(serde::Serialize)]
             struct Out<'a> {
                 zones: &'a [vr_lab::brake::Zone],
                 laps: Vec<Lap>,
+                bias: Option<vr_lab::brake::BiasTrial>,
             }
             let out = Out {
+                bias: vr_lab::brake::try_bias(&zones, bias),
                 zones: &zones,
                 laps: data
                     .iter()
@@ -504,7 +505,6 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                             .iter()
                             .map(|z| (z.corner.clone(), vr_lab::brake::advice(z, i)))
                             .collect(),
-                        bias: vr_lab::brake::try_bias(&zones, i, bias),
                     })
                     .collect(),
             };
@@ -514,10 +514,8 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                     "{}",
                     brake_text(
                         out.zones,
-                        &out.laps
-                            .iter()
-                            .map(|l| (l.lap, &l.advice, &l.bias))
-                            .collect::<Vec<_>>()
+                        &out.laps.iter().map(|l| &l.advice).collect::<Vec<_>>(),
+                        out.bias.as_ref()
                     )
                 ),
             }
@@ -825,15 +823,11 @@ fn sheet_text(s: &vr_lab::Sheet) -> String {
 }
 
 /// The brake report as lines: each stop with each lap's loss and where it
-/// went, then the bias each lap's locking asks for.
-#[allow(clippy::type_complexity)]
+/// went, then the bias the session's stops ask for.
 fn brake_text(
     zones: &[vr_lab::brake::Zone],
-    laps: &[(
-        i32,
-        &Vec<(String, Option<vr_lab::brake::Advice>)>,
-        &Option<vr_lab::brake::BiasTrial>,
-    )],
+    advice: &[&Vec<(String, Option<vr_lab::brake::Advice>)>],
+    bias: Option<&vr_lab::brake::BiasTrial>,
 ) -> String {
     use std::fmt::Write;
     let mut out = String::new();
@@ -844,26 +838,32 @@ fn brake_text(
             zone.corner, zone.from_m, zone.to_m
         );
         for (i, l) in zone.laps.iter().enumerate().skip(1) {
-            let why = laps
+            let why = advice
                 .get(i)
-                .and_then(|(_, a, _)| a.get(z)?.1.as_ref())
+                .and_then(|a| a.get(z)?.1.as_ref())
                 .map_or(String::new(), |a| format!(" {}: {}", a.phase, a.said));
             let _ = writeln!(out, "  lap {} {:+.3}s{why}", l.lap, l.total_s);
         }
     }
-    for (lap, _, bias) in laps {
-        if let Some(b) = bias {
-            let _ = writeln!(
-                out,
-                "lap {lap} bias {:.1}% -> {:.1}% (ideal {:.1}% from {}): {:+.3}s, {:?}",
-                b.now * 100.0,
-                b.suggest * 100.0,
-                b.ideal * 100.0,
-                b.ideal_from,
-                -b.gain_s,
-                b.certainty
-            );
-        }
+    if let Some(b) = bias {
+        let to = b
+            .suggest
+            .map_or("no change".to_string(), |s| format!("-> {:.1}%", s * 100.0));
+        let gain = b
+            .gain_s
+            .map_or(String::new(), |g| format!(", up to {:+.3}s a lap", -g));
+        let _ = writeln!(
+            out,
+            "bias {:.1}% ({}) {to}: front first in {}, rear first in {} of {} stops; locked {:.0}/{:.0} m{gain}, {:?}",
+            b.now * 100.0,
+            b.now_from,
+            b.front_first,
+            b.rear_first,
+            b.stops,
+            b.front_lock_m,
+            b.rear_lock_m,
+            b.certainty
+        );
     }
     out
 }
