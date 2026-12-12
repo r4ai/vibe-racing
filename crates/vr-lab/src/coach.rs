@@ -182,6 +182,16 @@ fn sheet(out: &mut String, s: &Sheet) {
         lap(s.ideal_by_corner_s),
         lap(s.ideal_s)
     ));
+    // The pace as the run sheet tells it, so an answer quotes the same
+    // numbers and says which.
+    if let Some(p) = crate::pace::pace(&s.rows) {
+        out.push_str(&format!(
+            "ペース（ランシートと同じ数字を使う）: 燃料補正で 1 周 {} 秒（そのままなら {:+.2} 秒）· ばらつき {:.2} 秒\n",
+            p.fade_s.map_or("--".into(), |f| format!("{f:+.2}")),
+            p.raw_slope_s,
+            p.spread_s
+        ));
+    }
     let skip = s.rows.len().saturating_sub(SHEET_LAPS);
     for r in s.rows.iter().skip(skip) {
         let sectors: Vec<String> = r
@@ -356,6 +366,7 @@ mod tests {
             - L5 2000 m TC 3 → 4\n\
             \n\
             ランシート（クリーンな周から）: ベスト 1:30.100 · 理論ベスト コーナー -- / セクター 1:29.900\n\
+            ペース（ランシートと同じ数字を使う）: 燃料補正で 1 周 +0.16 秒（そのままなら +0.10 秒）· ばらつき 0.00 秒\n\
             - L3 1:30.300 S 30.000/30.000/-- 全開 65.4% タイヤ 80/81/80/79 °C 燃料 2.50 L\n\
             - L4 1:30.400 S 30.000/30.000/-- 全開 65.4% タイヤ 80/81/80/79 °C 燃料 2.50 L 1周目\n";
         assert!(b.starts_with(want), "{b}");
