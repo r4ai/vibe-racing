@@ -1253,6 +1253,8 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
     };
     let names = if narrow { 64 } else { 96 };
     let mean_w = 80;
+    // Two laps make no spread worth reading: the column waits for a third.
+    let spread = p.names.len() >= 3;
     let mut head = row![
         container(
             button(if by_loss { "損の順" } else { "コース順" })
@@ -1265,13 +1267,15 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
             .size(style::text::XS)
             .style(muted)
             .width(mean_w),
+    ]
+    .spacing(2)
+    .align_y(Center)
+    .push(spread.then(|| {
         tooltip(
             text("±σ").size(style::text::XS).style(muted).width(36),
             "その区間のタイムのばらつき（標準偏差）。平均ロスがこれより小さい区間は灰色: 誤差の内",
-        ),
-    ]
-    .spacing(2)
-    .align_y(Center);
+        )
+    }));
     if matrix {
         for n in &p.names {
             head = head
@@ -1326,7 +1330,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
                 text(format!("{:.3}", r.mean_s))
                     .size(11)
                     .font(font::mono())
-                    .style(if r.mean_s < r.spread_s {
+                    .style(if spread && r.mean_s < r.spread_s {
                         muted
                     } else {
                         text::default
@@ -1335,12 +1339,14 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
             .spacing(6)
             .align_y(Center)
             .width(mean_w),
+        ]
+        .push(spread.then(|| {
             text(format!("{:.3}", r.spread_s))
                 .size(11)
                 .font(font::mono())
                 .style(muted)
-                .width(36),
-        ]
+                .width(36)
+        }))
         .spacing(2)
         .align_y(Center);
         if matrix {
