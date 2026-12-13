@@ -50,6 +50,9 @@ pub struct Phase {
     pub to_m: f64,
 }
 
+/// Seconds the throttle must stay on for the driver to be back on it.
+pub const PICKUP_HOLD_S: f64 = 0.2;
+
 /// The throttle of one lap out of one corner.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Shape {
@@ -208,10 +211,19 @@ fn shape(
         .filter(|&i| throttle[i].is_finite())
         .reduce(|m, i| if throttle[i] < throttle[m] { i } else { m })
         .unwrap_or(from);
-    let pickup = (low..=until)
-        .find(|&i| throttle[i] >= throttle[low] + PEDAL_ON_PCT)
-        .unwrap_or(low);
+    // Kept over half of that for PICKUP_HOLD_S: a blip of the pedal
+    // mid-corner, back to nothing, is not the throttle back on.
+    let on = |i: usize| throttle[i] >= throttle[low] + PEDAL_ON_PCT;
+    let kept = |j: usize| throttle[j] > throttle[low] + PEDAL_ON_PCT / 2.0;
     let time = |i: usize| l.time[i];
+    let pickup = (low..=until)
+        .find(|&i| {
+            on(i)
+                && (i..=until)
+                    .take_while(|&j| time(j) - time(i) < PICKUP_HOLD_S)
+                    .all(kept)
+        })
+        .unwrap_or(low);
     let step = crate::compare::step(grid);
     let rears: Vec<&Vec<f64>> = ["lr", "rr"]
         .iter()
@@ -795,6 +807,27 @@ mod tests {
             Some(("全開まで", MIN_LOSS_S, SAME_PEDAL.to_string()))
         );
         assert_eq!(at(MIN_LOSS_S - 0.001), None);
+    }
+
+    #[test]
+    fn a_blip_mid_corner_is_not_the_throttle_back_on() {
+        let mut o = overlay();
+        let t = throttle(&mut o);
+        // Rows are 0.04 s: blips of one row back to nothing, then a rise
+        // that holds from row 125.
+        t[100..=124].fill(0.0);
+        for i in (102..=106).step_by(2) {
+            t[i] = 8.0;
+        }
+        // On for 0.16 s, the hold's last row at exactly half: a blip as
+        // well.
+        t[110..=113].fill(8.0);
+        t[114] = PEDAL_ON_PCT / 2.0;
+        // Over half the threshold all through a hold, but never on.
+        t[115..=120].fill(2.6);
+        let e = exits(&o, &[zone(110.0, 0.0), zone(290.0, 250.0)], 0);
+        let s = e[0].laps[1].shape.as_ref().unwrap();
+        assert_eq!((s.low_pct, s.pickup_m), (0.0, 125.0));
     }
 
     #[test]
