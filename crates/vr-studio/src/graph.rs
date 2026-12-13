@@ -709,6 +709,9 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                 );
                 // Round values at the left, with faint lines; zero stronger.
                 let ticks = strip_ticks(*range, strip.stepped);
+                // A label stays inside its strip, clear of the one before:
+                // the edge ticks of two strips would otherwise touch.
+                let mut last_label = f32::NEG_INFINITY;
                 for v in &ticks {
                     let y = y_of(r, *range, *v);
                     let strong = strip.zero && v.abs() < 1e-9;
@@ -722,9 +725,14 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                             })
                             .with_width(1.0),
                     );
+                    let at = y.clamp(r.y + 6.0, (r.y + r.height - 6.0).max(r.y + 6.0));
+                    if (at - last_label).abs() < 11.0 {
+                        continue;
+                    }
+                    last_label = at;
                     frame.fill_text(paint::middle(paint::right(paint::text(
                         tick_text(*v, &ticks),
-                        Point::new(LEFT - 6.0, y),
+                        Point::new(LEFT - 6.0, at),
                         t.muted_foreground,
                         10.0,
                     ))));

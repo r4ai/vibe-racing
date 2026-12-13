@@ -271,7 +271,9 @@ pub(super) fn platform_body<'a>(
             vr_lab::platform::BOTTOM_MM
         ),
     );
-    let mut out = column![table, dampers, note].spacing(10);
+    // No damper speed recorded: no empty scale for it.
+    let dampers = p.dampers.iter().any(Option::is_some).then_some(dampers);
+    let mut out = column![table].push(dampers).push(note).spacing(10);
     let changes = vr_lab::platform::changes(p);
     if changes.is_empty() {
         out = out.push(
