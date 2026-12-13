@@ -410,7 +410,7 @@ pub(super) fn tyre_body<'a>(
     let note = read_as(
         format!("{names} · コーナーの平均 °C"),
         format!(
-            "横 G {:.1} 以上で走った間の平均。窓 {:.0}〜{:.0}°C、熱間 {:.0}〜{:.0} kPa はスリックの目安。青は下、赤は上",
+            "横 G {:.1} 以上で走った間の平均。窓 {:.0}〜{:.0}°C、温間 {:.0}〜{:.0} kPa はスリックの目安。青は下、赤は上",
             vr_lab::tyres::CORNER_G,
             WINDOW_C.0,
             WINDOW_C.1,
