@@ -3,6 +3,9 @@
 use super::*;
 use iced::widget::column;
 
+/// The width of the figures beside a corner's traces.
+const SIDE: f32 = 420.0;
+
 impl App {
     /// The stops of the reference, the most lost by the first lap
     /// compared first; a press shows one.
@@ -97,7 +100,7 @@ impl App {
             self.brake_cursor,
             &self.brake_cache,
             Box::new(Message::BrakeGraph),
-            300.0,
+            420.0,
             BRAKE_STRIPS,
         );
 
@@ -123,16 +126,15 @@ impl App {
         let opt = |v: Option<f64>, f: &dyn Fn(f64) -> String| v.map_or("--".into(), f);
         let r0 = shapes.first().copied().flatten();
         let pedal = column![
-            v.names.iter().fold(
-                row![text("踏み方").size(style::text::XS).style(muted).width(130)],
-                |r, n| r.push(
+            v.names
+                .iter()
+                .fold(row![Space::new().width(130)], |r, n| r.push(
                     text(n.clone())
                         .size(style::text::XS)
                         .style(muted)
                         .width(Fill)
                         .align_x(iced::alignment::Horizontal::Right)
-                )
-            ),
+                )),
             metric("踏み始め", &|s| match r0 {
                 Some(r) if (s.onset_m - r.onset_m).abs() >= 1.0 => {
                     let d = s.onset_m - r.onset_m;
@@ -168,59 +170,74 @@ impl App {
                 "{t:.2}"
             ))),
         ]
-        .spacing(4);
+        .spacing(2);
 
         let advice = stop_advice(z, &v.names);
 
         let card = |title: &'static str, body: Element<'a, Message>| {
-            container(column![text(title).font(font::semibold()), body].spacing(10))
-                .padding(14)
-                .width(Fill)
-                .style(|theme: &Theme| {
-                    let t = shadcn_iced::tokens(theme).palette;
-                    container::Style {
-                        background: Some(t.card.into()),
-                        border: iced::border::rounded(10).color(t.border).width(1),
-                        ..Default::default()
-                    }
-                })
+            container(
+                column![
+                    text(title).size(style::text::SM).font(font::semibold()),
+                    body
+                ]
+                .spacing(6),
+            )
+            .padding(10)
+            .width(Fill)
+            .style(|theme: &Theme| {
+                let t = shadcn_iced::tokens(theme).palette;
+                container::Style {
+                    background: Some(t.card.into()),
+                    border: iced::border::rounded(6).color(t.border).width(1),
+                    ..Default::default()
+                }
+            })
         };
+        // Losses need a lap to lose against.
+        let compared = v.names.len() > 1;
         let section = |t: &'static str| text(t).size(style::text::LG).font(font::semibold());
         // The exit after this stop, its parts cut by the throttle.
         let exit = exit_of(z, &v.exits).map(|(e, plot)| {
             column![
                 section("立ち上がり"),
-                stop_graph(
-                    plot,
-                    &v.names,
-                    None,
-                    &self.exit_cache,
-                    Box::new(|_| Message::BrakeGraph(Interaction::Reset)),
-                    260.0,
-                    EXIT_STRIPS,
-                ),
                 row![
-                    card("どこで失ったか", exit_losses(e, &v.names))
-                        .width(iced::Length::FillPortion(2)),
-                    card("踏み方", exit_pedal(e, &v.names)).width(iced::Length::FillPortion(3))
+                    container(stop_graph(
+                        plot,
+                        &v.names,
+                        None,
+                        &self.exit_cache,
+                        Box::new(|_| Message::BrakeGraph(Interaction::Reset)),
+                        260.0,
+                        EXIT_STRIPS,
+                    ))
+                    .width(Fill),
+                    column![]
+                        .push(compared.then(|| card("どこで失ったか", exit_losses(e, &v.names))))
+                        .push(card("踏み方", exit_pedal(e, &v.names)))
+                        .spacing(8)
+                        .width(SIDE),
                 ]
                 .spacing(12),
             ]
-            .push((v.names.len() > 1).then(|| card("次の走行で", exit_advice(e, &v.names))))
-            .spacing(12)
+            .push(compared.then(|| card("次の走行で", exit_advice(e, &v.names))))
+            .spacing(10)
         });
         let detail = column![
             head,
             section("ブレーキ"),
-            shape,
-            // The pedal has a column more (the reference): more room.
+            // The traces with their figures beside them, as a worksheet
+            // keeps a channel report by its graph.
             row![
-                card("どこで失ったか", parts).width(iced::Length::FillPortion(2)),
-                card("踏み方", pedal.into()).width(iced::Length::FillPortion(3))
+                container(shape).width(Fill),
+                column![]
+                    .push(compared.then(|| card("どこで失ったか", parts)))
+                    .push(card("踏み方", pedal.into()))
+                    .spacing(8)
+                    .width(SIDE),
             ]
             .spacing(12),
         ]
-        .push((v.names.len() > 1).then(|| card("次の走行で", advice)))
+        .push(compared.then(|| card("次の走行で", advice)))
         .push(exit)
         .push(v.balance.as_ref().map(|b| {
             let here = b.corners.get(self.stop().unwrap_or(0));
@@ -257,8 +274,8 @@ impl App {
             .spacing(12)
         }))
         .push(card("前後バランスとブレーキバランス", self.bias_card(v)))
-        .spacing(12)
-        .padding(12);
+        .spacing(10)
+        .padding(10);
         scroll_area(detail).height(Fill).into()
     }
 
@@ -866,16 +883,15 @@ pub(super) fn exit_pedal<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Elemen
         }
     };
     column![
-        names.iter().fold(
-            row![text("踏み方").size(style::text::XS).style(muted).width(130)],
-            |r, n| r.push(
+        names
+            .iter()
+            .fold(row![Space::new().width(130)], |r, n| r.push(
                 text(n.clone())
                     .size(style::text::XS)
                     .style(muted)
                     .width(Fill)
                     .align_x(iced::alignment::Horizontal::Right)
-            )
-        ),
+            )),
         metric("踏み始め", &|s| r
             .map_or(format!("{:.0} m", s.pickup_m), |r| gap(
                 s.pickup_m, r.pickup_m
