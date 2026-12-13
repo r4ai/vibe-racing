@@ -90,7 +90,8 @@ pub fn span(time: &[f64], values: &[f64]) -> Option<Span> {
 /// left and a right turn is about nothing.
 pub fn size_span(time: &[f64], values: &[f64]) -> Option<Span> {
     let s = span(time, values)?;
-    if s.min < 0.0 && s.max > 0.0 {
+    // Both sides reached: the ends of opposite signs.
+    if s.min * s.max < 0.0 {
         let sizes: Vec<f64> = values.iter().map(|v| v.abs()).collect();
         return Some(Span {
             mean: span(time, &sizes)?.mean,
