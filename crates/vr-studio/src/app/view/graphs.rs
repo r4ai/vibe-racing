@@ -305,20 +305,34 @@ impl App {
             cache: &self.map_cache,
             on_pick: Box::new(Message::Pick),
         };
-        let mut head = row![
-            text("区間").size(style::text::XS).style(muted),
-            button(if self.by_loss {
-                "損の順"
-            } else {
-                "コース順"
-            })
-            .variant(Variant::Ghost)
-            .size(button::Size::Sm)
-            .on_press(Message::ByLoss(!self.by_loss)),
-            Space::new().width(Fill)
-        ]
-        .spacing(6)
-        .align_y(Center);
+        // One lap: its own time and slowest speed in each stretch, in the
+        // order of the track; with more, what each loses, worst first.
+        let alone = v.names.len() < 2;
+        let mut head = row![text("区間").size(style::text::XS).style(muted)]
+            .push((!alone).then(|| {
+                button(if self.by_loss {
+                    "損の順"
+                } else {
+                    "コース順"
+                })
+                .variant(Variant::Ghost)
+                .size(button::Size::Sm)
+                .on_press(Message::ByLoss(!self.by_loss))
+            }))
+            .push(Space::new().width(Fill))
+            .spacing(6)
+            .align_y(Center);
+        if alone {
+            for t in ["タイム s", "最低 km/h"] {
+                head = head.push(
+                    text(t)
+                        .size(style::text::XS)
+                        .style(muted)
+                        .width(62)
+                        .align_x(iced::alignment::Horizontal::Right),
+                );
+            }
+        }
         for (k, name) in v.names.iter().enumerate().skip(1).take(3) {
             head = head.push(
                 text(name.clone())
@@ -351,6 +365,20 @@ impl App {
             ]
             .spacing(6)
             .align_y(Center);
+            if let (true, Some(l)) = (alone, r.laps.first()) {
+                for t in [
+                    format!("{:.3}", l.time_s),
+                    l.min_kmh.map_or("--".into(), |k| format!("{k:.0}")),
+                ] {
+                    line = line.push(
+                        text(t)
+                            .size(style::text::SM)
+                            .font(font::mono())
+                            .width(62)
+                            .align_x(iced::alignment::Horizontal::Right),
+                    );
+                }
+            }
             for l in r.laps.iter().skip(1).take(3) {
                 line = line.push(
                     text(signed(l.delta_s))
