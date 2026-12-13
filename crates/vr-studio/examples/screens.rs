@@ -225,6 +225,16 @@ fn main() {
 
     let _ = app.update(Message::Mode(Show::Sheet));
     render("sheet", &app, &theme);
+    // The same run as if the car came in at the end of lap 4: a stint
+    // each side of the stop.
+    let mut stopped = vr_studio::app::load_sheet(&store, id).unwrap();
+    stopped.rows[3].pit = true;
+    let _ = app.update(Message::Sheet(id.into(), Ok(stopped)));
+    render("sheet-stints", &app, &theme);
+    let _ = app.update(Message::Sheet(
+        id.into(),
+        vr_studio::app::load_sheet(&store, id),
+    ));
     let _ = app.update(Message::Mode(Show::Race));
     render("race", &app, &theme);
     // Against the run before, with the wing one click up.

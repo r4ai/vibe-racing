@@ -64,7 +64,18 @@ impl App {
                 .align_x(iced::alignment::Horizontal::Right);
             if dim { t.style(muted) } else { t }
         };
+        // A run with stops: each stint opens with its figures, as fuel and
+        // tyres start again after a stop.
+        let stints = vr_lab::pace::stint_figures(&s.rows);
+        let split = stints.len() > 1;
         for r in &s.rows {
+            if let Some((k, st)) = stints
+                .iter()
+                .enumerate()
+                .find(|(_, st)| split && st.first_lap == r.lap)
+            {
+                rows = rows.push(stint_head(k, st));
+            }
             let best = r.clean && r.time_s.is_some() && r.time_s == s.best_s;
             let dim = !r.clean;
             let mut line = row![
@@ -212,6 +223,46 @@ impl App {
     }
 }
 
+/// A stint's figures in a line above its laps.
+fn stint_head<'a>(k: usize, st: &vr_lab::pace::Stint) -> Element<'a, Message> {
+    let mut parts = vec![
+        format!("L{}–L{}", st.first_lap, st.last_lap),
+        format!("ペース {} 周", st.counted),
+    ];
+    if let Some(b) = st.best_s {
+        parts.push(format!("ベスト {}", fmt_lap(b)));
+    }
+    if let Some(m) = st.median_s {
+        parts.push(format!("中央値 {}", fmt_lap(m)));
+    }
+    if let Some(f) = st.fade_s {
+        parts.push(format!("劣化 {f:+.2} 秒/周"));
+    }
+    if let Some(l) = st.fuel_l {
+        parts.push(format!("燃料 {l:.1} L"));
+    }
+    container(
+        row![
+            text(format!("スティント {}", k + 1))
+                .size(style::text::XS)
+                .font(font::semibold()),
+            text(parts.join(" · "))
+                .size(style::text::XS)
+                .font(font::mono())
+                .style(muted),
+        ]
+        .spacing(10)
+        .align_y(Center),
+    )
+    .padding(iced::Padding {
+        top: if k == 0 { 2.0 } else { 10.0 },
+        bottom: 2.0,
+        left: 6.0,
+        right: 6.0,
+    })
+    .into()
+}
+
 /// The four tyres as they sit on the car: fronts over rears, coloured cold,
 /// working or hot.
 pub(super) fn tyres<'a>(t: Option<[f64; 4]>) -> Element<'a, Message> {
@@ -323,19 +374,44 @@ pub(super) fn lap_times_chart<'a>(
                 .collect()
         })
         .unwrap_or_default();
+    // A line a stint: a stop puts the fuel and the tyres back, so the
+    // times are not joined across it.
+    let mut series: Vec<Vec<(f64, f64)>> = vec![corrected];
+    for st in vr_lab::pace::stints(&s.rows) {
+        let (first, last) = (st[0].lap, st[st.len() - 1].lap);
+        let part: Vec<(f64, f64)> = clean
+            .iter()
+            .copied()
+            .filter(|(l, _)| (f64::from(first)..=f64::from(last)).contains(l))
+            .collect();
+        if !part.is_empty() {
+            series.push(part);
+        }
+    }
+    let joined = series.len();
+    series.push(other);
     (clean.len() > 1).then(|| {
-        const COLORS: [Color; 3] = [
-            Color::from_rgb8(0xfa, 0xfa, 0xfa),
+        // The fuel-corrected line, then the stints' (the laps left out
+        // after them take the last of these, a step dimmer).
+        const LIGHT: Color = Color::from_rgb8(0xfa, 0xfa, 0xfa);
+        const COLORS: [Color; 9] = [
             crate::palette::DERIVED,
-            Color::from_rgb8(0xd4, 0xd4, 0xd8),
+            LIGHT,
+            LIGHT,
+            LIGHT,
+            LIGHT,
+            LIGHT,
+            LIGHT,
+            LIGHT,
+            LIGHT,
         ];
         canvas::Canvas::new(Scatter {
-            series: vec![clean, corrected, other],
+            series,
             colors: &COLORS,
             x: ("周".into(), ""),
             y: ("タイム".into(), crate::scatter::LAP),
             same_scale: false,
-            joined: 2,
+            joined,
             cache,
         })
         .width(Fill)
