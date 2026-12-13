@@ -1881,6 +1881,28 @@ fn anything_is_reached_by_name() {
     assert_eq!(app.find.as_deref(), Some(""));
     let _ = app.update(Message::Nav(Nav::Reset));
     assert_eq!(app.find, None);
+    // Ctrl+S takes a picture of the window; once taken it is saved beside
+    // the sessions, named by the session and the tab.
+    let ctrl_s = iced::keyboard::Event::KeyPressed {
+        key: iced::keyboard::Key::Character("s".into()),
+        modified_key: iced::keyboard::Key::Character("s".into()),
+        physical_key: iced::keyboard::key::Physical::Unidentified(
+            iced::keyboard::key::NativeCode::Unidentified,
+        ),
+        location: iced::keyboard::Location::Standard,
+        modifiers: iced::keyboard::Modifiers::CTRL,
+        text: None,
+        repeat: false,
+    };
+    assert!(matches!(key_pressed(ctrl_s), Some(Message::Snap)));
+    assert_eq!(app.update(Message::Snap).units(), 1);
+    let shot = iced::window::Screenshot::new(vec![0u8; 4], iced::Size::new(1, 1), 1.0);
+    let _ = app.update(Message::Snapped(shot));
+    let saved = app.saved.clone().unwrap();
+    assert!(saved.exists());
+    assert_eq!(saved.parent().unwrap(), dir.path().join(export::DIR));
+    let file = saved.file_name().unwrap().to_string_lossy().to_string();
+    assert!(file.starts_with(&format!("{ID}-{:?}-", app.mode)), "{file}");
     // Nothing typed: the tabs first, no question.
     let all = app.hits("");
     assert_eq!(all.len(), find::SHOWN);

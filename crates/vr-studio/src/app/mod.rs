@@ -33,6 +33,7 @@ mod board;
 mod colors;
 mod corners;
 mod dash;
+mod export;
 mod find;
 mod view;
 
@@ -364,6 +365,10 @@ pub enum Message {
     AddPanel(vr_lab::board::Ready),
     /// Opens (with what is typed) or closes the box to go anywhere by name.
     Find(Option<String>),
+    /// Takes a picture of the window, to save as a PNG.
+    Snap,
+    /// The picture taken, saved.
+    Snapped(iced::window::Screenshot),
     /// Goes to the hit of the box at this place, the first on Enter.
     FindGo(usize),
     /// Asks this question (an example on the empty board).
@@ -433,6 +438,9 @@ fn key_pressed(e: iced::keyboard::Event) -> Option<Message> {
         iced::keyboard::Event::KeyPressed { key, modifiers, .. } => {
             if modifiers.command() && key.as_ref() == iced::keyboard::Key::Character("k") {
                 return Some(Message::Nav(Nav::Find));
+            }
+            if modifiers.command() && key.as_ref() == iced::keyboard::Key::Character("s") {
+                return Some(Message::Snap);
             }
             Nav::of(&key, modifiers.shift()).map(Message::Nav)
         }
@@ -552,6 +560,8 @@ pub struct App {
     pub dash: Option<pane_grid::State<String>>,
     /// What is typed in the box to go anywhere by name, while it is open.
     pub find: Option<String>,
+    /// The last picture of the screen saved, to say where it went.
+    saved: Option<std::path::PathBuf>,
     pub screen: Screen,
     pub order: Order,
     /// The lap list and the side panel (map, stretches) shown.
@@ -712,6 +722,7 @@ impl App {
             ai: Ai::Closed,
             dash: None,
             find: None,
+            saved: None,
             screen: Screen::Library,
             order: Order::Newest,
             panels: (true, true),
@@ -1266,6 +1277,20 @@ impl App {
             Message::DashDrag(e) => return self.dash_drag(e),
             Message::DashResize(e) => self.dash_resize(e),
             Message::AddPanel(r) => return self.add_panel(r),
+            Message::Snap => {
+                return iced::window::latest()
+                    .and_then(iced::window::screenshot)
+                    .map(Message::Snapped);
+            }
+            Message::Snapped(shot) => {
+                let session = self.record.as_ref().map_or("studio", |r| r.id.as_str());
+                let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+                let name = export::name(session, &format!("{:?}", self.mode), &stamp);
+                match export::save(&self.store.dir().join(export::DIR), &name, &shot) {
+                    Ok(path) => self.saved = Some(path),
+                    Err(e) => self.error = Some(e),
+                }
+            }
             Message::Find(q) => {
                 let open = self.find.is_none() && q.is_some();
                 self.find = q;

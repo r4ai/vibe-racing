@@ -281,6 +281,16 @@ impl App {
                 .on_press(Message::Find(Some(String::new()))),
             "タブ・周・区間・チャンネル・パネルへ（Ctrl+K）",
         ));
+        bar = bar.push(tooltip(
+            icon_button(lucide::IMAGE_DOWN)
+                .variant(Variant::Ghost)
+                .size(button::Size::IconSm)
+                .on_press(Message::Snap),
+            match &self.saved {
+                Some(p) => format!("この画面を PNG で保存（Ctrl+S）\n前回: {}", p.display()),
+                None => "この画面を PNG で保存（Ctrl+S）".to_string(),
+            },
+        ));
         let open = self.ai != Ai::Closed;
         bar = bar.push(
             button("AI")
