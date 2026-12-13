@@ -42,7 +42,7 @@ impl App {
         let amber = crate::palette::MARK;
         let rows = self.setup_rows();
         let title = format!("セットアップ {}", setup.name.as_deref().unwrap_or(""));
-        let mut items = column![text(title).font(font::semibold())].spacing(4);
+        let mut items = column![text(title).font(font::semibold())].spacing(2);
         if let Some(p) = &self.previous {
             let changed = rows.iter().filter(|r| r.before.is_some()).count();
             let best = |r: &SessionRecord| vr_lab::race::best_lap(r);
@@ -59,7 +59,7 @@ impl App {
                 row![
                     text(format!("前回との違い {changed} 項目　{result}")).size(style::text::SM),
                     Space::new().width(Fill),
-                    button(format!("前回 {} を開く", vr_engine::fmt_utc(p.started_ms)))
+                    button("前回を開く")
                         .variant(Variant::Outline)
                         .size(button::Size::Sm)
                         .on_press(Message::Open(p.id.clone())),
@@ -83,23 +83,26 @@ impl App {
                         .size(style::text::XS)
                         .style(muted),
                     )
-                    .padding(iced::Padding::new(0.0).top(8)),
+                    .padding(iced::Padding::new(0.0).top(6)),
                 );
                 group = Some(row_.group.clone());
             }
             let changed = row_.before.is_some();
             let mut line = row![
-                // In Japanese, the game's own word under it: the garage is
-                // known by it, and a shared screenshot keeps it.
+                // In Japanese, one line; the game's own word on hover, as
+                // the garage knows it.
                 {
                     let (ja, en) = (
                         vr_lab::race::label(&row_.name),
                         vr_lab::race::words(&row_.name),
                     );
-                    let en = (ja != en).then(|| text(en).size(style::text::XS).style(muted));
-                    iced::widget::column![text(ja).size(style::text::SM)]
-                        .push(en)
-                        .width(260)
+                    let same = ja == en;
+                    let name = container(text(ja).size(style::text::SM)).width(220);
+                    if same {
+                        Element::from(name)
+                    } else {
+                        tooltip(name, en).into()
+                    }
                 },
                 text(units(&row_.value))
                     .size(style::text::SM)
@@ -109,9 +112,10 @@ impl App {
                         font::mono()
                     })
                     .color_maybe(changed.then_some(amber))
-                    .width(160),
+                    .width(120),
             ]
-            .spacing(10);
+            .spacing(10)
+            .align_y(Center);
             if let Some(b) = row_.before {
                 let moved = row_
                     .delta
