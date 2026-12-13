@@ -255,6 +255,7 @@ fn main() {
     render("dashboard", &app, &theme);
     // The AI beside the setup: questions about the setup to start from.
     let _ = app.update(Message::Graph(Interaction::Reset));
+    let _ = app.update(Message::Mode(Show::Setup));
     let _ = app.update(Message::Ai(Ai::Side));
     render("dock-setup", &app, &theme);
     let _ = app.update(Message::Ai(Ai::Closed));

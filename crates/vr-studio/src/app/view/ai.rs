@@ -261,7 +261,10 @@ impl App {
                 }),
             );
         }
-        let thread: Element<'_, Message> = if c.board.surfaces.is_empty() && c.log.is_empty() {
+        // Panels put there by hand are no answer: before the first question,
+        // questions to start from.
+        let answered = c.board.surfaces.iter().any(|s| s.question.is_some());
+        let thread: Element<'_, Message> = if !answered && c.log.is_empty() {
             self.dock_empty()
         } else {
             // Earlier answers fold to a line each; the last question's
