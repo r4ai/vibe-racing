@@ -101,6 +101,11 @@ pub fn bounds(series: &[Vec<(f64, f64)>], same_scale: bool) -> ((f64, f64), (f64
     (pad(x0, x1), pad(y0, y1))
 }
 
+/// A range of what cannot go under zero, starting there.
+pub fn from_zero((lo, hi): (f64, f64)) -> (f64, f64) {
+    (lo.min(0.0), hi)
+}
+
 /// Where the points go: inside the room for the labels, and square when
 /// both axes share a scale.
 pub fn area(size: Size, same_scale: bool) -> Rectangle {
@@ -147,7 +152,9 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
         let t = shadcn_iced::tokens(theme).palette;
         let geometry = self.cache.draw(renderer, bounds.size(), |f: &mut Frame| {
             let a = area(bounds.size(), self.same_scale);
-            let b = self::bounds(&self.series, self.same_scale);
+            let (bx, by) = self::bounds(&self.series, self.same_scale);
+            // Laps in order are gaps or counts: read from zero.
+            let b = (bx, if self.joined > 0 { from_zero(by) } else { by });
             let faint = paint::fade(t.foreground, 0.12);
             let label = |f: &mut Frame, s: String, p: Point, x: fn(Text) -> Text| {
                 f.fill_text(paint::middle(x(paint::text(
@@ -306,6 +313,12 @@ mod tests {
         assert_eq!(envelope(&[(1.0, -1e-300)], 8), vec![(1.0, -1e-300)]);
         assert_eq!(envelope(&[(1.0, -1e-300)], 1), vec![(1.0, -1e-300)]);
         assert!(envelope(&[(1.0, 0.0)], 0).is_empty());
+    }
+
+    #[test]
+    fn gaps_are_read_from_zero() {
+        assert_eq!(from_zero((0.1, 3.0)), (0.0, 3.0));
+        assert_eq!(from_zero((-0.1, 3.0)), (-0.1, 3.0));
     }
 
     #[test]
