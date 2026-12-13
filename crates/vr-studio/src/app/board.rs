@@ -131,7 +131,15 @@ pub fn measured(node: &Node, p: &LapPanel) -> Vec<Measured> {
         Some(c) if !time => vr_lab::channels::info(c).unit,
         _ => "s",
     };
-    let digits = if time { 3 } else { 1 };
+    // As every other screen gives them: speeds whole, times to the
+    // thousandth.
+    let digits = if time {
+        3
+    } else if unit == "km/h" {
+        0
+    } else {
+        1
+    };
     let values: Vec<Option<f64>> = (0..p.names.len())
         .map(|i| {
             (a < b)
@@ -871,8 +879,8 @@ mod tests {
         assert_eq!(
             at("v"),
             [
-                line("L1", "100.0 km/h", None),
-                line("L2", "200.0 km/h", Some(("+100.0 km/h", None)))
+                line("L1", "100 km/h", None),
+                line("L2", "200 km/h", Some(("+100 km/h", None)))
             ]
         );
         // Each lap brakes fully at 200 m.
