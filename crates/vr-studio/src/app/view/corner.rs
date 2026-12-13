@@ -99,13 +99,13 @@ impl App {
                 .size(style::text::XS)
                 .style(muted),
             Space::new().width(Fill),
-            lap_legend(&v.names),
+            lap_legend(&v.names, &v.colors),
         ]
         .spacing(12)
         .align_y(Center);
         let shape = stop_graph(
             plot,
-            &v.names,
+            (&v.names, &v.colors),
             self.brake_cursor,
             &self.brake_cache,
             Box::new(Message::BrakeGraph),
@@ -181,7 +181,7 @@ impl App {
         ]
         .spacing(2);
 
-        let advice = stop_advice(z, &v.names);
+        let advice = stop_advice(z, &v.names, &v.colors);
 
         let card = |title: &'static str, body: Element<'a, Message>| {
             container(
@@ -212,7 +212,7 @@ impl App {
                 row![
                     container(stop_graph(
                         plot,
-                        &v.names,
+                        (&v.names, &v.colors),
                         None,
                         &self.exit_cache,
                         Box::new(|_| Message::BrakeGraph(Interaction::Reset)),
@@ -228,7 +228,7 @@ impl App {
                 ]
                 .spacing(12),
             ]
-            .push(compared.then(|| card("次の走行で", exit_advice(e, &v.names))))
+            .push(compared.then(|| card("次の走行で", exit_advice(e, &v.names, &v.colors))))
             .spacing(10)
         });
         let detail = column![
@@ -257,7 +257,7 @@ impl App {
                         "このコーナーのアンダー",
                         here.map_or_else(
                             || Space::new().into(),
-                            |c| corner_turning(c, &b.corners, &v.names)
+                            |c| corner_turning(c, &b.corners, &v.names, &v.colors)
                         )
                     )
                     .width(iced::Length::FillPortion(2)),
@@ -272,13 +272,13 @@ impl App {
             column![
                 section("ライン"),
                 row![
-                    card("上から見たライン", line_map(c, 260.0))
+                    card("上から見たライン", line_map(c, &v.colors, 260.0))
                         .width(iced::Length::FillPortion(2)),
-                    card("切り始めと頂点", line_table(c, &v.names))
+                    card("切り始めと頂点", line_table(c, &v.names, &v.colors))
                         .width(iced::Length::FillPortion(3)),
                 ]
                 .spacing(12),
-                card("基準のラインからの距離", line_offsets(c, 150.0)),
+                card("基準のラインからの距離", line_offsets(c, &v.colors, 150.0)),
             ]
             .spacing(12)
         }))
@@ -417,7 +417,7 @@ pub(super) fn bias_body<'a>(
 /// lap's own brake point.
 pub(super) fn stop_graph<'a>(
     plot: &'a BrakePlot,
-    names: &'a [String],
+    (names, colors): (&'a [String], &'a [Color]),
     cursor: Option<f64>,
     cache: &'a Cache,
     on: Box<dyn Fn(Interaction) -> Message + 'a>,
@@ -440,7 +440,7 @@ pub(super) fn stop_graph<'a>(
     };
     let graph = Graph {
         grid: &plot.grid,
-        colors: &palette::LAPS[..plot.brake.len().min(palette::LAPS.len())],
+        colors,
         names,
         strips: vec![
             Strip {
@@ -536,22 +536,32 @@ pub(super) fn losses_table<'a>(
 }
 
 /// What each lap compared would do first in a stop, as a target.
-pub(super) fn stop_advice<'a>(z: &vr_lab::brake::Zone, names: &[String]) -> Element<'a, Message> {
+pub(super) fn stop_advice<'a>(
+    z: &vr_lab::brake::Zone,
+    names: &[String],
+    colors: &[Color],
+) -> Element<'a, Message> {
     advice_list(
         (0..names.len())
             .map(|i| vr_lab::brake::advice(z, i))
             .collect(),
         names,
+        colors,
     )
 }
 
 /// What each lap compared would do first out of a corner, as a target.
-pub(super) fn exit_advice<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Element<'a, Message> {
+pub(super) fn exit_advice<'a>(
+    e: &vr_lab::exit::Exit,
+    names: &[String],
+    colors: &[Color],
+) -> Element<'a, Message> {
     advice_list(
         (0..names.len())
             .map(|i| vr_lab::exit::advice(e, i))
             .collect(),
         names,
+        colors,
     )
 }
 
@@ -632,7 +642,11 @@ pub(super) fn balance_body<'a>(
 }
 
 /// The lines of a corner from above, `height` tall.
-pub(super) fn line_map<'a>(c: &'a vr_lab::line::CornerLine, height: f32) -> Element<'a, Message> {
+pub(super) fn line_map<'a>(
+    c: &'a vr_lab::line::CornerLine,
+    colors: &'a [Color],
+    height: f32,
+) -> Element<'a, Message> {
     let legend = text("○ 切り始め　● 頂点　白が基準")
         .size(style::text::XS)
         .style(muted);
@@ -641,7 +655,7 @@ pub(super) fn line_map<'a>(c: &'a vr_lab::line::CornerLine, height: f32) -> Elem
         marks: (0..c.laps.len())
             .map(|i| vr_lab::line::marks(c, i))
             .collect(),
-        colors: &palette::LAPS,
+        colors,
     })
     .width(Fill)
     .height(height);
@@ -651,13 +665,14 @@ pub(super) fn line_map<'a>(c: &'a vr_lab::line::CornerLine, height: f32) -> Elem
 /// Each lap's metres inside the reference's line along a corner.
 pub(super) fn line_offsets<'a>(
     c: &'a vr_lab::line::CornerLine,
+    colors: &'a [Color],
     height: f32,
 ) -> Element<'a, Message> {
     let r = c.laps.first();
     canvas::Canvas::new(crate::corner_line::Offsets {
         grid: &c.grid,
         inside: &c.inside,
-        colors: &palette::LAPS,
+        colors,
         marks: [r.and_then(|r| r.turn_in_m), r.and_then(|r| r.apex_m)],
     })
     .width(Fill)
@@ -671,6 +686,7 @@ pub(super) fn line_offsets<'a>(
 pub(super) fn line_table<'a>(
     c: &vr_lab::line::CornerLine,
     names: &[String],
+    colors: &[Color],
 ) -> Element<'a, Message> {
     let head = |t: &str| {
         text(t.to_string())
@@ -712,7 +728,7 @@ pub(super) fn line_table<'a>(
         table = table.push(row![
             text(n.clone())
                 .size(style::text::SM)
-                .color(palette::LAPS[i % palette::LAPS.len()])
+                .color(palette::lap(colors, i))
                 .width(60),
             cell(if first {
                 at(l.turn_in_m)
@@ -748,7 +764,7 @@ pub(super) fn line_table<'a>(
                 row![
                     text(n.clone())
                         .size(style::text::SM)
-                        .color(palette::LAPS[i % palette::LAPS.len()])
+                        .color(palette::lap(colors, i))
                         .width(40),
                     badge("ライン").variant(badge::Variant::Outline),
                     text(said)
@@ -769,6 +785,7 @@ pub(super) fn corner_turning<'a>(
     c: &vr_lab::balance::CornerBalance,
     all: &[vr_lab::balance::CornerBalance],
     names: &[String],
+    colors: &[Color],
 ) -> Element<'a, Message> {
     let head = |t: &str| {
         text(t.to_string())
@@ -792,7 +809,7 @@ pub(super) fn corner_turning<'a>(
             row![
                 text(n.clone())
                     .size(style::text::SM)
-                    .color(palette::LAPS[i % palette::LAPS.len()])
+                    .color(palette::lap(colors, i))
                     .width(110)
             ],
             |r, d| {
@@ -818,7 +835,7 @@ pub(super) fn corner_turning<'a>(
                 row![
                     text(n.clone())
                         .size(style::text::SM)
-                        .color(palette::LAPS[i % palette::LAPS.len()])
+                        .color(palette::lap(colors, i))
                         .width(40),
                     badge(part).variant(badge::Variant::Outline),
                     text(said)
@@ -838,6 +855,7 @@ pub(super) fn corner_turning<'a>(
 pub(super) fn advice_list<'a>(
     each: Vec<Option<vr_lab::brake::Advice>>,
     names: &[String],
+    colors: &[Color],
 ) -> Element<'a, Message> {
     let mut advice = column![].spacing(6);
     for (i, (n, a)) in names.iter().zip(each).enumerate().skip(1) {
@@ -846,7 +864,7 @@ pub(super) fn advice_list<'a>(
                 row![
                     text(n.clone())
                         .size(style::text::SM)
-                        .color(palette::LAPS[i % palette::LAPS.len()])
+                        .color(palette::lap(colors, i))
                         .width(40),
                     badge(a.phase).variant(badge::Variant::Outline),
                     text(format!("{} s", signed(a.loss_s)))

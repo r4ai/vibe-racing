@@ -665,7 +665,7 @@ impl App {
                 let pid = pid.clone();
                 let graph = Graph {
                     grid: &p.overlay.grid,
-                    colors: &palette::LAPS[..p.keys.len().min(palette::LAPS.len())],
+                    colors: &p.colors,
                     names: &p.names,
                     strips,
                     window: p.window,
@@ -677,7 +677,7 @@ impl App {
                     time: None,
                 };
                 column![
-                    lap_legend(&p.names),
+                    lap_legend(&p.names, &p.colors),
                     canvas::Canvas::new(graph)
                         .width(Fill)
                         .height(60.0 + 110.0 * n),
@@ -689,10 +689,10 @@ impl App {
                 let (ix, iy) = (vr_lab::channels::info(x), vr_lab::channels::info(y));
                 let same = matches!((x.as_str(), y.as_str()), ("lat_g", "long_g"));
                 column![
-                    lap_legend(&p.names),
+                    lap_legend(&p.names, &p.colors),
                     canvas::Canvas::new(Scatter {
                         series: p.points(x, y),
-                        colors: &palette::LAPS[..p.keys.len().min(palette::LAPS.len())],
+                        colors: &p.colors,
                         x: (ix.label, ix.unit),
                         y: (iy.label, iy.unit),
                         same_scale: same,
@@ -811,12 +811,12 @@ impl App {
                 .align_y(Center);
                 column![
                     head,
-                    lap_legend(&p.names),
+                    lap_legend(&p.names, &p.colors),
                     // The plot is of the stop alone: the pointer does not
                     // move the board's, which is on distance.
                     stop_graph(
                         plot,
-                        &p.names,
+                        (&p.names, &p.colors),
                         None,
                         &p.cache,
                         Box::new(|_| Message::BrakeGraph(Interaction::Reset)),
@@ -824,7 +824,7 @@ impl App {
                         BRAKE_STRIPS,
                     ),
                     stop_losses(z, &p.names),
-                    stop_advice(z, &p.names),
+                    stop_advice(z, &p.names, &p.colors),
                 ]
                 .push(missing)
                 .spacing(8)
@@ -870,10 +870,10 @@ impl App {
                 .align_y(Center);
                 column![
                     head,
-                    lap_legend(&p.names),
+                    lap_legend(&p.names, &p.colors),
                     stop_graph(
                         plot,
-                        &p.names,
+                        (&p.names, &p.colors),
                         None,
                         &p.cache,
                         Box::new(|_| Message::BrakeGraph(Interaction::Reset)),
@@ -881,7 +881,7 @@ impl App {
                         EXIT_STRIPS,
                     ),
                     exit_losses(e, &p.names),
-                    exit_advice(e, &p.names),
+                    exit_advice(e, &p.names, &p.colors),
                 ]
                 .push(missing)
                 .spacing(8)
@@ -926,22 +926,27 @@ impl App {
                 .align_y(Center);
                 let side = narrow;
                 let pictures: Element<'a, Message> = if side {
-                    column![line_map(c, 180.0), line_offsets(c, 110.0)]
-                        .spacing(8)
-                        .into()
+                    column![
+                        line_map(c, &p.colors, 180.0),
+                        line_offsets(c, &p.colors, 110.0)
+                    ]
+                    .spacing(8)
+                    .into()
                 } else {
                     row![
-                        container(line_map(c, 220.0)).width(iced::Length::FillPortion(2)),
-                        container(line_offsets(c, 220.0)).width(iced::Length::FillPortion(3)),
+                        container(line_map(c, &p.colors, 220.0))
+                            .width(iced::Length::FillPortion(2)),
+                        container(line_offsets(c, &p.colors, 220.0))
+                            .width(iced::Length::FillPortion(3)),
                     ]
                     .spacing(12)
                     .into()
                 };
                 column![
                     head,
-                    lap_legend(&p.names),
+                    lap_legend(&p.names, &p.colors),
                     pictures,
-                    line_table(c, &p.names),
+                    line_table(c, &p.names, &p.colors),
                 ]
                 .push(missing)
                 .spacing(8)
@@ -976,7 +981,7 @@ impl App {
                 let mut col =
                     column![text(s.text(label)).size(style::text::XS).style(muted)].spacing(3);
                 for (i, m) in super::board::measured(node, p).into_iter().enumerate() {
-                    let swatch = palette::LAPS[i.min(palette::LAPS.len() - 1)];
+                    let swatch = palette::lap(&p.colors, i);
                     let mut line = row![
                         text(m.name).size(style::text::SM).color(swatch).width(30),
                         text(m.value)
@@ -1016,7 +1021,7 @@ impl App {
                 let same = super::board::alike(&shares);
                 let shares = if same { shares[..1].to_vec() } else { shares };
                 let mut t = column![
-                    lap_legend(&p.names),
+                    lap_legend(&p.names, &p.colors),
                     text(format!(
                         "{}（{}）ごとの時間の割合{}",
                         info.label,
@@ -1035,7 +1040,7 @@ impl App {
                     let mut bars = column![].spacing(1).width(Fill);
                     for (i, lap) in shares.iter().enumerate() {
                         let share = lap.get(k).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-                        let color = palette::LAPS[i.min(palette::LAPS.len() - 1)];
+                        let color = palette::lap(&p.colors, i);
                         let filled = (share * 1000.0).round() as u16;
                         bars = bars.push(
                             row![

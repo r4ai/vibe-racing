@@ -30,6 +30,7 @@ use crate::map::{self, Map};
 
 mod ai;
 mod board;
+mod colors;
 mod corners;
 mod dash;
 mod find;
@@ -258,6 +259,8 @@ pub struct View {
     pub line: map::Line,
     pub length: f64,
     pub names: Vec<String>,
+    /// Each lap's color, the same as on the board.
+    pub colors: Vec<iced::Color>,
     /// Where each named corner begins, for the graphs.
     pub marks: Vec<(String, f64)>,
     /// The middle of each named corner, for the map.
@@ -534,6 +537,7 @@ pub struct App {
     math: Vec<Definition>,
     math_input: String,
     coach: Coach,
+    colors: colors::Colors,
     /// The last run of the open session's car on its track.
     previous: Option<SessionRecord>,
     /// A reference lap kept across sessions of its track.
@@ -700,6 +704,7 @@ impl App {
             math,
             math_input: String::new(),
             coach: Coach::default(),
+            colors: colors::Colors::default(),
             previous: None,
             pinned: None,
             by_loss: true,
@@ -782,8 +787,51 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.step(message);
+        self.recolor();
         self.sync_dash();
         task
+    }
+
+    /// Gives each lap compared on screen its color: the tab's first, then
+    /// the board's in its panels' order. The loss map's run of laps is not
+    /// a pick, so it takes none.
+    fn recolor(&mut self) {
+        let mut ids: Vec<&PanelId> = self.coach.panels.keys().collect();
+        ids.sort();
+        let views = std::iter::once(&self.picked).chain(
+            ids.into_iter()
+                .map(|id| &self.coach.panels[id])
+                .filter(|p| !matches!(p.node, vr_lab::board::Node::LossMap { .. }))
+                .map(|p| &p.keys),
+        );
+        let mut shown: Vec<Key> = Vec::new();
+        for k in views.flat_map(|keys| keys.iter().skip(1)) {
+            if !shown.contains(k) {
+                shown.push(k.clone());
+            }
+        }
+        self.colors.assign(&shown);
+        if let Some(v) = self.view.as_mut() {
+            let c = self.colors.of(&v.keys);
+            if c != v.colors {
+                v.colors = c;
+                for cache in [
+                    &self.graph_cache,
+                    &self.scatter_cache,
+                    &self.brake_cache,
+                    &self.exit_cache,
+                ] {
+                    cache.clear();
+                }
+            }
+        }
+        for p in self.coach.panels.values_mut() {
+            let c = self.colors.of(&p.keys);
+            if c != p.colors {
+                p.colors = c;
+                p.cache.clear();
+            }
+        }
     }
 
     fn step(&mut self, message: Message) -> Task<Message> {
@@ -1628,6 +1676,7 @@ impl App {
             ideal,
             length,
             names,
+            colors: Vec::new(),
             marks,
             labels,
             adjustments,

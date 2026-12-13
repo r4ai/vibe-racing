@@ -5,7 +5,7 @@ use iced::widget::column;
 
 impl App {
     pub(super) fn lap_list(&self) -> Element<'_, Message> {
-        let colors = palette::LAPS;
+        let colors = self.colors.of(&self.picked);
         let best = self.best_s();
         let session = self
             .record
@@ -64,10 +64,10 @@ impl App {
                 lap: l.lap,
             };
             let at = self.picked.iter().position(|k| *k == key);
-            let swatch: Element<'_, Message> = match at {
-                Some(i) => container(Space::new().width(10).height(10))
+            let swatch: Element<'_, Message> = match at.map(|i| colors[i]) {
+                Some(c) => container(Space::new().width(10).height(10))
                     .style(move |_: &Theme| container::Style {
-                        background: Some(colors[i % colors.len()].into()),
+                        background: Some(c.into()),
                         border: iced::border::rounded(2),
                         ..Default::default()
                     })
@@ -172,7 +172,7 @@ impl App {
         }
         let scatter = Scatter {
             series: points,
-            colors: &palette::LAPS[..v.keys.len().min(palette::LAPS.len())],
+            colors: &v.colors,
             x: (ix.label, ix.unit),
             y: (iy.label, iy.unit),
             same_scale: self.pair.same_scale(),
@@ -184,7 +184,7 @@ impl App {
             legend = legend.push(
                 text(name.clone())
                     .size(style::text::XS)
-                    .color(palette::LAPS[i % palette::LAPS.len()]),
+                    .color(palette::lap(&v.colors, i)),
             );
         }
         column![
@@ -267,7 +267,7 @@ impl App {
         let strips = lap_strips(&v.overlay, &v.delta, &self.channels);
         let graph = Graph {
             grid: &v.overlay.grid,
-            colors: &palette::LAPS[..v.keys.len().min(palette::LAPS.len())],
+            colors: &v.colors,
             names: &v.names,
             strips,
             window: self.window,
@@ -294,12 +294,12 @@ impl App {
         let Some(v) = &self.view else {
             return (Space::new().into(), Space::new().into());
         };
-        let colors = palette::LAPS;
+        let colors = &v.colors;
         let map = Map {
             line: &v.line,
             window: self.window,
             cursor: self.cursor,
-            color: colors[1],
+            color: palette::LAPS[1],
             labels: &v.labels,
             stretches: &v.stretches,
             cache: &self.map_cache,
@@ -323,7 +323,7 @@ impl App {
             head = head.push(
                 text(name.clone())
                     .size(style::text::XS)
-                    .color(colors[k])
+                    .color(palette::lap(colors, k))
                     .width(62),
             );
         }
@@ -397,7 +397,7 @@ impl App {
                     text(signed(end))
                         .size(style::text::SM)
                         .font(font::mono())
-                        .color(colors[k + 1])
+                        .color(palette::lap(colors, k + 1))
                         .width(62),
                 )
             },
@@ -451,7 +451,7 @@ impl App {
     /// The zoomed stretch, lap by lap: the time through it first, then
     /// each channel's mean (by time), lowest and highest.
     pub(super) fn window_panel<'a>(&'a self, v: &'a View) -> Element<'a, Message> {
-        let colors = palette::LAPS;
+        let colors = &v.colors;
         // A column a lap, the reference first: the laps side by side.
         let cell = |t: String, k: usize| {
             text(t)
@@ -460,7 +460,7 @@ impl App {
                 .width(56)
                 .align_x(iced::alignment::Horizontal::Right)
                 .wrapping(iced::widget::text::Wrapping::None)
-                .color(colors[k % colors.len()])
+                .color(palette::lap(colors, k))
         };
         let laps = v.names.len();
         let heading = |t: String| text(t).size(style::text::XS).style(muted);
@@ -597,7 +597,7 @@ pub(super) fn lap_strips<'a>(
 }
 
 /// The laps of a panel in their colors, the reference marked.
-pub(super) fn lap_legend(names: &[String]) -> Element<'_, Message> {
+pub(super) fn lap_legend<'a>(names: &'a [String], colors: &[Color]) -> Element<'a, Message> {
     names
         .iter()
         .enumerate()
@@ -610,7 +610,7 @@ pub(super) fn lap_legend(names: &[String]) -> Element<'_, Message> {
                 })
                 .size(style::text::XS)
                 .font(font::mono())
-                .color(palette::LAPS[i % palette::LAPS.len()]),
+                .color(palette::lap(colors, i)),
             )
         })
         .into()

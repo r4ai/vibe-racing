@@ -1062,6 +1062,13 @@ fn answers_build_the_board_as_they_stream_in() {
     ));
     let _ = app.update(Message::BoardGraph(id.clone(), Interaction::Reset));
     assert_eq!(app.coach().panels[&other].window, (160.0, 260.0));
+    // The lap compared has the tab's color on the board too; the
+    // reference is white in both.
+    let (v, p) = (app.view.as_ref().unwrap(), &app.coach().panels[&id]);
+    assert_eq!((p.keys[1].lap, v.keys[1].lap), (3, 3));
+    assert_eq!(p.colors, v.colors);
+    assert_eq!(p.colors[0], crate::palette::LAPS[0]);
+    assert_ne!(p.colors[1], crate::palette::LAPS[0]);
     let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"g\",\"component\":\"LapGraph\",\"laps\":[\"L3\",\"best\"],\"channels\":[\"brake_pct\"],\"window\":[100.0,300.0]}]}}\n"));
     assert!(matches!(
         &app.coach().panels[&id].node,

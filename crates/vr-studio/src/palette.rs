@@ -35,6 +35,11 @@ pub const LAPS: [Color; 5] = [
     Color::from_rgb8(0xe8, 0x79, 0xf9),
 ];
 
+/// The `i`th lap's color of `colors`; past them, the palette's.
+pub fn lap(colors: &[Color], i: usize) -> Color {
+    colors.get(i).copied().unwrap_or(LAPS[i % LAPS.len()])
+}
+
 /// Red for time lost, green for time gained, grey within 5 ms.
 pub fn gain(d: f64) -> Color {
     if d > 0.005 {

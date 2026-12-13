@@ -25,6 +25,8 @@ pub struct LapPanel {
     pub node: Node,
     pub keys: Vec<Key>,
     pub names: Vec<String>,
+    /// Each lap's color, the same in every panel and tab.
+    pub colors: Vec<iced::Color>,
     pub overlay: Overlay,
     /// Each lap behind the first at each distance.
     pub delta: Vec<Vec<f64>>,
@@ -502,6 +504,7 @@ pub fn panel(
         node: node.clone(),
         keys,
         names,
+        colors: Vec::new(),
         overlay,
         delta,
         line,
