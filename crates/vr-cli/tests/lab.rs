@@ -83,7 +83,7 @@ fn lab_commands_print_the_kept_race() {
     let library = out(dir, &["library"]);
     assert!(
         library.starts_with(&format!(
-            "1. {ID} | Demo Raceway - GP | GT3 Demo | laps 3 | best 1:29.383 | "
+            "1. {ID} | Demo Raceway - GP | GT3 Demo | laps 3 | best 1:29.750 | "
         )),
         "{library}"
     );

@@ -19,9 +19,10 @@ pub struct Entry {
     pub track: Option<String>,
     pub car: Option<String>,
     pub laps: usize,
+    /// The fastest lap that counts for pace ([`crate::sheet::counts`]), as
+    /// the analysis heads it; the game's best where none counts.
     pub best_lap_s: Option<f64>,
-    /// Mean of the laps that were not in the pits, off the track or under
-    /// yellow.
+    /// Mean of the laps that count for pace, the same laps.
     pub clean_lap_s: Option<f64>,
     pub note: Option<String>,
     pub tags: Vec<String>,
@@ -43,14 +44,31 @@ impl Entry {
             track: r.track.clone(),
             car: r.car.clone(),
             laps: r.laps_completed,
-            best_lap_s: r.best_lap_s(),
-            clean_lap_s: r.avg_clean_lap_s(),
+            best_lap_s: best(r),
+            clean_lap_s: clean_mean(r),
             note: r.note.clone(),
             tags: r.tags.clone(),
             has_lake: lake.join("telemetry").is_dir(),
             bytes: size(store, &r.id),
         }
     }
+}
+
+/// The fastest lap that counts for pace, else the game's best.
+fn best(r: &SessionRecord) -> Option<f64> {
+    crate::race::best_lap(r).or(r.best_lap_s())
+}
+
+/// Mean of the laps that count for pace.
+fn clean_mean(r: &SessionRecord) -> Option<f64> {
+    let t: Vec<f64> = r
+        .laps
+        .iter()
+        .zip(crate::sheet::counts(r))
+        .filter(|(_, c)| *c)
+        .filter_map(|(l, _)| l.time_s)
+        .collect();
+    (!t.is_empty()).then(|| t.iter().sum::<f64>() / t.len() as f64)
 }
 
 /// What a person narrows the library to. Empty fields keep everything.
@@ -180,6 +198,24 @@ pub fn kind_label(kind: SessionKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_list_reads_the_laps_as_the_analysis_does() {
+        use crate::race::tests::{lap, record};
+        let mut r = record();
+        r.laps = (1..=4).map(|n| lap(n, 90.0 * f64::from(n))).collect();
+        for (l, t) in r.laps.iter_mut().zip([88.0, 91.0, 90.0, 95.0]) {
+            l.time_s = Some(t);
+            (l.pit, l.caution, l.invalid) = (false, false, false);
+        }
+        // Lap 1 is the first: quickest, but not the best, nor in the mean.
+        assert_eq!(best(&r), Some(90.0));
+        assert_eq!(clean_mean(&r), Some(92.0));
+        // Nothing counts: the game's best, and no mean.
+        r.laps.truncate(1);
+        assert_eq!(best(&r), Some(88.0));
+        assert_eq!(clean_mean(&r), None);
+    }
 
     fn entry(id: &str, track: &str, car: &str, tags: &[&str], note: Option<&str>) -> Entry {
         Entry {

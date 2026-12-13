@@ -481,13 +481,13 @@ pub fn gaps(log: &[LapLog]) -> [Vec<(f64, f64)>; 2] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use vr_core::SetupItem;
     use vr_engine::LapRecord;
 
     use super::*;
 
-    fn record() -> SessionRecord {
+    pub(crate) fn record() -> SessionRecord {
         SessionRecord {
             id: "s".into(),
             game: "synthetic".into(),
@@ -526,7 +526,7 @@ mod tests {
         }
     }
 
-    fn lap(n: i32, end: f64) -> LapRecord {
+    pub(crate) fn lap(n: i32, end: f64) -> LapRecord {
         LapRecord {
             lap: n,
             time_s: Some(90.0),
