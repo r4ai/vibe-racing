@@ -686,6 +686,15 @@ pub(crate) mod tests {
         r.events
             .push(event(900.0, EventKind::OffTrack { lap: Some(8) }));
         assert_eq!(crate::sheet::counts(&r).len(), 7);
+        // The lap out of the pits is left out like the first: with 3
+        // clean, it is still the out lap after 2; 4 clean counts again.
+        r.laps[2].caution = false;
+        r.laps[2].invalid = false;
+        r.events.clear();
+        assert_eq!(
+            crate::sheet::counts(&r),
+            [false, false, false, true, true, true, false]
+        );
     }
 
     #[test]

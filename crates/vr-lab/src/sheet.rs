@@ -216,16 +216,18 @@ pub fn ideal_by_corner(track: Option<&str>, laps: &[LapData]) -> Option<f64> {
 }
 
 /// Whether each lap of a session counts for pace, the rule of every
-/// screen: timed, not the first, and nothing on it ([`LapLog::compromised`]:
-/// the pits, a flag, an incident, a time taken away).
+/// screen: timed, not the first, not the one out of the pits (cold tyres,
+/// full tank, like the first), and nothing on it
+/// ([`LapLog::compromised`]: the pits, a flag, an incident, a time taken
+/// away).
 ///
 /// [`LapLog::compromised`]: crate::race::LapLog::compromised
 pub fn counts(r: &vr_engine::SessionRecord) -> Vec<bool> {
-    crate::race::log(r)
-        .iter()
+    let log = crate::race::log(r);
+    log.iter()
         .take(r.laps.len())
         .enumerate()
-        .map(|(k, l)| k > 0 && l.time_s.is_some() && !l.compromised())
+        .map(|(k, l)| k > 0 && !log[k - 1].pit && l.time_s.is_some() && !l.compromised())
         .collect()
 }
 

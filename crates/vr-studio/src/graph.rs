@@ -213,6 +213,15 @@ pub(crate) fn ticks((a, b): (f64, f64)) -> Vec<f64> {
         .collect()
 }
 
+/// The ticks of a strip: a stepped channel (a gear) has whole ones only.
+pub(crate) fn strip_ticks(range: (f64, f64), stepped: bool) -> Vec<f64> {
+    let mut t = ticks(range);
+    if stepped {
+        t.retain(|v| v.fract().abs() < 1e-9);
+    }
+    t
+}
+
 /// A tick with the places its step needs.
 pub(crate) fn tick_text(v: f64, ticks: &[f64]) -> String {
     let step = match ticks {
@@ -699,7 +708,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                     Stroke::default().with_color(t.border).with_width(1.0),
                 );
                 // Round values at the left, with faint lines; zero stronger.
-                let ticks = ticks(*range);
+                let ticks = strip_ticks(*range, strip.stepped);
                 for v in &ticks {
                     let y = y_of(r, *range, *v);
                     let strong = strip.zero && v.abs() < 1e-9;
@@ -991,6 +1000,10 @@ mod tests {
         let t = ticks((-0.04, 0.19));
         assert_eq!(t, [0.0, 0.1]);
         assert_eq!(ticks((-0.31, 0.31)), [-0.2, 0.0, 0.2]);
+        // A gear from 5 to 7 is ticked at its gears, not between them.
+        assert_eq!(ticks((5.0, 7.0)), [5.0, 5.5, 6.0, 6.5, 7.0]);
+        assert_eq!(strip_ticks((5.0, 7.0), true), [5.0, 6.0, 7.0]);
+        assert_eq!(strip_ticks((5.0, 7.0), false).len(), 5);
         assert_eq!(tick_text(t[1], &t), "0.1");
         assert_eq!(tick_text(100.0, &[0.0, 50.0]), "100");
     }

@@ -78,45 +78,44 @@ impl App {
             }
             let best = r.clean && r.time_s.is_some() && r.time_s == s.best_s;
             let dim = !r.clean;
-            let mut line =
-                row![
-                    text(format!("L{}", r.lap))
-                        .size(style::text::SM)
-                        .font(font::mono())
-                        .style(if dim { muted } else { text::default })
-                        .width(44)
-                        .align_x(iced::alignment::Horizontal::Right),
-                    text(r.time_s.map_or("--".into(), fmt_lap))
-                        .size(style::text::SM)
-                        .font(if best { font::semibold() } else { font::mono() })
-                        .style(move |t: &Theme| {
-                            if best {
-                                text::Style {
-                                    color: Some(purple),
-                                }
-                            } else if dim {
-                                muted(t)
-                            } else {
-                                text::default(t)
-                            }
-                        })
-                        .width(84)
-                        .align_x(iced::alignment::Horizontal::Right),
-                    text(r.gap_s.filter(|_| r.clean).map_or(String::new(), |g| {
-                        if g.abs() < 0.0005 {
-                            "最速".into()
-                        } else {
-                            signed(g)
-                        }
-                    }))
+            let mut line = row![
+                text(format!("L{}", r.lap))
                     .size(style::text::SM)
                     .font(font::mono())
-                    .style(muted)
-                    .width(64)
+                    .style(if dim { muted } else { text::default })
+                    .width(44)
                     .align_x(iced::alignment::Horizontal::Right),
-                ]
-                .spacing(8)
-                .align_y(Center);
+                text(r.time_s.map_or("--".into(), fmt_lap))
+                    .size(style::text::SM)
+                    .font(if best { font::semibold() } else { font::mono() })
+                    .style(move |t: &Theme| {
+                        if best {
+                            text::Style {
+                                color: Some(purple),
+                            }
+                        } else if dim {
+                            muted(t)
+                        } else {
+                            text::default(t)
+                        }
+                    })
+                    .width(84)
+                    .align_x(iced::alignment::Horizontal::Right),
+                text(r.gap_s.filter(|_| r.clean).map_or(String::new(), |g| {
+                    if g.abs() < 0.0005 {
+                        "最速".into()
+                    } else {
+                        signed(g)
+                    }
+                }))
+                .size(style::text::SM)
+                .font(font::mono())
+                .style(muted)
+                .width(64)
+                .align_x(iced::alignment::Horizontal::Right),
+            ]
+            .spacing(8)
+            .align_y(Center);
             for (k, v) in r.sectors.iter().enumerate() {
                 let fastest =
                     r.clean && v.is_some() && *v == s.best_sectors.get(k).copied().flatten();
