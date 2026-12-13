@@ -84,7 +84,12 @@ impl App {
                 text("車").size(style::text::XS).style(muted).width(Fill),
                 head("周", 40.0),
                 head("差", 72.0),
-                head("ベスト", 80.0),
+                // The game's record of every car: lap 1 counts there, so it
+                // can be under the header's best, which leaves lap 1 out.
+                tooltip(
+                    head("公式ベスト", 80.0),
+                    "ゲームの記録。1 周目も含むので、上のベスト（ペースに数える周だけ）と違うことがあります",
+                ),
             ]
             .spacing(10)
         ]

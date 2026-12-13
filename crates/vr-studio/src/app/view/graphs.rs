@@ -16,9 +16,13 @@ impl App {
         let mut list = column![
             row![
                 text("周").size(style::text::SM).font(font::medium()),
-                text(format!("{} / {} を比較", self.picked.len(), MAX_LAPS))
-                    .size(style::text::XS)
-                    .style(muted),
+                text(format!(
+                    "{} 周を比較（最大 {}）",
+                    self.picked.len(),
+                    MAX_LAPS
+                ))
+                .size(style::text::XS)
+                .style(muted),
                 Space::new().width(Fill),
                 // Keeps the reference for the next session of the track.
                 icon_button(lucide::ANCHOR)
@@ -81,11 +85,14 @@ impl App {
             };
             // Pit and invalid laps say so in place of the gap to the best.
             let note = if l.pit {
-                "PIT".to_string()
+                "ピット".to_string()
             } else if l.invalid {
                 "無効".to_string()
             } else if l.first {
                 "1周目".to_string()
+            } else if !l.clean {
+                // A flag or an incident: no gap to a best it is not held to.
+                "除外".to_string()
             } else {
                 delta
             };
@@ -466,7 +473,7 @@ impl App {
             let parts: Vec<String> = count.iter().map(|(l, n)| format!("L{l} {n}区間")).collect();
             summary = summary.push(
                 text(format!(
-                    "選択周の理論ベスト {}（{}）",
+                    "選んだ周の区間をつないだ {}（{}）",
                     fmt_lap(i.time_s),
                     parts.join("、")
                 ))

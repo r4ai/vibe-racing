@@ -78,42 +78,45 @@ impl App {
             }
             let best = r.clean && r.time_s.is_some() && r.time_s == s.best_s;
             let dim = !r.clean;
-            let mut line = row![
-                text(format!("L{}", r.lap))
+            let mut line =
+                row![
+                    text(format!("L{}", r.lap))
+                        .size(style::text::SM)
+                        .font(font::mono())
+                        .style(if dim { muted } else { text::default })
+                        .width(44)
+                        .align_x(iced::alignment::Horizontal::Right),
+                    text(r.time_s.map_or("--".into(), fmt_lap))
+                        .size(style::text::SM)
+                        .font(if best { font::semibold() } else { font::mono() })
+                        .style(move |t: &Theme| {
+                            if best {
+                                text::Style {
+                                    color: Some(purple),
+                                }
+                            } else if dim {
+                                muted(t)
+                            } else {
+                                text::default(t)
+                            }
+                        })
+                        .width(84)
+                        .align_x(iced::alignment::Horizontal::Right),
+                    text(r.gap_s.filter(|_| r.clean).map_or(String::new(), |g| {
+                        if g.abs() < 0.0005 {
+                            "最速".into()
+                        } else {
+                            signed(g)
+                        }
+                    }))
                     .size(style::text::SM)
                     .font(font::mono())
-                    .style(if dim { muted } else { text::default })
-                    .width(44)
+                    .style(muted)
+                    .width(64)
                     .align_x(iced::alignment::Horizontal::Right),
-                text(r.time_s.map_or("--".into(), fmt_lap))
-                    .size(style::text::SM)
-                    .font(if best { font::semibold() } else { font::mono() })
-                    .style(move |t: &Theme| {
-                        if best {
-                            text::Style {
-                                color: Some(purple),
-                            }
-                        } else if dim {
-                            muted(t)
-                        } else {
-                            text::default(t)
-                        }
-                    })
-                    .width(84)
-                    .align_x(iced::alignment::Horizontal::Right),
-                text(r.gap_s.map_or("--".into(), |g| if g.abs() < 0.0005 {
-                    "最速".into()
-                } else {
-                    signed(g)
-                }))
-                .size(style::text::SM)
-                .font(font::mono())
-                .style(muted)
-                .width(64)
-                .align_x(iced::alignment::Horizontal::Right),
-            ]
-            .spacing(8)
-            .align_y(Center);
+                ]
+                .spacing(8)
+                .align_y(Center);
             for (k, v) in r.sectors.iter().enumerate() {
                 let fastest =
                     r.clean && v.is_some() && *v == s.best_sectors.get(k).copied().flatten();
@@ -137,7 +140,7 @@ impl App {
                 line = line.push(badge("インシデント").variant(badge::Variant::Secondary));
             }
             if r.pit {
-                line = line.push(badge("PIT").variant(badge::Variant::Secondary));
+                line = line.push(badge("ピット").variant(badge::Variant::Secondary));
             }
             if r.invalid {
                 line = line.push(badge("無効").variant(badge::Variant::Destructive));
@@ -174,11 +177,11 @@ impl App {
         );
         let foot = row![
             text(format!(
-                "ベスト {} · ベストセクター {} · 理論ベスト セクター {} / コーナー {}",
+                "ベスト {} · ベストセクター {} · 理論ベスト {}（セクターをつなぐと {}）",
                 s.best_s.map_or("--".into(), fmt_lap),
                 sectors.join(" / "),
-                s.ideal_s.map_or("--".into(), fmt_lap),
                 s.ideal_by_corner_s.map_or("--".into(), fmt_lap),
+                s.ideal_s.map_or("--".into(), fmt_lap),
             ))
             .size(style::text::XS)
             .style(muted),
@@ -200,7 +203,7 @@ impl App {
         let pace = vr_lab::pace::pace(&s.rows);
         if let Some(t) = lap_times_chart(s, &self.trend_cache, 220.0) {
             let chart = column![
-                lap_times_legend(),
+                lap_times_legend(s),
                 t.height(if many {
                     iced::Length::Fixed(220.0)
                 } else {
@@ -348,14 +351,18 @@ pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
 /// The run's lap times: the pace of the clean laps joined, the others
 /// (first lap, pits, flags) as grey points.
 /// What the lap-time chart draws, wherever it is.
-pub(super) fn lap_times_legend<'a>() -> Element<'a, Message> {
-    row![
-        swatch(Color::from_rgb8(0xfa, 0xfa, 0xfa), "タイム"),
-        swatch(crate::palette::DERIVED, "燃料補正"),
-        dot(Color::from_rgb8(0xd4, 0xd4, 0xd8), "除外周"),
-    ]
-    .spacing(16)
-    .into()
+/// The legend of the lap times, naming only what is drawn: no fuel line
+/// without a pace to correct.
+pub(super) fn lap_times_legend<'a>(s: &Sheet) -> Element<'a, Message> {
+    row![swatch(Color::from_rgb8(0xfa, 0xfa, 0xfa), "タイム")]
+        .push(
+            vr_lab::pace::pace(&s.rows)
+                .is_some()
+                .then(|| swatch(crate::palette::DERIVED, "燃料補正")),
+        )
+        .push(dot(Color::from_rgb8(0xd4, 0xd4, 0xd8), "除外周"))
+        .spacing(16)
+        .into()
 }
 
 pub(super) fn lap_times_chart<'a>(
@@ -409,7 +416,7 @@ pub(super) fn lap_times_chart<'a>(
             series,
             colors: &COLORS,
             x: ("周".into(), ""),
-            y: ("タイム".into(), crate::scatter::LAP),
+            y: (String::new(), crate::scatter::LAP),
             same_scale: false,
             joined,
             cache,

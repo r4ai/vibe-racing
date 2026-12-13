@@ -1159,7 +1159,7 @@ impl App {
             Node::LapTimes {} => match (&self.sheet, self.coach().trends.get(&pid)) {
                 (Some(sheet), Some(cache)) => {
                     match lap_times_chart(sheet, cache, tall(200.0, 70.0)) {
-                        Some(c) => column![lap_times_legend(), c].spacing(6).into(),
+                        Some(c) => column![lap_times_legend(sheet), c].spacing(6).into(),
                         None => Space::new().into(),
                     }
                 }

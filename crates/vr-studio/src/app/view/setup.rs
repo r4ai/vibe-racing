@@ -41,7 +41,10 @@ impl App {
         };
         let amber = crate::palette::MARK;
         let rows = self.setup_rows();
-        let title = format!("セットアップ {}", setup.name.as_deref().unwrap_or(""));
+        let title = match setup.name.as_deref() {
+            Some(n) => format!("セットアップ「{n}」"),
+            None => "セットアップ".to_string(),
+        };
         let mut items = column![text(title).font(font::semibold())].spacing(2);
         if let Some(p) = &self.previous {
             let changed = rows.iter().filter(|r| r.before.is_some()).count();
