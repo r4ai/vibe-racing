@@ -1,0 +1,355 @@
+//! Renders the studio headlessly to PNG files over a demo race, for
+//! reviewing the screens without a game.
+//!
+//! ```sh
+//! ICED_TEST_BACKEND=tiny-skia cargo run -p vr-studio --example screens
+//! ```
+//!
+//! Writes `target/snapshots/vr-studio-<scene>-tiny-skia.png`.
+
+use iced::{Size, Theme};
+use iced_test::simulator::Simulator;
+use shadcn_iced::Mode;
+use vr_core::Capabilities;
+use vr_engine::{RaceState, SessionRecord, SourceKind};
+use vr_replay::{SynthConfig, synth_frames};
+use vr_server::SessionStore;
+use vr_server::lake::Writer;
+use vr_studio::app::{Ai, App, Message, Mode as Show, Pair, Panel, Preset, Screen};
+use vr_studio::graph::Interaction;
+
+fn settings() -> iced::Settings {
+    let mut fonts = shadcn_iced::font::all();
+    fonts.extend(
+        vr_studio::fonts::FILES
+            .iter()
+            .map(|f| std::borrow::Cow::Borrowed(*f)),
+    );
+    shadcn_iced::font::set_sans(vr_studio::fonts::FAMILY);
+    iced::Settings {
+        fonts,
+        default_font: shadcn_iced::font::sans(),
+        ..Default::default()
+    }
+}
+
+/// A demo race of `laps` laps kept in `dir` as `vr serve` keeps it.
+fn keep(dir: &std::path::Path, id: &str, laps: i32, epoch_ms: i64) {
+    let cfg = SynthConfig {
+        laps,
+        cars: 4,
+        epoch_ms,
+        ..SynthConfig::demo()
+    };
+    let mut state = RaceState::new("synthetic", SourceKind::Synthetic, Capabilities::ALL);
+    let mut lake = Writer::new().unwrap();
+    for (i, f) in synth_frames(cfg, Some(f64::from(laps) * 91.0))
+        .into_iter()
+        .enumerate()
+    {
+        lake.push(&f);
+        state.ingest(f);
+        if i % 6000 == 5999 {
+            lake.flush(dir, id).unwrap();
+        }
+    }
+    lake.flush(dir, id).unwrap();
+    let mut r = SessionRecord::of(&state).unwrap();
+    r.id = id.into();
+    r.tags = vec!["demo".into(), "baseline".into()];
+    // Brake bias moved back a step on the second lap, 30 s into it.
+    if let Some(start) = r.laps.first().map(|l| l.session_time_s) {
+        r.adjustments = vec![vr_engine::Adjustment {
+            session_time_s: start + 30.0,
+            lap: Some(2),
+            control: "ブレーキバランス".into(),
+            from: 56.5,
+            to: 56.0,
+        }];
+    }
+    // The garage of a GT3 car, as a game tells it.
+    let item = |path: &str, value: &str| vr_core::SetupItem {
+        path: path.into(),
+        value: value.into(),
+    };
+    r.setup = Some(vr_core::Setup {
+        name: Some("baseline".into()),
+        modified: Some(false),
+        passed_tech: Some(true),
+        items: vec![
+            item("Tyres/LeftFront/ColdPressure", "1.65 bar"),
+            item("Tyres/RightFront/ColdPressure", "1.65 bar"),
+            item("Chassis/Front/ArbBlades", "3"),
+            item("Chassis/Front/RideHeight", "52 mm"),
+            item("Chassis/Rear/WingAngle", "7 deg"),
+            item("Chassis/Rear/RideHeight", "68 mm"),
+            item("Brakes/BrakeBias", "56.0%"),
+        ],
+        unavailable: Vec::new(),
+    });
+    SessionStore::new(dir).save(r).unwrap();
+    lake.seal(dir, id).unwrap();
+}
+
+fn redraw(ui: &mut Simulator<'_, Message>) {
+    let _ = ui.simulate([iced::Event::Window(iced::window::Event::RedrawRequested(
+        iced::time::Instant::now(),
+    ))]);
+}
+
+fn render(name: &str, app: &App, theme: &Theme) {
+    render_at(name, app, theme, 900.0);
+}
+
+/// A taller window, to see a whole board at once.
+fn render_at(name: &str, app: &App, theme: &Theme, height: f32) {
+    let size = Size::new(1440.0, height);
+    let mut ui = Simulator::with_size(settings(), size, app.view());
+    redraw(&mut ui);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    redraw(&mut ui);
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
+    std::fs::create_dir_all(&out).unwrap();
+    let path = out.join(format!("vr-studio-{name}.png"));
+    let _ = std::fs::remove_file(&path);
+    let written = out.join(format!("vr-studio-{name}-tiny-skia.png"));
+    let _ = std::fs::remove_file(&written);
+    ui.snapshot(theme).unwrap().matches_image(&path).unwrap();
+    println!("{}", written.display());
+}
+
+/// Does what the tasks of a message would do, here and now.
+fn settle(app: &mut App, store: &SessionStore) {
+    for _ in 0..4 {
+        let pending = app.pending();
+        if pending.is_empty() {
+            break;
+        }
+        for k in pending {
+            let r = vr_studio::app::load_lap(store, &k);
+            let _ = app.update(Message::Loaded(k, r));
+        }
+    }
+}
+
+fn main() {
+    let theme = shadcn_iced::theme::zinc(Mode::Dark).build();
+    // To try a real agent on the demo: `VR_SCREENS_DIR` keeps the demo
+    // sessions there (for `VR_SESSIONS=... vr lab ...`), `VR_SCREENS_BRIEF`
+    // writes what the agent would be told, and `VR_SCREENS_ANSWER` draws
+    // its answer, read from a file, in place of the one written here.
+    let temp = tempfile::tempdir().unwrap();
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    let kept = env("VR_SCREENS_DIR").map(std::path::PathBuf::from);
+    if let Some(k) = &kept {
+        std::fs::create_dir_all(k).unwrap();
+    }
+    let dir = kept.as_deref().unwrap_or(temp.path());
+    let store = SessionStore::new(dir);
+
+    let mut empty = App::new(store.clone());
+    let _ = empty.update(Message::Library(Ok(Vec::new())));
+    render("empty", &empty, &theme);
+
+    keep(
+        dir,
+        "20261210-090000-race-demo-raceway",
+        6,
+        1_797_000_000_000,
+    );
+    keep(
+        dir,
+        "20261210-100000-race-demo-raceway",
+        4,
+        1_797_003_600_000,
+    );
+
+    let mut app = App::new(store.clone());
+    let _ = app.update(Message::Library(vr_studio::app::load_library(&store)));
+    let _ = app.update(Message::Opened(vr_studio::app::open_session(
+        &store,
+        "20261210-090000-race-demo-raceway",
+    )));
+    settle(&mut app, &store);
+    let id = "20261210-090000-race-demo-raceway";
+    let _ = app.update(Message::Sheet(
+        id.into(),
+        vr_studio::app::load_sheet(&store, id),
+    ));
+    render("overview", &app, &theme);
+    // The same laps against the reference lap's time.
+    let _ = app.update(Message::TimeAxis(true));
+    render("time-axis", &app, &theme);
+    let _ = app.update(Message::TimeAxis(false));
+
+    // A third lap, the cursor at the braking for T1, zoomed on it.
+    let _ = app.update(Message::Toggle(5));
+    settle(&mut app, &store);
+    let _ = app.update(Message::Segment(1));
+    let _ = app.update(Message::Graph(Interaction::Hover(Some(905.0))));
+    render("corner", &app, &theme);
+
+    // The graphs alone, the panels put away.
+    let _ = app.update(Message::Panel(Panel::Laps));
+    let _ = app.update(Message::Panel(Panel::Side));
+    render("focus", &app, &theme);
+    let _ = app.update(Message::Panel(Panel::Laps));
+    let _ = app.update(Message::Panel(Panel::Side));
+
+    // The sessions kept, on their own screen.
+    let _ = app.update(Message::Screen(Screen::Library));
+    render("library", &app, &theme);
+    let _ = app.update(Message::Screen(Screen::Analysis));
+
+    // The grip used through T1, and the brake against the speed.
+    let _ = app.update(Message::Mode(Show::Scatter));
+    render("grip", &app, &theme);
+    let _ = app.update(Message::Pair(Pair::Braking));
+    render("braking", &app, &theme);
+
+    // How each lap brakes: the stop that cost the most, the pointer on
+    // its shape.
+    let _ = app.update(Message::Mode(Show::Brakes));
+    let _ = app.update(Message::BrakeGraph(Interaction::Hover(Some(0.4))));
+    render("brakes", &app, &theme);
+    render_at("brakes-tall", &app, &theme, 3200.0);
+
+    let _ = app.update(Message::Mode(Show::Sheet));
+    render("sheet", &app, &theme);
+    let _ = app.update(Message::Mode(Show::Race));
+    render("race", &app, &theme);
+    // Against the run before, with the wing one click up.
+    let r = vr_studio::app::open_session(&store, id).unwrap();
+    let mut before = (*r).clone();
+    before.started_ms -= 86_400_000;
+    if let Some(s) = before.setup.as_mut() {
+        s.items[4].value = "6 deg".into();
+        s.items[6].value = "56.5%".into();
+    }
+    let _ = app.update(Message::Previous(id.into(), Some(Box::new(before))));
+    let _ = app.update(Message::Mode(Show::Setup));
+    render("setup", &app, &theme);
+    // The AI beside the setup: questions about the setup to start from.
+    let _ = app.update(Message::Graph(Interaction::Reset));
+    let _ = app.update(Message::Ai(Ai::Side));
+    render("dock-setup", &app, &theme);
+    let _ = app.update(Message::Ai(Ai::Closed));
+    let _ = app.update(Message::Mode(Show::Graphs));
+
+    // A channel worked out from two others.
+    let _ = app.update(Message::MathInput(
+        "pedals = throttle_pct - brake_pct".into(),
+    ));
+    let _ = app.update(Message::AddMath);
+    render("math", &app, &theme);
+
+    let _ = app.update(Message::Graph(Interaction::Reset));
+    let _ = app.update(Message::Preset(Preset::Tyres));
+    let _ = app.update(Message::Graph(Interaction::Hover(Some(2600.0))));
+    render("tyres", &app, &theme);
+
+    // The AI beside the graphs: empty with the stretch zoomed on as the
+    // first question, then an answer built as panels; then the board
+    // over the whole middle.
+    use vr_agent::agent::{AgentEvent, AgentLink, ToolState};
+    use vr_studio::coach::Event;
+    let mut app = app.with_coach(std::sync::Arc::new(|| AgentLink::failed(String::new())));
+    let _ = app.update(Message::Preset(Preset::Driver));
+    let _ = app.update(Message::Graph(Interaction::Reset));
+    let _ = app.update(Message::Segment(4));
+    let _ = app.update(Message::Ai(Ai::Side));
+    render("dock-empty", &app, &theme);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let _ = app.update(Message::Coach(Event::Ready(tx)));
+    let agent = |e| Message::Coach(Event::Agent(e));
+    let _ = app.update(agent(AgentEvent::Ready {
+        name: "claude-agent-acp".into(),
+    }));
+    let question = std::env::var("VR_SCREENS_QUESTION")
+        .unwrap_or_else(|_| "一番タイムを失っているコーナーを、ベストと比べて見せて".into());
+    if let Some(path) = env("VR_SCREENS_BRIEF") {
+        let told = format!("{}\n\n{}", vr_studio::coach::primer(), app.brief(&question));
+        std::fs::write(path, told).unwrap();
+    }
+    let _ = app.update(Message::CoachInput(question));
+    let _ = app.update(Message::Ask);
+    let answer = r#"L2 は T5 のブレーキが 2 m 早く、ここで 0.040 秒失っています。
+```a2ui
+{"version":"1.0","createSurface":{"surfaceId":"t5","catalogId":"vr:telemetry/1","metadata":{"title":"T5 のブレーキング（L2 とベスト）"}}}
+{"version":"1.0","updateComponents":{"surfaceId":"t5","components":[{"id":"root","component":"Column","children":["todo","stats","graph","bottom","hist","corners","actions"]},{"id":"todo","component":"Callout","text":"次の走行: T5 のブレーキを 2 m 奥へ。減速 G は同じなので止まれます"},{"id":"stats","component":"Row","children":["loss","brake","vmin"]},{"id":"loss","component":"Measure","label":"T5 の通過時間","laps":["best","L2"],"stat":"time","window":[2400,2850]},{"id":"brake","component":"Stat","label":"ブレーキ開始","value":"2 m 早い","delta":"減速 G は同じ","source":"vr lab trace last:1 last:2 --channel brake_pct"},{"id":"vmin","component":"Measure","label":"T5 の最低速度","laps":["best","L2"],"stat":"min","channel":"speed_kmh","window":[2400,2850]},{"id":"graph","component":"LapGraph","laps":["best","L2"],"channels":["speed_kmh","brake_pct","throttle_pct"],"window":[2400,2850]},{"id":"bottom","component":"Row","children":["map","gg"]},{"id":"hist","component":"Histogram","laps":["best","L2"],"channel":"brake_pct","bins":5,"window":[2400,2850]},{"id":"corners","component":"CornerTable","laps":["best","L2","L3","L4"]},{"id":"map","component":"TrackMap","laps":["L2"],"window":[2400,2850]},{"id":"gg","component":"Scatter","laps":["best","L2"],"x":"brake_pct","y":"long_g","window":[2400,2850]},{"id":"actions","component":"Row","children":["t9","why"]},{"id":"t9","component":"Button","child":"t9_label","action":{"event":{"name":"next_corner","userMessage":"次に損の大きい T9 も見る","context":{"corner":"T9"}}}},{"id":"t9_label","component":"Text","text":"次に損の大きい T9 も見る"},{"id":"why","component":"Button","child":"why_label","action":{"event":{"name":"explain","userMessage":"なぜ早く踏むのか","context":{"corner":"T5"}}}},{"id":"why_label","component":"Text","text":"なぜ早く踏むのか"}]}}
+{"version":"1.0","updateDataModel":{"surfaceId":"t5","path":"/loss","value":"+0.040 s"}}
+{"version":"1.0","createSurface":{"surfaceId":"pace","catalogId":"vr:telemetry/1","metadata":{"title":"ペースの推移"}}}
+{"version":"1.0","updateComponents":{"surfaceId":"pace","components":[{"id":"root","component":"Column","children":["times","note","table","tyres","platform","setup"]},{"id":"platform","component":"Platform","laps":["L2","L3","L4","L5"]},{"id":"tyres","component":"TyreWindow","laps":["L2","L3","L4","L5"]},{"id":"setup","component":"SetupDiff"},{"id":"times","component":"LapTimes"},{"id":"note","component":"Text","text":"L2 から L5 まで周ごとに約 0.15 秒落ちています。推測: タイヤ温度は安定しているので、タイヤより T5 の進入（表の右列）が効いています。","variant":"caption"},{"id":"table","component":"Table","columns":["周","タイム","ベストとの差","T5 の損"],"rows":{"@path":"/rows"},"source":"vr lab sheet last"}]}}
+{"version":"1.0","updateDataModel":{"surfaceId":"pace","path":"/rows","value":[["L2","1:29.550","+0.150","+0.040"],["L3","1:29.767","+0.367","+0.052"],["L4","1:29.867","+0.467","+0.061"],["L5","1:30.000","+0.600","+0.127"]]}}
+```
+"#;
+    let answer = env("VR_SCREENS_ANSWER")
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .unwrap_or_else(|| answer.to_string());
+    let _ = app.update(agent(AgentEvent::Chunk {
+        turn: 1,
+        text: answer,
+    }));
+    settle(&mut app, &store);
+    let _ = app.update(agent(AgentEvent::TurnEnd {
+        turn: 1,
+        stop: "end_turn".into(),
+        usage: None,
+    }));
+    let id = ("t5".to_string(), "graph".to_string());
+    let _ = app.update(Message::BoardGraph(id, Interaction::Hover(Some(2520.0))));
+    render("dock", &app, &theme);
+    render_at("dock-tall", &app, &theme, 1700.0);
+    let _ = app.update(Message::Mode(Show::Sheet));
+    render("dock-sheet", &app, &theme);
+    let _ = app.update(Message::Mode(Show::Graphs));
+    let _ = app.update(Message::Ai(Ai::Full));
+    render("board", &app, &theme);
+    render_at("board-full", &app, &theme, 1700.0);
+    // Building while the answer comes in: beside the graphs, the earlier
+    // answers folded; then over the middle with the conversation.
+    let _ = app.update(Message::Ai(Ai::Side));
+    let _ = app.update(Message::CoachInput("T9 も同じように".into()));
+    let _ = app.update(Message::Ask);
+    let _ = app.update(agent(AgentEvent::Tool {
+        turn: 2,
+        id: "1".into(),
+        title: Some("vr lab compare".into()),
+        state: ToolState::Running,
+    }));
+    render("dock-busy", &app, &theme);
+    let _ = app.update(Message::Ai(Ai::Full));
+    let _ = app.update(Message::ShowLog(true));
+    render("board-log", &app, &theme);
+    // A brake question answered with the brake analysis' own panels.
+    let _ = app.update(agent(AgentEvent::TurnEnd {
+        turn: 2,
+        stop: "end_turn".into(),
+        usage: None,
+    }));
+    let _ = app.update(Message::ShowLog(false));
+    let _ = app.update(Message::Ai(Ai::Side));
+    let _ = app.update(Message::CoachInput(
+        "T5 のブレーキと立ち上がり、前後バランス、どこを直せばいい？".into(),
+    ));
+    let _ = app.update(Message::Ask);
+    let brakes = r#"T5 でピークが 5 ポイント低く、保持で 0.05 秒失っています。前輪だけが先に限界に達しています。
+```a2ui
+{"version":"1.0","createSurface":{"surfaceId":"brakes","catalogId":"vr:telemetry/1","metadata":{"title":"T5 のブレーキ・立ち上がりと前後バランス"}}}
+{"version":"1.0","updateComponents":{"surfaceId":"brakes","components":[{"id":"root","component":"Column","children":["todo","stop","exit","line","turn","balance"]},{"id":"todo","component":"Callout","text":"次の走行: T5 はピークまで 98 % を踏み切る。ブレーキバランスは 0.5 % 後ろへ"},{"id":"stop","component":"BrakeStop","laps":["best","L5"],"corner":"T5"},{"id":"exit","component":"CornerExit","laps":["best","L5"],"corner":"T5"},{"id":"line","component":"CornerLine","laps":["best","L5"],"corner":"T5"},{"id":"turn","component":"Understeer","laps":["best","L2","L3","L5"]},{"id":"balance","component":"BrakeBalance","laps":["best","L2","L3","L5"]}]}}
+```
+"#;
+    let _ = app.update(agent(AgentEvent::Chunk {
+        turn: 3,
+        text: brakes.into(),
+    }));
+    settle(&mut app, &store);
+    let _ = app.update(agent(AgentEvent::TurnEnd {
+        turn: 3,
+        stop: "end_turn".into(),
+        usage: None,
+    }));
+    let _ = app.update(Message::Mode(Show::Brakes));
+    render("dock-brakes", &app, &theme);
+    render_at("dock-brakes-tall", &app, &theme, 3400.0);
+}

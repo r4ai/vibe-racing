@@ -24,6 +24,10 @@ pub struct SessionRecord {
     pub duration_s: f64,
     pub kind: SessionKind,
     pub track: Option<String>,
+    /// Where the game's sectors begin, as lap fractions, the first at 0;
+    /// empty when the game does not tell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sectors: Vec<f64>,
     /// Tells a restart from the same session.
     #[serde(default)]
     pub uid: Option<i64>,
@@ -52,6 +56,9 @@ pub struct SessionRecord {
     /// Written by the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Labels written by the user: `qualifying-sim`, `new-setup`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -133,6 +140,11 @@ impl SessionRecord {
             duration_s,
             kind: f.session.kind,
             track: summary.track,
+            sectors: f
+                .session
+                .track
+                .as_ref()
+                .map_or_else(Vec::new, |t| t.sectors.clone()),
             uid: f.session.uid,
             car: f.player_car().and_then(|c| c.car_name.clone()),
             player: state.player_summary(f),
@@ -157,6 +169,7 @@ impl SessionRecord {
             handling: state.handling_tracker().laps().cloned().collect(),
             chassis: state.chassis(),
             note: None,
+            tags: Vec::new(),
         })
     }
 
@@ -176,6 +189,9 @@ impl SessionRecord {
         self.started_ms = old.started_ms;
         if self.note.is_none() {
             self.note.clone_from(&old.note);
+        }
+        if self.tags.is_empty() {
+            self.tags.clone_from(&old.tags);
         }
         merge_laps(&mut self.laps, &old.laps);
         self.laps_completed = self.laps.len();

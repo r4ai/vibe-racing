@@ -24,6 +24,8 @@ vr-r3e = { path = "crates/vr-r3e" }
 vr-rf2 = { path = "crates/vr-rf2" }
 vr-lfs = { path = "crates/vr-lfs" }
 vr-server = { path = "crates/vr-server" }
+vr-lab = { path = "crates/vr-lab" }
+vr-agent = { path = "crates/vr-agent" }
 
 anyhow = "1.0.98"
 thiserror = "2.0.17"
@@ -46,6 +48,8 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 tempfile = "3.20.0"
+# Session files and lap traces are kept compressed (docs/storage.md).
+zstd = "0.13.3"
 # Embedded analytics over the saved sessions; built in, nothing to install.
 duckdb = { version = "=1.20000.1", features = ["bundled", "parquet", "json"] }
 

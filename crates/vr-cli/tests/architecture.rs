@@ -25,6 +25,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
     // The analysis layer never depends on input adapters.
     ("vr-engine", &["vr-core"]),
     ("vr-server", &["vr-core", "vr-engine", "vr-replay"]),
+    // Analysis of kept sessions, for the studio and `vr lab`.
+    ("vr-lab", &["vr-core", "vr-engine", "vr-server"]),
     (
         "vr-cli",
         &[
@@ -38,14 +40,22 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "vr-lfs",
             "vr-engine",
             "vr-iracing",
+            "vr-lab",
             "vr-r3e",
             "vr-replay",
             "vr-rf2",
             "vr-server",
         ],
     ),
+    // The studio reads kept sessions through the analysis library.
+    (
+        "vr-studio",
+        &["vr-agent", "vr-engine", "vr-lab", "vr-server"],
+    ),
+    // The session with the agent; the agent runs `vr` itself.
+    ("vr-agent", &[]),
     // The voice radio talks to the agent only; the agent runs `vr`.
-    ("vr-radio", &[]),
+    ("vr-radio", &["vr-agent"]),
     // The evaluation puts the radio into a simulated race.
     (
         "vr-eval",

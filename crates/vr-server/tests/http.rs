@@ -324,16 +324,13 @@ fn past_sessions_have_a_page() {
     let (_, v) = s.get(&format!("/v1/sessions/{id}"));
     assert_eq!(v["laps"].as_array().unwrap().len(), 3);
     assert_eq!(s.get("/v1/sessions/nope").0, 404);
-    let mut page = ureq::get(format!("{}/", s.url)).call().unwrap();
-    assert!(
-        page.headers()["content-type"]
-            .to_str()
-            .unwrap()
-            .starts_with("text/html")
-    );
-    let html = page.body_mut().read_to_string().unwrap();
-    assert!(html.contains("過去のセッション"));
-    assert!(!html.contains("innerHTML"), "names are shown as text only");
+    // The page in the browser gave way to vr-studio.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let page = agent.get(format!("{}/", s.url)).call().unwrap();
+    assert_eq!(page.status().as_u16(), 404);
 
     let none = Server::start(state);
     assert_eq!(none.get("/v1/sessions").0, 404);

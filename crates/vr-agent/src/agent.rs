@@ -716,7 +716,7 @@ impl Lane {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "fake"))]
 pub mod fake {
     //! An in-process ACP agent that answers each prompt with fixed chunks.
 

@@ -1,0 +1,47 @@
+//! The colors that mean something, the same on every screen: time lost
+//! and gained, the best, a mark to look at, cold and hot, and the laps.
+//! Everything else takes the theme's colors. Tailwind's 400 shades, which
+//! read on the dark background.
+
+use iced::Color;
+
+/// Time lost (red-400).
+pub const LOSS: Color = Color::from_rgb8(0xf8, 0x71, 0x71);
+/// Time gained (green-400).
+pub const GAIN: Color = Color::from_rgb8(0x4a, 0xde, 0x80);
+/// Neither: within the noise (zinc-400).
+pub const EVEN: Color = Color::from_rgb8(0xa1, 0xa1, 0xaa);
+/// The best of a session or of all time, as timing screens show it
+/// (purple-400).
+pub const BEST: Color = Color::from_rgb8(0xc0, 0x84, 0xfc);
+/// A mark to look at: a change, an event, a flag (amber-400).
+pub const MARK: Color = Color::from_rgb8(0xfb, 0xbf, 0x24);
+/// Below the working window (blue-400).
+pub const COLD: Color = Color::from_rgb8(0x60, 0xa5, 0xfa);
+/// Above it (red-400).
+pub const HOT: Color = LOSS;
+/// Inside it (zinc-200).
+pub const FINE: Color = Color::from_rgb8(0xe4, 0xe4, 0xe7);
+/// A line drawn over the laps: the run's pace with the fuel taken out.
+pub const DERIVED: Color = COLD;
+
+/// The laps, the reference first: white, then colors that stay apart on
+/// a dark background.
+pub const LAPS: [Color; 5] = [
+    Color::from_rgb8(0xf4, 0xf4, 0xf5),
+    Color::from_rgb8(0xf9, 0x73, 0x16),
+    Color::from_rgb8(0x38, 0xbd, 0xf8),
+    Color::from_rgb8(0xa3, 0xe6, 0x35),
+    Color::from_rgb8(0xe8, 0x79, 0xf9),
+];
+
+/// Red for time lost, green for time gained, grey within 5 ms.
+pub fn gain(d: f64) -> Color {
+    if d > 0.005 {
+        LOSS
+    } else if d < -0.005 {
+        GAIN
+    } else {
+        EVEN
+    }
+}

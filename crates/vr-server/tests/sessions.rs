@@ -84,8 +84,18 @@ fn ids_cannot_leave_the_directory() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().join("sessions"));
     store.save(record("../../evil", 1)).unwrap();
-    assert!(store.dir().join("evil.json").exists());
+    assert!(store.dir().join("evil.json.zst").exists());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn only_session_files_are_read_as_sessions() {
+    use std::path::Path;
+    assert!(is_session_file(Path::new("a/20261210-race.json.zst")));
+    assert!(is_session_file(Path::new("20261210-race.json")));
+    assert!(!is_session_file(Path::new("math.txt")));
+    assert!(!is_session_file(Path::new("20261210-race.json.zst.tmp")));
+    assert!(!is_session_file(Path::new("lake")));
 }
 
 #[test]
@@ -287,6 +297,59 @@ fn laps_are_kept_next_to_their_session() {
 }
 
 #[test]
+fn files_kept_plain_before_are_read_and_compressed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path());
+    let r = record("20260101-000000-race-a", 1_000_000);
+    let id = r.id.clone();
+    // As the first versions kept them: plain JSON.
+    std::fs::write(
+        dir.path().join(format!("{id}.json")),
+        serde_json::to_vec(&r).unwrap(),
+    )
+    .unwrap();
+    let laps = dir.path().join(format!("{id}.laps"));
+    std::fs::create_dir_all(&laps).unwrap();
+    let mut t = LapTrace {
+        lap: 2,
+        time_s: 90.5,
+        pit: false,
+        length_m: 4000.0,
+        ..Default::default()
+    };
+    t.speed = vec![1000, 1200];
+    std::fs::write(
+        laps.join("002_90500ms.json"),
+        serde_json::to_vec(&t).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(store.find("last").unwrap().id, id);
+    assert_eq!(store.trace(&id, 2), Some(t.clone()));
+    // Compressed: the same, in smaller files.
+    assert_eq!(store.compress().unwrap(), 2);
+    assert!(!dir.path().join(format!("{id}.json")).exists());
+    let packed = dir.path().join(format!("{id}.json.zst"));
+    assert!(packed.exists());
+    assert!(
+        std::fs::read(&packed)
+            .unwrap()
+            .starts_with(&[0x28, 0xb5, 0x2f, 0xfd]),
+        "zstd"
+    );
+    assert!(!laps.join("002_90500ms.json").exists());
+    assert!(laps.join("002_90500ms.json.zst").exists());
+    assert_eq!(store.find("last").unwrap(), r);
+    assert_eq!(store.trace(&id, 2), Some(t));
+    assert_eq!(store.compress().unwrap(), 0, "nothing left");
+    // A deleted session takes its lake along.
+    let lake = vr_server::lake::folder(dir.path(), &id).join("telemetry");
+    std::fs::create_dir_all(&lake).unwrap();
+    std::fs::write(lake.join("run-1.parquet"), b"x").unwrap();
+    store.delete(&id).unwrap();
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn the_pit_loss_is_that_of_the_track() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path());
@@ -316,4 +379,25 @@ fn the_pit_loss_is_that_of_the_track() {
     // Another car is better than nothing.
     assert_eq!(store.pit_loss("Spa", "MX-5"), Some(25.0));
     assert_eq!(store.pit_loss("Suzuka", "GT3"), None);
+}
+
+#[test]
+fn tags_are_kept_clean_and_survive_a_later_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("sessions"));
+    let id = "20260101-000000-race-a";
+    store.save(record(id, 1_000_000)).unwrap();
+    let r = store
+        .tag(id, &[" New-Setup ", "wet", "", "wet"], &[])
+        .unwrap();
+    assert_eq!(r.tags, ["new-setup", "wet"]);
+    let r = store.tag("last", &["quali"], &["WET"]).unwrap();
+    assert_eq!(r.tags, ["new-setup", "quali"]);
+    // The collector saves the same session again without tags.
+    store.save(record(id, 1_000_000)).unwrap();
+    assert_eq!(store.find(id).unwrap().tags, ["new-setup", "quali"]);
+    let json = serde_json::to_value(store.find(id).unwrap()).unwrap();
+    assert_eq!(json["tags"], serde_json::json!(["new-setup", "quali"]));
+    let none = store.tag(id, &[], &["new-setup", "quali"]).unwrap();
+    assert!(serde_json::to_value(none).unwrap().get("tags").is_none());
 }

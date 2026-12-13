@@ -1,0 +1,24 @@
+[package]
+name = "vr-lab"
+description = "Analysis of kept sessions for vibe-racing: library, laps, overlays, deltas, statistics; shared by vr-studio and `vr lab`"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vr-core.workspace = true
+vr-engine.workspace = true
+vr-server.workspace = true
+anyhow.workspace = true
+duckdb.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+vr-replay.workspace = true
+tempfile.workspace = true

@@ -26,6 +26,7 @@ vr-lfs.workspace = true
 vr-r3e.workspace = true
 vr-rf2.workspace = true
 vr-server.workspace = true
+vr-lab.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 dirs.workspace = true

@@ -54,12 +54,17 @@ pub enum Game {
     Replay,
     /// A generated demo race (no game needed).
     Synthetic,
+    /// The generated race with the player's car driven round a made-up
+    /// circuit at 60 frames a second: speed, pedals, gears, steering and
+    /// wheels as a real car's, each lap a little different. For trying the
+    /// analysis (`vr serve --game demo --keep-sessions`).
+    Demo,
 }
 
 impl Game {
     /// A game being driven, as opposed to a recording or a demo race.
     fn live(self) -> bool {
-        !matches!(self, Game::Replay | Game::Synthetic)
+        !matches!(self, Game::Replay | Game::Synthetic | Game::Demo)
     }
 }
 
@@ -150,6 +155,12 @@ impl SourceArgs {
 
     /// Whether `vr serve` keeps the sessions: those of real games, not the
     /// demo or a replay, unless told not to.
+    /// Sessions are kept when asked (`--keep-sessions`, also for a demo)
+    /// or by default for a game being driven.
+    pub fn keeps(&self, asked: bool, no_sessions: bool) -> bool {
+        asked || self.keeps_sessions(no_sessions)
+    }
+
     pub fn keeps_sessions(&self, no_sessions: bool) -> bool {
         !no_sessions && self.live_game()
     }
@@ -162,7 +173,7 @@ impl SourceArgs {
     pub fn source_kind(&self, live: bool) -> SourceKind {
         match self.game() {
             Game::Replay => SourceKind::Replay,
-            Game::Synthetic => SourceKind::Synthetic,
+            Game::Synthetic | Game::Demo => SourceKind::Synthetic,
             _ if live => SourceKind::Live,
             _ => SourceKind::Oneshot,
         }
@@ -183,7 +194,7 @@ impl SourceArgs {
             Game::Lmu => vr_rf2::GAME_LMU,
             Game::Rf2 => vr_rf2::GAME_RF2,
             Game::Replay => "replay",
-            Game::Synthetic => "synthetic",
+            Game::Synthetic | Game::Demo => "synthetic",
         }
     }
 
@@ -191,7 +202,7 @@ impl SourceArgs {
     pub fn controller(&self) -> Option<Box<dyn vr_core::Controller>> {
         match self.game() {
             Game::Iracing => Some(Box::new(vr_iracing::IracingController::new())),
-            Game::Synthetic => Some(Box::new(vr_replay::SynthController::default())),
+            Game::Synthetic | Game::Demo => Some(Box::new(vr_replay::SynthController::default())),
             _ => None,
         }
     }
@@ -258,7 +269,22 @@ impl SourceArgs {
                     Ok(Box::new(SynthSource::new(SynthConfig::default(), speed)))
                 })
             }
+            Game::Demo => Box::new(move || -> Result<Box<dyn TelemetrySource>, SourceError> {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as i64);
+                Ok(Box::new(SynthSource::new(demo_config(now), speed)))
+            }),
         })
+    }
+}
+
+/// The demo race, begun at `now_ms` on the wall clock: its sessions are
+/// named for when it ran.
+fn demo_config(now_ms: i64) -> SynthConfig {
+    SynthConfig {
+        epoch_ms: now_ms,
+        ..SynthConfig::demo()
     }
 }
 
@@ -473,9 +499,17 @@ mod tests {
         assert_eq!(s.inbox(false, true, docs), None, "sessions not kept");
         assert_eq!(s.inbox(true, false, docs), None, "--no-import");
         assert!(s.keeps_sessions(false));
+        assert!(s.keeps(false, false) && s.keeps(true, true));
+        assert!(!s.keeps(false, true));
+        assert!(s.controller().is_some(), "iRacing takes commands");
+        assert!(parse(&["--game", "ac"]).controller().is_none());
+        assert!(parse(&["--game", "demo"]).controller().is_some());
+        let demo = demo_config(5);
+        assert_eq!(demo.epoch_ms, 5);
         for demo in [&["--game", "synthetic"][..], &["--file", "x.ndjson"]] {
             let s = parse(demo);
             assert!(!s.keeps_sessions(false), "{demo:?}");
+            assert!(s.keeps(true, false) && !s.keeps(false, false), "{demo:?}");
             assert_eq!(s.recordings(Some(Path::new("docs"))), None);
         }
         assert_eq!(

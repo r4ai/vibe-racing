@@ -503,10 +503,10 @@ fn views(dir: &Path) -> String {
     let mut out = String::new();
     let files = |sub: &str| has_files(dir, sub);
     let written = [
-        ("telemetry", TELEMETRY.create()),
-        ("cars", CARS.create()),
-        ("conditions", CONDITIONS.create()),
-        ("channels", CHANNELS.create()),
+        ("telemetry", TELEMETRY.create_read()),
+        ("cars", CARS.create_read()),
+        ("conditions", CONDITIONS.create_read()),
+        ("channels", CHANNELS.create_read()),
         ("controls", CONTROLS.to_string()),
         ("corners", CORNERS.to_string()),
         ("crossings", CROSSINGS.to_string()),
@@ -527,14 +527,24 @@ fn views(dir: &Path) -> String {
             out.push_str(&format!("{create};\n"));
         }
     }
+    // Sessions are kept compressed; older ones may still be plain JSON.
+    let kept = |ext: &str| {
+        std::fs::read_dir(dir).is_ok_and(|mut r| {
+            r.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy().ends_with(ext)))
+        })
+    };
+    let globs: Vec<String> = [".json", ".json.zst"]
+        .into_iter()
+        .filter(|ext| kept(ext))
+        .map(|ext| format!("'{d}/*{ext}'"))
+        .collect();
     let json = format!(
-        "read_json('{d}/*.json', format = 'auto', union_by_name = true, maximum_object_size = 268435456, \
+        "read_json([{}], format = 'auto', union_by_name = true, maximum_object_size = 268435456, \
          columns = {{id: 'VARCHAR', started_ms: 'BIGINT', kind: 'VARCHAR', track: 'VARCHAR', car: 'VARCHAR', \
-         laps_completed: 'INTEGER', player: 'JSON', laps: 'JSON', others: 'JSON', events: 'JSON'}})"
+         laps_completed: 'INTEGER', player: 'JSON', laps: 'JSON', others: 'JSON', events: 'JSON'}})",
+        globs.join(", ")
     );
-    if std::fs::read_dir(dir).is_ok_and(|mut r| {
-        r.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x == "json")))
-    }) {
+    if !globs.is_empty() {
         out.push_str(&format!(
             "CREATE VIEW raw AS SELECT * FROM {json};
 CREATE VIEW sessions AS SELECT id, started_ms, kind, track, car, laps_completed,

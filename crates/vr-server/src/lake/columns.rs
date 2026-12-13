@@ -11,6 +11,11 @@ use vr_core::{CarState, Channel, Frame, PlayerTelemetry, Tyre, Wheel};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ty {
     Double,
+    /// A real number kept to this many decimal places: written as a
+    /// `DECIMAL(18, places)` (an integer in the file, which Parquet packs
+    /// as differences from the row before), read back as `DOUBLE`. See
+    /// `docs/storage.md`.
+    Fixed(u8),
     Int,
     BigInt,
     Bool,
@@ -18,9 +23,18 @@ pub enum Ty {
 }
 
 impl Ty {
-    fn sql(self) -> &'static str {
+    /// The type in the files that are written.
+    fn sql(self) -> String {
         match self {
-            Ty::Double => "DOUBLE",
+            Ty::Fixed(places) => format!("DECIMAL(18, {places})"),
+            other => other.read().to_string(),
+        }
+    }
+
+    /// The type a reader sees.
+    pub fn read(self) -> &'static str {
+        match self {
+            Ty::Double | Ty::Fixed(_) => "DOUBLE",
             Ty::Int => "INTEGER",
             Ty::BigInt => "BIGINT",
             Ty::Bool => "BOOLEAN",
@@ -45,16 +59,38 @@ pub struct Table<C: 'static> {
 }
 
 impl<C> Table<C> {
-    /// `CREATE TABLE`, with `session` first.
+    /// `CREATE TABLE` the way it is written, with `session` first.
     pub fn create(&self) -> String {
+        self.create_with(|t| t.sql())
+    }
+
+    /// `CREATE TABLE` the way a reader sees it: every real number a `DOUBLE`.
+    pub fn create_read(&self) -> String {
+        self.create_with(|t| t.read().to_string())
+    }
+
+    fn create_with(&self, ty: impl Fn(Ty) -> String) -> String {
         let cols: Vec<String> = std::iter::once("session VARCHAR".to_string())
-            .chain(
-                self.cols
-                    .iter()
-                    .map(|c| format!("{} {}", c.name, c.ty.sql())),
-            )
+            .chain(self.cols.iter().map(|c| format!("{} {}", c.name, ty(c.ty))))
             .collect();
         format!("CREATE TABLE {} ({})", self.name, cols.join(", "))
+    }
+
+    /// The columns as they are written, over rows of files of any age: a
+    /// column written before it was fixed is rounded. Other columns, even
+    /// ones no longer written, are kept as they are.
+    pub fn replace_written(&self) -> String {
+        let fixed: Vec<String> = self
+            .cols
+            .iter()
+            .filter(|c| matches!(c.ty, Ty::Fixed(_)))
+            .map(|c| format!("TRY_CAST({0} AS {1}) AS {0}", c.name, c.ty.sql()))
+            .collect();
+        if fixed.is_empty() {
+            "*".to_string()
+        } else {
+            format!("* REPLACE ({})", fixed.join(", "))
+        }
     }
 
     /// The values of a row, without `session`.
@@ -97,7 +133,11 @@ impl<C: 'static> Builder<C> {
         name: impl Into<String>,
         get: impl Fn(&C) -> Option<f64> + Send + Sync + 'static,
     ) -> Self {
-        self.col(name, Ty::Double, move |c| f(get(c)))
+        let name = name.into();
+        match places(&name) {
+            Some(n) => self.col(name, Ty::Fixed(n), move |c| fixed(get(c), n)),
+            None => self.col(name, Ty::Double, move |c| f(get(c))),
+        }
     }
 
     fn i32(
@@ -137,6 +177,65 @@ impl<C: 'static> Builder<C> {
 /// A number, or null when the game does not tell it (or tells nonsense).
 pub fn f(v: Option<f64>) -> Db {
     v.filter(|v| v.is_finite()).map_or(Db::Null, Db::Double)
+}
+
+/// A number kept to `places`: null as well when it does not fit the column
+/// (a write would fail, and with it every row of the flush).
+pub fn fixed(v: Option<f64>, places: u8) -> Db {
+    let limit = 10f64.powi(18 - i32::from(places));
+    f(v.filter(|v| v.abs() < limit))
+}
+
+/// How many decimal places a real column keeps, from its name (its unit):
+/// finer than any game measures, and than a driver or an engineer could
+/// tell apart. `None` keeps the full `DOUBLE`: session time, which tables
+/// are joined on, and values whose unit is not known. The reasons are in
+/// `docs/storage.md`.
+pub fn places(name: &str) -> Option<u8> {
+    const EXACT: [(&str, u8); 11] = [
+        ("lap_pct", 6),
+        ("lap_time", 3),
+        ("rpm", 0),
+        ("steer_deg", 1),
+        ("voltage", 2),
+        ("ffb", 3),
+        ("precipitation", 3),
+        ("humidity", 3),
+        ("fog", 3),
+        ("track_grip", 3),
+        ("rubber", 3),
+    ];
+    const SUFFIX: [(&str, u8); 18] = [
+        ("_shock_mps", 3),
+        ("_damage_susp", 3),
+        ("_kmh", 1),
+        ("_pct", 1),
+        ("_deg", 2),
+        ("_g", 2),
+        ("_dps", 1),
+        ("_s", 3),
+        ("_lph", 2),
+        ("_l", 3),
+        ("_c", 1),
+        ("_kpa", 1),
+        ("_bar", 2),
+        ("_mm", 1),
+        ("_mps", 2),
+        ("_km", 3),
+        ("_m", 2),
+        ("_n", 0),
+    ];
+    if name == "t" {
+        return None;
+    }
+    if name.starts_with("damage_") {
+        return Some(3);
+    }
+    EXACT
+        .iter()
+        .find(|(n, _)| *n == name)
+        .or_else(|| SUFFIX.iter().find(|(s, _)| name.ends_with(s)))
+        .map(|(_, p)| *p)
 }
 
 /// A unit-less enum the way it is written in JSON (`practice`, `green`...).
@@ -442,10 +541,21 @@ mod tests {
     fn tables_start_with_session_and_keep_the_first_columns_in_order() {
         let sql = TELEMETRY.create();
         assert!(sql.starts_with(
+            "CREATE TABLE telemetry (session VARCHAR, t DOUBLE, ts_ms BIGINT, lap INTEGER, lap_pct DECIMAL(18, 6)"
+        ));
+        assert!(
+            sql.contains(
+                "in_pits BOOLEAN, lf_speed_kmh DECIMAL(18, 1), rf_speed_kmh DECIMAL(18, 1)"
+            )
+        );
+        assert!(sql.contains("rr_shock_mps DECIMAL(18, 3), fuel_use_lph DECIMAL(18, 2)"));
+        // A reader sees doubles, in the same order.
+        let read = TELEMETRY.create_read();
+        assert!(read.starts_with(
             "CREATE TABLE telemetry (session VARCHAR, t DOUBLE, ts_ms BIGINT, lap INTEGER, lap_pct DOUBLE"
         ));
-        assert!(sql.contains("in_pits BOOLEAN, lf_speed_kmh DOUBLE, rf_speed_kmh DOUBLE"));
-        assert!(sql.contains("rr_shock_mps DOUBLE, fuel_use_lph DOUBLE"));
+        assert!(read.contains("rr_shock_mps DOUBLE, fuel_use_lph DOUBLE"));
+        assert!(!read.contains("DECIMAL"));
         assert!(CARS.create().starts_with(
             "CREATE TABLE cars (session VARCHAR, t DOUBLE, idx INTEGER, number VARCHAR, driver VARCHAR, class VARCHAR, position INTEGER"
         ));
@@ -661,6 +771,77 @@ mod tests {
         assert_eq!(cars[at("surface")], Db::Text(word(&me.surface)));
         assert_eq!(value(&CONDITIONS, &f, "kind"), Db::Text("race".into()));
         assert_eq!(value(&CONDITIONS, &f, "cars"), Db::Int(f.cars.len() as i32));
+    }
+
+    #[test]
+    fn each_real_column_keeps_the_places_of_its_unit() {
+        for (name, want) in [
+            ("t", None),
+            ("value", None),
+            ("lap_pct", Some(6)),
+            ("lap_time", Some(3)),
+            ("rpm", Some(0)),
+            ("speed_kmh", Some(1)),
+            ("steer_deg", Some(1)),
+            ("lf_camber_deg", Some(2)),
+            ("lf_shock_mps", Some(3)),
+            ("vel_x_mps", Some(2)),
+            ("lr_damage_susp", Some(3)),
+            ("damage_front", Some(3)),
+            ("lat_g", Some(2)),
+            ("lap_m", Some(2)),
+            ("lf_ride_mm", Some(1)),
+            ("rr_temp_m_c", Some(1)),
+            ("lf_tyre_km", Some(3)),
+            ("rr_load_n", Some(0)),
+            ("fuel_l", Some(3)),
+            ("fuel_use_lph", Some(2)),
+            ("best_lap_s", Some(3)),
+            ("humidity", Some(3)),
+            ("unknown", None),
+        ] {
+            assert_eq!(places(name), want, "{name}");
+        }
+        // Every real number written is fixed but the time and the game's own values.
+        let doubles = |names: Vec<(&str, Ty)>| -> Vec<String> {
+            names
+                .into_iter()
+                .filter(|(_, t)| *t == Ty::Double)
+                .map(|(n, _)| n.to_string())
+                .collect()
+        };
+        fn cols(t: &Table<Frame>) -> Vec<(&str, Ty)> {
+            t.cols.iter().map(|c| (c.name.as_str(), c.ty)).collect()
+        }
+        assert_eq!(doubles(cols(&TELEMETRY)), ["t"]);
+        assert_eq!(doubles(cols(&CONDITIONS)), ["t"]);
+        let cars = CARS.cols.iter().map(|c| (c.name.as_str(), c.ty)).collect();
+        assert_eq!(doubles(cars), ["t"]);
+        let ch = CHANNELS
+            .cols
+            .iter()
+            .map(|c| (c.name.as_str(), c.ty))
+            .collect();
+        assert_eq!(doubles(ch), ["t", "value"]);
+    }
+
+    #[test]
+    fn a_number_too_big_for_its_column_is_null() {
+        // DECIMAL(18, 2) holds less than 10^16.
+        assert_eq!(fixed(Some(9.9e15), 2), Db::Double(9.9e15));
+        assert_eq!(fixed(Some(1e16), 2), Db::Null);
+        assert_eq!(fixed(Some(-1e16), 2), Db::Null);
+        assert_eq!(fixed(Some(-9.9e15), 2), Db::Double(-9.9e15));
+        assert_eq!(fixed(Some(1e17), 0), Db::Double(1e17));
+        assert_eq!(fixed(Some(1e18), 0), Db::Null);
+        assert_eq!(fixed(Some(f64::INFINITY), 0), Db::Null);
+        assert_eq!(fixed(Some(f64::NAN), 3), Db::Null);
+        assert_eq!(fixed(None, 3), Db::Null);
+        assert_eq!(
+            TELEMETRY.replace_written().split(" AS lap_pct, ").next(),
+            Some("* REPLACE (TRY_CAST(lap_pct AS DECIMAL(18, 6))")
+        );
+        assert_eq!(CHANNELS.replace_written(), "*", "nothing fixed");
     }
 
     #[test]

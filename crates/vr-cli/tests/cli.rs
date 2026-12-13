@@ -799,6 +799,143 @@ fn sessions_can_be_managed() {
             .success()
     );
     assert!(one(&["--limit", "1"]).trim_end().ends_with("| note: good"));
+    let tagged = stdout(&run(
+        &disc,
+        &["sessions", "tag", "last", "--add", "Wet", "--add", "quali"],
+    ));
+    assert_eq!(tagged, "20260102-000000-race-spa: quali, wet\n");
+    let none = stdout(&run(&disc, &["sessions", "tag", "20260101"]));
+    assert!(
+        none.starts_with("20260101-") && none.ends_with(": no tags\n"),
+        "{none}"
+    );
+    let library = stdout(&run(&disc, &["lab", "library", "--tag", "wet"]));
+    let lines: Vec<&str> = library.lines().collect();
+    assert_eq!(lines.len(), 2, "{library}");
+    assert!(
+        lines[0].starts_with("1. 20260102-000000-race-spa | Spa"),
+        "{library}"
+    );
+    assert!(
+        lines[0].contains("| laps 2 | best 1:57.250 |")
+            && lines[0].ends_with("(laps only) | tags: quali, wet | note: good"),
+        "{library}"
+    );
+    assert!(lines[1].starts_with("1 sessions, "), "{library}");
+    let o = run(&disc, &["lab", "stats", "last"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("expected SESSION:LAP"),
+        "{}",
+        stderr(&o)
+    );
+    let o = run(&disc, &["lab", "laps", "nothing"]);
+    assert_eq!(o.status.code(), Some(4), "not found");
+    let sheet = stdout(&run(&disc, &["lab", "sheet", "last"]));
+    assert_eq!(
+        sheet,
+        "20260102-000000-race-spa\n\
+         lap 1 1:59.500 +2.250 | S -- -- -- | top -- min -- | full -- brake -- coast -- | fuel 2.50 | tyres -- | first\n\
+         lap 2 1:57.250 +0.000 | S -- -- -- | top -- min -- | full -- brake -- coast -- | fuel 2.50 | tyres --\n\
+         best 1:57.250 | best sectors -- -- -- | ideal -- | ideal by corner --\n",
+        "laps without data show what their records tell"
+    );
+    let o = run(&disc, &["lab", "stats", "last:1", "--math", "bad"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("bad: expected NAME = EXPRESSION"),
+        "{}",
+        stderr(&o)
+    );
+    // Kept expressions: added, replaced, forgotten, read by every command.
+    assert_eq!(stdout(&run(&disc, &["lab", "math"])), "");
+    assert!(!dir.join("math.txt").exists(), "a listing writes nothing");
+    let kept = stdout(&run(
+        &disc,
+        &["lab", "math", "--add", "a=1", "--add", "b = a * 2"],
+    ));
+    assert_eq!(kept, "a = 1\nb = a * 2\n");
+    let kept = stdout(&run(
+        &disc,
+        &["lab", "math", "--add", "a=3", "--remove", "b"],
+    ));
+    assert_eq!(kept, "a = 3\n");
+    let kept = json(&run(&disc, &["lab", "math", "-f", "json"]));
+    assert_eq!(kept, serde_json::json!(["a = 3"]));
+    let o = run(&disc, &["lab", "math", "--add", "nope"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        stdout(&run(&disc, &["lab", "math"])),
+        "a = 3\n",
+        "unchanged"
+    );
+    // The dashboard's answers: the catalog, and a check of an answer
+    // that knows the kept expressions.
+    let catalog = json(&run(&disc, &["lab", "board", "catalog"]));
+    assert_eq!(catalog["catalogId"], "vr:telemetry/1");
+    let answer = d.path().join("answer.txt");
+    std::fs::write(
+        &answer,
+        "答え\n```a2ui\n{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"a\",\"metadata\":{\"title\":\"T1\"}}}\n\
+         {\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"a\",\"components\":[{\"id\":\"root\",\"component\":\"LapGraph\",\"laps\":[\"best\"],\"channels\":[\"speed_kmh\",\"q\"]}]}}\n```\n",
+    )
+    .unwrap();
+    let check = |args: &[&str]| run(&disc, &[&["lab", "board", "check"], args].concat());
+    let o = check(&[answer.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        stderr(&o),
+        "error: a/root: no channel q (vr lab channels)\n"
+    );
+    stdout(&run(&disc, &["lab", "math", "--add", "q = speed_kmh / 2"]));
+    assert_eq!(
+        stdout(&check(&[answer.to_str().unwrap()])),
+        "ok: a (T1) 1 components\n"
+    );
+    let listed = json(&check(&[answer.to_str().unwrap(), "-f", "json"]));
+    assert_eq!(
+        listed,
+        serde_json::json!([{"surface": "a", "title": "T1", "components": 1}])
+    );
+    // Against a session: the laps it names are there.
+    let checked = |text: &str| {
+        let f = d.path().join("laps.txt");
+        std::fs::write(&f, text).unwrap();
+        check(&[f.to_str().unwrap(), "--session", "last"])
+    };
+    let laps = |names: &str| {
+        format!(
+            "{{\"version\":\"1.0\",\"createSurface\":{{\"surfaceId\":\"a\"}}}}\n\
+             {{\"version\":\"1.0\",\"updateComponents\":{{\"surfaceId\":\"a\",\"components\":[{{\"id\":\"root\",\"component\":\"TrackMap\",\"laps\":[{names}]}}]}}}}\n"
+        )
+    };
+    let o = checked(&laps("\"best\",\"L1\",\"last:1\""));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "ok: a (no title) 1 components\n",
+        "{}",
+        stderr(&o)
+    );
+    let o = checked(&laps("\"L99\",\"nope:1\",\"last:99\""));
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        stderr(&o),
+        "error: a/root: L99: no such lap\na/root: nope:1: no such lap\na/root: last:99: no such lap\n"
+    );
+    let f = d.path().join("laps.txt");
+    let o = check(&[f.to_str().unwrap(), "--session", "nope"]);
+    assert_eq!(o.status.code(), Some(4), "{}", stderr(&o));
+    stdout(&run(&disc, &["lab", "math", "--remove", "q"]));
+    assert_eq!(stdout(&run(&disc, &["lab", "math"])), "a = 3\n");
+    std::fs::write(d.path().join("sessions").join("math.txt"), "bad\n").unwrap();
+    let o = run(&disc, &["lab", "stats", "last:1"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("math.txt:1: expected"),
+        "{}",
+        stderr(&o)
+    );
+    std::fs::remove_file(d.path().join("sessions").join("math.txt")).unwrap();
     let out = d.path().join("x.json");
     let o = run(
         &disc,
