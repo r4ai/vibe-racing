@@ -787,14 +787,9 @@ impl App {
                 });
                 let head = row![
                     text(z.corner.clone()).font(font::semibold()),
-                    text(format!(
-                        "{:.0}–{:.0} m · 最低 {}",
-                        z.from_m,
-                        z.to_m,
-                        z.min_kmh.map_or("--".into(), |k| format!("{k:.0} km/h"))
-                    ))
-                    .size(style::text::XS)
-                    .style(muted),
+                    text(corner_head(z, &p.rows, &p.names))
+                        .size(style::text::XS)
+                        .style(muted),
                     Space::new().width(Fill),
                     tooltip(
                         icon_button(lucide::CHART_LINE)

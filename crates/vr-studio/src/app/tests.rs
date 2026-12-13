@@ -224,7 +224,7 @@ fn the_brake_tab_shows_a_stop_and_opens_from_an_answer() {
             "{:.0}–{:.0} m · 最低 {:.0} km/h · {} {}",
             row.segment.from_m,
             row.segment.to_m,
-            z.min_kmh.unwrap(),
+            row.laps[0].min_kmh.unwrap(),
             v.names[1],
             signed(loss(worst))
         )

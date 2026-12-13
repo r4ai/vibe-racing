@@ -125,9 +125,11 @@ pub fn say(e: &Event) -> Option<String> {
         EventKind::PersonalBest { time_s, .. } => format!("自己ベスト {}", fmt_lap(*time_s)),
         EventKind::PitEntry { is_player, .. } if *is_player => "ピットイン".into(),
         EventKind::PitExit { is_player, .. } if *is_player => "ピットアウト".into(),
-        EventKind::Incident { added, total, .. } => {
+        // The running total only once there is one beyond this.
+        EventKind::Incident { added, total, .. } if added < total => {
             format!("インシデント +{added}（計 {total}）")
         }
+        EventKind::Incident { added, .. } => format!("インシデント +{added}"),
         EventKind::FuelLow { laps } => format!("燃料 あと {laps:.1} 周"),
         EventKind::OffTrack { .. } => "コースアウト".into(),
         EventKind::Adjustment { control, from, to } => format!("{control} {from} → {to}"),
@@ -589,6 +591,22 @@ pub(crate) mod tests {
                     limit: None,
                 },
                 Some("インシデント +2（計 4）"),
+            ),
+            (
+                EventKind::Incident {
+                    added: 2,
+                    total: 2,
+                    limit: None,
+                },
+                Some("インシデント +2"),
+            ),
+            (
+                EventKind::Incident {
+                    added: 2,
+                    total: 3,
+                    limit: None,
+                },
+                Some("インシデント +2（計 3）"),
             ),
             (EventKind::FuelLow { laps: 2.46 }, Some("燃料 あと 2.5 周")),
             (EventKind::OffTrack { lap: Some(2) }, Some("コースアウト")),

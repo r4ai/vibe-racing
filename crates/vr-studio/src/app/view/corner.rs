@@ -45,10 +45,11 @@ impl App {
                 text(z.corner.clone()).size(style::text::SM).width(Fill),
                 text(match (loss(z), v.names.len()) {
                     (Some(l), _) => signed(l),
-                    (None, 1) => z
-                        .laps
-                        .first()
-                        .and_then(|l| l.shape.as_ref()?.min_kmh)
+                    (None, 1) => v
+                        .rows
+                        .iter()
+                        .find(|r| r.segment.name == z.corner)
+                        .and_then(|r| r.laps.first()?.min_kmh)
                         .map_or("--".into(), |k| format!("{k:.0}")),
                     _ => "--".into(),
                 })
@@ -392,11 +393,20 @@ pub(super) fn bias_body<'a>(
             format!("{:.0} / {:.0} m", t.front_lock_m, t.rear_lock_m),
             "ABS を超えて止まりかけた距離".to_string(),
         ),
-        line(
-            "BB（実測）",
-            pct(t.now),
-            format!("{}から。セットアップの設定値とは別", t.now_from)
-        ),
+        // Read off the pressures or, without them, the setting itself.
+        if t.now_from == "セットアップ" {
+            line(
+                "BB（設定）",
+                pct(t.now),
+                "ブレーキ圧の記録がないので、セットアップの値".to_string(),
+            )
+        } else {
+            line(
+                "BB（実測）",
+                pct(t.now),
+                format!("{}から。セットアップの設定値とは別", t.now_from),
+            )
+        },
     ]
     .push(t.load.map(|l| {
         line(
@@ -956,9 +966,6 @@ pub(super) fn exit_pedal<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Elemen
         metric("踏み直し", &|s| s.lifts.to_string()),
         metric("後輪の空転", &|s| opt(s.spin_m, &|m| format!(
             "{m:.0} m"
-        ))),
-        metric("最低速度 km/h", &|s| opt(s.min_kmh, &|k| format!(
-            "{k:.0}"
         ))),
         metric("全開 50 m 先 km/h", &|s| opt(s.exit_kmh, &|k| format!(
             "{k:.0}"

@@ -29,7 +29,7 @@ impl App {
                 head("順位", 48.0),
                 head("前の車", 64.0),
                 head("後ろの車", 64.0),
-                head("燃料", 56.0),
+                head("燃料 L", 56.0),
                 text("出来事").size(style::text::XS).style(muted)
             ]
             .spacing(10)
