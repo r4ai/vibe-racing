@@ -176,6 +176,11 @@ fn main() {
         id.into(),
         vr_studio::app::load_sheet(&store, id),
     ));
+    // Nothing kept for the session: it opens on the starter dashboard.
+    let _ = app.update(Message::BoardKept(id.into(), Default::default()));
+    settle(&mut app, &store);
+    render("dashboard", &app, &theme);
+    let _ = app.update(Message::Mode(Show::Graphs));
     render("overview", &app, &theme);
     // The same laps against the reference lap's time.
     let _ = app.update(Message::TimeAxis(true));
@@ -301,10 +306,11 @@ fn main() {
     render_at("dock-tall", &app, &theme, 1700.0);
     let _ = app.update(Message::Mode(Show::Sheet));
     render("dock-sheet", &app, &theme);
-    let _ = app.update(Message::Mode(Show::Graphs));
-    let _ = app.update(Message::Ai(Ai::Full));
+    let _ = app.update(Message::Mode(Show::Board));
     render("board", &app, &theme);
-    render_at("board-full", &app, &theme, 1700.0);
+    let _ = app.update(Message::Ai(Ai::Closed));
+    render("board-full", &app, &theme);
+    let _ = app.update(Message::Mode(Show::Graphs));
     // Building while the answer comes in: beside the graphs, the earlier
     // answers folded; then over the middle with the conversation.
     let _ = app.update(Message::Ai(Ai::Side));
@@ -317,16 +323,15 @@ fn main() {
         state: ToolState::Running,
     }));
     render("dock-busy", &app, &theme);
-    let _ = app.update(Message::Ai(Ai::Full));
-    let _ = app.update(Message::ShowLog(true));
+    let _ = app.update(Message::Mode(Show::Board));
     render("board-log", &app, &theme);
+    let _ = app.update(Message::Mode(Show::Graphs));
     // A brake question answered with the brake analysis' own panels.
     let _ = app.update(agent(AgentEvent::TurnEnd {
         turn: 2,
         stop: "end_turn".into(),
         usage: None,
     }));
-    let _ = app.update(Message::ShowLog(false));
     let _ = app.update(Message::Ai(Ai::Side));
     let _ = app.update(Message::CoachInput(
         "T5 のブレーキと立ち上がり、前後バランス、どこを直せばいい？".into(),

@@ -21,6 +21,7 @@ impl App {
         let zoomed = self.on_stretch();
         let context = vr_lab::coach::Context {
             screen: Some(self.screen_name()),
+            dashboard: self.coach.board.summary(),
             session: id,
             track: self.record.as_ref().and_then(|r| r.track.as_deref()),
             car: self.record.as_ref().and_then(|r| r.car.as_deref()),
@@ -399,9 +400,6 @@ impl App {
             return Task::none();
         }
         self.mode = Mode::Graphs;
-        if self.ai == Ai::Full {
-            self.ai = Ai::Side;
-        }
         self.picked = keys.clone();
         let tasks: Vec<Task<Message>> = keys.into_iter().map(|k| self.load(k)).collect();
         self.rebuild();
@@ -417,6 +415,10 @@ impl App {
     pub fn suggestions(&self) -> Vec<String> {
         let mut asks: Vec<String> = self.selection_question().into_iter().collect();
         let tab: &[&str] = match self.mode {
+            Mode::Board => &[
+                "このダッシュボードで一番のボトルネックは？",
+                "タイヤとブレーキを左に、ペースを右に並べて",
+            ],
             Mode::Graphs | Mode::Scatter => &[
                 "一番タイムを失っているコーナーを、ベストと比べて見せて",
                 "ブレーキングを最速の周と比べて、どこを直せばいい？",

@@ -233,8 +233,7 @@ impl App {
         ]
         .spacing(14)
         .align_y(Center);
-        let full = self.ai == Ai::Full;
-        if self.mode.beside() && !full {
+        if self.mode.beside() {
             // Each says what a press does: close the panel shown, or open it.
             bar = bar
                 .push(toggle(
@@ -280,7 +279,7 @@ impl App {
         // and the corners are about the graphs.
         let (stretches, map) = self.side();
         let mut body = row![].height(Fill);
-        if self.mode.beside() && !full && self.panels.0 {
+        if self.mode.beside() && self.panels.0 {
             // The laps to pick from, and where on the lap they differ.
             body = body
                 .push(
@@ -300,18 +299,14 @@ impl App {
                 )
                 .push(vertical_separator());
         }
-        let middle = if full {
-            self.coach_view()
-        } else {
-            self.middle()
-        };
+        let middle = self.middle();
         body = body.push(container(middle).width(Fill).height(Fill));
         // One column on the right: the AI when it is open, the map else.
         if self.ai == Ai::Side {
             body = body
                 .push(vertical_separator())
                 .push(container(self.dock()).width(DOCK_WIDTH).height(Fill));
-        } else if self.mode.beside() && self.mode != Mode::Brakes && !full && self.panels.1 {
+        } else if self.mode.beside() && self.mode != Mode::Brakes && self.panels.1 {
             body = body
                 .push(vertical_separator())
                 .push(container(map).width(320).height(Fill));

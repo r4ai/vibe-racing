@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::palette;
 use iced::widget::canvas::{self, Cache};
-use iced::widget::{Space, container, row, text};
+use iced::widget::{Space, container, pane_grid, row, text};
 use iced::{Center, Color, Element, Fill, Task, Theme};
 use shadcn_iced::button::{self, Variant};
 use shadcn_iced::prelude::*;
@@ -31,6 +31,7 @@ use crate::map::{self, Map};
 mod ai;
 mod board;
 mod corners;
+mod dash;
 mod view;
 
 pub use corners::*;
@@ -131,6 +132,8 @@ pub enum Panel {
 /// What the middle of the studio shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
+    /// Panels of the whole run at a glance, laid out by the user and the AI.
+    Board,
     /// Channels against the distance.
     Graphs,
     /// Every lap on one line.
@@ -152,10 +155,9 @@ pub enum Ai {
     #[default]
     Closed,
     /// A column on the right, beside whatever tab is open: questions and
-    /// answers as a conversation, the analysis still in view.
+    /// answers as a conversation, the analysis still in view. Its panels
+    /// go on the dashboard.
     Side,
-    /// The answers' board over the middle, laid out in two columns.
-    Full,
 }
 
 /// The id of the box the questions are typed in, focused when the AI
@@ -174,7 +176,8 @@ impl Mode {
         matches!(self, Mode::Graphs | Mode::Scatter)
     }
 
-    pub const ALL: [Mode; 6] = [
+    pub const ALL: [Mode; 7] = [
+        Mode::Board,
         Mode::Graphs,
         Mode::Sheet,
         Mode::Scatter,
@@ -185,6 +188,7 @@ impl Mode {
 
     pub fn label(self) -> &'static str {
         match self {
+            Mode::Board => "ダッシュボード",
             Mode::Graphs => "グラフ",
             Mode::Sheet => "ランシート",
             Mode::Scatter => "散布図",
@@ -343,11 +347,14 @@ pub enum Message {
     BoardAction(String, String),
     /// Takes a surface off the board.
     ClosePanel(String),
-    /// Puts a surface first on the board.
-    RaisePanel(String),
     /// Puts the board back as it was before the last change.
     UndoBoard,
-    ShowLog(bool),
+    /// A panel of the dashboard picked up, moved or let go.
+    DashDrag(pane_grid::DragEvent),
+    /// A border between panels of the dashboard dragged.
+    DashResize(pane_grid::ResizeEvent),
+    /// Puts a ready-made panel on the dashboard.
+    AddPanel(vr_lab::board::Ready),
     /// Asks this question (an example on the empty board).
     AskThis(String),
     /// The board kept for a session, read when it opens.
@@ -444,8 +451,6 @@ pub struct Coach {
     pub input: String,
     /// What the coach would be told now is shown above the conversation.
     pub show_brief: bool,
-    /// The conversation is shown beside the board.
-    pub show_log: bool,
     /// The dashboard the answers build.
     pub board: vr_lab::board::Board,
     /// The answer coming in, as written, and how many of its messages are
@@ -525,6 +530,9 @@ pub struct App {
     pub time_axis: bool,
     /// Where the AI is shown.
     pub ai: Ai,
+    /// The dashboard's panels as the pane grid holds them: the board's
+    /// layout, made again when that changes.
+    pub dash: Option<pane_grid::State<String>>,
     pub screen: Screen,
     pub order: Order,
     /// The lap list and the side panel (map, stretches) shown.
@@ -671,7 +679,7 @@ impl App {
             gaps_cache: Cache::new(),
             error,
             tag_input: String::new(),
-            mode: Mode::Graphs,
+            mode: Mode::Board,
             pair: Pair::Grip,
             sheet: None,
             math,
@@ -682,6 +690,7 @@ impl App {
             by_loss: true,
             time_axis: false,
             ai: Ai::Closed,
+            dash: None,
             screen: Screen::Library,
             order: Order::Newest,
             panels: (true, true),
@@ -756,6 +765,12 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.step(message);
+        self.sync_dash();
+        task
+    }
+
+    fn step(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Library(Ok(entries)) => {
                 let first = entries.first().map(|e| e.id.clone());
@@ -945,7 +960,7 @@ impl App {
                 Interaction::Hover(m) => {
                     self.cursor = m;
                     // The answers beside the graphs point at the same place.
-                    if let (Some(m), Ai::Side) = (m, self.ai) {
+                    if let (Some(m), Ai::Side, false) = (m, self.ai, self.mode == Mode::Board) {
                         for p in self.coach.panels.values_mut() {
                             if m >= p.window.0 && m <= p.window.1 {
                                 p.cursor = Some(m);
@@ -1027,14 +1042,7 @@ impl App {
                 }
             }
             Message::Tagged(Err(e)) => self.error = Some(e),
-            Message::Mode(m) => {
-                self.mode = m;
-                // A tab is a look at the analysis: the board steps aside
-                // for it and stays at hand.
-                if self.ai == Ai::Full {
-                    self.ai = Ai::Side;
-                }
-            }
+            Message::Mode(m) => self.mode = m,
             Message::Ai(a) => {
                 self.ai = a;
                 if a != Ai::Closed {
@@ -1146,7 +1154,9 @@ impl App {
                     p.interact(i);
                 }
                 // Beside the graphs, the graphs follow the answer's cursor.
-                if let (Interaction::Hover(Some(m)), Ai::Side, Some(_)) = (i, self.ai, &self.view) {
+                if let (Interaction::Hover(Some(m)), Ai::Side, Some(_), false) =
+                    (i, self.ai, &self.view, self.mode == Mode::Board)
+                {
                     self.cursor = Some(m.clamp(0.0, self.length()));
                 }
             }
@@ -1156,19 +1166,18 @@ impl App {
                     return Task::none();
                 }
                 self.remember();
-                self.coach.board.surfaces.retain(|s| s.id != surface);
+                let _ = self.coach.board.apply(vr_lab::board::Envelope {
+                    version: vr_lab::board::VERSION.into(),
+                    message: vr_lab::board::Msg::DeleteSurface(vr_lab::board::DeleteSurface {
+                        surface_id: surface,
+                    }),
+                });
                 self.keep_board();
                 return self.refresh_panels();
             }
-            Message::RaisePanel(surface) => {
-                let b = &self.coach.board.surfaces;
-                if let Some(i) = b.iter().position(|s| s.id == surface).filter(|i| *i > 0) {
-                    self.remember();
-                    let s = self.coach.board.surfaces.remove(i);
-                    self.coach.board.surfaces.insert(0, s);
-                    self.keep_board();
-                }
-            }
+            Message::DashDrag(e) => return self.dash_drag(e),
+            Message::DashResize(e) => self.dash_resize(e),
+            Message::AddPanel(r) => return self.add_panel(r),
             Message::UndoBoard => {
                 if self.coach.busy {
                     return Task::none();
@@ -1179,10 +1188,14 @@ impl App {
                     return self.refresh_panels();
                 }
             }
-            Message::ShowLog(on) => self.coach.show_log = on,
             Message::BoardKept(id, board) => {
                 if self.record.as_ref().is_some_and(|r| r.id == id) {
-                    self.coach.board = board;
+                    // Nothing kept: the run at a glance to start from.
+                    self.coach.board = if board.surfaces.is_empty() {
+                        vr_lab::board::starter()
+                    } else {
+                        board
+                    };
                     self.coach.panels.clear();
                     return self.refresh_panels();
                 }
@@ -1256,11 +1269,7 @@ impl App {
 
     /// What the analysis shows, by name: the tab, or the AI's board.
     pub fn screen_name(&self) -> &'static str {
-        if self.ai == Ai::Full {
-            "AI のボード"
-        } else {
-            self.mode.label()
-        }
+        self.mode.label()
     }
 
     /// Whether the window shows less than the whole lap. A window within 2 %

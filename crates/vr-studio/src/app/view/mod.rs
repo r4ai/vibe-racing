@@ -35,6 +35,7 @@ impl App {
 
     fn middle(&self) -> Element<'_, Message> {
         match self.mode {
+            Mode::Board => self.dashboard(),
             Mode::Graphs => self.graphs(),
             Mode::Sheet => self.sheet_view(),
             Mode::Scatter => self.scatter_view(),
@@ -42,14 +43,6 @@ impl App {
             Mode::Race => self.race_view(),
             Mode::Setup => self.setup_view(),
         }
-    }
-
-    /// The box questions are typed in, with send (or stop while the AI
-    /// answers) at its end.
-    /// Panels too narrow for a row of numbers side by side: beside the
-    /// analysis, or on the board with the log open beside it.
-    fn narrow(&self) -> bool {
-        self.ai == Ai::Side || (self.ai == Ai::Full && self.coach().show_log)
     }
 }
 

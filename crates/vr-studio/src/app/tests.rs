@@ -172,10 +172,9 @@ fn the_brake_tab_shows_a_stop_and_opens_from_an_answer() {
     let _ = app.update(Message::Opened(Ok(open_session(&app.store, ID).unwrap())));
     settle(&mut app);
     let _ = app.update(Message::ShowStop(Vec::new(), Some("T5".into())));
-    assert_eq!(app.mode, Mode::Graphs, "no laps: nothing opens");
-    let _ = app.update(Message::Ai(Ai::Full));
+    assert_eq!(app.mode, Mode::Board, "no laps: nothing opens");
     let _ = app.update(Message::ShowStop(vec![key(3), key(2)], Some("T5".into())));
-    assert_eq!((app.mode, app.ai), (Mode::Brakes, Ai::Side));
+    assert_eq!(app.mode, Mode::Brakes);
     settle(&mut app);
     assert_eq!(app.picked, [key(3), key(2)]);
     let v = app.view.as_ref().unwrap();
@@ -605,6 +604,7 @@ fn the_studio_follows_what_the_engineer_does() {
     assert_eq!(
         Mode::ALL.map(Mode::label),
         [
+            "ダッシュボード",
             "グラフ",
             "ランシート",
             "散布図",
@@ -942,15 +942,13 @@ fn answers_build_the_board_as_they_stream_in() {
     // An answer opens in the graphs: its laps, its stretch.
     let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"g\",\"component\":\"LapGraph\",\"laps\":[\"L3\",\"best\"],\"channels\":[\"speed_kmh\"],\"window\":[100.0,300.0]}]}}\n"));
     let best = board::key_of(&vr_lab::board::LapRef::Best, ID, &app.laps).unwrap();
-    let _ = app.update(Message::Ai(Ai::Full));
-    let _ = app.update(Message::Mode(Mode::Race));
-    let _ = app.update(Message::Ai(Ai::Full));
+    let _ = app.update(Message::Mode(Mode::Board));
     let _ = app.update(Message::OpenInGraphs("gone".into()));
-    assert_eq!((app.mode, app.ai), (Mode::Race, Ai::Full));
+    assert_eq!(app.mode, Mode::Board);
     let _ = app.update(Message::OpenInGraphs("t1".into()));
     settle(&mut app);
     assert_eq!(app.picked, [key(3), best.clone()]);
-    assert_eq!((app.mode, app.ai), (Mode::Graphs, Ai::Side));
+    assert_eq!(app.mode, Mode::Graphs);
     assert_eq!(app.window, (100.0, 300.0));
     assert_eq!(app.cursor, None);
     // The card says what it is about, in the header's words: `best` as
@@ -968,12 +966,12 @@ fn answers_build_the_board_as_they_stream_in() {
     );
     // A corner of an answer's table: those laps, the corner with 20 m
     // either side.
-    let _ = app.update(Message::Ai(Ai::Full));
+    let _ = app.update(Message::Mode(Mode::Board));
     let _ = app.update(Message::ShowStretch(vec![best.clone()], (500.0, 600.0)));
     settle(&mut app);
     assert_eq!(app.picked, std::slice::from_ref(&best));
     assert_eq!(app.window, (480.0, 620.0));
-    assert_eq!(app.ai, Ai::Side);
+    assert_eq!(app.mode, Mode::Graphs);
     // A longer corner: 15 % of it either side.
     let _ = app.update(Message::ShowStretch(vec![best.clone()], (500.0, 900.0)));
     assert_eq!(app.window, (440.0, 960.0));
@@ -985,6 +983,7 @@ fn answers_build_the_board_as_they_stream_in() {
     );
     let _ = app.update(Message::OpenInGraphs("t1".into()));
     settle(&mut app);
+    let _ = app.update(Message::Ai(Ai::Side));
     // Another answer leaves this panel as it is, pointed at; new
     // channels for the same laps draw it again; closing the other takes
     // only its drawing.
@@ -997,8 +996,7 @@ fn answers_build_the_board_as_they_stream_in() {
     assert!(app.coach().panels.contains_key(&other));
     assert_eq!(app.coach().panels[&id].cursor, Some(150.0));
     // Beside the graphs, the two point at the same place both ways;
-    // over the middle, the board keeps to itself.
-    assert_eq!(app.ai, Ai::Side);
+    // on the dashboard, the board keeps to itself.
     assert_eq!(app.cursor, Some(150.0));
     let _ = app.update(Message::Graph(Interaction::Hover(Some(120.0))));
     assert_eq!(app.coach().panels[&id].cursor, Some(120.0));
@@ -1026,7 +1024,7 @@ fn answers_build_the_board_as_they_stream_in() {
     assert_eq!(app.cursor, Some(0.0));
     let _ = app.update(Message::BoardGraph(id.clone(), Interaction::Hover(None)));
     assert_eq!(app.cursor, Some(0.0));
-    let _ = app.update(Message::Ai(Ai::Full));
+    let _ = app.update(Message::Mode(Mode::Board));
     let _ = app.update(Message::BoardGraph(
         id.clone(),
         Interaction::Hover(Some(150.0)),
@@ -1034,7 +1032,7 @@ fn answers_build_the_board_as_they_stream_in() {
     assert_eq!(app.cursor, Some(0.0));
     let _ = app.update(Message::Graph(Interaction::Hover(Some(200.0))));
     assert_eq!(app.coach().panels[&id].cursor, Some(150.0));
-    let _ = app.update(Message::Ai(Ai::Side));
+    let _ = app.update(Message::Mode(Mode::Graphs));
     let _ = app.update(Message::BoardGraph(
         id.clone(),
         Interaction::Hover(Some(150.0)),
@@ -1076,8 +1074,6 @@ fn answers_build_the_board_as_they_stream_in() {
             .starts_with("ダッシュボードを保存できません")
     );
     std::fs::remove_dir(&kept).unwrap();
-    let _ = app.update(Message::ShowLog(true));
-    assert!(app.coach().show_log);
     // Undo waits for the answer, then puts the panel back, kept again.
     let _ = app.update(Message::UndoBoard);
     assert!(app.coach().board.surfaces.is_empty(), "not while answering");
@@ -1085,7 +1081,8 @@ fn answers_build_the_board_as_they_stream_in() {
     let _ = app.update(Message::UndoBoard);
     assert_eq!(app.coach().board.surfaces[0].id, "t1");
     assert!(kept.exists(), "kept again");
-    // A panel put first; the first stays where it is.
+    // A panel dragged beside another and a border moved: the board
+    // keeps where they sit, for the agent and the next start.
     app.coach
         .board
         .apply(
@@ -1093,10 +1090,57 @@ fn answers_build_the_board_as_they_stream_in() {
                 .unwrap(),
         )
         .unwrap();
+    let _ = app.update(Message::Mode(Mode::Board));
+    let described = |app: &App| app.coach().board.layout.as_ref().map(|l| l.describe());
+    assert_eq!(described(&app).as_deref(), Some("[t1 |50% t2]"));
+    let pane_of = |app: &App, id: &str| {
+        let d = app.dash.as_ref().unwrap();
+        *d.iter().find(|(_, s)| s.as_str() == id).unwrap().0
+    };
     let depth = app.coach().before.len();
-    let _ = app.update(Message::RaisePanel("t1".into()));
-    assert_eq!(app.coach().before.len(), depth, "already first");
-    let _ = app.update(Message::RaisePanel("t2".into()));
+    let (t1, t2) = (pane_of(&app, "t1"), pane_of(&app, "t2"));
+    let _ = app.update(Message::DashDrag(pane_grid::DragEvent::Dropped {
+        pane: t2,
+        target: pane_grid::Target::Pane(t1, pane_grid::Region::Edge(pane_grid::Edge::Top)),
+    }));
+    assert_eq!(described(&app).as_deref(), Some("[t2 /50% t1]"));
+    assert_eq!(app.coach().before.len(), depth + 1);
+    let split = *app.dash.as_ref().unwrap().layout().splits().next().unwrap();
+    let _ = app.update(Message::DashResize(pane_grid::ResizeEvent {
+        split,
+        ratio: 0.3,
+    }));
+    assert_eq!(described(&app).as_deref(), Some("[t2 /30% t1]"));
+    assert_eq!(
+        app.coach().before.len(),
+        depth + 1,
+        "a border is no step back"
+    );
+    let kept_text = std::fs::read_to_string(&kept).unwrap();
+    assert_eq!(
+        vr_lab::board::Board::from_lines(&kept_text).layout,
+        app.coach().board.layout
+    );
+    // Picked up and let go elsewhere: nothing moves.
+    let _ = app.update(Message::DashDrag(pane_grid::DragEvent::Canceled {
+        pane: t2,
+    }));
+    assert_eq!(app.coach().before.len(), depth + 1);
+    let _ = app.update(Message::UndoBoard);
+    assert_eq!(described(&app).as_deref(), Some("[t1 |50% t2]"));
+    assert_eq!(
+        app.dash.as_ref().map(|d| d.len()),
+        Some(2),
+        "the panes follow"
+    );
+    // A ready panel from the menu goes where there is room.
+    let _ = app.update(Message::AddPanel(vr_lab::board::Ready::LapTimes));
+    assert_eq!(
+        described(&app).as_deref(),
+        Some("[[t1 /50% times] |50% t2]")
+    );
+    assert_eq!(app.dash.as_ref().map(|d| d.len()), Some(3));
+    let _ = app.update(Message::ClosePanel("times".into()));
     let ids = |app: &App| -> Vec<String> {
         app.coach()
             .board
@@ -1105,9 +1149,6 @@ fn answers_build_the_board_as_they_stream_in() {
             .map(|s| s.id.clone())
             .collect()
     };
-    assert_eq!(ids(&app), ["t2", "t1"]);
-    assert_eq!(app.coach().before.len(), depth + 1);
-    let _ = app.update(Message::UndoBoard);
     assert_eq!(ids(&app), ["t1", "t2"]);
     // Undo reaches back only so far.
     for _ in 0..30 {
@@ -1257,9 +1298,13 @@ fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
         Some(Who::Note),
         "no agent here: said so where the question was asked"
     );
-    let _ = app.update(Message::Ai(Ai::Full));
+    let _ = app.update(Message::Mode(Mode::Board));
     let _ = app.update(Message::AskAbout("x".into()));
-    assert_eq!(app.ai, Ai::Full, "a question keeps the board where it is");
+    assert_eq!(
+        app.mode,
+        Mode::Board,
+        "a question keeps the dashboard where it is"
+    );
     let _ = app.update(Message::Mode(Mode::Sheet));
     assert_eq!((app.mode, app.ai), (Mode::Sheet, Ai::Side));
     // A table holds every lap: zoomed or not, no stretch to ask about.
@@ -1269,13 +1314,12 @@ fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
     assert!(!app.brief("x").contains(&format!("{a:.0}")));
     // Opening puts the cursor in the box to ask; closing does not.
     assert_eq!(app.update(Message::Ai(Ai::Closed)).units(), 0);
-    assert_eq!(app.update(Message::Ai(Ai::Full)).units(), 1);
+    assert_eq!(app.update(Message::Ai(Ai::Side)).units(), 1);
     let _ = app.update(Message::Ai(Ai::Closed));
     let _ = app.update(Message::Nav(Nav::Ai));
     assert_eq!(app.ai, Ai::Side);
-    let _ = app.update(Message::Ai(Ai::Full));
     let _ = app.update(Message::Nav(Nav::Ai));
-    assert_eq!(app.ai, Ai::Full, "/ does not shrink the board");
+    assert_eq!(app.ai, Ai::Side, "/ opens, it does not close");
     let _ = app.update(Message::Ai(Ai::Closed));
     let _ = app.update(Message::Mode(Mode::Graphs));
     assert_eq!(app.ai, Ai::Closed, "a tab does not open the AI");
@@ -1293,9 +1337,15 @@ fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
             "一番タイムを失っているコーナーを、ベストと比べて見せて",
         ]
     );
-    let _ = app.update(Message::Ai(Ai::Full));
-    assert_eq!(app.screen_name(), "AI のボード");
-    let _ = app.update(Message::Ai(Ai::Closed));
+    let _ = app.update(Message::Mode(Mode::Board));
+    assert_eq!(app.screen_name(), "ダッシュボード");
+    let board = app.coach.board.clone();
+    app.coach.board.add(vr_lab::board::Ready::LossMap);
+    assert!(
+        app.brief("x")
+            .contains("\nダッシュボード: loss「どこで遅いか」 · 並び loss\n")
+    );
+    app.coach.board = board;
     let _ = app.update(Message::Mode(Mode::Graphs));
     let _ = app.update(Message::Nav(Nav::Reset));
     assert_eq!(
@@ -1613,11 +1663,12 @@ fn keys_move_the_cursor_zoom_and_open_tabs() {
     assert_eq!(Nav::of(&K::Named(Named::Escape), false), Some(Nav::Reset));
     assert_eq!(Nav::of(&c("["), false), Some(Nav::Stretch(-1)));
     assert_eq!(Nav::of(&c("]"), false), Some(Nav::Stretch(1)));
-    assert_eq!(Nav::of(&c("1"), false), Some(Nav::Mode(Mode::Graphs)));
-    assert_eq!(Nav::of(&c("6"), false), Some(Nav::Mode(Mode::Setup)));
+    assert_eq!(Nav::of(&c("1"), false), Some(Nav::Mode(Mode::Board)));
+    assert_eq!(Nav::of(&c("2"), false), Some(Nav::Mode(Mode::Graphs)));
+    assert_eq!(Nav::of(&c("7"), false), Some(Nav::Mode(Mode::Setup)));
     assert_eq!(Nav::of(&c("/"), true), Some(Nav::Ai));
     assert_eq!(Nav::of(&c("0"), false), None);
-    assert_eq!(Nav::of(&c("7"), false), None);
+    assert_eq!(Nav::of(&c("8"), false), None);
     assert_eq!(Nav::of(&c("a"), false), None);
     assert_eq!(Nav::of(&K::Named(Named::Enter), false), None);
     let pressed = |key| iced::keyboard::Event::KeyPressed {

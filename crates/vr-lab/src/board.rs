@@ -643,57 +643,135 @@ impl Board {
     }
 }
 
+/// A panel ready to put on the dashboard without asking: what the menu
+/// offers and what a session opens with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Ready {
+    LossMap,
+    LapTimes,
+    TyreWindow,
+    BrakeBalance,
+    Understeer,
+    Platform,
+    SetupDiff,
+}
+
+impl Ready {
+    pub const ALL: [Ready; 7] = [
+        Ready::LossMap,
+        Ready::LapTimes,
+        Ready::TyreWindow,
+        Ready::BrakeBalance,
+        Ready::Understeer,
+        Ready::Platform,
+        Ready::SetupDiff,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Ready::LossMap => "どこで遅いか",
+            Ready::LapTimes => "ラップタイム",
+            Ready::TyreWindow => "タイヤ",
+            Ready::BrakeBalance => "ブレーキバランス",
+            Ready::Understeer => "アンダー / オーバー",
+            Ready::Platform => "車高とダンパー",
+            Ready::SetupDiff => "セットアップの変更",
+        }
+    }
+
+    /// The surface id it is put under, when free.
+    fn id(self) -> &'static str {
+        match self {
+            Ready::LossMap => "loss",
+            Ready::LapTimes => "times",
+            Ready::TyreWindow => "tyres",
+            Ready::BrakeBalance => "brakes",
+            Ready::Understeer => "balance",
+            Ready::Platform => "platform",
+            Ready::SetupDiff => "setup",
+        }
+    }
+
+    fn root(self) -> Node {
+        let best = || vec!["best".to_string()];
+        match self {
+            Ready::LossMap => Node::LossMap { laps: Vec::new() },
+            Ready::LapTimes => Node::LapTimes {},
+            Ready::TyreWindow => Node::TyreWindow { laps: best() },
+            Ready::BrakeBalance => Node::BrakeBalance { laps: best() },
+            Ready::Understeer => Node::Understeer { laps: best() },
+            Ready::Platform => Node::Platform { laps: best() },
+            Ready::SetupDiff => Node::SetupDiff { all: false },
+        }
+    }
+}
+
+impl Board {
+    /// Puts `r` on the board where there is most room, under its own id or
+    /// the first `id2`, `id3`, … free. Its id.
+    pub fn add(&mut self, r: Ready) -> String {
+        let id = std::iter::once(r.id().to_string())
+            .chain((2..).map(|n| format!("{}{n}", r.id())))
+            .find(|id| self.surface(id).is_none())
+            .expect("an id is free");
+        self.surfaces.push(Surface {
+            id: id.clone(),
+            title: Some(r.title().into()),
+            components: [("root".to_string(), r.root())].into(),
+            ..Default::default()
+        });
+        self.refit();
+        id
+    }
+}
+
+impl Board {
+    /// The panels and where they sit, in a line for the agent:
+    /// `loss「どこで遅いか」、times「ラップタイム」 · 並び [loss |60% times]`.
+    pub fn summary(&self) -> Option<String> {
+        let names: Vec<String> = self
+            .surfaces
+            .iter()
+            .map(|s| match &s.title {
+                Some(t) => format!("{}「{t}」", s.id),
+                None => s.id.clone(),
+            })
+            .collect();
+        let layout = self.layout.as_ref()?;
+        Some(format!("{} · 並び {}", names.join("、"), layout.describe()))
+    }
+}
+
 /// The dashboard a session opens with before anything is asked: where the
 /// time goes on top, wide; under it the run, the tyres, the brakes and what
 /// moved in the setup.
 pub fn starter() -> Board {
-    let panels: [(&str, &str, Value); 5] = [
-        (
-            "loss",
-            "どこで遅いか",
-            serde_json::json!({"component": "LossMap"}),
-        ),
-        (
-            "times",
-            "ラップタイム",
-            serde_json::json!({"component": "LapTimes"}),
-        ),
-        (
-            "tyres",
-            "タイヤ",
-            serde_json::json!({"component": "TyreWindow", "laps": ["best"]}),
-        ),
-        (
-            "brakes",
-            "ブレーキバランス",
-            serde_json::json!({"component": "BrakeBalance", "laps": ["best"]}),
-        ),
-        (
-            "setup",
-            "セットアップの変更",
-            serde_json::json!({"component": "SetupDiff"}),
-        ),
-    ];
-    let mut lines = Vec::new();
-    for (id, title, root) in panels {
-        let mut root = root;
-        root["id"] = "root".into();
-        lines.push(serde_json::json!({"version": VERSION, "createSurface": {
-            "surfaceId": id, "catalogId": CATALOG_ID, "metadata": {"title": title}}}));
-        lines.push(serde_json::json!({"version": VERSION, "updateComponents": {
-            "surfaceId": id, "components": [root]}}));
-    }
-    lines.push(
-        serde_json::json!({"version": VERSION, "arrangeBoard": {"rows": [
-            {"panels": ["loss", "times"], "widths": [3, 2], "height": 3},
-            {"panels": ["tyres", "brakes", "setup"], "height": 2},
-        ]}}),
-    );
     let mut b = Board::default();
-    for l in lines {
-        let e: Envelope = serde_json::from_value(l).expect("the starter is a board");
-        b.apply(e).expect("the starter is a board");
+    for r in [
+        Ready::LossMap,
+        Ready::LapTimes,
+        Ready::TyreWindow,
+        Ready::BrakeBalance,
+        Ready::SetupDiff,
+    ] {
+        b.add(r);
     }
+    b.arrange(ArrangeBoard {
+        rows: vec![
+            Row {
+                panels: vec!["loss".into(), "times".into()],
+                height: Some(3.0),
+                widths: Some(vec![3.0, 2.0]),
+            },
+            Row {
+                panels: vec!["tyres".into(), "brakes".into(), "setup".into()],
+                height: Some(2.0),
+                widths: None,
+            },
+        ],
+        layout: None,
+    })
+    .expect("the starter names its own panels");
     b
 }
 
@@ -1450,6 +1528,13 @@ mod tests {
             Some("どこで遅いか")
         );
         assert_eq!(
+            b.summary().as_deref(),
+            Some(
+                "loss「どこで遅いか」、times「ラップタイム」、tyres「タイヤ」、brakes「ブレーキバランス」、setup「セットアップの変更」 · 並び [[loss |60% times] /60% [tyres |33% [brakes |50% setup]]]"
+            )
+        );
+        assert_eq!(Board::default().summary(), None);
+        assert_eq!(
             b.surface("loss").unwrap().components["root"],
             Node::LossMap { laps: vec![] }
         );
@@ -1470,5 +1555,28 @@ mod tests {
                 {"id": "root", "component": "LossMap", "laps": many}]}})
         );
         assert!(check(&wide, &[]).is_ok());
+    }
+
+    #[test]
+    fn a_ready_panel_goes_where_there_is_room_under_a_free_id() {
+        let mut b = Board::default();
+        assert_eq!(b.add(Ready::TyreWindow), "tyres");
+        assert_eq!(b.add(Ready::TyreWindow), "tyres2");
+        assert_eq!(b.add(Ready::LapTimes), "times");
+        assert_eq!(
+            b.layout.as_ref().map(Layout::describe).as_deref(),
+            Some("[[tyres /50% times] |50% tyres2]")
+        );
+        let s = b.surface("tyres2").unwrap();
+        assert_eq!(s.title.as_deref(), Some("タイヤ"));
+        assert_eq!(s.question, None, "nobody asked for it");
+        assert!(s.check().is_ok());
+        let titles: Vec<&str> = Ready::ALL.iter().map(|r| r.title()).collect();
+        assert_eq!(titles.len(), 7);
+        for r in Ready::ALL {
+            let mut b = Board::default();
+            let id = b.add(r);
+            assert_eq!(b.surface(&id).unwrap().components["root"], r.root());
+        }
     }
 }
