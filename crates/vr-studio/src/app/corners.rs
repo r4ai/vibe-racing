@@ -161,8 +161,9 @@ pub fn corner_head(z: &vr_lab::brake::Zone, rows: &[SegmentRow], names: &[String
     let Some(r) = rows.iter().find(|r| r.segment.name == z.corner) else {
         return format!("{:.0}–{:.0} m · 最低 {}", z.from_m, z.to_m, kmh(z.min_kmh));
     };
-    // The slowest point of the whole stretch, as the graphs list it.
-    let slowest = kmh(r.laps.first().and_then(|l| l.min_kmh));
+    // The slowest point of the whole stretch, as the graphs list it; the
+    // stop's own where the stretch was read without the speed.
+    let slowest = kmh(r.laps.first().and_then(|l| l.min_kmh).or(z.min_kmh));
     let lost = match (names.get(1), corner_loss(rows, &z.corner)) {
         (Some(n), Some(d)) => format!(" · {n} {}", signed(d)),
         _ => String::new(),

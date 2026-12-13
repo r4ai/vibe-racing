@@ -286,17 +286,24 @@ pub fn focus_of(s: &Surface) -> Option<(Vec<String>, (f64, f64))> {
     Some((node.laps().to_vec(), window(node)?))
 }
 
-/// What to try next run: the call to action of the newest answer that has
-/// one; a warning is not one.
-pub fn next_run(board: &Board) -> Option<String> {
-    board.surfaces.iter().rev().find_map(|s| {
+/// What to try next run: the call to action of the answer to the last
+/// question `asked`, else of the newest answer that has one; a warning is
+/// not one.
+pub fn next_run(board: &Board, asked: &str) -> Option<String> {
+    let todo = |s: &vr_lab::board::Surface| {
         s.components.values().find_map(|n| match n {
             Node::Callout { text, tone } if tone.as_deref() != Some("warning") => {
                 Some(s.text(text)).filter(|t| !t.is_empty())
             }
             _ => None,
         })
-    })
+    };
+    board
+        .surfaces
+        .iter()
+        .filter(|s| !asked.is_empty() && s.question.as_deref() == Some(asked))
+        .find_map(todo)
+        .or_else(|| board.surfaces.iter().rev().find_map(todo))
 }
 
 /// What to try, without the label the screen puts before it:
@@ -651,7 +658,7 @@ mod tests {
             focus_of(s),
             Some((vec!["best".to_string(), "L2".to_string()], (100.0, 200.0)))
         );
-        assert_eq!(next_run(&b), None, "a warning is not a thing to try");
+        assert_eq!(next_run(&b, ""), None, "a warning is not a thing to try");
         let b = board(json!([
             {"id": "g", "component": "LapGraph", "laps": ["L1"], "channels": ["speed_kmh"]},
             {"id": "m", "component": "TrackMap", "laps": ["L4"], "window": [5.0, 6.0]},
@@ -661,13 +668,13 @@ mod tests {
             focus_of(&b.surfaces[0]),
             Some((vec!["L4".to_string()], (5.0, 6.0)))
         );
-        assert_eq!(next_run(&b).as_deref(), Some("T1 を 3 m 奥へ"));
+        assert_eq!(next_run(&b, "").as_deref(), Some("T1 を 3 m 奥へ"));
         let b = board(json!([
             {"id": "g", "component": "LapGraph", "laps": ["L1"], "channels": ["speed_kmh"]},
             {"id": "c", "component": "Callout", "text": "", "tone": "action"}
         ]));
         assert_eq!(focus_of(&b.surfaces[0]), None);
-        assert_eq!(next_run(&b), None, "nothing written is nothing to try");
+        assert_eq!(next_run(&b, ""), None, "nothing written is nothing to try");
         // The newest answer's: the last surface first.
         let mut b = board(json!([{"id": "c", "component": "Callout", "text": "古い"}]));
         for m in [
@@ -678,9 +685,15 @@ mod tests {
         ] {
             b.apply(serde_json::from_value(m).unwrap()).unwrap();
         }
-        assert_eq!(next_run(&b).as_deref(), Some("新しい"));
+        assert_eq!(next_run(&b, "").as_deref(), Some("新しい"));
+        // The answer to the last question, wherever it sits.
+        b.surfaces[0].question = Some("前の質問".into());
+        assert_eq!(next_run(&b, "前の質問").as_deref(), Some("古い"));
+        assert_eq!(next_run(&b, "別の質問").as_deref(), Some("新しい"));
+        b.surfaces[0].question = Some(String::new());
+        assert_eq!(next_run(&b, "").as_deref(), Some("新しい"));
         b.surfaces.reverse();
-        assert_eq!(next_run(&b).as_deref(), Some("古い"));
+        assert_eq!(next_run(&b, "").as_deref(), Some("古い"));
         assert_eq!(todo_text(" 次の走行: T5 を 2 m 奥へ"), "T5 を 2 m 奥へ");
         assert_eq!(todo_text("次の走行：　T5"), "T5");
         assert_eq!(todo_text("T5 は次の走行で"), "T5 は次の走行で");

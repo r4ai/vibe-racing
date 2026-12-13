@@ -229,6 +229,14 @@ fn the_brake_tab_shows_a_stop_and_opens_from_an_answer() {
             signed(loss(worst))
         )
     );
+    // A stretch read without the speed: the stop's slowest point.
+    let mut blind = v.rows.clone();
+    for r in &mut blind {
+        r.laps[0].min_kmh = None;
+    }
+    assert!(
+        corner_head(z, &blind, &v.names).contains(&format!("最低 {:.0} km/h", z.min_kmh.unwrap()))
+    );
     assert_eq!(
         corner_head(z, &[], &v.names),
         format!(

@@ -31,7 +31,7 @@ impl App {
                 "元に戻す",
             ),
             Space::new().width(Fill),
-            super::board::next_run(&c.board).map(|t| {
+            super::board::next_run(&c.board, &c.question).map(|t| {
                 row![
                     lucide::FLAG.sized(14),
                     text(format!("次の走行: {}", super::board::todo_text(&t)))
@@ -238,7 +238,7 @@ impl App {
         let mut top = column![head, told].spacing(8);
         // The one thing to try next run stays in view, however far the
         // answers scroll.
-        if let Some(todo) = super::board::next_run(&c.board) {
+        if let Some(todo) = super::board::next_run(&c.board, &c.question) {
             top = top.push(next_run(&todo));
         }
         let mut page = column![container(top).padding([8, 12]), separator()];
@@ -583,15 +583,30 @@ impl App {
             Node::Callout { text: t, tone } => {
                 let said = s.text(t);
                 // Beside the analysis the newest one is pinned at the top.
-                let pinned = super::board::next_run(&self.coach().board);
+                let pinned = super::board::next_run(&self.coach().board, &self.coach().question);
                 if narrow && pinned.as_deref() == Some(said.as_str()) {
                     return Space::new().into();
                 }
-                if tone.as_deref() == Some("warning") {
-                    alert(said).icon(lucide::TRIANGLE_ALERT).into()
+                // Inside the answer's own card: a line with its mark, not a
+                // second box.
+                let (icon, body) = if tone.as_deref() == Some("warning") {
+                    (lucide::TRIANGLE_ALERT.sized(16), said)
                 } else {
-                    next_run(&said)
-                }
+                    (
+                        lucide::FLAG.sized(16),
+                        format!("次の走行: {}", super::board::todo_text(&said)),
+                    )
+                };
+                row![
+                    icon,
+                    text(body)
+                        .size(style::text::SM)
+                        .font(font::semibold())
+                        .width(Fill)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(8)
+                .into()
             }
             Node::Stat {
                 label,
