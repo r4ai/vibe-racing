@@ -308,6 +308,10 @@ pub(super) fn tyre_body<'a>(
             .style(muted)
             .into();
     }
+    // Wear the same on all four is a game that does not wear its tyres,
+    // or does not say: nothing to read, so not shown.
+    let wears: Vec<Option<f64>> = all.iter().map(|t| t.and_then(|t| t.worn_pct)).collect();
+    let wear_read = wears.iter().any(|w| w != &wears[0]);
     let cold = crate::palette::COLD;
     let hot = crate::palette::HOT;
     let temp = |c: f64| {
@@ -345,12 +349,13 @@ pub(super) fn tyre_body<'a>(
         } else {
             ["外", "中", "内"]
         };
-        let foot = format!(
-            "{} · 摩耗 {}",
-            t.pressure_kpa
-                .map_or("空気圧 --".into(), |p| format!("{p:.0} kPa")),
-            t.worn_pct.map_or("--".into(), |w| format!("{w:.2} %/周"))
-        );
+        let pressure = t
+            .pressure_kpa
+            .map_or("空気圧 --".into(), |p| format!("温間 {p:.0} kPa"));
+        let foot = match t.worn_pct.filter(|_| wear_read) {
+            Some(w) => format!("{pressure} · 摩耗 {w:.2} %/周"),
+            None => pressure,
+        };
         container(
             column![
                 text(WHEELS[k].1).size(style::text::XS).style(muted),

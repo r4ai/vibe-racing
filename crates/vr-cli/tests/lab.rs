@@ -203,8 +203,8 @@ fn lab_commands_print_the_kept_race() {
     );
     assert!(
         tyres.ends_with(
-            "後輪: 左右とも中央が端より 4.5°C 熱い: 空気圧が高い。今 186 kPa（目安 180〜190） \
-             -> 空気圧を 5.0 kPa 下げる\n"
+            "後輪: 左右とも中央が端より 4.5°C 熱い: 空気圧が高い。今 温間 186 kPa（目安 180〜190） \
+             -> 冷間空気圧を 5.0 kPa 下げる\n"
         ),
         "{tyres}"
     );
@@ -242,7 +242,7 @@ fn lab_commands_print_the_kept_race() {
     );
     assert_eq!(
         lines(&exits, 4),
-        "T1 exit (1029-1324 m): on 1022 m, full 1073 m in 2.01s\n  lap 2 -0.020s\n\
+        "T1 exit (1029-1324 m): on 1056 m, full 1073 m in 0.64s\n  lap 2 -0.020s\n\
          T2 exit (1478-1568 m): on 1518 m, full 1537 m in 0.33s\n  lap 2 +0.014s"
     );
     assert_eq!(

@@ -179,7 +179,7 @@ fn rules(t: &Tyre, rear: bool) -> Vec<(&'static str, String, String)> {
     let crown = t.crown_c();
     let now = t.pressure_kpa.map_or(String::new(), |p| {
         format!(
-            "。今 {p:.0} kPa（目安 {:.0}〜{:.0}）",
+            "。今 温間 {p:.0} kPa（目安 {:.0}〜{:.0}）",
             TARGET_KPA.0, TARGET_KPA.1
         )
     });
@@ -190,7 +190,7 @@ fn rules(t: &Tyre, rear: bool) -> Vec<(&'static str, String, String)> {
             "pressure-",
             format!("中央が端より {crown:.1}°C 熱い: 空気圧が高い{now}"),
             format!(
-                "空気圧を {:.1} kPa 下げる{}",
+                "冷間空気圧を {:.1} kPa 下げる{}",
                 step(crown),
                 if t.pressure_kpa.is_some_and(|p| p < TARGET_KPA.0) {
                     "。今も目安より低い: 下げる前にタイヤの目安を確かめる"
@@ -204,7 +204,7 @@ fn rules(t: &Tyre, rear: bool) -> Vec<(&'static str, String, String)> {
             "pressure+",
             format!("中央が端より {:.1}°C 冷たい: 空気圧が低い{now}", -crown),
             format!(
-                "空気圧を {:.1} kPa 上げる{}",
+                "冷間空気圧を {:.1} kPa 上げる{}",
                 step(crown),
                 if t.pressure_kpa.is_some_and(|p| p > TARGET_KPA.1) {
                     "。今も目安より高い: 上げる前にタイヤの目安を確かめる"
@@ -355,14 +355,14 @@ mod tests {
                 .map(|c| (c.at, c.change.as_str()))
                 .collect::<Vec<_>>(),
             [
-                ("左前", "空気圧を 7.0 kPa 下げる"),
-                ("右前", "空気圧を 4.5 kPa 上げる"),
+                ("左前", "冷間空気圧を 7.0 kPa 下げる"),
+                ("右前", "冷間空気圧を 4.5 kPa 上げる"),
                 ("右後", "ネガティブキャンバーを 0.2° 減らす"),
             ]
         );
         assert_eq!(
             c[0].symptom,
-            "中央が端より 6.0°C 熱い: 空気圧が高い。今 180 kPa（目安 180〜190）"
+            "中央が端より 6.0°C 熱い: 空気圧が高い。今 温間 180 kPa（目安 180〜190）"
         );
         assert_eq!(
             c[2].symptom,
@@ -376,7 +376,7 @@ mod tests {
         // from 4 to 10, the rear from 0 to 8.
         assert_eq!(
             said([[88.0, 96.0, 96.0], [86.0, 93.9, 94.0], EVEN, EVEN]),
-            [("左前", "空気圧を 4.5 kPa 下げる".to_string())]
+            [("左前", "冷間空気圧を 4.5 kPa 下げる".to_string())]
         );
         assert!(
             said([
@@ -410,11 +410,11 @@ mod tests {
         assert_eq!(c.len(), 1, "{c:?}");
         assert_eq!(
             (c[0].at, c[0].change.as_str()),
-            ("後輪", "空気圧を 8.0 kPa 下げる")
+            ("後輪", "冷間空気圧を 8.0 kPa 下げる")
         );
         assert_eq!(
             c[0].symptom,
-            "左右とも中央が端より 7.0°C 熱い: 空気圧が高い。今 180 kPa（目安 180〜190）"
+            "左右とも中央が端より 7.0°C 熱い: 空気圧が高い。今 温間 180 kPa（目安 180〜190）"
         );
         // Against the target: said so.
         let mut l = lap(
@@ -428,8 +428,8 @@ mod tests {
         assert_eq!(
             c.iter().map(|c| c.change.as_str()).collect::<Vec<_>>(),
             [
-                "空気圧を 4.5 kPa 下げる。今も目安より低い: 下げる前にタイヤの目安を確かめる",
-                "空気圧を 4.5 kPa 上げる。今も目安より高い: 上げる前にタイヤの目安を確かめる",
+                "冷間空気圧を 4.5 kPa 下げる。今も目安より低い: 下げる前にタイヤの目安を確かめる",
+                "冷間空気圧を 4.5 kPa 上げる。今も目安より高い: 上げる前にタイヤの目安を確かめる",
             ]
         );
         // Out of the window: the pressure waits.

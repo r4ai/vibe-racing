@@ -1175,46 +1175,20 @@ fn loss_map(p: &LapPanel, narrow: bool) -> Element<'_, Message> {
             (r.segment.from_m, r.segment.to_m),
         )
     };
-    // Where it goes most, and why: the slowest lap through it against the
-    // quickest, as the stretch list of the graphs says it.
-    let mut top = column![].spacing(4);
-    for r in rows.iter().take(3).filter(|r| r.mean_s >= 0.005) {
-        let [quick, slow] = match pair(&r.laps)[..] {
-            [q, s] => [q, s],
-            _ => continue,
+    // Why the slowest lap lost there against the quickest, as the stretch
+    // list of the graphs says it: on hover of the name.
+    let why = |r: &vr_lab::compare::Loss| {
+        let [quick, slow] = pair(&r.laps)[..] else {
+            return None;
         };
-        let why = p
-            .rows
-            .iter()
-            .find(|x| x.segment.name == r.segment.name)
-            .and_then(|x| Some(vr_lab::coach::how(x.laps.get(slow)?, x.laps.get(quick)?)))
-            .unwrap_or_default();
-        let line = row![
-            text(r.segment.name.clone())
-                .size(style::text::SM)
-                .font(font::semibold())
-                .width(72),
-            text(format!("{:+.3} s/周", r.mean_s))
-                .size(style::text::SM)
-                .font(font::mono())
-                .color(palette::LOSS)
-                .width(96),
-            text(format!(
-                "{} {:+.3}  {why}",
-                p.names.get(slow).cloned().unwrap_or_default(),
-                r.laps[slow]
-            ))
-            .size(style::text::XS)
-            .style(muted),
-        ]
-        .spacing(8)
-        .align_y(Center);
-        top = top.push(
-            iced::widget::mouse_area(line)
-                .interaction(iced::mouse::Interaction::Pointer)
-                .on_press(open(r)),
-        );
-    }
+        let x = p.rows.iter().find(|x| x.segment.name == r.segment.name)?;
+        Some(format!(
+            "{} {:+.3} s: {}",
+            p.names.get(slow)?,
+            r.laps[slow],
+            vr_lab::coach::how(x.laps.get(slow)?, x.laps.get(quick)?)
+        ))
+    };
     let cell = |v: f64| {
         let t = (v / worst).clamp(0.0, 1.0) as f32;
         container(
@@ -1284,7 +1258,10 @@ fn loss_map(p: &LapPanel, narrow: bool) -> Element<'_, Message> {
                 )
                 .interaction(iced::mouse::Interaction::Pointer)
                 .on_press(open(r)),
-                "最速の周と一番遅い周をグラフで比べる",
+                match why(r) {
+                    Some(w) if r.mean_s >= 0.0005 => format!("{w}\nクリックで最速の周と比べる"),
+                    _ => "クリックで最速の周と一番遅い周を比べる".to_string(),
+                },
             ),
             row![
                 bar,
@@ -1322,7 +1299,7 @@ fn loss_map(p: &LapPanel, narrow: bool) -> Element<'_, Message> {
         window: (0.0, p.length),
         cursor: p.cursor,
         color: palette::EVEN,
-        labels: &[],
+        labels: &p.labels,
         stretches: &p.heat,
         cache: &p.cache,
         on_pick: Box::new(move |m| {
@@ -1339,22 +1316,13 @@ fn loss_map(p: &LapPanel, narrow: bool) -> Element<'_, Message> {
     })
     .width(Fill);
     if narrow {
-        column![
-            headline,
-            row![top.width(Fill), map.height(150).width(200)].spacing(8),
-            separator(),
-            grid
-        ]
-        .spacing(8)
-        .into()
+        column![headline, map.height(180), grid].spacing(8).into()
     } else {
-        // Wide: the table on the left as tall as it is, what it says and
-        // where on the right.
+        // Wide: the table on the left as tall as it is, where on the track
+        // beside it.
         row![
             grid,
-            column![headline, top, map.height(260)]
-                .spacing(10)
-                .width(Fill),
+            column![headline, map.height(440)].spacing(8).width(Fill)
         ]
         .spacing(16)
         .into()

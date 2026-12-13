@@ -336,14 +336,20 @@ pub(super) fn bias_body<'a>(
     }
     let (title, sub) = match t.suggest {
         Some(s) => (
-            format!("ブレーキバランス {} → {}", pct(t.now), pct(s)),
+            // As a change to the setting: the measured share is not what
+            // the garage dials in.
+            format!(
+                "ブレーキバランスを {:.1} pt {}",
+                (s - t.now).abs() * 100.0,
+                if s > t.now { "前へ" } else { "後ろへ" }
+            ),
             match t.gain_s {
                 Some(g) => format!("見積もり 1 周 最大 {} s · {sure}", signed(-g)),
                 None => format!("効果は見積もらない（見たブレーキが少ない）· {sure}"),
             },
         ),
         None => (
-            format!("BB {} で維持", pct(t.now)),
+            "今のブレーキバランスのまま".to_string(),
             "前後どちらも先に限界に達していない".to_string(),
         ),
     };

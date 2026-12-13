@@ -46,6 +46,8 @@ pub struct LapPanel {
     /// The track coloured by what each stretch costs over the run, for the
     /// loss map; empty for others.
     pub heat: Vec<(f64, f64, iced::Color)>,
+    /// The corners by name at their middles, for a LossMap's track.
+    pub labels: Vec<(String, f64)>,
 }
 
 impl LapPanel {
@@ -323,6 +325,22 @@ pub fn split_guess(said: &str) -> (String, Option<String>) {
     }
 }
 
+/// The turns by name at their middles: not the stretches before them nor
+/// the start straight, which a map names by the turns around them.
+pub fn corner_labels(rows: &[SegmentRow]) -> Vec<(String, f64)> {
+    rows.iter()
+        .filter(|r| {
+            !r.segment.name.ends_with("手前") && r.segment.name != vr_server::lake::START_STRAIGHT
+        })
+        .map(|r| {
+            (
+                r.segment.name.clone(),
+                (r.segment.from_m + r.segment.to_m) / 2.0,
+            )
+        })
+        .collect()
+}
+
 /// Each stretch in the red of what it costs a lap on average, the
 /// costliest full; a stretch that costs nothing is left as the track.
 pub fn heat(losses: &[compare::Loss]) -> Vec<(f64, f64, iced::Color)> {
@@ -475,10 +493,10 @@ pub fn panel(
         None
     };
     let names = keys.iter().map(|k| lap_name(k, session)).collect();
-    let heat = if matches!(node, Node::LossMap { .. }) {
-        heat(&compare::losses(&rows))
+    let (heat, labels) = if matches!(node, Node::LossMap { .. }) {
+        (heat(&compare::losses(&rows)), corner_labels(&rows))
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let mut p = LapPanel {
         node: node.clone(),
@@ -499,6 +517,7 @@ pub fn panel(
         tyres,
         platform,
         heat,
+        labels,
     };
     if let Some((a, b)) = window(node) {
         p.set_window(a.min(b), a.max(b));
@@ -513,6 +532,24 @@ mod tests {
     use super::*;
     use serde_json::json;
     use vr_lab::lap::Source;
+
+    #[test]
+    fn a_map_names_the_turns_alone() {
+        let row = |name: &str, from_m: f64| SegmentRow {
+            segment: compare::Segment {
+                name: name.into(),
+                from_m,
+                to_m: from_m + 100.0,
+            },
+            laps: vec![],
+        };
+        let rows = [
+            row("T1 手前", 0.0),
+            row("T1", 100.0),
+            row(vr_server::lake::START_STRAIGHT, 200.0),
+        ];
+        assert_eq!(corner_labels(&rows), [("T1".to_string(), 150.0)]);
+    }
 
     #[test]
     fn the_track_is_as_red_as_a_stretch_costs() {

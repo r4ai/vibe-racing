@@ -1565,16 +1565,7 @@ impl App {
             .filter(named)
             .map(|r| (r.segment.name.clone(), r.segment.from_m))
             .collect();
-        let labels = rows
-            .iter()
-            .filter(named)
-            .map(|r| {
-                (
-                    r.segment.name.clone(),
-                    (r.segment.from_m + r.segment.to_m) / 2.0,
-                )
-            })
-            .collect();
+        let labels = board::corner_labels(&rows);
         let stretches = rows
             .iter()
             .filter_map(|r| {

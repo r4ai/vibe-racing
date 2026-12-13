@@ -35,15 +35,16 @@ impl App {
             );
         }
         header = header
-            .push(head("最高", 52.0))
-            .push(head("最低", 52.0))
+            .push(head("最高 km/h", 60.0))
+            .push(head("最低 km/h", 60.0))
             .push(head("全開", 56.0))
             .push(head("ブレーキ", 56.0))
             .push(head("惰行", 56.0))
             .push(head("燃料 L", 56.0))
-            .push(head("タイヤ °C 前 | 後", 140.0));
+            .push(head("左前 右前 | 左後 右後 °C", 140.0));
         let mut rows = column![header].spacing(2);
-        let num = |v: Option<f64>, places: usize, w: f32, color: Option<Color>| {
+        // A lap the pace does not count is greyed, its figures still read.
+        let num = |v: Option<f64>, places: usize, w: f32, color: Option<Color>, dim: bool| {
             let t = text(v.map_or("--".into(), |v| format!("{v:.places$}")))
                 .size(style::text::SM)
                 .font(font::mono())
@@ -51,28 +52,42 @@ impl App {
                 .align_x(iced::alignment::Horizontal::Right);
             match color {
                 Some(c) => t.color(c),
+                None if dim => t.style(muted),
                 None => t,
             }
         };
-        let pct = |v: Option<f64>, w: f32| {
-            text(v.map_or("--".into(), |v| format!("{:.1}%", v * 100.0)))
+        let pct = |v: Option<f64>, w: f32, dim: bool| {
+            let t = text(v.map_or("--".into(), |v| format!("{:.1}%", v * 100.0)))
                 .size(style::text::SM)
                 .font(font::mono())
                 .width(w)
-                .align_x(iced::alignment::Horizontal::Right)
+                .align_x(iced::alignment::Horizontal::Right);
+            if dim { t.style(muted) } else { t }
         };
         for r in &s.rows {
             let best = r.clean && r.time_s.is_some() && r.time_s == s.best_s;
+            let dim = !r.clean;
             let mut line = row![
                 text(format!("L{}", r.lap))
                     .size(style::text::SM)
                     .font(font::mono())
+                    .style(if dim { muted } else { text::default })
                     .width(44)
                     .align_x(iced::alignment::Horizontal::Right),
                 text(r.time_s.map_or("--".into(), fmt_lap))
                     .size(style::text::SM)
                     .font(if best { font::semibold() } else { font::mono() })
-                    .color_maybe(best.then_some(purple))
+                    .style(move |t: &Theme| {
+                        if best {
+                            text::Style {
+                                color: Some(purple),
+                            }
+                        } else if dim {
+                            muted(t)
+                        } else {
+                            text::default(t)
+                        }
+                    })
                     .width(84)
                     .align_x(iced::alignment::Horizontal::Right),
                 text(r.gap_s.map_or("--".into(), |g| if g.abs() < 0.0005 {
@@ -91,15 +106,15 @@ impl App {
             for (k, v) in r.sectors.iter().enumerate() {
                 let fastest =
                     r.clean && v.is_some() && *v == s.best_sectors.get(k).copied().flatten();
-                line = line.push(num(*v, 3, 64.0, fastest.then_some(purple)));
+                line = line.push(num(*v, 3, 64.0, fastest.then_some(purple), dim));
             }
             line = line
-                .push(num(r.top_kmh, 0, 52.0, None))
-                .push(num(r.min_kmh, 0, 52.0, None))
-                .push(pct(r.full_throttle, 56.0))
-                .push(pct(r.braking, 56.0))
-                .push(pct(r.coasting, 56.0))
-                .push(num(r.fuel_l, 2, 56.0, None))
+                .push(num(r.top_kmh, 0, 60.0, None, dim))
+                .push(num(r.min_kmh, 0, 60.0, None, dim))
+                .push(pct(r.full_throttle, 56.0, dim))
+                .push(pct(r.braking, 56.0, dim))
+                .push(pct(r.coasting, 56.0, dim))
+                .push(num(r.fuel_l, 2, 56.0, None, dim))
                 .push(tyres(r.tyres_c));
             if r.first {
                 line = line.push(badge("1周目").variant(badge::Variant::Outline));
