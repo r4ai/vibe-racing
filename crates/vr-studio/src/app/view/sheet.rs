@@ -357,10 +357,15 @@ pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
         ]
         .align_y(Center)
     };
-    let mut c = column![scale::head("ペース")].spacing(4);
+    // How many laps the line is drawn through: three read less than ten.
+    let mut c = column![
+        scale::head("ペース"),
+        fact("数えた周".into(), p.laps.len().to_string())
+    ]
+    .spacing(4);
     if let Some(f) = p.fade_s {
         c = c.push(fact(
-            "燃料補正後".into(),
+            "タイヤのたれ（燃料補正後）".into(),
             format!("{} s/周", signed_to(f, 2)),
         ));
     }
@@ -381,9 +386,17 @@ pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
         ));
     }
     c = c.push(fact("燃料 1 kg".into(), format!("{:.3} s", p.sec_per_kg)));
-    vr_lab::pace::notes(p)
+    // The figures above say what was read: under them, what to look at,
+    // or the read itself where it asks nothing.
+    vr_lab::pace::reads(p)
         .into_iter()
-        .fold(c, |c, n| c.push(text(n).size(scale::NOTE).style(muted)))
+        .fold(c, |c, (read, ask)| {
+            c.push(
+                text(ask.map_or(read, str::to_string))
+                    .size(scale::NOTE)
+                    .style(muted),
+            )
+        })
         .into()
 }
 

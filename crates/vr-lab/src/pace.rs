@@ -213,8 +213,9 @@ pub fn loosest(p: &Pace) -> Option<(usize, f64)> {
 }
 
 /// What the pace says, worst first: the fade of the tyres, then the
-/// driver's spread.
-pub fn notes(p: &Pace) -> Vec<String> {
+/// driver's spread. Each is what was read and, where there is one, what
+/// to look at for it.
+pub fn reads(p: &Pace) -> Vec<(String, Option<&'static str>)> {
     let mut out = Vec::new();
     if let Some(f) = p.fade_s {
         if f >= FADE_S {
@@ -224,13 +225,17 @@ pub fn notes(p: &Pace) -> Vec<String> {
             } else {
                 String::new()
             };
-            out.push(format!(
-                "タイヤのたれ 1 周 +{f:.2} 秒（燃料補正後{seen}）。空気圧・キャンバー・立ち上がりの空転を見る"
+            out.push((
+                format!("タイヤのたれ 1 周 +{f:.2} 秒（燃料補正後{seen}）"),
+                Some("空気圧・キャンバー・立ち上がりの空転を見る"),
             ));
         } else if f <= -FADE_S {
-            out.push(format!(
-                "燃料補正後も 1 周 {:.2} 秒ずつ速くなる: 路面かタイヤが良くなった、またはドライバーが慣れた",
-                -f
+            out.push((
+                format!(
+                    "燃料補正後も 1 周 {:.2} 秒ずつ速くなる: 路面かタイヤが良くなった、またはドライバーが慣れた",
+                    -f
+                ),
+                None,
             ));
         }
     }
@@ -238,12 +243,23 @@ pub fn notes(p: &Pace) -> Vec<String> {
         let sector = loosest(p).map_or(String::new(), |(i, s)| {
             format!("。一番ばらつくのは S{}（{s:.2} 秒）", i + 1)
         });
-        out.push(format!(
-            "周ごとのばらつき {:.2} 秒{sector}。その区間のブレーキと立ち上がりを周ごとに重ねる",
-            p.spread_s
+        out.push((
+            format!("周ごとのばらつき {:.2} 秒{sector}", p.spread_s),
+            Some("その区間のブレーキと立ち上がりを周ごとに重ねる"),
         ));
     }
     out
+}
+
+/// [`reads`] as sentences: what was read, then what to look at.
+pub fn notes(p: &Pace) -> Vec<String> {
+    reads(p)
+        .into_iter()
+        .map(|(read, ask)| match ask {
+            Some(a) => format!("{read}。{a}"),
+            None => read,
+        })
+        .collect()
 }
 
 #[cfg(test)]
