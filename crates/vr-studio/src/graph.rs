@@ -757,9 +757,11 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                     ));
                 }
                 frame.with_clip(*r, |f| {
-                    // The reference last, on top.
-                    // The reference first and thin, the laps compared over it.
-                    for (k, series) in strip.series.iter().enumerate() {
+                    // The laps compared first, the reference last and thin
+                    // on top: where they run together it still shows.
+                    let n = strip.series.len();
+                    for k in (1..n).chain((n > 0).then_some(0)) {
+                        let series = &strip.series[k];
                         let color = self
                             .colors
                             .get(k + strip.first_color)

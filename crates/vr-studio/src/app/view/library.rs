@@ -179,7 +179,7 @@ impl App {
             .into_iter()
             .fold(modes, |g, m| g.label(m, m.label()));
         // Each number says on hover what it is counted from.
-        let fact = |k: &'static str, v: String, tip: &'static str| {
+        let fact = |k: &'static str, v: String, tip: String| {
             tooltip(
                 row![
                     text(k).size(scale::NOTE).style(muted),
@@ -232,14 +232,21 @@ impl App {
             fact(
                 "ベスト",
                 best.map_or("--".into(), fmt_lap),
-                "ペースに数える周の最速。1 周目・ピット・旗・インシデント・無効の周は除く",
+                // The game's own best can be a lap not counted here.
+                match (r.best_lap_s(), best) {
+                    (Some(all), Some(b)) if all < b - 0.0005 => format!(
+                        "ペースに数える周の最速。1 周目・ピット・旗・インシデント・無効の周は除く。除いた周も入れると {}",
+                        fmt_lap(all)
+                    ),
+                    _ => "ペースに数える周の最速。1 周目・ピット・旗・インシデント・無効の周は除く".into(),
+                },
             ),
             fact(
                 "理論",
                 ideal,
-                "ペースに数える周から、コーナーごとの最速をつないだ周。かっこはベストとの差",
+                "ペースに数える周から、コーナーごとの最速をつないだ周。かっこはベストとの差".into(),
             ),
-            fact("周", r.laps_completed.to_string(), "走った周"),
+            fact("周", r.laps_completed.to_string(), "走った周".into()),
         ]
         .spacing(14)
         .align_y(Center);

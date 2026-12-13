@@ -188,7 +188,7 @@ fn rules(t: &Tyre, rear: bool) -> Vec<(&'static str, String, String)> {
     if crown >= PRESSURE_SPREAD_C {
         out.push((
             "pressure-",
-            format!("中央が端より {crown:.1}°C 熱い: 空気圧が高め{now}"),
+            format!("中央が端より {crown:.1}°C 熱い: 温度では空気圧が高め{now}"),
             format!(
                 "冷間空気圧を {:.1} kPa 下げる{}",
                 step(crown),
@@ -202,7 +202,7 @@ fn rules(t: &Tyre, rear: bool) -> Vec<(&'static str, String, String)> {
     } else if crown <= -PRESSURE_SPREAD_C {
         out.push((
             "pressure+",
-            format!("中央が端より {:.1}°C 冷たい: 空気圧が低め{now}", -crown),
+            format!("中央が端より {:.1}°C 冷たい: 温度では空気圧が低め{now}", -crown),
             format!(
                 "冷間空気圧を {:.1} kPa 上げる{}",
                 step(crown),
@@ -362,7 +362,7 @@ mod tests {
         );
         assert_eq!(
             c[0].symptom,
-            "中央が端より 6.0°C 熱い: 空気圧が高め（温間 180 kPa、目安 180〜190）"
+            "中央が端より 6.0°C 熱い: 温度では空気圧が高め（温間 180 kPa、目安 180〜190）"
         );
         assert_eq!(
             c[2].symptom,
@@ -414,7 +414,7 @@ mod tests {
         );
         assert_eq!(
             c[0].symptom,
-            "左右とも中央が端より 7.0°C 熱い: 空気圧が高め（温間 180 kPa、目安 180〜190）"
+            "左右とも中央が端より 7.0°C 熱い: 温度では空気圧が高め（温間 180 kPa、目安 180〜190）"
         );
         // Against the target: said so.
         let mut l = lap(
@@ -436,8 +436,8 @@ mod tests {
         assert_eq!(
             c.iter().map(|c| c.symptom.as_str()).collect::<Vec<_>>(),
             [
-                "中央が端より 4.0°C 熱い: 空気圧が高め（温間 180 kPa、目安 180〜190）",
-                "中央が端より 4.0°C 冷たい: 空気圧が低め（温間 190 kPa、目安 180〜190）",
+                "中央が端より 4.0°C 熱い: 温度では空気圧が高め（温間 180 kPa、目安 180〜190）",
+                "中央が端より 4.0°C 冷たい: 温度では空気圧が低め（温間 190 kPa、目安 180〜190）",
             ]
         );
         // Out of the window: the pressure waits.

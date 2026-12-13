@@ -1358,18 +1358,16 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
     }
     if let Some(rest) = rows.get(shown..).filter(|r| !r.is_empty()) {
         let sum: f64 = rest.iter().map(|r| r.mean_s).sum();
-        grid = grid.push(
+        grid = grid.push(tooltip(
             iced::widget::mouse_area(
-                text(format!(
-                    "ほか {} 区間 計 {sum:.3} s（コース順で全部）",
-                    rest.len()
-                ))
-                .size(scale::NOTE)
-                .style(muted),
+                text(format!("残り {} 区間 計 {sum:.3} s", rest.len()))
+                    .size(scale::NOTE)
+                    .style(muted),
             )
             .interaction(iced::mouse::Interaction::Pointer)
             .on_press(Message::ByLoss(false)),
-        );
+            "クリックでコース順に全部",
+        ));
     }
     let headline = row![
         text(format!("理論ベストまで 平均 {total:+.3} s"))

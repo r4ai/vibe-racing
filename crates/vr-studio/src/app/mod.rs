@@ -1513,7 +1513,7 @@ impl App {
                     .iter()
                     .map(|l| {
                         let c = l.channels.get(k)?.get(rows.clone())?;
-                        vr_lab::stats::span(l.time.get(rows.clone())?, c)
+                        vr_lab::stats::size_span(l.time.get(rows.clone())?, c)
                     })
                     .collect();
                 (k.clone(), per_lap)

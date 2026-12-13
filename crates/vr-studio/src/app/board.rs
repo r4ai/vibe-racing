@@ -157,10 +157,11 @@ pub fn measured(node: &Node, p: &LapPanel) -> Vec<Measured> {
             against: match (i, values[0], v) {
                 (1.., Some(first), Some(v)) => {
                     let d = v - first;
-                    Some((
-                        format!("{} {unit}", crate::num::signed_to(d, digits)),
-                        time.then_some(d),
-                    ))
+                    let said = crate::num::signed_to(d, digits);
+                    // A speed the same as the first's says nothing more
+                    // beside it; a time the same is still a result.
+                    let same = !said.starts_with(['+', '-']);
+                    (time || !same).then(|| (format!("{said} {unit}"), time.then_some(d)))
                 }
                 _ => None,
             },
@@ -883,13 +884,10 @@ mod tests {
                 line("L2", "200 km/h", Some(("+100 km/h", None)))
             ]
         );
-        // Each lap brakes fully at 200 m.
+        // Each lap brakes fully at 200 m: the same, so nothing beside it.
         assert_eq!(
             at("g"),
-            [
-                line("L1", "100.0 %", None),
-                line("L2", "100.0 %", Some(("0.0 %", None)))
-            ]
+            [line("L1", "100.0 %", None), line("L2", "100.0 %", None)]
         );
         let graph = board(json!([{"id": "root", "component": "TrackMap", "laps": ["L1"]}]));
         let node = &graph.surfaces[0].components["root"];

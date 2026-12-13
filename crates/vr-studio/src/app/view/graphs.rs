@@ -241,10 +241,11 @@ impl App {
                 .push(
                     // Distance, or the reference lap's time: a slow corner
                     // as wide as the time it takes.
+                    // Named by what a press does.
                     button(if self.time_axis {
-                        "時間軸"
+                        "距離で見る"
                     } else {
-                        "距離軸"
+                        "時間で見る"
                     })
                     .variant(Variant::Outline)
                     .size(button::Size::Sm)
@@ -462,6 +463,8 @@ impl App {
             .push(table)
             .spacing(6)
             .padding(8);
+        // The quickest stretches of the laps shown, put together: worth a
+        // line only when more than one lap gives a stretch.
         if let Some(i) = &v.ideal {
             let mut count: Vec<(i32, usize)> = Vec::new();
             for (_, lap) in &i.from {
@@ -471,15 +474,15 @@ impl App {
                 }
             }
             let parts: Vec<String> = count.iter().map(|(l, n)| format!("L{l} {n}区間")).collect();
-            summary = summary.push(
+            summary = summary.push((count.len() > 1).then(|| {
                 text(format!(
-                    "選んだ周の区間をつないだ {}（{}）",
+                    "合成ラップ {}（{}）",
                     fmt_lap(i.time_s),
                     parts.join("、")
                 ))
                 .size(scale::NOTE)
-                .style(muted),
-            );
+                .style(muted)
+            }));
         }
         // The whole lap, or the stretch zoomed on.
         let window: Element<'_, Message> = scroll_area(container(self.window_panel(v)).padding(12))
@@ -528,10 +531,10 @@ impl App {
                 k,
             ));
         }
-        panel = panel
-            .push(through)
-            .push(separator())
-            .push(heading("平均（下に 最小~最大）".into()));
+        panel = panel.push(through).push(separator()).push(read_as(
+            "平均 / 最小〜最大",
+            "時間で重みをつけた平均。左右に振れる値（ハンドル角・横 G）は大きさの平均",
+        ));
         for (key, stats) in self.window_stats() {
             let label = if self.math.iter().any(|m| m.name == key) {
                 key.clone()
@@ -553,7 +556,7 @@ impl App {
                     Some(s) if step => (format!("{:.0}–{:.0}", s.min, s.max), String::new()),
                     Some(s) => (
                         graph::short(s.mean),
-                        format!("{}~{}", short0(s.min), short0(s.max)),
+                        format!("{}〜{}", short0(s.min), short0(s.max)),
                     ),
                     None => ("--".into(), String::new()),
                 };

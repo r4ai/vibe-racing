@@ -85,6 +85,21 @@ pub fn span(time: &[f64], values: &[f64]) -> Option<Span> {
     Some(Span { min, max, mean })
 }
 
+/// [`span`] for a value read by its size: where it swings both ways
+/// (steering, lateral G), the mean of its size, as a signed mean of a
+/// left and a right turn is about nothing.
+pub fn size_span(time: &[f64], values: &[f64]) -> Option<Span> {
+    let s = span(time, values)?;
+    if s.min < 0.0 && s.max > 0.0 {
+        let sizes: Vec<f64> = values.iter().map(|v| v.abs()).collect();
+        return Some(Span {
+            mean: span(time, &sizes)?.mean,
+            ..s
+        });
+    }
+    Some(s)
+}
+
 /// One band of a histogram: `[from, to)`, the last one closed.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Bin {
@@ -217,6 +232,20 @@ pub fn pedals(lap: &LapData) -> Option<Pedals> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_value_that_swings_both_ways_is_averaged_by_its_size() {
+        let time = [0.0, 1.0, 2.0, 3.0];
+        let s = size_span(&time, &[-2.0, 2.0, -2.0, 2.0]).unwrap();
+        assert_eq!((s.min, s.max, s.mean), (-2.0, 2.0, 2.0));
+        // One way only, or touching zero: the plain mean.
+        let s = size_span(&time, &[0.0, 2.0, 4.0, 4.0]).unwrap();
+        assert_eq!(s.mean, 2.0);
+        let s = size_span(&time, &[-4.0, -2.0, 0.0, 0.0]).unwrap();
+        assert_eq!(s.mean, -2.0);
+        assert_eq!(size_span(&time, &[f64::NAN; 4]), None);
+    }
+
     use std::collections::BTreeMap;
 
     use super::*;
