@@ -420,7 +420,13 @@ impl App {
         if let Some(r) = readout {
             col = col.push(container(r).padding([0, 12]));
         }
-        let mut summary = column![total, separator(), table].spacing(6).padding(8);
+        // The totals need a lap against the reference: alone, the list of
+        // stretches starts the panel.
+        let mut summary = column![]
+            .push((v.names.len() > 1).then(|| column![total, separator()].spacing(6)))
+            .push(table)
+            .spacing(6)
+            .padding(8);
         if let Some(i) = &v.ideal {
             let mut count: Vec<(i32, usize)> = Vec::new();
             for (_, lap) in &i.from {

@@ -164,34 +164,43 @@ impl App {
             .spacing(8)
             .padding(16)
         });
-        let mut left = column![scroll_area(
-            column![
-                text("周ごと").font(font::semibold()),
-                read_as(
-                    "灰色はペースに数えない周",
-                    "1 周目・ピット・旗・インシデント・無効の周。ベストにもペースにも数えません。周をクリックするとグラフで基準と比べます",
-                ),
-                laps
-            ]
-            .spacing(8)
-            .padding(16)
-        )
-        .height(if many || gaps.is_none() { Fill } else { iced::Length::Shrink })]
-        .width(Fill);
-        if let Some(g) = gaps {
-            left = left.push(separator()).push(g);
-        }
-        row![
-            left,
+        // The laps beside the finish, both as tall as the laps; the gaps
+        // across the whole width under them.
+        let top = row![
+            scroll_area(
+                column![
+                    row![
+                        text("周ごと").font(font::semibold()),
+                        read_as(
+                            "灰色はペースに数えない周",
+                            "1 周目・ピット・旗・インシデント・無効の周。ベストにもペースにも数えません。周をクリックするとグラフで基準と比べます",
+                        ),
+                    ]
+                    .spacing(12)
+                    .align_y(Center),
+                    laps
+                ]
+                .spacing(8)
+                .padding(16)
+            )
+            .width(Fill),
             vertical_separator(),
             scroll_area(
                 column![text("最終順位").font(font::semibold()), table]
                     .spacing(8)
                     .padding(16)
             )
-            .width(520)
-            .height(Fill),
+            .width(520),
         ]
-        .into()
+        .height(if many || gaps.is_none() {
+            Fill
+        } else {
+            iced::Length::Shrink
+        });
+        let mut page = column![top];
+        if let Some(g) = gaps {
+            page = page.push(separator()).push(g);
+        }
+        page.into()
     }
 }

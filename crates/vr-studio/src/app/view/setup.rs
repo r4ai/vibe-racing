@@ -47,6 +47,9 @@ impl App {
             let changed = rows.iter().filter(|r| r.before.is_some()).count();
             let best = |r: &SessionRecord| vr_lab::race::best_lap(r);
             let result = match (best(p), best(r)) {
+                (Some(a), Some(b)) if (b - a).abs() < 0.0005 => {
+                    format!("ベスト {}（前回と同じ）", fmt_lap(b))
+                }
                 (Some(a), Some(b)) => format!(
                     "ベスト {} → {}（{}）",
                     fmt_lap(a),
@@ -68,27 +71,29 @@ impl App {
                 .align_y(Center),
             );
         }
+        // The group in its own column, named on its first item only: one
+        // line an item, no line for a heading.
         let mut group = None;
         for row_ in rows {
-            if group.as_ref() != Some(&row_.group) {
-                items = items.push(
-                    container(
-                        text(
-                            row_.group
-                                .split('/')
-                                .map(vr_lab::race::label)
-                                .collect::<Vec<_>>()
-                                .join(" / "),
-                        )
-                        .size(style::text::XS)
-                        .style(muted),
-                    )
-                    .padding(iced::Padding::new(0.0).top(6)),
-                );
+            let first = group.as_ref() != Some(&row_.group);
+            if first {
                 group = Some(row_.group.clone());
             }
+            let heading = text(if first {
+                row_.group
+                    .split('/')
+                    .map(vr_lab::race::label)
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            } else {
+                String::new()
+            })
+            .size(style::text::XS)
+            .style(muted)
+            .width(150);
             let changed = row_.before.is_some();
             let mut line = row![
+                heading,
                 // In Japanese, one line; the game's own word on hover, as
                 // the garage knows it.
                 {
@@ -97,7 +102,7 @@ impl App {
                         vr_lab::race::words(&row_.name),
                     );
                     let same = ja == en;
-                    let name = container(text(ja).size(style::text::SM)).width(220);
+                    let name = container(text(ja).size(style::text::SM)).width(190);
                     if same {
                         Element::from(name)
                     } else {
@@ -106,11 +111,7 @@ impl App {
                 },
                 text(units(&row_.value))
                     .size(style::text::SM)
-                    .font(if changed {
-                        font::semibold()
-                    } else {
-                        font::mono()
-                    })
+                    .font(font::mono())
                     .color_maybe(changed.then_some(amber))
                     .width(120),
             ]
@@ -123,14 +124,15 @@ impl App {
                 line = line.push(
                     text(format!("前回 {}{moved}", units(&b)))
                         .size(style::text::SM)
-                        .style(muted),
+                        .style(muted)
+                        .wrapping(iced::widget::text::Wrapping::None),
                 );
             }
             items = items.push(line);
         }
+        // Three columns on a PC: what was set, the tyres it gave, the
+        // platform and what was changed on the way.
         let mut side = column![]
-            .push(tyres(true))
-            .push(Space::new().height(12))
             .push(platform(true))
             .push(Space::new().height(12))
             .push(text("走行中の調整").font(font::semibold()))
@@ -151,9 +153,17 @@ impl App {
             );
         }
         row![
-            scroll_area(items.padding(16)).width(Fill).height(Fill),
+            scroll_area(items.padding(16))
+                .width(iced::Length::FillPortion(5))
+                .height(Fill),
             vertical_separator(),
-            scroll_area(side.padding(16)).width(360).height(Fill),
+            scroll_area(column![].push(tyres(true)).padding(16))
+                .width(iced::Length::FillPortion(3))
+                .height(Fill),
+            vertical_separator(),
+            scroll_area(side.padding(16))
+                .width(iced::Length::FillPortion(3))
+                .height(Fill),
         ]
         .into()
     }

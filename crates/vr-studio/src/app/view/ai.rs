@@ -385,12 +385,9 @@ impl App {
         }
         // Which laps and stretch it is about: an answer may be on another
         // corner than the one on screen now.
+        // A line under the title, not a row of chips.
         if let Some(scope) = self.card_scope(s) {
-            let mut r = row![].spacing(4);
-            for part in scope.split(" · ") {
-                r = r.push(badge(part.to_string()).variant(shadcn_iced::badge::Variant::Outline));
-            }
-            head = head.push(r.wrap());
+            head = head.push(text(scope).size(style::text::XS).style(muted));
         }
         let open = super::board::focus_of(s).map(|_| {
             tooltip(
@@ -433,8 +430,8 @@ impl App {
                 .style(muted)
                 .into()
         };
-        container(column![top, body].spacing(10))
-            .padding(14)
+        container(column![top, body].spacing(8))
+            .padding(12)
             .width(Fill)
             .style(|theme: &Theme| {
                 let t = shadcn_iced::tokens(theme).palette;
