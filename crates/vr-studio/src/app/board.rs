@@ -330,6 +330,24 @@ pub fn wanted(
     let mut out = Vec::new();
     for s in &board.surfaces {
         for (id, node) in &s.components {
+            if matches!(node, Node::LossMap { laps } if laps.is_empty()) {
+                // Every lap that counts for pace: the run, not a pick.
+                let keys: Vec<Key> = laps
+                    .iter()
+                    .filter(|l| l.clean)
+                    .map(|l| Key {
+                        session: session.to_string(),
+                        lap: l.lap,
+                    })
+                    .collect();
+                let keys = if keys.len() < 2 {
+                    Err("ペースに数える周が 2 周ありません".to_string())
+                } else {
+                    Ok(keys)
+                };
+                out.push(((s.id.clone(), id.clone()), keys));
+                continue;
+            }
             if node.laps().is_empty() {
                 continue;
             }

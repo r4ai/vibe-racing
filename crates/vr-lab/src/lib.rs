@@ -13,6 +13,7 @@ pub mod coach;
 pub mod compare;
 pub mod exit;
 pub mod lap;
+pub mod layout;
 pub mod library;
 pub mod line;
 pub mod math;

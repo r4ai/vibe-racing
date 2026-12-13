@@ -13,6 +13,8 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+
+use crate::layout::{Layout, Row};
 use serde_json::Value;
 
 /// The catalog our components are in.
@@ -38,6 +40,7 @@ pub enum Msg {
     UpdateComponents(UpdateComponents),
     UpdateDataModel(UpdateDataModel),
     DeleteSurface(DeleteSurface),
+    ArrangeBoard(ArrangeBoard),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,6 +74,17 @@ pub struct UpdateDataModel {
 #[serde(rename_all = "camelCase")]
 pub struct DeleteSurface {
     pub surface_id: String,
+}
+
+/// Our own message: where the panels sit. The agent gives rows, top to
+/// bottom; the studio keeps the exact tree the user dragged to. Panels left
+/// out keep a place of their own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ArrangeBoard {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<Row>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Layout>,
 }
 
 /// A component of a surface: its id and what it is.
@@ -239,6 +253,14 @@ pub enum Node {
     },
     /// The session's lap times over the run.
     LapTimes {},
+    /// Where the time goes over the run: each stretch against the quickest
+    /// any of the laps went through it, lap by lap, the costliest first.
+    /// Every lap that counts for pace when `laps` is left out. Worked out
+    /// by the studio.
+    LossMap {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        laps: Vec<String>,
+    },
     /// A number the studio works out from the laps itself over a stretch:
     /// the time through it, or a channel's min, max or mean there, each
     /// lap against the first. Surer than a number copied into a Stat.
@@ -298,7 +320,8 @@ impl Node {
             | Node::TyreWindow { laps }
             | Node::Platform { laps }
             | Node::Measure { laps, .. }
-            | Node::Histogram { laps, .. } => laps,
+            | Node::Histogram { laps, .. }
+            | Node::LossMap { laps } => laps,
             _ => &[],
         }
     }
@@ -444,10 +467,12 @@ pub fn show(v: &Value) -> String {
     }
 }
 
-/// The dashboard: surfaces in the order they came.
+/// The dashboard: surfaces in the order they came, and where each sits.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Board {
     pub surfaces: Vec<Surface>,
+    /// Always the layout of exactly the surfaces there are.
+    pub layout: Option<Layout>,
 }
 
 impl Board {
@@ -460,6 +485,33 @@ impl Board {
             .iter_mut()
             .find(|s| s.id == id)
             .ok_or_else(|| format!("no surface {id}"))
+    }
+
+    /// The layout made to fit the surfaces after one came or went.
+    fn refit(&mut self) {
+        let ids: Vec<&str> = self.surfaces.iter().map(|s| s.id.as_str()).collect();
+        self.layout = Layout::fit(self.layout.take(), &ids);
+    }
+
+    /// The panels put where `a` says; every panel it names must be there,
+    /// once.
+    fn arrange(&mut self, a: ArrangeBoard) -> Result<(), String> {
+        let laid = match a.layout {
+            Some(l) => Some(l),
+            None => Layout::rows(&a.rows),
+        };
+        let named = laid.as_ref().map(Layout::panels).unwrap_or_default();
+        for (k, id) in named.iter().enumerate() {
+            if self.surface(id).is_none() {
+                return Err(format!("arrangeBoard: no surface {id}"));
+            }
+            if named[..k].contains(id) {
+                return Err(format!("arrangeBoard: {id} twice"));
+            }
+        }
+        self.layout = laid;
+        self.refit();
+        Ok(())
     }
 
     /// Applies one message. A surface made again starts afresh: an answer
@@ -490,6 +542,7 @@ impl Board {
                     Some(s) => *s = fresh,
                     None => self.surfaces.push(fresh),
                 }
+                self.refit();
             }
             Msg::UpdateComponents(u) => {
                 // All or nothing: a wrong update leaves the panel as it was.
@@ -514,7 +567,9 @@ impl Board {
                 if self.surfaces.len() == before {
                     return Err(format!("no surface {}", d.surface_id));
                 }
+                self.refit();
             }
+            Msg::ArrangeBoard(a) => self.arrange(a)?,
         }
         Ok(())
     }
@@ -558,6 +613,12 @@ impl Board {
                 value: s.data.clone(),
             })));
         }
+        if let Some(l) = &self.layout {
+            out.push(env(Msg::ArrangeBoard(ArrangeBoard {
+                rows: Vec::new(),
+                layout: Some(l.clone()),
+            })));
+        }
         out
     }
 
@@ -580,6 +641,60 @@ impl Board {
         }
         b
     }
+}
+
+/// The dashboard a session opens with before anything is asked: where the
+/// time goes on top, wide; under it the run, the tyres, the brakes and what
+/// moved in the setup.
+pub fn starter() -> Board {
+    let panels: [(&str, &str, Value); 5] = [
+        (
+            "loss",
+            "どこで遅いか",
+            serde_json::json!({"component": "LossMap"}),
+        ),
+        (
+            "times",
+            "ラップタイム",
+            serde_json::json!({"component": "LapTimes"}),
+        ),
+        (
+            "tyres",
+            "タイヤ",
+            serde_json::json!({"component": "TyreWindow", "laps": ["best"]}),
+        ),
+        (
+            "brakes",
+            "ブレーキバランス",
+            serde_json::json!({"component": "BrakeBalance", "laps": ["best"]}),
+        ),
+        (
+            "setup",
+            "セットアップの変更",
+            serde_json::json!({"component": "SetupDiff"}),
+        ),
+    ];
+    let mut lines = Vec::new();
+    for (id, title, root) in panels {
+        let mut root = root;
+        root["id"] = "root".into();
+        lines.push(serde_json::json!({"version": VERSION, "createSurface": {
+            "surfaceId": id, "catalogId": CATALOG_ID, "metadata": {"title": title}}}));
+        lines.push(serde_json::json!({"version": VERSION, "updateComponents": {
+            "surfaceId": id, "components": [root]}}));
+    }
+    lines.push(
+        serde_json::json!({"version": VERSION, "arrangeBoard": {"rows": [
+            {"panels": ["loss", "times"], "widths": [3, 2], "height": 3},
+            {"panels": ["tyres", "brakes", "setup"], "height": 2},
+        ]}}),
+    );
+    let mut b = Board::default();
+    for l in lines {
+        let e: Envelope = serde_json::from_value(l).expect("the starter is a board");
+        b.apply(e).expect("the starter is a board");
+    }
+    b
 }
 
 /// Where the board of a session is kept, beside its sessions.
@@ -744,7 +859,7 @@ pub fn check(answer: &str, known: &[String]) -> Result<Board, Vec<String>> {
             {
                 wrong.push(format!("{}/{id}: bins {n} is not 2 to 40", s.id));
             }
-            if node.laps().len() > 5 {
+            if node.laps().len() > 5 && !matches!(node, Node::LossMap { .. }) {
                 wrong.push(format!("{}/{id}: at most 5 laps", s.id));
             }
         }
@@ -803,6 +918,7 @@ pub fn catalog() -> Value {
         component("Scatter", "channel x against channel y, each lap in its color", serde_json::json!({"laps": laps, "x": {"type": "string"}, "y": {"type": "string"}, "window": window}), &["laps", "x", "y"]),
         component("TrackMap", "the racing line of the first lap, window marked", serde_json::json!({"laps": laps, "window": window}), &["laps"]),
         component("LapTimes", "the session's lap times over the run", serde_json::json!({}), &[]),
+        component("LossMap", "where the time goes over the run: each stretch against the quickest any lap went through it, lap by lap, costliest first; every lap that counts for pace when laps is left out; computed by the studio", serde_json::json!({"laps": {"type": "array", "items": {"type": "string"}}}), &[]),
         component("Callout", "the conclusion: what to try next run; first in a surface", serde_json::json!({"text": text, "tone": {"enum": ["action", "warning"]}}), &["text"]),
         component("Measure", "a number the studio works out over window: time through it, or channel min/max/mean; each lap against the first", serde_json::json!({"label": text, "laps": laps, "stat": {"enum": crate::compare::STATS}, "channel": {"type": "string"}, "window": window}), &["label", "laps", "stat", "window"]),
         component("Histogram", "share of time at each level of a channel (bins, 10 by default) over window, each lap; computed by the studio", serde_json::json!({"laps": laps, "channel": {"type": "string"}, "bins": {"type": "integer", "minimum": 2, "maximum": 40}, "window": window}), &["laps", "channel"]),
@@ -851,12 +967,15 @@ BrakeBalance{laps}（前後どちらが先に限界か、ブレーキバラン�
 Measure{label,laps,stat:time|min|max|mean,channel,window:[m,m]}（区間の通過時間や最低速を画面が周から計算。Stat に数を写すより、これを使う。window は前向きに、ラインをまたぐなら 2 つに分ける）
 LapGraph{laps:[\"L3\",\"best\",\"SESSION:LAP\"],channels:[…],window:[m,m]}（タイム差と波形。データは画面が周から描く）
 Scatter{laps,x,y,window} TrackMap{laps,window} LapTimes{}（周回タイムの推移）
+LossMap{laps}（区間 × 周で、全周の最速区間からの損。どこで何周も落としているかが一目でわかる。laps を省くとペースに数える全周）
 SetupDiff{all}（前回の同じ車・コースからのセットアップ変更。画面が記録から出す）
 Histogram{laps,channel,bins,window}（その値で過ごした時間の割合。スロットルの使い方やステアの量を周で比べる）
 laps の先頭が基準（白）。基準はふつう best。符号は「+ が遅い」にそろえ、単位を必ず付ける。
 推測は「推測:」と書き、データで確かめたことと分ける。1 周の比較だけで決めつけず、他の周でも同じかを CornerTable などで示す。
 チャンネル名は `vr lab channels`、数値は `vr lab` で確かめてから書く。`vr lab board check --session <id>` に答えを渡すと、周があるかまで検査できる。
 同じ surfaceId で作り直すと、そのパネルを置き換える。
+並べ方を変えるときは {\"version\":\"1.0\",\"arrangeBoard\":{\"rows\":[{\"panels\":[\"a\",\"b\"],\"widths\":[2,1],\"height\":2},{\"panels\":[\"c\"]}]}}。
+上の行から順に、行の中は左から。widths と height は比（省くと 1）。書かなかったパネルは空いている所に入る。
 ";
 
 #[cfg(test)]
@@ -1169,7 +1288,7 @@ mod tests {
         let c = catalog();
         assert_eq!(c["catalogId"], CATALOG_ID);
         let names: Vec<&String> = c["components"].as_object().unwrap().keys().collect();
-        assert_eq!(names.len(), 24);
+        assert_eq!(names.len(), 25);
         assert_eq!(
             c["components"]["BrakeStop"]["required"],
             json!(["id", "component", "laps"])
@@ -1210,7 +1329,11 @@ mod tests {
         assert_eq!(b.surfaces[0].components["b"].laps(), ["best", "L2"]);
         assert_eq!(b.surfaces[0].components["f"].laps(), ["best", "L2"]);
         let lines = b.to_lines();
-        assert_eq!(lines.lines().count(), 6);
+        assert_eq!(
+            lines.lines().count(),
+            7,
+            "each surface in three, then where they sit"
+        );
         assert!(lines.ends_with('\n'));
         assert_eq!(Board::from_lines(&lines), b);
         assert_eq!(
@@ -1232,5 +1355,120 @@ mod tests {
         let line = r#"{"version":"1.0","updateComponents":{"surfaceId":"a","components":[{"id":"root","component":"Button","child":"l","action":{"event":{"name":"more","context":{"lap":{"@path":"/lap"}}}}},{"id":"l","component":"Text","text":"もっと"},{"id":"m","component":"LapTimes"}]}}"#;
         let e: Envelope = serde_json::from_str(line).unwrap();
         assert_eq!(serde_json::to_string(&e).unwrap(), line);
+    }
+
+    #[test]
+    fn the_panels_sit_where_the_agent_or_the_user_put_them() {
+        use crate::layout::Axis;
+        let mut b = Board::default();
+        for id in ["a", "b", "c"] {
+            b.apply(msg(
+                json!({"version": "1.0", "createSurface": {"surfaceId": id}}),
+            ))
+            .unwrap();
+        }
+        // Each new panel takes half of the largest.
+        assert_eq!(
+            b.layout.as_ref().map(Layout::describe).as_deref(),
+            Some("[[a /50% c] |50% b]")
+        );
+        b.apply(msg(json!({"version": "1.0", "arrangeBoard": {"rows": [
+            {"panels": ["c"], "height": 3}, {"panels": ["a", "b"]}]}})))
+            .unwrap();
+        assert_eq!(
+            b.layout.as_ref().map(Layout::describe).as_deref(),
+            Some("[c /75% [a |50% b]]")
+        );
+        // A panel left out of the rows keeps a place; one not there or
+        // named twice is refused and nothing moves.
+        let before = b.layout.clone();
+        let wrong = |b: &mut Board, rows: Value| {
+            b.apply(msg(
+                json!({"version": "1.0", "arrangeBoard": {"rows": rows}}),
+            ))
+            .unwrap_err()
+        };
+        assert_eq!(
+            wrong(&mut b, json!([{"panels": ["a", "z"]}])),
+            "arrangeBoard: no surface z"
+        );
+        assert_eq!(
+            wrong(&mut b, json!([{"panels": ["a"]}, {"panels": ["a"]}])),
+            "arrangeBoard: a twice"
+        );
+        assert_eq!(b.layout, before);
+        b.apply(msg(
+            json!({"version": "1.0", "arrangeBoard": {"rows": [{"panels": ["b", "a"]}]}}),
+        ))
+        .unwrap();
+        assert_eq!(
+            b.layout.as_ref().map(Layout::describe).as_deref(),
+            Some("[[b /50% c] |50% a]")
+        );
+        // A panel gone gives its room to its neighbour; the layout is kept
+        // with the board, exactly as dragged.
+        b.apply(msg(
+            json!({"version": "1.0", "deleteSurface": {"surfaceId": "c"}}),
+        ))
+        .unwrap();
+        assert_eq!(
+            b.layout,
+            Some(Layout::Split {
+                axis: Axis::Row,
+                ratio: 0.5,
+                a: Box::new(Layout::Panel("b".into())),
+                b: Box::new(Layout::Panel("a".into())),
+            })
+        );
+        if let Some(Layout::Split { ratio, .. }) = &mut b.layout {
+            *ratio = 0.3;
+        }
+        assert_eq!(Board::from_lines(&b.to_lines()), b);
+        b.apply(msg(
+            json!({"version": "1.0", "deleteSurface": {"surfaceId": "a"}}),
+        ))
+        .unwrap();
+        b.apply(msg(
+            json!({"version": "1.0", "deleteSurface": {"surfaceId": "b"}}),
+        ))
+        .unwrap();
+        assert_eq!(b.layout, None);
+        assert_eq!(b.to_lines(), "");
+    }
+
+    #[test]
+    fn a_session_opens_on_where_the_time_goes() {
+        let b = starter();
+        let ids: Vec<&str> = b.surfaces.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["loss", "times", "tyres", "brakes", "setup"]);
+        assert_eq!(
+            b.layout.as_ref().map(Layout::describe).as_deref(),
+            Some("[[loss |60% times] /60% [tyres |33% [brakes |50% setup]]]")
+        );
+        assert_eq!(
+            b.surface("loss").unwrap().title.as_deref(),
+            Some("どこで遅いか")
+        );
+        assert_eq!(
+            b.surface("loss").unwrap().components["root"],
+            Node::LossMap { laps: vec![] }
+        );
+        // It passes the agent's own check: a loss map may name more laps
+        // than the five of a chart.
+        let mut answer = String::from("```a2ui\n");
+        for m in b.messages() {
+            answer += &serde_json::to_string(&m).unwrap();
+            answer += "\n";
+        }
+        answer += "```\n";
+        assert_eq!(check(&answer, &[]).map(|b| b.surfaces.len()), Ok(5));
+        let many = (1..=8).map(|n| format!("L{n}")).collect::<Vec<_>>();
+        let wide = format!(
+            "```a2ui\n{}\n{}\n```",
+            json!({"version": "1.0", "createSurface": {"surfaceId": "m"}}),
+            json!({"version": "1.0", "updateComponents": {"surfaceId": "m", "components": [
+                {"id": "root", "component": "LossMap", "laps": many}]}})
+        );
+        assert!(check(&wide, &[]).is_ok());
     }
 }

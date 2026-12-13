@@ -273,6 +273,43 @@ pub fn by_segment(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Segmen
         .collect()
 }
 
+/// One stretch over the run: each lap's time there over the quickest any of
+/// them went through it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Loss {
+    pub segment: Segment,
+    /// In the order of the laps.
+    pub laps: Vec<f64>,
+    pub mean_s: f64,
+}
+
+/// Where the time goes over many laps, the costliest stretch first. Each
+/// stretch is against the quickest of the laps through it, so the means add
+/// up to how far a lap is, on average, from the ideal lap of the run: a
+/// stretch lost lap after lap stands out from one lost once.
+pub fn losses(rows: &[SegmentRow]) -> Vec<Loss> {
+    let mut out: Vec<Loss> = rows
+        .iter()
+        .filter(|r| !r.laps.is_empty())
+        .map(|r| {
+            let quickest = r
+                .laps
+                .iter()
+                .map(|l| l.time_s)
+                .fold(f64::INFINITY, f64::min);
+            let laps: Vec<f64> = r.laps.iter().map(|l| l.time_s - quickest).collect();
+            let mean_s = laps.iter().sum::<f64>() / laps.len() as f64;
+            Loss {
+                segment: r.segment.clone(),
+                laps,
+                mean_s,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.mean_s.total_cmp(&a.mean_s));
+    out
+}
+
 /// What lap `lap` of the overlay did over `[a, b]` metres: `time`, the
 /// seconds through it, or a channel's `min`, `max` or `mean` (weighted by
 /// time) there. None where the window holds no distance of the grid, the
@@ -429,6 +466,47 @@ pub fn ideal(rows: &[SegmentRow]) -> Option<Ideal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_time_lost_lap_after_lap_comes_first() {
+        let row = |name: &str, times: &[f64]| SegmentRow {
+            segment: Segment {
+                name: name.into(),
+                from_m: 0.0,
+                to_m: 1.0,
+            },
+            laps: times
+                .iter()
+                .enumerate()
+                .map(|(k, t)| SegmentLap {
+                    lap: k as i32 + 1,
+                    time_s: *t,
+                    delta_s: 0.0,
+                    min_kmh: None,
+                    exit_kmh: None,
+                    brake_m: None,
+                    throttle_m: None,
+                })
+                .collect(),
+        };
+        // T1 lost once, by a lot; T2 a little every lap but one.
+        let got = losses(&[
+            row("T1", &[10.0, 10.6, 10.0, 10.0]),
+            row("T2", &[5.3, 5.2, 5.0, 5.2]),
+            row("T3", &[]),
+        ]);
+        let names: Vec<&str> = got.iter().map(|l| l.segment.name.as_str()).collect();
+        assert_eq!(names, ["T2", "T1"]);
+        let near = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+        assert!(
+            near(&got[0].laps, &[0.3, 0.2, 0.0, 0.2]),
+            "{:?}",
+            got[0].laps
+        );
+        assert!((got[0].mean_s - 0.175).abs() < 1e-9);
+        assert!(near(&got[1].laps, &[0.0, 0.6, 0.0, 0.0]));
+        assert!((got[1].mean_s - 0.15).abs() < 1e-9);
+    }
 
     #[test]
     fn rows_of_a_grid_from_metres() {

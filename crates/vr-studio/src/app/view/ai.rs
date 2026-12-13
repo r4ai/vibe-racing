@@ -1186,6 +1186,7 @@ impl App {
                 }
                 t.push(verified("前回の記録と比較".into())).into()
             }
+            Node::LossMap { .. } => lap_panel(&|p: &'a LapPanel| loss_map(p)),
             Node::LapTimes {} => match (&self.sheet, self.coach().trends.get(&pid)) {
                 (Some(sheet), Some(cache)) => lap_times_chart(sheet, cache, 240.0)
                     .map_or_else(|| Space::new().into(), Element::from),
@@ -1196,6 +1197,111 @@ impl App {
             },
         }
     }
+}
+
+/// Where the time goes over the run: a stretch a row, the costliest first,
+/// a lap a column; the redder, the more lost against the quickest lap
+/// through it. The mean on the left says what fixing it is worth a lap.
+fn loss_map(p: &LapPanel) -> Element<'_, Message> {
+    let rows = vr_lab::compare::losses(&p.rows);
+    let worst = rows
+        .iter()
+        .flat_map(|r| r.laps.iter().copied())
+        .fold(0.0, f64::max)
+        .max(0.05);
+    let total: f64 = rows.iter().map(|r| r.mean_s).sum();
+    let cell = |v: f64| {
+        let t = (v / worst).clamp(0.0, 1.0) as f32;
+        container(
+            text(if v >= 0.005 {
+                format!("{v:.2}")
+            } else {
+                String::new()
+            })
+            .size(11)
+            .font(font::mono()),
+        )
+        .center_x(Fill)
+        .padding([2, 0])
+        .style(move |_: &Theme| container::Style {
+            background: (t > 0.0).then(|| {
+                Color {
+                    a: 0.08 + 0.72 * t,
+                    ..palette::LOSS
+                }
+                .into()
+            }),
+            border: iced::border::rounded(2),
+            ..Default::default()
+        })
+    };
+    let names = 72;
+    let mean_w = 92;
+    let mut head = row![
+        text("区間").size(style::text::XS).style(muted).width(names),
+        text("平均の損")
+            .size(style::text::XS)
+            .style(muted)
+            .width(mean_w),
+    ]
+    .spacing(2);
+    for n in &p.names {
+        head =
+            head.push(container(text(n.clone()).size(style::text::XS).style(muted)).center_x(Fill));
+    }
+    let biggest = rows.first().map_or(0.0, |r| r.mean_s).max(0.001);
+    let mut grid = column![head].spacing(2);
+    for r in &rows {
+        let share = (r.mean_s / biggest) as f32;
+        let bar = row![
+            container(Space::new().width(Fill).height(6))
+                .width(iced::Length::FillPortion(
+                    (share * 100.0).round().max(1.0) as u16
+                ))
+                .style(|_: &Theme| container::Style {
+                    background: Some(palette::LOSS.into()),
+                    border: iced::border::rounded(2),
+                    ..Default::default()
+                }),
+            Space::new().width(iced::Length::FillPortion(
+                ((1.0 - share) * 100.0).round() as u16 + 1
+            )),
+        ]
+        .width(40)
+        .align_y(Center);
+        let mut line = row![
+            text(r.segment.name.clone())
+                .size(style::text::XS)
+                .width(names),
+            row![
+                bar,
+                text(format!("{:.3}", r.mean_s)).size(11).font(font::mono()),
+            ]
+            .spacing(6)
+            .align_y(Center)
+            .width(mean_w),
+        ]
+        .spacing(2)
+        .align_y(Center);
+        for v in &r.laps {
+            line = line.push(cell(*v));
+        }
+        grid = grid.push(line);
+    }
+    column![
+        row![
+            text(format!("{} 周", p.names.len()))
+                .size(style::text::XS)
+                .style(muted),
+            Space::new().width(Fill),
+            text(format!("区間ベストをつないだ周まで 平均 {total:.3} 秒"))
+                .size(style::text::XS)
+                .style(muted),
+        ],
+        grid,
+    ]
+    .spacing(6)
+    .into()
 }
 
 /// An earlier answer beside the analysis, folded to its title.
