@@ -383,6 +383,13 @@ fn a_pick_moves_the_window_only_when_zoomed() {
         ["p"]
     );
     assert!(app.channels.iter().any(|c| c == "p"));
+    // Its strip's name takes the expression away too, then it comes back.
+    let at = app.channels.iter().position(|c| c == "p").unwrap();
+    let _ = app.update(Message::Graph(Interaction::Remove(at)));
+    assert!(app.math.is_empty() && !app.channels.iter().any(|c| c == "p"));
+    let _ = app.update(Message::MathInput("p = throttle_pct - brake_pct".into()));
+    let _ = app.update(Message::AddMath);
+    assert!(app.channels.iter().any(|c| c == "p"));
     assert!(!app.channels.iter().any(|c| c == "q"));
 }
 
@@ -411,6 +418,12 @@ fn the_studio_follows_what_the_engineer_does() {
     let _ = app.update(Message::Opened(Ok(record.clone())));
     assert!(app.opening.is_none());
     assert_eq!(app.laps.len(), record.laps.len());
+    // The first lap is marked so; the best is the quickest that counts.
+    assert_eq!(
+        app.laps.iter().map(|l| l.first).collect::<Vec<_>>(),
+        (0..app.laps.len()).map(|k| k == 0).collect::<Vec<_>>()
+    );
+    assert_eq!(app.best_s(), clean[0].time_s);
     assert_eq!(
         app.picked,
         [key(clean[0].lap), key(clean[1].lap)],
@@ -1063,6 +1076,20 @@ fn answers_build_the_board_as_they_stream_in() {
         (160.0, 260.0),
         "a hover moves no window"
     );
+    // But points the other panel at the same place, inside its window:
+    // its ends count, past them it stays.
+    let hover = |app: &mut App, m: f64| {
+        let _ = app.update(Message::BoardGraph(
+            other.clone(),
+            Interaction::Hover(Some(m)),
+        ));
+        app.coach().panels[&id].cursor
+    };
+    assert_eq!(hover(&mut app, 170.0), Some(170.0));
+    assert_eq!(hover(&mut app, 260.0), Some(260.0));
+    assert_eq!(hover(&mut app, 160.0), Some(160.0));
+    assert_eq!(hover(&mut app, 261.0), Some(160.0), "past its end");
+    assert_eq!(hover(&mut app, 159.0), Some(160.0), "before its start");
     let _ = app.update(Message::Mode(Mode::Graphs));
     let _ = app.update(Message::BoardGraph(
         id.clone(),
@@ -1077,6 +1104,17 @@ fn answers_build_the_board_as_they_stream_in() {
     assert_eq!(p.colors, v.colors);
     assert_eq!(p.colors[0], crate::palette::LAPS[0]);
     assert_ne!(p.colors[1], crate::palette::LAPS[0]);
+    // A lap only a panel shows takes a color of its own, not white.
+    let free = app
+        .laps
+        .iter()
+        .map(|l| l.lap)
+        .find(|n| !app.picked.iter().any(|k| k.lap == *n))
+        .unwrap();
+    let _ = app.update(chunk(2, &format!("{{\"version\":\"1.0\",\"createSurface\":{{\"surfaceId\":\"t3\",\"catalogId\":\"vr:telemetry/1\"}}}}\n{{\"version\":\"1.0\",\"updateComponents\":{{\"surfaceId\":\"t3\",\"components\":[{{\"id\":\"k\",\"component\":\"LapGraph\",\"laps\":[\"L3\",\"L{free}\"],\"channels\":[\"speed_kmh\"]}}]}}}}\n")));
+    let k = ("t3".to_string(), "k".to_string());
+    assert_ne!(app.coach().panels[&k].colors[1], crate::palette::LAPS[0]);
+    let _ = app.update(Message::ClosePanel("t3".into()));
     let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"g\",\"component\":\"LapGraph\",\"laps\":[\"L3\",\"best\"],\"channels\":[\"brake_pct\"],\"window\":[100.0,300.0]}]}}\n"));
     assert!(matches!(
         &app.coach().panels[&id].node,
@@ -1945,6 +1983,19 @@ fn anything_is_reached_by_name() {
     let _ = app.update(Message::FindGo(0));
     assert!(app.picked.iter().any(|k| k.lap == 2));
     assert_eq!(app.mode, Mode::Graphs);
+    // A lap shown offers to come out; one not shown, to go in.
+    assert_eq!(app.hits("L2 ")[0].kind, "比較から外す");
+    let other = app
+        .laps
+        .iter()
+        .find(|l| !app.picked.iter().any(|k| k.lap == l.lap))
+        .unwrap()
+        .lap;
+    assert_eq!(app.hits(&format!("L{other} "))[0].kind, "比較に追加");
+    // Many found: the list keeps to its length, the question included.
+    let many = app.hits("t");
+    assert_eq!(many.len(), find::SHOWN);
+    assert_eq!(many.last().unwrap().go, find::Go::Ask("t".into()));
     let _ = app.update(Message::Find(Some("タイヤ".into())));
     let t = app
         .hits("タイヤ")
@@ -1954,6 +2005,11 @@ fn anything_is_reached_by_name() {
     let _ = app.update(Message::FindGo(t));
     assert_eq!(app.mode, Mode::Board);
     assert!(app.coach().board.surface("tyres").is_some());
+    // Opening takes the typing; typing on keeps it where it is.
+    let _ = app.update(Message::Find(None));
+    assert_eq!(app.update(Message::Find(Some(String::new()))).units(), 1);
+    assert_eq!(app.update(Message::Find(Some("x".into()))).units(), 0);
+    assert_eq!(app.update(Message::Find(None)).units(), 0);
     // A click outside the list goes nowhere.
     let _ = app.update(Message::Find(Some("x".into())));
     let _ = app.update(Message::FindGo(usize::MAX));

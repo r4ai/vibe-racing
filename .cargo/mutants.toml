@@ -246,6 +246,9 @@ exclude_re = [
     # the value under the cursor) are tested; the look is reviewed with the
     # screens example.
     'vr-studio/src/(graph|map|scatter)\.rs:.*(in|replace) <impl canvas::Program<Message> for (Graph|Map|Scatter)<._(, Message)?>>::(draw|mouse_interaction)',
+    # Equivalent: a tick is a whole number or at least a hundredth off one,
+    # never exactly 1e-9 away.
+    'vr-studio/src/graph\.rs:.*replace < with <= in strip_ticks',
     # Equality boundary on a wall-clock wait: a second click exactly 350 ms
     # after the first, to the nanosecond.
     'vr-studio/src/graph\.rs:.*replace < with <= in <impl canvas::Program<Message> for Graph<._, Message>>::update',

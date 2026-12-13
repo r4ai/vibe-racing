@@ -744,6 +744,21 @@ mod tests {
         let want = wanted(&b, "s", &laps);
         let ids: Vec<&str> = want.iter().map(|((_, id), _)| id.as_str()).collect();
         assert_eq!(ids, ["g", "m", "s"]);
+        // The loss map reads every lap that counts, two at least.
+        let losses = board(json!([{"id": "root", "component": "LossMap"}]));
+        let keys = |laps: &[LapRow]| wanted(&losses, "s", laps)[0].1.clone();
+        let two: Vec<i32> = keys(&laps).unwrap().iter().map(|k| k.lap).collect();
+        assert_eq!(two, [1, 2]);
+        assert_eq!(
+            keys(&[laps[0].clone(), row(2, Some(12.0), true, false)]),
+            Err("ペースに数える周が 2 周ありません".to_string())
+        );
+        let three = [
+            laps[0].clone(),
+            laps[1].clone(),
+            row(3, Some(13.0), false, false),
+        ];
+        assert_eq!(keys(&three).unwrap().len(), 3);
         assert!(lap_times(&b).is_empty());
         let t = board(json!([{"id": "root", "component": "LapTimes"}]));
         assert_eq!(lap_times(&t), [("a".to_string(), "root".to_string())]);
