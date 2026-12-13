@@ -946,7 +946,9 @@ impl App {
                     .spacing(8)
                     .into()
             }),
-            Node::TyreWindow { .. } => lap_panel(&|p: &'a LapPanel| tyre_body(&p.tyres)),
+            Node::TyreWindow { .. } => {
+                lap_panel(&|p: &'a LapPanel| tyre_body(&p.tyres, room.width >= 760.0))
+            }
             Node::Understeer { .. } => lap_panel(&|p: &'a LapPanel| {
                 column![balance_body(p.balance.as_ref(), narrow),]
                     .spacing(8)
@@ -1158,6 +1160,9 @@ impl App {
 /// Where the time goes over the run: a stretch a row, the costliest first,
 /// a lap a column; the redder, the more lost against the quickest lap
 /// through it. The mean on the left says what fixing it is worth a lap.
+/// The stretches the loss map lists by loss before the rest fold into a line.
+const LOSS_ROWS: usize = 8;
+
 fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, Message> {
     let narrow = width < 560.0;
     // A column a lap where they all fit; else the slowest lap of each
@@ -1265,7 +1270,10 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
     }
     let biggest = rows.iter().map(|r| r.mean_s).fold(0.0, f64::max).max(0.001);
     let mut grid = column![head].spacing(2);
-    for r in &rows {
+    // By loss, the stretches past the first few cost little each: one line
+    // for them, every stretch in the order of the track.
+    let shown = if by_loss { LOSS_ROWS } else { rows.len() };
+    for r in rows.iter().take(shown) {
         let share = (r.mean_s / biggest) as f32;
         let bar = row![
             container(Space::new().width(Fill).height(6))
@@ -1347,6 +1355,21 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
             );
         }
         grid = grid.push(line);
+    }
+    if let Some(rest) = rows.get(shown..).filter(|r| !r.is_empty()) {
+        let sum: f64 = rest.iter().map(|r| r.mean_s).sum();
+        grid = grid.push(
+            iced::widget::mouse_area(
+                text(format!(
+                    "ほか {} 区間 計 {sum:.3} s（コース順で全部）",
+                    rest.len()
+                ))
+                .size(scale::NOTE)
+                .style(muted),
+            )
+            .interaction(iced::mouse::Interaction::Pointer)
+            .on_press(Message::ByLoss(false)),
+        );
     }
     let headline = row![
         text(format!("理論ベストまで 平均 {total:+.3} s"))

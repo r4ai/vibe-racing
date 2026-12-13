@@ -12,7 +12,7 @@ impl App {
         let tyres = || {
             self.view
                 .as_ref()
-                .map(|v| column![scale::title("タイヤ"), tyre_body(&v.tyres)].spacing(8))
+                .map(|v| column![scale::title("タイヤ"), tyre_body(&v.tyres, false)].spacing(8))
         };
         let platform = |narrow: bool| {
             self.view.as_ref().map(|v| {
@@ -312,7 +312,8 @@ pub(super) fn paint_fade(c: Color, a: f32) -> Color {
 /// The tyres over the laps shown, laid out as on the car seen from
 /// above: each tread outer to inner as it sits on the car, colored by the
 /// window, with pressure and wear; then the changes they ask for.
-pub(super) fn tyre_body<'a>(laps: &[vr_lab::tyres::LapTyres]) -> Element<'a, Message> {
+/// `wide`: room for the advice beside the car rather than under it.
+pub(super) fn tyre_body<'a>(laps: &[vr_lab::tyres::LapTyres], wide: bool) -> Element<'a, Message> {
     use std::cmp::Ordering;
     use vr_lab::lap::WHEELS;
     use vr_lab::tyres::WINDOW_C;
@@ -396,7 +397,9 @@ pub(super) fn tyre_body<'a>(laps: &[vr_lab::tyres::LapTyres]) -> Element<'a, Mes
         row![tile(0), tile(1)].spacing(24),
         row![tile(2), tile(3)].spacing(24)
     ]
-    .spacing(8);
+    .spacing(8)
+    // The edges of one tyre close enough to read as one.
+    .max_width(440);
     // Which laps, by name: the board may show other laps than the tab.
     let names = laps
         .iter()
@@ -414,7 +417,8 @@ pub(super) fn tyre_body<'a>(laps: &[vr_lab::tyres::LapTyres]) -> Element<'a, Mes
             vr_lab::tyres::TARGET_KPA.1
         ),
     );
-    let mut out = column![car, note].spacing(8);
+    let car = column![car, note].spacing(8);
+    let mut out = column![].spacing(8);
     let changes = vr_lab::tyres::changes(&all);
     if changes.is_empty() {
         out = out.push(
@@ -438,7 +442,11 @@ pub(super) fn tyre_body<'a>(laps: &[vr_lab::tyres::LapTyres]) -> Element<'a, Mes
                 .align_y(Center),
         );
     }
-    out.into()
+    if wide {
+        row![car, out.width(Fill)].spacing(24).into()
+    } else {
+        column![car, out].spacing(8).into()
+    }
 }
 
 /// A setup value in the units the rest of the studio writes: the game's
