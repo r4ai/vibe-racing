@@ -26,10 +26,11 @@ impl App {
                     .size(style::text::XS)
                     .style(muted)
                     .width(Fill),
+                // One lap has nothing to lose against: its slowest speed.
                 text(
                     v.names
                         .get(1)
-                        .map_or(String::new(), |n| format!("{n}（+ 遅い）"))
+                        .map_or("最低 km/h".into(), |n| format!("{n}（+ 遅い）"))
                 )
                 .size(style::text::XS)
                 .style(muted),
@@ -42,15 +43,23 @@ impl App {
             let picked = Some(i) == self.stop();
             let line = row![
                 text(z.corner.clone()).size(style::text::SM).width(Fill),
-                text(loss(z).map_or("--".into(), signed))
-                    .size(style::text::SM)
-                    .font(font::mono())
-                    .color_maybe(loss(z).map(palette::gain)),
+                text(match (loss(z), v.names.len()) {
+                    (Some(l), _) => signed(l),
+                    (None, 1) => z
+                        .laps
+                        .first()
+                        .and_then(|l| l.shape.as_ref()?.min_kmh)
+                        .map_or("--".into(), |k| format!("{k:.0}")),
+                    _ => "--".into(),
+                })
+                .size(style::text::SM)
+                .font(font::mono())
+                .color_maybe(loss(z).map(palette::gain)),
             ]
             .spacing(8)
             .align_y(Center);
             list = list.push(
-                iced::widget::mouse_area(container(line).padding([5, 8]).width(Fill).style(
+                iced::widget::mouse_area(container(line).padding([3, 8]).width(Fill).style(
                     move |theme: &Theme| {
                         let t = shadcn_iced::tokens(theme).palette;
                         container::Style {
