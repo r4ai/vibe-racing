@@ -108,7 +108,7 @@ impl App {
         .align_y(Center);
         let body = iced::widget::responsive(move |size| {
             let inner: Element<'a, Message> = if s.components.contains_key("root") {
-                self.part(s, "root", 0, size.width < 560.0)
+                self.part(s, "root", 0, size)
             } else {
                 text("組み立て中…")
                     .size(style::text::SM)
@@ -426,7 +426,7 @@ impl App {
         ]
         .align_y(iced::Alignment::Start);
         let body: Element<'a, Message> = if s.components.contains_key("root") {
-            self.part(s, "root", 0, true)
+            self.part(s, "root", 0, iced::Size::new(0.0, 0.0))
         } else {
             text("組み立て中…")
                 .size(style::text::SM)
@@ -453,9 +453,19 @@ impl App {
         s: &'a vr_lab::board::Surface,
         id: &str,
         depth: usize,
-        narrow: bool,
+        room: iced::Size,
     ) -> Element<'a, Message> {
         use vr_lab::board::Node;
+        let narrow = room.width < 560.0;
+        // A chart that is the whole panel takes the panel's height; one
+        // among others keeps its own.
+        let tall = move |own: f32, around: f32| {
+            if depth == 0 && room.height > 0.0 {
+                (room.height - around).max(own)
+            } else {
+                own
+            }
+        };
         let Some(node) = s.components.get(id).filter(|_| depth < 16) else {
             return Space::new().into();
         };
@@ -526,30 +536,30 @@ impl App {
                 children
                     .iter()
                     .fold(column![].spacing(10), |col, c| {
-                        col.push(self.part(s, c, depth + 1, narrow))
+                        col.push(self.part(s, c, depth + 1, room))
                     })
                     .into()
             }
             Node::Row { children } if narrow => children
                 .iter()
                 .fold(row![].spacing(8), |r, c| {
-                    r.push(self.part(s, c, depth + 1, narrow))
+                    r.push(self.part(s, c, depth + 1, room))
                 })
                 .wrap()
                 .into(),
             Node::Row { children } => children
                 .iter()
                 .fold(row![].spacing(12), |r, c| {
-                    r.push(container(self.part(s, c, depth + 1, narrow)).width(Fill))
+                    r.push(container(self.part(s, c, depth + 1, room)).width(Fill))
                 })
                 .into(),
             Node::Column { children } => children
                 .iter()
                 .fold(column![].spacing(10), |col, c| {
-                    col.push(self.part(s, c, depth + 1, narrow))
+                    col.push(self.part(s, c, depth + 1, room))
                 })
                 .into(),
-            Node::Card { child } => container(self.part(s, child, depth + 1, narrow))
+            Node::Card { child } => container(self.part(s, child, depth + 1, room))
                 .padding(10)
                 .width(Fill)
                 .style(|theme: &Theme| container::Style {
@@ -690,7 +700,7 @@ impl App {
                         cache: &p.cache,
                     })
                     .width(Fill)
-                    .height(if narrow { 240 } else { 320 }),
+                    .height(tall(if narrow { 240.0 } else { 320.0 }, 60.0)),
                 ]
                 .spacing(4)
                 .into()
@@ -712,7 +722,7 @@ impl App {
                 .width(Fill)
                 // Beside the analysis the main map is a click away: a
                 // small one is enough to say where.
-                .height(if narrow { 180 } else { 260 })
+                .height(tall(if narrow { 180.0 } else { 260.0 }, 40.0))
                 .into()
             }),
             Node::CornerTable { .. } => lap_panel(&|p: &'a LapPanel| {
@@ -1141,13 +1151,16 @@ impl App {
             }
             Node::LossMap { .. } => {
                 let by_loss = self.by_loss;
-                lap_panel(&move |p: &'a LapPanel| loss_map(p, narrow, by_loss))
+                let map_h = tall(if narrow { 180.0 } else { 440.0 }, 70.0);
+                lap_panel(&move |p: &'a LapPanel| loss_map(p, narrow, by_loss, map_h))
             }
             Node::LapTimes {} => match (&self.sheet, self.coach().trends.get(&pid)) {
-                (Some(sheet), Some(cache)) => match lap_times_chart(sheet, cache, 200.0) {
-                    Some(c) => column![lap_times_legend(), c].spacing(6).into(),
-                    None => Space::new().into(),
-                },
+                (Some(sheet), Some(cache)) => {
+                    match lap_times_chart(sheet, cache, tall(200.0, 70.0)) {
+                        Some(c) => column![lap_times_legend(), c].spacing(6).into(),
+                        None => Space::new().into(),
+                    }
+                }
                 _ => text("ランシートを作成中…")
                     .size(style::text::XS)
                     .style(muted)
@@ -1160,7 +1173,7 @@ impl App {
 /// Where the time goes over the run: a stretch a row, the costliest first,
 /// a lap a column; the redder, the more lost against the quickest lap
 /// through it. The mean on the left says what fixing it is worth a lap.
-fn loss_map(p: &LapPanel, narrow: bool, by_loss: bool) -> Element<'_, Message> {
+fn loss_map(p: &LapPanel, narrow: bool, by_loss: bool, map_h: f32) -> Element<'_, Message> {
     let mut rows = vr_lab::compare::losses(&p.rows);
     // In the order of the track, as the graphs' stretch list can be.
     if !by_loss {
@@ -1356,7 +1369,7 @@ fn loss_map(p: &LapPanel, narrow: bool, by_loss: bool) -> Element<'_, Message> {
         // beside it.
         row![
             grid,
-            column![headline, map.height(440)].spacing(8).width(Fill)
+            column![headline, map.height(map_h)].spacing(8).width(Fill)
         ]
         .spacing(16)
         .into()
