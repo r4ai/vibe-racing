@@ -165,21 +165,32 @@ impl App {
             .push(metric("保持中の減速", &|s| {
                 opt(s.hold_decel_g, &|g| format!("{g:.2} G"))
             }))
-            .push(metric(
-                "限界 前/後",
-                &|s| match (s.front_slip_m, s.rear_slip_m) {
-                    (None, None) => "--".into(),
-                    (f, r) => format!("{:.0}/{:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
-                },
-            ))
-            .push(metric(
-                "ロック 前/後",
-                &|s| match (s.front_lock_m, s.rear_lock_m) {
-                    (None, None) => "--".into(),
-                    (f, r) => format!("{:.0}/{:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
-                },
-            ))
-            .push(metric("ヨー/舵角 °/s/°", &|s| {
+            // Rows of nothing are left out: no lap at the limit, or locked.
+            .push(
+                shapes
+                    .iter()
+                    .flatten()
+                    .any(|s| s.front_slip_m.unwrap_or(0.0) + s.rear_slip_m.unwrap_or(0.0) >= 0.5)
+                    .then(|| {
+                        metric("限界 前/後", &|s| match (s.front_slip_m, s.rear_slip_m) {
+                            (None, None) => "--".into(),
+                            (f, r) => format!("{:.0}/{:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
+                        })
+                    }),
+            )
+            .push(
+                shapes
+                    .iter()
+                    .flatten()
+                    .any(|s| s.front_lock_m.unwrap_or(0.0) + s.rear_lock_m.unwrap_or(0.0) >= 0.5)
+                    .then(|| {
+                        metric("ロック 前/後", &|s| match (s.front_lock_m, s.rear_lock_m) {
+                            (None, None) => "--".into(),
+                            (f, r) => format!("{:.0}/{:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
+                        })
+                    }),
+            )
+            .push(metric("回頭（ヨー/舵角）", &|s| {
                 opt(s.turn, &|t| format!("{t:.2}"))
             }))
             .spacing(2);
