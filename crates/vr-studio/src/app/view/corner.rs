@@ -134,52 +134,57 @@ impl App {
         };
         let opt = |v: Option<f64>, f: &dyn Fn(f64) -> String| v.map_or("--".into(), f);
         let r0 = shapes.first().copied().flatten();
-        let pedal = column![
-            v.names
-                .iter()
-                .fold(row![Space::new().width(130)], |r, n| r.push(
-                    text(n.clone())
-                        .size(style::text::XS)
-                        .style(muted)
-                        .width(Fill)
-                        .align_x(iced::alignment::Horizontal::Right)
-                )),
-            metric("踏み始め", &|s| match r0 {
+        let pedal = column![]
+            .push((v.names.len() > 1).then(|| {
+                v.names.iter().fold(row![Space::new().width(130)], |r, n| {
+                    r.push(
+                        text(n.clone())
+                            .size(style::text::XS)
+                            .style(muted)
+                            .width(Fill)
+                            .align_x(iced::alignment::Horizontal::Right),
+                    )
+                })
+            }))
+            .push(metric("踏み始め", &|s| match r0 {
                 Some(r) if (s.onset_m - r.onset_m).abs() >= 1.0 => {
                     let d = s.onset_m - r.onset_m;
                     format!("{:.0} m {}", d.abs(), if d < 0.0 { "早い" } else { "遅い" })
                 }
                 _ => format!("{:.0} m", s.onset_m),
-            }),
-            metric("進入速度 km/h", &|s| opt(s.entry_kmh, &|k| format!(
-                "{k:.0}"
-            ))),
-            metric("最低速度 km/h", &|s| opt(s.min_kmh, &|k| format!(
-                "{k:.0}"
-            ))),
-            metric("ピーク", &|s| format!("{:.0} %", s.peak_pct)),
-            metric("ピークまで", &|s| format!("{:.2} s", s.to_peak_s)),
-            metric("保持", &|s| format!("{:.2} s", s.hold_s)),
-            metric("抜き", &|s| format!("{:.2} s", s.release_s)),
-            metric("旋回中", &|s| format!("{:.0} m", s.trail_m)),
-            metric("踏み直し", &|s| format!("{}", s.reapplies)),
-            metric("保持中の減速", &|s| opt(
-                s.hold_decel_g,
-                &|g| format!("{g:.2} G")
-            )),
-            metric("限界 前/後", &|s| match (s.front_slip_m, s.rear_slip_m) {
-                (None, None) => "--".into(),
-                (f, r) => format!("{:.0}/{:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
-            }),
-            metric("ロック 前/後", &|s| match (s.front_lock_m, s.rear_lock_m) {
-                (None, None) => "--".into(),
-                (f, r) => format!("{:.0}/{:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
-            }),
-            metric("ヨー/舵角 °/s/°", &|s| opt(s.turn, &|t| format!(
-                "{t:.2}"
-            ))),
-        ]
-        .spacing(2);
+            }))
+            .push(metric("進入速度 km/h", &|s| {
+                opt(s.entry_kmh, &|k| format!("{k:.0}"))
+            }))
+            .push(metric("ピーク", &|s| format!("{:.0} %", s.peak_pct)))
+            .push(metric("ピークまで", &|s| {
+                format!("{:.2} s", s.to_peak_s)
+            }))
+            .push(metric("保持", &|s| format!("{:.2} s", s.hold_s)))
+            .push(metric("抜き", &|s| format!("{:.2} s", s.release_s)))
+            .push(metric("旋回中", &|s| format!("{:.0} m", s.trail_m)))
+            .push(metric("踏み直し", &|s| format!("{}", s.reapplies)))
+            .push(metric("保持中の減速", &|s| {
+                opt(s.hold_decel_g, &|g| format!("{g:.2} G"))
+            }))
+            .push(metric(
+                "限界 前/後",
+                &|s| match (s.front_slip_m, s.rear_slip_m) {
+                    (None, None) => "--".into(),
+                    (f, r) => format!("{:.0}/{:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
+                },
+            ))
+            .push(metric(
+                "ロック 前/後",
+                &|s| match (s.front_lock_m, s.rear_lock_m) {
+                    (None, None) => "--".into(),
+                    (f, r) => format!("{:.0}/{:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
+                },
+            ))
+            .push(metric("ヨー/舵角 °/s/°", &|s| {
+                opt(s.turn, &|t| format!("{t:.2}"))
+            }))
+            .spacing(2);
 
         let advice = stop_advice(z, &v.names, &v.colors);
 
@@ -204,7 +209,7 @@ impl App {
         };
         // Losses need a lap to lose against.
         let compared = v.names.len() > 1;
-        let section = |t: &'static str| text(t).size(style::text::LG).font(font::semibold());
+        let section = |t: &'static str| text(t).size(style::text::BASE).font(font::semibold());
         // The exit after this stop, its parts cut by the throttle.
         let exit = exit_of(z, &v.exits).map(|(e, plot)| {
             column![
@@ -248,41 +253,55 @@ impl App {
         ]
         .push(compared.then(|| card("次の走行で", advice)))
         .push(exit)
-        .push(v.balance.as_ref().map(|b| {
-            let here = b.corners.get(self.stop().unwrap_or(0));
-            column![
-                section("曲がり方"),
-                row![
-                    card(
-                        "このコーナーのアンダー",
-                        here.map_or_else(
-                            || Space::new().into(),
-                            |c| corner_turning(c, &b.corners, &v.names, &v.colors)
-                        )
-                    )
-                    .width(iced::Length::FillPortion(2)),
-                    card("車のバランス", balance_body(Some(b), false))
-                        .width(iced::Length::FillPortion(3)),
-                ]
-                .spacing(12),
-            ]
-            .spacing(12)
-        }))
-        .push(super::line_of(z, &v.lines).map(|c| {
-            column![
-                section("ライン"),
-                row![
-                    card("上から見たライン", line_map(c, &v.colors, 260.0))
+        // How the car turns beside how it brakes: both are about the
+        // setup, the figures over every corner.
+        .push(
+            row![]
+                .push(
+                    v.balance
+                        .as_ref()
+                        .map(|b| {
+                            // This corner's lean above the car's over every corner: one
+                            // panel, as both read in °/G.
+                            let here = b.corners.get(self.stop().unwrap_or(0));
+                            card(
+                                "曲がり方",
+                                column![]
+                                    .push(here.map(|c| {
+                                        column![
+                                            corner_turning(c, &b.corners, &v.names, &v.colors),
+                                            separator()
+                                        ]
+                                        .spacing(8)
+                                    }))
+                                    .push(balance_body(Some(b), false))
+                                    .spacing(8)
+                                    .into(),
+                            )
+                        })
+                        .map(|c| c.width(iced::Length::FillPortion(3))),
+                )
+                .push(
+                    card("前後バランスとブレーキバランス", self.bias_card(v, true))
                         .width(iced::Length::FillPortion(2)),
-                    card("切り始めと頂点", line_table(c, &v.names, &v.colors))
-                        .width(iced::Length::FillPortion(3)),
-                ]
-                .spacing(12),
-                card("基準のラインからの距離", line_offsets(c, &v.colors, 150.0)),
+                )
+                .spacing(10),
+        )
+        .push(super::line_of(z, &v.lines).map(|c| {
+            // The line from above beside its figures; how far each lap ran
+            // off the reference's line under them, where there is a lap to
+            // compare.
+            row![
+                card("ライン", line_map(c, &v.colors, 260.0)).width(iced::Length::FillPortion(2)),
+                column![card("切り始めと頂点", line_table(c, &v.names, &v.colors))]
+                    .push(compared.then(|| {
+                        card("基準のラインからの距離", line_offsets(c, &v.colors, 150.0))
+                    }))
+                    .spacing(10)
+                    .width(iced::Length::FillPortion(3)),
             ]
-            .spacing(12)
+            .spacing(10)
         }))
-        .push(card("前後バランスとブレーキバランス", self.bias_card(v)))
         .spacing(10)
         .padding(10);
         scroll_area(detail).height(Fill).into()
@@ -291,10 +310,10 @@ impl App {
     /// Which end of the car reaches its limit first under braking, over
     /// every stop of every lap shown, and what half a point of brake bias
     /// off it would do.
-    pub(super) fn bias_card<'a>(&'a self, v: &'a View) -> Element<'a, Message> {
+    pub(super) fn bias_card<'a>(&'a self, v: &'a View, narrow: bool) -> Element<'a, Message> {
         let zones: Vec<vr_lab::brake::Zone> = v.brakes.iter().map(|(z, _)| z.clone()).collect();
         let bias = vr_lab::brake::setup_bias(&self.setup_rows());
-        bias_body(vr_lab::brake::try_bias(&zones, bias), false)
+        bias_body(vr_lab::brake::try_bias(&zones, bias), narrow)
     }
 }
 
@@ -362,7 +381,7 @@ pub(super) fn bias_body<'a>(
             "前後どちらも先に限界に達していない".to_string(),
         ),
     };
-    column![
+    let figures = column![
         line(
             "先に限界 前 / 後",
             format!("{} / {} 回", t.front_first, t.rear_first),
@@ -386,31 +405,25 @@ pub(super) fn bias_body<'a>(
             "最も強く止まる所での前の荷重。参考値で、圧の配分とは直接比べられない".to_string(),
         )
     }))
-    .push(
-        container(
-            row![
-                lucide::FLASK_CONICAL.sized(16),
-                column![
-                    text(title).font(font::semibold()),
-                    text(sub).size(style::text::SM),
-                    assumptions,
-                ]
-                .spacing(4)
-            ]
-            .spacing(10),
-        )
-        .padding(12)
-        .width(Fill)
-        .style(|theme: &Theme| {
-            let t = shadcn_iced::tokens(theme).palette;
-            container::Style {
-                border: iced::border::rounded(8).color(t.border).width(1),
-                ..Default::default()
-            }
-        }),
-    )
-    .spacing(6)
-    .into()
+    .spacing(6);
+    // The verdict without a box of its own: the panel is the box.
+    let verdict = row![
+        lucide::FLASK_CONICAL.sized(16),
+        column![
+            text(title).font(font::semibold()),
+            text(sub).size(style::text::SM),
+            assumptions,
+        ]
+        .spacing(4)
+    ]
+    .spacing(10);
+    if narrow {
+        column![figures, verdict].spacing(10).into()
+    } else {
+        row![figures.width(260), verdict.width(Fill)]
+            .spacing(24)
+            .into()
+    }
 }
 
 /// The pedal and the deceleration of each lap through a stop, from each
@@ -915,16 +928,19 @@ pub(super) fn exit_pedal<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Elemen
             format!("{m:.0} m")
         }
     };
-    column![
-        names
-            .iter()
-            .fold(row![Space::new().width(130)], |r, n| r.push(
+    // The laps named over their columns, where there is more than one.
+    let header = (names.len() > 1).then(|| {
+        names.iter().fold(row![Space::new().width(130)], |r, n| {
+            r.push(
                 text(n.clone())
                     .size(style::text::XS)
                     .style(muted)
                     .width(Fill)
-                    .align_x(iced::alignment::Horizontal::Right)
-            )),
+                    .align_x(iced::alignment::Horizontal::Right),
+            )
+        })
+    });
+    let rows = column![
         metric("踏み始め", &|s| r
             .map_or(format!("{:.0} m", s.pickup_m), |r| gap(
                 s.pickup_m, r.pickup_m
@@ -952,6 +968,6 @@ pub(super) fn exit_pedal<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Elemen
             &|k| format!("{k:.0}")
         )),
     ]
-    .spacing(4)
-    .into()
+    .spacing(4);
+    column![].push(header).push(rows).spacing(4).into()
 }
