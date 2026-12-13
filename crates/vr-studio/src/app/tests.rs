@@ -1941,6 +1941,19 @@ fn anything_is_reached_by_name() {
         repeat: false,
     };
     assert!(matches!(key_pressed(ctrl_s), Some(Message::Snap)));
+    // Ctrl with another key is neither the palette nor a picture.
+    let ctrl_a = iced::keyboard::Event::KeyPressed {
+        key: iced::keyboard::Key::Character("a".into()),
+        modified_key: iced::keyboard::Key::Character("a".into()),
+        physical_key: iced::keyboard::key::Physical::Unidentified(
+            iced::keyboard::key::NativeCode::Unidentified,
+        ),
+        location: iced::keyboard::Location::Standard,
+        modifiers: iced::keyboard::Modifiers::CTRL,
+        text: None,
+        repeat: false,
+    };
+    assert!(key_pressed(ctrl_a).is_none());
     assert_eq!(app.update(Message::Snap).units(), 1);
     let shot = iced::window::Screenshot::new(vec![0u8; 4], iced::Size::new(1, 1), 1.0);
     let _ = app.update(Message::Snapped(shot));
