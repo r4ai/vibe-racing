@@ -274,6 +274,15 @@ impl App {
         }
         // The AI, from every tab: a press opens it beside the analysis or
         // puts it away; `/` opens it from the keyboard.
+        // Anything by name, from every tab.
+        bar = bar.push(tooltip(
+            button("探す")
+                .icon(lucide::SEARCH)
+                .variant(Variant::Ghost)
+                .size(button::Size::Sm)
+                .on_press(Message::Find(Some(String::new()))),
+            "タブ・周・区間・チャンネル・パネルへ（Ctrl+K）",
+        ));
         let open = self.ai != Ai::Closed;
         bar = bar.push(
             button("AI")
@@ -337,6 +346,10 @@ impl App {
                 .padding([8, 20]),
             );
         }
-        page.push(body).into()
+        let page: Element<'a, Message> = page.push(body).into();
+        match &self.find {
+            Some(q) => iced::widget::stack![page, self.find_view(q)].into(),
+            None => page,
+        }
     }
 }

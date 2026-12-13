@@ -18,6 +18,74 @@ mod sheet;
 use self::{ai::*, corner::*, graphs::*, setup::*, sheet::*};
 
 impl App {
+    /// The box to go anywhere by name, over the screen dimmed: what is
+    /// typed, then where it can go, Enter for the first.
+    fn find_view<'a>(&'a self, q: &'a str) -> Element<'a, Message> {
+        let hits = self.hits(q);
+        let mut list = iced::widget::column![].spacing(2);
+        for (i, h) in hits.into_iter().enumerate() {
+            list = list.push(
+                iced::widget::button(
+                    row![
+                        text(h.label).size(style::text::SM).width(Fill),
+                        text(h.kind).size(style::text::XS).style(muted),
+                    ]
+                    .align_y(Center),
+                )
+                .padding([4, 8])
+                .width(Fill)
+                .style(move |theme: &Theme, status| {
+                    let t = shadcn_iced::tokens(theme).palette;
+                    let lit = i == 0
+                        || matches!(
+                            status,
+                            iced::widget::button::Status::Hovered
+                                | iced::widget::button::Status::Pressed
+                        );
+                    iced::widget::button::Style {
+                        background: lit.then(|| t.accent.into()),
+                        text_color: t.foreground,
+                        border: iced::border::rounded(4),
+                        ..Default::default()
+                    }
+                })
+                .on_press(Message::FindGo(i)),
+            );
+        }
+        let card = container(
+            iced::widget::column![
+                input("タブ・周・区間・チャンネル・パネル、または AI への質問", q)
+                    .id(FIND_INPUT)
+                    .on_input(|t| Message::Find(Some(t)))
+                    .on_submit(Message::FindGo(0)),
+                list,
+            ]
+            .spacing(6),
+        )
+        .padding(8)
+        .width(560)
+        .style(|theme: &Theme| {
+            let t = shadcn_iced::tokens(theme).palette;
+            container::Style {
+                background: Some(t.popover.into()),
+                border: iced::border::rounded(8).color(t.border).width(1),
+                ..Default::default()
+            }
+        });
+        iced::widget::mouse_area(
+            container(iced::widget::mouse_area(card).on_press(Message::FindGo(usize::MAX)))
+                .center_x(Fill)
+                .padding(iced::Padding::new(0.0).top(80))
+                .height(Fill)
+                .style(|_: &Theme| container::Style {
+                    background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.5).into()),
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::Find(None))
+        .into()
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
         match (&self.library, &self.record, self.screen) {
             (None, _, _) => container(text("読み込み中…").style(muted))

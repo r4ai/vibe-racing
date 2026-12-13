@@ -311,7 +311,7 @@ pub(super) fn tyre_body<'a>(
             .size(if narrow {
                 style::text::SM
             } else {
-                style::text::LG
+                style::text::BASE
             })
             .font(font::mono())
             .style(move |theme: &Theme| iced::widget::text::Style {
@@ -351,17 +351,23 @@ pub(super) fn tyre_body<'a>(
             column![
                 text(WHEELS[k].1).size(style::text::XS).style(muted),
                 row(edges.map(|c| temp(c).into())).spacing(4),
-                row(labels.map(|l| text(l)
-                    .size(style::text::XS)
-                    .style(muted)
-                    .width(Fill)
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .into())),
+                // Which edge is which, once a side: the rears read as the
+                // fronts above them.
+                (k < 2).then(|| {
+                    row(labels.map(|l| {
+                        text(l)
+                            .size(style::text::XS)
+                            .style(muted)
+                            .width(Fill)
+                            .align_x(iced::alignment::Horizontal::Center)
+                            .into()
+                    }))
+                }),
                 text(foot).size(style::text::XS).style(muted),
             ]
-            .spacing(4),
+            .spacing(2),
         )
-        .padding(10)
+        .padding(6)
         .width(Fill)
         .style(|theme: &Theme| {
             let t = shadcn_iced::tokens(theme).palette;

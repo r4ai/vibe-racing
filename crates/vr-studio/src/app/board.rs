@@ -43,6 +43,9 @@ pub struct LapPanel {
     pub lines: Vec<vr_lab::line::CornerLine>,
     pub tyres: Vec<vr_lab::tyres::LapTyres>,
     pub platform: Option<vr_lab::platform::Platform>,
+    /// The track coloured by what each stretch costs over the run, for the
+    /// loss map; empty for others.
+    pub heat: Vec<(f64, f64, iced::Color)>,
 }
 
 impl LapPanel {
@@ -320,6 +323,27 @@ pub fn split_guess(said: &str) -> (String, Option<String>) {
     }
 }
 
+/// Each stretch in the red of what it costs a lap on average, the
+/// costliest full; a stretch that costs nothing is left as the track.
+pub fn heat(losses: &[compare::Loss]) -> Vec<(f64, f64, iced::Color)> {
+    let most = losses.iter().map(|l| l.mean_s).fold(0.0, f64::max);
+    if most <= 0.0 {
+        return Vec::new();
+    }
+    losses
+        .iter()
+        .filter(|l| l.mean_s > 0.0)
+        .map(|l| {
+            let a = (0.15 + 0.85 * l.mean_s / most) as f32;
+            let c = iced::Color {
+                a,
+                ..crate::palette::LOSS
+            };
+            (l.segment.from_m, l.segment.to_m, c)
+        })
+        .collect()
+}
+
 /// Every lap panel of the board, with the laps it names (`None` where a
 /// name is wrong or names no lap).
 pub fn wanted(
@@ -451,6 +475,11 @@ pub fn panel(
         None
     };
     let names = keys.iter().map(|k| lap_name(k, session)).collect();
+    let heat = if matches!(node, Node::LossMap { .. }) {
+        heat(&compare::losses(&rows))
+    } else {
+        Vec::new()
+    };
     let mut p = LapPanel {
         node: node.clone(),
         keys,
@@ -469,6 +498,7 @@ pub fn panel(
         lines,
         tyres,
         platform,
+        heat,
     };
     if let Some((a, b)) = window(node) {
         p.set_window(a.min(b), a.max(b));
@@ -483,6 +513,31 @@ mod tests {
     use super::*;
     use serde_json::json;
     use vr_lab::lap::Source;
+
+    #[test]
+    fn the_track_is_as_red_as_a_stretch_costs() {
+        let loss = |name: &str, from_m, mean_s| compare::Loss {
+            segment: compare::Segment {
+                name: name.into(),
+                from_m,
+                to_m: from_m + 100.0,
+            },
+            laps: vec![],
+            mean_s,
+        };
+        let h = heat(&[
+            loss("T1", 0.0, 0.2),
+            loss("T2", 100.0, 0.1),
+            loss("T3", 200.0, 0.0),
+        ]);
+        assert_eq!(h.len(), 2, "a stretch that costs nothing stays the track");
+        assert_eq!((h[0].0, h[0].1, h[0].2.a), (0.0, 100.0, 1.0));
+        assert_eq!((h[1].0, h[1].1), (100.0, 200.0));
+        assert!((h[1].2.a - 0.575).abs() < 1e-6, "{}", h[1].2.a);
+        assert_eq!(h[0].2.r, crate::palette::LOSS.r);
+        assert!(heat(&[loss("T1", 0.0, 0.0)]).is_empty());
+        assert!(heat(&[]).is_empty());
+    }
 
     fn row(lap: i32, t: Option<f64>, pit: bool, invalid: bool) -> LapRow {
         LapRow {

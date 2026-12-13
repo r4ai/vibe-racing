@@ -756,20 +756,24 @@ pub fn starter() -> Board {
     ] {
         b.add(r);
     }
+    // The loss map wide on the left; the run and what moved beside it,
+    // one over the other; the tyres and the brakes under them.
+    let p = |id: &str| Box::new(Layout::Panel(id.into()));
+    let split = |axis, ratio, a, b| Box::new(Layout::Split { axis, ratio, a, b });
+    use crate::layout::Axis::{Column, Row};
     b.arrange(ArrangeBoard {
-        rows: vec![
-            Row {
-                panels: vec!["loss".into(), "times".into()],
-                height: Some(3.0),
-                widths: Some(vec![3.0, 2.0]),
-            },
-            Row {
-                panels: vec!["tyres".into(), "brakes".into(), "setup".into()],
-                height: Some(2.0),
-                widths: None,
-            },
-        ],
-        layout: None,
+        rows: Vec::new(),
+        layout: Some(*split(
+            Column,
+            0.62,
+            split(
+                Row,
+                0.6,
+                p("loss"),
+                split(Column, 0.65, p("times"), p("setup")),
+            ),
+            split(Row, 0.5, p("tyres"), p("brakes")),
+        )),
     })
     .expect("the starter names its own panels");
     b
@@ -1522,7 +1526,7 @@ mod tests {
         assert_eq!(ids, ["loss", "times", "tyres", "brakes", "setup"]);
         assert_eq!(
             b.layout.as_ref().map(Layout::describe).as_deref(),
-            Some("[[loss |60% times] /60% [tyres |33% [brakes |50% setup]]]")
+            Some("[[loss |60% [times /65% setup]] /62% [tyres |50% brakes]]")
         );
         assert_eq!(
             b.surface("loss").unwrap().title.as_deref(),
@@ -1531,7 +1535,7 @@ mod tests {
         assert_eq!(
             b.summary().as_deref(),
             Some(
-                "loss「どこで遅いか」、times「ラップタイム」、tyres「タイヤ」、brakes「ブレーキバランス」、setup「セットアップの変更」 · 並び [[loss |60% times] /60% [tyres |33% [brakes |50% setup]]]"
+                "loss「どこで遅いか」、times「ラップタイム」、tyres「タイヤ」、brakes「ブレーキバランス」、setup「セットアップの変更」 · 並び [[loss |60% [times /65% setup]] /62% [tyres |50% brakes]]"
             )
         );
         assert_eq!(Board::default().summary(), None);

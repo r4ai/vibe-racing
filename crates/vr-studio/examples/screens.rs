@@ -180,6 +180,10 @@ fn main() {
     let _ = app.update(Message::BoardKept(id.into(), Default::default()));
     settle(&mut app, &store);
     render("dashboard", &app, &theme);
+    // Anything by name: Ctrl+K.
+    let _ = app.update(Message::Find(Some("t5".into())));
+    render("find", &app, &theme);
+    let _ = app.update(Message::Find(None));
     let _ = app.update(Message::Mode(Show::Graphs));
     render("overview", &app, &theme);
     // The same laps against the reference lap's time.

@@ -56,16 +56,16 @@ impl App {
                 };
                 self.pane(s)
             })
-            .spacing(8)
-            .min_size(120)
+            .spacing(4)
+            .min_size(80)
             .on_drag(Message::DashDrag)
             .on_resize(8, Message::DashResize)
             .into(),
         };
         column![
-            container(bar).padding([6, 12]),
+            container(bar).padding([2, 6]),
             container(grid)
-                .padding(iced::Padding::new(8.0).top(0))
+                .padding(iced::Padding::new(4.0).top(0))
                 .height(Fill),
         ]
         .into()
@@ -79,10 +79,10 @@ impl App {
     ) -> pane_grid::Content<'a, Message, Theme, iced::Renderer> {
         let title = s.title.clone().unwrap_or_else(|| s.id.clone());
         let head = row![
-            lucide::GRIP_VERTICAL.sized(14).style(muted),
-            text(title).size(style::text::SM).font(font::semibold()),
+            lucide::GRIP_VERTICAL.sized(12).style(muted),
+            text(title).size(style::text::XS).font(font::semibold()),
         ]
-        .spacing(6)
+        .spacing(4)
         .align_y(Center);
         // Which laps and stretch an answer is about, under its title.
         let scope = self.card_scope(s);
@@ -123,7 +123,7 @@ impl App {
                 )
                 .push(inner)
                 .spacing(8);
-            scroll_area(container(inner).padding(iced::Padding::new(12.0).top(4)))
+            scroll_area(container(inner).padding(iced::Padding::new(8.0).top(2)))
                 .height(Fill)
                 .into()
         });
@@ -131,13 +131,13 @@ impl App {
             .title_bar(
                 pane_grid::TitleBar::new(head)
                     .controls(pane_grid::Controls::new(controls))
-                    .padding([4, 4]),
+                    .padding([0, 4]),
             )
             .style(|theme: &Theme| {
                 let t = shadcn_iced::tokens(theme).palette;
                 container::Style {
                     background: Some(t.card.into()),
-                    border: iced::border::rounded(8).color(t.border).width(1),
+                    border: iced::border::rounded(4).color(t.border).width(1),
                     ..Default::default()
                 }
             })
@@ -1139,7 +1139,7 @@ impl App {
                 }
                 t.push(verified("前回の記録と比較".into())).into()
             }
-            Node::LossMap { .. } => lap_panel(&|p: &'a LapPanel| loss_map(p)),
+            Node::LossMap { .. } => lap_panel(&|p: &'a LapPanel| loss_map(p, narrow)),
             Node::LapTimes {} => match (&self.sheet, self.coach().trends.get(&pid)) {
                 (Some(sheet), Some(cache)) => match lap_times_chart(sheet, cache, 200.0) {
                     Some(c) => column![lap_times_legend(), c].spacing(6).into(),
@@ -1157,7 +1157,7 @@ impl App {
 /// Where the time goes over the run: a stretch a row, the costliest first,
 /// a lap a column; the redder, the more lost against the quickest lap
 /// through it. The mean on the left says what fixing it is worth a lap.
-fn loss_map(p: &LapPanel) -> Element<'_, Message> {
+fn loss_map(p: &LapPanel, narrow: bool) -> Element<'_, Message> {
     let rows = vr_lab::compare::losses(&p.rows);
     let worst = rows
         .iter()
@@ -1301,27 +1301,64 @@ fn loss_map(p: &LapPanel) -> Element<'_, Message> {
         }
         grid = grid.push(line);
     }
-    column![
-        row![
-            text(format!("理論ベストまで 平均 {total:+.3} s"))
-                .size(style::text::SM)
-                .font(font::semibold()),
-            tooltip(
-                lucide::INFO.sized(12).style(muted),
-                format!(
-                    "ペースに数える {} 周。各区間で一番速かった周との差。— がその区間の最速。平均の大きい順",
-                    p.names.len()
-                ),
+    let headline = row![
+        text(format!("理論ベストまで 平均 {total:+.3} s"))
+            .size(style::text::SM)
+            .font(font::semibold()),
+        tooltip(
+            lucide::INFO.sized(12).style(muted),
+            format!(
+                "ペースに数える {} 周。各区間で一番速かった周との差。— がその区間の最速。平均の大きい順",
+                p.names.len()
             ),
-        ]
-        .spacing(6)
-        .align_y(Center),
-        top,
-        separator(),
-        grid,
+        ),
     ]
-    .spacing(8)
-    .into()
+    .spacing(6)
+    .align_y(Center);
+    // Where on the track: the stretches in the red of their cost; a click
+    // opens the one under it.
+    let map = canvas::Canvas::new(Map {
+        line: &p.line,
+        window: (0.0, p.length),
+        cursor: p.cursor,
+        color: palette::EVEN,
+        labels: &[],
+        stretches: &p.heat,
+        cache: &p.cache,
+        on_pick: Box::new(move |m| {
+            let at = rows
+                .iter()
+                .find(|r| m >= r.segment.from_m && m <= r.segment.to_m);
+            match at {
+                Some(r) => open(r),
+                None => {
+                    Message::BoardGraph((String::new(), String::new()), Interaction::Hover(Some(m)))
+                }
+            }
+        }),
+    })
+    .width(Fill);
+    if narrow {
+        column![
+            headline,
+            row![top.width(Fill), map.height(150).width(200)].spacing(8),
+            separator(),
+            grid
+        ]
+        .spacing(8)
+        .into()
+    } else {
+        // Wide: the table on the left as tall as it is, what it says and
+        // where on the right.
+        row![
+            grid,
+            column![headline, top, map.height(260)]
+                .spacing(10)
+                .width(Fill),
+        ]
+        .spacing(16)
+        .into()
+    }
 }
 
 /// The quickest lap through a stretch and the one that lost most there,

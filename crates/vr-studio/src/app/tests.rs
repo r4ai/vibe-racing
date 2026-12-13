@@ -1823,3 +1823,77 @@ fn the_ai_is_told_the_laps_and_the_stretch_in_a_line() {
     assert_eq!(stretch_named(spans, (70.0, 330.0)), Some("T2"));
     assert_eq!(stretch_named(spans, (69.0, 331.0)), None);
 }
+
+#[test]
+fn anything_is_reached_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    keep(dir.path(), 5);
+    let mut app = App::new(SessionStore::new(dir.path()));
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    let _ = app.update(Message::Opened(Ok(open_session(&app.store, ID).unwrap())));
+    settle(&mut app);
+    // Ctrl+K opens the box; Escape closes it before it resets the zoom.
+    let ctrl_k = iced::keyboard::Event::KeyPressed {
+        key: iced::keyboard::Key::Character("k".into()),
+        modified_key: iced::keyboard::Key::Character("k".into()),
+        physical_key: iced::keyboard::key::Physical::Unidentified(
+            iced::keyboard::key::NativeCode::Unidentified,
+        ),
+        location: iced::keyboard::Location::Standard,
+        modifiers: iced::keyboard::Modifiers::CTRL,
+        text: None,
+        repeat: false,
+    };
+    let m = key_pressed(ctrl_k).unwrap();
+    assert_eq!(app.update(m).units(), 1, "the box takes the keys");
+    assert_eq!(app.find.as_deref(), Some(""));
+    let _ = app.update(Message::Nav(Nav::Reset));
+    assert_eq!(app.find, None);
+    // Nothing typed: the tabs first, no question.
+    let all = app.hits("");
+    assert_eq!(all.len(), find::SHOWN);
+    assert_eq!(all[0].go, find::Go::Tab(Mode::Board));
+    assert!(all.iter().all(|h| h.kind != "AI に聞く"));
+    // A corner by its name opens in the graphs, zoomed on it.
+    let _ = app.update(Message::Find(Some("t5".into())));
+    let hits = app.hits("t5");
+    assert_eq!(hits[0].label, "T5", "the whole name first");
+    let at = 0;
+    assert_eq!(hits[at].kind, "区間");
+    assert_eq!(hits.last().unwrap().go, find::Go::Ask("t5".into()));
+    let _ = app.update(Message::FindGo(at));
+    assert_eq!((app.mode, app.find.as_deref()), (Mode::Graphs, None));
+    assert!(app.zoomed());
+    // A channel by its key or its words goes on the graphs.
+    let _ = app.update(Message::Find(Some("ステア".into())));
+    assert!(app.hits("throttle").iter().any(|h| h.kind == "チャンネル"));
+    let gear = app.hits("gear");
+    let g = gear
+        .iter()
+        .position(|h| h.go == find::Go::Channel("gear".into()))
+        .unwrap();
+    let _ = app.update(Message::Find(Some("gear".into())));
+    let _ = app.update(Message::FindGo(g));
+    assert!(app.channels.contains(&"gear".to_string()));
+    // A lap goes in the comparison; a panel on the dashboard.
+    let _ = app.update(Message::Mode(Mode::Race));
+    let _ = app.update(Message::Find(Some("L2 ".into())));
+    let l2 = app.hits("L2 ");
+    assert_eq!(l2[0].go, find::Go::Lap(2));
+    let _ = app.update(Message::FindGo(0));
+    assert!(app.picked.iter().any(|k| k.lap == 2));
+    assert_eq!(app.mode, Mode::Graphs);
+    let _ = app.update(Message::Find(Some("タイヤ".into())));
+    let t = app
+        .hits("タイヤ")
+        .iter()
+        .position(|h| h.go == find::Go::Panel(vr_lab::board::Ready::TyreWindow))
+        .unwrap();
+    let _ = app.update(Message::FindGo(t));
+    assert_eq!(app.mode, Mode::Board);
+    assert!(app.coach().board.surface("tyres").is_some());
+    // A click outside the list goes nowhere.
+    let _ = app.update(Message::Find(Some("x".into())));
+    let _ = app.update(Message::FindGo(usize::MAX));
+    assert_eq!(app.find.as_deref(), Some("x"));
+}

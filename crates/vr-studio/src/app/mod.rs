@@ -32,6 +32,7 @@ mod ai;
 mod board;
 mod corners;
 mod dash;
+mod find;
 mod view;
 
 pub use corners::*;
@@ -163,6 +164,9 @@ pub enum Ai {
 /// The id of the box the questions are typed in, focused when the AI
 /// opens.
 pub const AI_INPUT: &str = "ai-input";
+
+/// The id of the box to go anywhere by name.
+pub const FIND_INPUT: &str = "find-input";
 
 impl Mode {
     /// The modes about the laps compared, with the lap list and the map
@@ -355,6 +359,10 @@ pub enum Message {
     DashResize(pane_grid::ResizeEvent),
     /// Puts a ready-made panel on the dashboard.
     AddPanel(vr_lab::board::Ready),
+    /// Opens (with what is typed) or closes the box to go anywhere by name.
+    Find(Option<String>),
+    /// Goes to the hit of the box at this place, the first on Enter.
+    FindGo(usize),
     /// Asks this question (an example on the empty board).
     AskThis(String),
     /// The board kept for a session, read when it opens.
@@ -381,6 +389,8 @@ pub enum Nav {
     Mode(Mode),
     /// Opens the AI beside the analysis, ready to type.
     Ai,
+    /// Opens the box to go anywhere by name (Ctrl+K).
+    Find,
 }
 
 /// Metres the cursor moves on an arrow, and with Shift.
@@ -418,6 +428,9 @@ impl Nav {
 fn key_pressed(e: iced::keyboard::Event) -> Option<Message> {
     match e {
         iced::keyboard::Event::KeyPressed { key, modifiers, .. } => {
+            if modifiers.command() && key.as_ref() == iced::keyboard::Key::Character("k") {
+                return Some(Message::Nav(Nav::Find));
+            }
             Nav::of(&key, modifiers.shift()).map(Message::Nav)
         }
         _ => None,
@@ -533,6 +546,8 @@ pub struct App {
     /// The dashboard's panels as the pane grid holds them: the board's
     /// layout, made again when that changes.
     pub dash: Option<pane_grid::State<String>>,
+    /// What is typed in the box to go anywhere by name, while it is open.
+    pub find: Option<String>,
     pub screen: Screen,
     pub order: Order,
     /// The lap list and the side panel (map, stretches) shown.
@@ -691,6 +706,7 @@ impl App {
             time_axis: false,
             ai: Ai::Closed,
             dash: None,
+            find: None,
             screen: Screen::Library,
             order: Order::Newest,
             panels: (true, true),
@@ -1120,6 +1136,9 @@ impl App {
                 self.graph_cache.clear();
             }
             Message::ShowBrief(on) => self.coach.show_brief = on,
+            // Escape closes the box before it shows the whole lap.
+            Message::Nav(Nav::Reset) if self.find.is_some() => self.find = None,
+            Message::Nav(Nav::Find) => return self.update(Message::Find(Some(String::new()))),
             Message::Nav(nav) => return self.nav(nav),
             Message::Pin(on) => {
                 self.pinned = if on {
@@ -1153,6 +1172,15 @@ impl App {
                 for (_, p) in self.coach.panels.iter_mut().filter(|(k, _)| k.0 == id.0) {
                     p.interact(i);
                 }
+                // On the dashboard every panel points at the same place on
+                // the lap, as one worksheet of a logger's software does.
+                if let (Interaction::Hover(Some(m)), Mode::Board) = (i, self.mode) {
+                    for (_, p) in self.coach.panels.iter_mut().filter(|(k, _)| k.0 != id.0) {
+                        if m >= p.window.0 && m <= p.window.1 {
+                            p.cursor = Some(m);
+                        }
+                    }
+                }
                 // Beside the graphs, the graphs follow the answer's cursor.
                 if let (Interaction::Hover(Some(m)), Ai::Side, Some(_), false) =
                     (i, self.ai, &self.view, self.mode == Mode::Board)
@@ -1178,6 +1206,19 @@ impl App {
             Message::DashDrag(e) => return self.dash_drag(e),
             Message::DashResize(e) => self.dash_resize(e),
             Message::AddPanel(r) => return self.add_panel(r),
+            Message::Find(q) => {
+                let open = self.find.is_none() && q.is_some();
+                self.find = q;
+                if open {
+                    return iced::widget::operation::focus(FIND_INPUT);
+                }
+            }
+            Message::FindGo(i) => {
+                let q = self.find.clone().unwrap_or_default();
+                if let Some(h) = self.hits(&q).into_iter().nth(i) {
+                    return self.go(h.go);
+                }
+            }
             Message::UndoBoard => {
                 if self.coach.busy {
                     return Task::none();
@@ -1315,6 +1356,7 @@ impl App {
             Nav::Zoom(f) => self.zoom(at, f),
             Nav::Reset => self.reset(),
             Nav::Mode(m) => return self.update(Message::Mode(m)),
+            Nav::Find => return self.update(Message::Find(Some(String::new()))),
             Nav::Ai => {
                 let to = if self.ai == Ai::Closed {
                     Ai::Side
