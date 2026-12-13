@@ -470,14 +470,27 @@ pub fn previous(store: &SessionStore, r: &SessionRecord) -> Option<SessionRecord
     })
 }
 
-/// The gaps to the car ahead and the car behind over the race, as
+/// The gaps to the car ahead and the car behind over the race, as runs of
 /// (lap, seconds): whether the player closed on the one and pulled away
-/// from the other.
-pub fn gaps(log: &[LapLog]) -> [Vec<(f64, f64)>; 2] {
+/// from the other. A run ends where the position changes, as the car
+/// ahead or behind is another one then, and where a lap has no gap.
+pub fn gaps(log: &[LapLog]) -> [Vec<Vec<(f64, f64)>>; 2] {
     let along = |gap: fn(&LapLog) -> Option<f64>| {
-        log.iter()
-            .filter_map(|l| Some((f64::from(l.lap), gap(l)?)))
-            .collect()
+        let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
+        // The position of the lap before, where it had a gap.
+        let mut before: Option<Option<u32>> = None;
+        for l in log {
+            let Some(g) = gap(l) else {
+                before = None;
+                continue;
+            };
+            match runs.last_mut() {
+                Some(run) if before == Some(l.position) => run.push((f64::from(l.lap), g)),
+                _ => runs.push(vec![(f64::from(l.lap), g)]),
+            }
+            before = Some(l.position);
+        }
+        runs
     };
     [along(|l| l.ahead_s), along(|l| l.behind_s)]
 }
@@ -911,7 +924,30 @@ pub(crate) mod tests {
         ];
         assert_eq!(
             gaps(&log),
-            [vec![(1.0, 1.5), (2.0, 1.25)], vec![(2.0, 0.5), (3.0, 0.75)]]
+            [
+                vec![vec![(1.0, 1.5), (2.0, 1.25)]],
+                vec![vec![(2.0, 0.5), (3.0, 0.75)]]
+            ]
+        );
+        // Past a car, the one ahead is another: a new run. A lap with no
+        // gap ends one too.
+        let mut log = log.to_vec();
+        log[2].ahead_s = Some(2.0);
+        log[2].position = Some(1);
+        log.push(lap(4, Some(1.0), None));
+        log.push(lap(5, Some(0.5), Some(0.25)));
+        log[3].position = Some(1);
+        log[4].position = Some(1);
+        assert_eq!(
+            gaps(&log)[0],
+            [
+                vec![(1.0, 1.5), (2.0, 1.25)],
+                vec![(3.0, 2.0), (4.0, 1.0), (5.0, 0.5)]
+            ]
+        );
+        assert_eq!(
+            gaps(&log)[1],
+            [vec![(2.0, 0.5)], vec![(3.0, 0.75)], vec![(5.0, 0.25)]]
         );
     }
 

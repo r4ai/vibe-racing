@@ -140,8 +140,33 @@ impl App {
         // As on the run sheet: the laps as tall as they are, the chart
         // the rest; a long race scrolls its laps.
         let many = log.len() > 14;
-        let gaps = (ahead.len() + behind.len() > 2).then(|| {
+        let points = ahead.iter().chain(&behind).map(Vec::len).sum::<usize>();
+        let gaps = (points > 2).then(|| {
+            // A line a run, broken where the car ahead or behind changes:
+            // up to RUNS each, the ones past it joined to the last.
+            const RUNS: usize = 12;
             const COLORS: [Color; 2] = [crate::palette::MARK, crate::palette::LAPS[2]];
+            const EACH: [Color; 2 * RUNS] = {
+                let mut c = [COLORS[0]; 2 * RUNS];
+                let mut i = RUNS;
+                while i < 2 * RUNS {
+                    c[i] = COLORS[1];
+                    i += 1;
+                }
+                c
+            };
+            let fit = |mut runs: Vec<Vec<(f64, f64)>>| {
+                while runs.len() > RUNS {
+                    let last = runs.pop().unwrap_or_default();
+                    if let Some(r) = runs.last_mut() {
+                        r.extend(last);
+                    }
+                }
+                runs.resize(RUNS, Vec::new());
+                runs
+            };
+            let mut series = fit(ahead);
+            series.extend(fit(behind));
             column![
                 row![
                     scale::title("差の推移"),
@@ -151,12 +176,12 @@ impl App {
                 .spacing(16)
                 .align_y(Center),
                 canvas::Canvas::new(Scatter {
-                    series: vec![ahead, behind],
-                    colors: &COLORS,
+                    series,
+                    colors: &EACH,
                     x: ("周".into(), ""),
                     y: ("差".into(), "s"),
                     same_scale: false,
-                    joined: 2,
+                    joined: 2 * RUNS,
                     cache: &self.gaps_cache,
                 })
                 .width(Fill)

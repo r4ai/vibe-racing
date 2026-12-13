@@ -498,7 +498,7 @@ impl App {
             text(t)
                 .size(scale::NOTE)
                 .font(font::mono())
-                .width(56)
+                .width(64)
                 .align_x(iced::alignment::Horizontal::Right)
                 .wrapping(iced::widget::text::Wrapping::None)
                 .color(palette::lap(colors, k))
@@ -531,13 +531,14 @@ impl App {
         panel = panel
             .push(through)
             .push(separator())
-            .push(heading("上が平均、下が最小/最大".into()));
+            .push(heading("平均（下に 最小~最大）".into()));
         for (key, stats) in self.window_stats() {
             let label = if self.math.iter().any(|m| m.name == key) {
                 key.clone()
             } else {
                 let i = vr_lab::channels::info(&key);
-                if i.unit.is_empty() {
+                // A unit the name already says (横 G) is not said twice.
+                if i.unit.is_empty() || i.label.ends_with(i.unit) {
                     i.label
                 } else {
                     format!("{} ({})", i.label, i.unit)
@@ -552,7 +553,7 @@ impl App {
                     Some(s) if step => (format!("{:.0}–{:.0}", s.min, s.max), String::new()),
                     Some(s) => (
                         graph::short(s.mean),
-                        format!("{}/{}", short0(s.min), short0(s.max)),
+                        format!("{}~{}", short0(s.min), short0(s.max)),
                     ),
                     None => ("--".into(), String::new()),
                 };
@@ -561,7 +562,7 @@ impl App {
                     text(r)
                         .size(scale::NOTE)
                         .font(font::mono())
-                        .width(56)
+                        .width(64)
                         .align_x(iced::alignment::Horizontal::Right)
                         .wrapping(iced::widget::text::Wrapping::None)
                         .style(muted),

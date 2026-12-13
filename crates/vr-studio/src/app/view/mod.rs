@@ -116,10 +116,15 @@ impl App {
 
 /// A number in as few characters as tell it: `273`, `89`, `-0.1`.
 fn short0(v: f64) -> String {
-    if v.abs() >= 10.0 {
+    let s = if v.abs() >= 10.0 {
         format!("{v:.0}")
     } else {
         format!("{v:.1}")
+    };
+    // A value that rounds to nothing has no sign.
+    match s.strip_prefix('-') {
+        Some(rest) if rest.chars().all(|c| c == '0' || c == '.') => rest.to_string(),
+        _ => s,
     }
 }
 
