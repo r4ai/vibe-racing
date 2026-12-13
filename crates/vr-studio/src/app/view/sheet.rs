@@ -331,7 +331,7 @@ pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
         ]
         .align_y(Center)
     };
-    let mut c = column![text("ペース").size(scale::BODY).font(font::semibold())].spacing(4);
+    let mut c = column![scale::head("ペース")].spacing(4);
     if let Some(f) = p.fade_s {
         c = c.push(fact(
             "燃料補正後".into(),

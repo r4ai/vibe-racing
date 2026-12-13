@@ -16,7 +16,7 @@ impl App {
         });
         let mut bar = row![
             lucide::CHART_SPLINE.sized(18),
-            text("vr studio").size(scale::TITLE).font(font::semibold()),
+            scale::title("vr studio"),
             text(format!(
                 "{} セッション · {}",
                 entries.len(),

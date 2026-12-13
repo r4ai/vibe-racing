@@ -187,23 +187,21 @@ impl App {
         let advice = stop_advice(z, &v.names, &v.colors);
 
         let card = |title: &'static str, body: Element<'a, Message>| {
-            container(
-                column![text(title).size(scale::BODY).font(font::semibold()), body].spacing(6),
-            )
-            .padding(10)
-            .width(Fill)
-            .style(|theme: &Theme| {
-                let t = shadcn_iced::tokens(theme).palette;
-                container::Style {
-                    background: Some(t.card.into()),
-                    border: iced::border::rounded(6).color(t.border).width(1),
-                    ..Default::default()
-                }
-            })
+            container(column![scale::head(title), body].spacing(6))
+                .padding(10)
+                .width(Fill)
+                .style(|theme: &Theme| {
+                    let t = shadcn_iced::tokens(theme).palette;
+                    container::Style {
+                        background: Some(t.card.into()),
+                        border: iced::border::rounded(6).color(t.border).width(1),
+                        ..Default::default()
+                    }
+                })
         };
         // Losses need a lap to lose against.
         let compared = v.names.len() > 1;
-        let section = |t: &'static str| text(t).size(scale::TITLE).font(font::semibold());
+        let section = |t: &'static str| scale::title(t);
         // The exit after this stop, its parts cut by the throttle.
         let exit = exit_of(z, &v.exits).map(|(e, plot)| {
             column![
