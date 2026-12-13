@@ -1372,6 +1372,8 @@ mod tests {
         assert_eq!(st.over_name, None);
         act(&g, &mut st, moved, Point::new(10.0, 142.0));
         assert_eq!(st.over_name, None, "between the strips");
+        act(&g, &mut st, moved, Point::new(10.0, 290.0));
+        assert_eq!(st.over_name, None, "under the strips, on the axis");
         assert_eq!(
             act(&g, &mut st, press, Point::new(10.0, 50.0)),
             Some((None, Captured)),

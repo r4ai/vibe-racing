@@ -50,3 +50,16 @@ pub fn gain(d: f64) -> Color {
         EVEN
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lap_takes_its_color_or_the_palettes_in_turn() {
+        let own = Color::from_rgb8(1, 2, 3);
+        assert_eq!(lap(&[own], 0), own);
+        assert_eq!(lap(&[own], 1), LAPS[1]);
+        assert_eq!(lap(&[], 7), LAPS[2], "round again past the last");
+    }
+}
