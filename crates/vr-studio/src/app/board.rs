@@ -562,6 +562,7 @@ mod tests {
             "one lap: nothing to compare"
         );
         assert!(!alike(&[]));
+        assert!(!alike(&[vec![0.01], vec![0.0]]), "a point exactly");
         assert!(!alike(&[one.clone(), vec![0.5]]), "other bands");
         assert!(
             !alike(&[one.clone(), one.clone(), vec![0.6, 0.4]]),

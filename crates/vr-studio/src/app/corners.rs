@@ -18,18 +18,6 @@ pub const PLOT_DT: f64 = 0.02;
 /// Seconds drawn before the brake point.
 pub const PLOT_BEFORE: f64 = 0.3;
 
-/// The plot of a stop: from [`PLOT_BEFORE`] ahead of each lap's brake
-/// point to half a second past the longest press. Laps with no press there
-/// are NaN.
-/// The stops of laps and their plots, from the channels the brake
-/// analysis reads, the first lap the reference.
-pub fn brake_zones(
-    data: &[&LapData],
-    segments: &[vr_lab::Segment],
-) -> Vec<(vr_lab::brake::Zone, BrakePlot)> {
-    corners(data, segments).stops
-}
-
 /// The stops and the exits of laps, and their plots: the exit plot holds
 /// the throttle where the brake plot holds the pedal, and the speed where
 /// it holds the deceleration. With them, how the car turns in each.
@@ -168,6 +156,9 @@ pub fn corner_loss(
     Some(stop + exit)
 }
 
+/// The plot of a stop: from [`PLOT_BEFORE`] ahead of each lap's brake
+/// point to half a second past the longest press. Laps with no press there
+/// are NaN.
 pub fn brake_plot(o: &Overlay, z: &vr_lab::brake::Zone) -> BrakePlot {
     let after = z
         .laps

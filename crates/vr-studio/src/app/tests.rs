@@ -210,6 +210,17 @@ fn the_brake_tab_shows_a_stop_and_opens_from_an_answer() {
     assert_eq!((e.corner.as_str(), e.from_m), (z.corner.as_str(), z.to_m));
     assert!((loss(worst) - z.laps[1].total_s - e.laps[1].total_s).abs() < 1e-12);
     assert_eq!(corner_loss(z, &[]), Some(z.laps[1].total_s));
+    // The exit plot runs to a second past the latest full throttle.
+    let full = e
+        .laps
+        .iter()
+        .filter_map(|l| l.shape.as_ref()?.to_full_s)
+        .fold(0.0, f64::max);
+    assert!(full > 0.0);
+    let n = ((PLOT_BEFORE + full + 1.0) / PLOT_DT).round() as usize + 1;
+    assert_eq!(eplot.grid.len(), n);
+    assert!((eplot.grid[0] + PLOT_BEFORE).abs() < 1e-9);
+    assert!(eplot.brake.iter().all(|t| t.len() == n));
     // How the car turns, in the same corners.
     let b = v.balance.as_ref().unwrap();
     assert_eq!(b.corners.len(), v.brakes.len());
