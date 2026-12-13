@@ -167,9 +167,10 @@ impl App {
         let mut left = column![scroll_area(
             column![
                 text("周ごと").font(font::semibold()),
-                text("周をクリックするとグラフで基準と比べます。灰色のタイムは 1 周目・ピット・旗・インシデント・無効の周で、ベストにもペースにも数えません。")
-                    .size(style::text::XS)
-                    .style(muted),
+                read_as(
+                    "灰色はペースに数えない周",
+                    "1 周目・ピット・旗・インシデント・無効の周。ベストにもペースにも数えません。周をクリックするとグラフで基準と比べます",
+                ),
                 laps
             ]
             .spacing(8)

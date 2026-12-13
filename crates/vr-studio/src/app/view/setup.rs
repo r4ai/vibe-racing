@@ -246,14 +246,14 @@ pub(super) fn platform_body<'a>(
                 .align_y(Center),
         );
     }
-    let note = text(format!(
-        "車高は速度帯ごとの時間平均。ダンパーは動いていた時間の割合で、濃い所が {:.0} mm/s 以上（路面と縁石）。床は車高 {:.0} mm 以下",
-        vr_lab::platform::FAST_MMS,
-        vr_lab::platform::BOTTOM_MM
-    ))
-    .size(style::text::XS)
-    .style(muted)
-    .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
+    let note = read_as(
+        "車高は速度帯ごとの平均",
+        format!(
+            "車高は速度帯ごとの時間平均。ダンパーは動いていた時間の割合で、濃い所が {:.0} mm/s 以上（路面と縁石）。床は車高 {:.0} mm 以下",
+            vr_lab::platform::FAST_MMS,
+            vr_lab::platform::BOTTOM_MM
+        ),
+    );
     let mut out = column![table, dampers, note].spacing(10);
     let changes = vr_lab::platform::changes(p);
     if changes.is_empty() {
@@ -377,22 +377,23 @@ pub(super) fn tyre_body<'a>(
         row![tile(2), tile(3)].spacing(8)
     ]
     .spacing(8);
-    let note = text(format!(
-        "{}、コーナー（横 G {:.1} 以上）での平均 °C。窓 {:.0}〜{:.0}°C、熱間 {:.0}〜{:.0} kPa はスリックの目安（青は下、赤は上）",
-        // Which laps, by name: the board may show other laps than the tab.
-        laps.iter()
-            .map(|l| format!("L{}", l.lap))
-            .collect::<Vec<_>>()
-            .join("・"),
-        vr_lab::tyres::CORNER_G,
-        WINDOW_C.0,
-        WINDOW_C.1,
-        vr_lab::tyres::TARGET_KPA.0,
-        vr_lab::tyres::TARGET_KPA.1
-    ))
-    .size(style::text::XS)
-    .style(muted)
-    .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
+    // Which laps, by name: the board may show other laps than the tab.
+    let names = laps
+        .iter()
+        .map(|l| format!("L{}", l.lap))
+        .collect::<Vec<_>>()
+        .join("・");
+    let note = read_as(
+        format!("{names} · コーナーの平均 °C"),
+        format!(
+            "横 G {:.1} 以上で走った間の平均。窓 {:.0}〜{:.0}°C、熱間 {:.0}〜{:.0} kPa はスリックの目安。青は下、赤は上",
+            vr_lab::tyres::CORNER_G,
+            WINDOW_C.0,
+            WINDOW_C.1,
+            vr_lab::tyres::TARGET_KPA.0,
+            vr_lab::tyres::TARGET_KPA.1
+        ),
+    );
     let mut out = column![car, note].spacing(8);
     let changes = vr_lab::tyres::changes(&all);
     if changes.is_empty() {

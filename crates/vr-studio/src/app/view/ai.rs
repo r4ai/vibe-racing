@@ -1205,9 +1205,22 @@ fn loss_map(p: &LapPanel) -> Element<'_, Message> {
         .width(40)
         .align_y(Center);
         let mut line = row![
-            text(r.segment.name.clone())
-                .size(style::text::XS)
-                .width(names),
+            tooltip(
+                iced::widget::mouse_area(
+                    text(r.segment.name.clone())
+                        .size(style::text::XS)
+                        .width(names),
+                )
+                .interaction(iced::mouse::Interaction::Pointer)
+                .on_press(Message::ShowStretch(
+                    pair(&r.laps)
+                        .into_iter()
+                        .filter_map(|i| p.keys.get(i).cloned())
+                        .collect(),
+                    (r.segment.from_m, r.segment.to_m),
+                )),
+                "最速の周と一番遅い周をグラフで比べる",
+            ),
             row![
                 bar,
                 text(format!("{:.3}", r.mean_s)).size(11).font(font::mono()),
@@ -1237,6 +1250,20 @@ fn loss_map(p: &LapPanel) -> Element<'_, Message> {
     ]
     .spacing(6)
     .into()
+}
+
+/// The quickest lap through a stretch and the one that lost most there,
+/// as indices of the laps: what to lay one on the other.
+fn pair(losses: &[f64]) -> Vec<usize> {
+    let by = |better: fn(f64, f64) -> bool| {
+        (0..losses.len()).reduce(|m, i| if better(losses[i], losses[m]) { i } else { m })
+    };
+    let (quick, slow) = (by(|a, b| a < b), by(|a, b| a > b));
+    match (quick, slow) {
+        (Some(q), Some(s)) if q != s => vec![q, s],
+        (Some(q), _) => vec![q],
+        _ => Vec::new(),
+    }
 }
 
 /// An earlier answer beside the analysis, folded to its title.
@@ -1340,4 +1367,14 @@ pub(super) fn verified<'a>(what: String) -> Element<'a, Message> {
         "画面がデータから計算した値",
     )
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_stretch_opens_on_its_quickest_and_its_slowest_lap() {
+        assert_eq!(super::pair(&[0.1, 0.0, 0.3, 0.3]), [1, 2]);
+        assert_eq!(super::pair(&[0.0, 0.0]), [0]);
+        assert!(super::pair(&[]).is_empty());
+    }
 }

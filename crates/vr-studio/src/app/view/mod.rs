@@ -61,6 +61,23 @@ fn muted(theme: &Theme) -> text::Style {
     }
 }
 
+/// A few words under a table, and how to read it all one hover away.
+pub(super) fn read_as<'a>(
+    short: impl Into<String>,
+    long: impl Into<String>,
+) -> Element<'a, Message> {
+    tooltip(
+        row![
+            lucide::INFO.sized(12).style(muted),
+            text(short.into()).size(style::text::XS).style(muted),
+        ]
+        .spacing(4)
+        .align_y(Center),
+        long.into(),
+    )
+    .into()
+}
+
 /// A legend's entry: a short line in the series' color, then its name.
 pub(super) fn swatch<'a>(color: Color, name: &'a str) -> Element<'a, Message> {
     key(color, name, (12.0, 2.0, 0.0))

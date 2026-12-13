@@ -285,22 +285,24 @@ pub(super) fn bias_body<'a>(
             .into();
     };
     let pct = |x: f64| format!("{:.1} %", x * 100.0);
-    // Narrow, the note goes under the number rather than squeezed beside.
+    // The number in view; what it is counted from, a hover on its name.
     let line = move |k: &str, val: String, note: String| -> Element<'a, Message> {
-        let key = text(k.to_string()).size(style::text::SM).width(150);
-        let val = text(val).size(style::text::SM).font(font::mono());
-        let note = text(note)
-            .size(style::text::XS)
-            .style(muted)
-            .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
-        if narrow {
-            column![row![key, val].spacing(10), note].spacing(2).into()
-        } else {
-            row![key, val.width(120), note]
-                .spacing(10)
-                .align_y(Center)
-                .into()
-        }
+        let key = tooltip(
+            row![
+                text(k.to_string()).size(style::text::SM),
+                lucide::INFO.sized(12).style(muted),
+            ]
+            .spacing(4)
+            .align_y(Center),
+            note,
+        );
+        row![
+            container(key).width(if narrow { 130 } else { 150 }),
+            text(val).size(style::text::SM).font(font::mono()),
+        ]
+        .spacing(10)
+        .align_y(Center)
+        .into()
     };
     let sure = match t.certainty {
         vr_lab::brake::Certainty::Medium => "確からしさ 中",
@@ -332,7 +334,7 @@ pub(super) fn bias_body<'a>(
         line(
             "先に限界 前 / 後",
             format!("{} / {} 回", t.front_first, t.rear_first),
-            format!("{} 回のブレーキのうち · ABS が効いた側", t.stops),
+            format!("{} 回のブレーキのうち、ABS が先に効いた側", t.stops),
         ),
         line(
             "ロック 前 / 後",
@@ -349,7 +351,7 @@ pub(super) fn bias_body<'a>(
         line(
             "前の荷重の割合",
             pct(l),
-            "最も強く止まる所で · 参考（圧の配分とは比べられない）".to_string(),
+            "最も強く止まる所での前の荷重。参考値で、圧の配分とは直接比べられない".to_string(),
         )
     }))
     .push(
@@ -567,11 +569,10 @@ pub(super) fn balance_body<'a>(
             },
         ));
     }
-    let note =
-        text("アンダーの量: 切った舵のうち曲がらずに余った角度（ハンドル、横 G 1 あたり、km/h ごと）。0 でニュートラル、マイナスはオーバー。表示中の全周")
-            .size(style::text::XS)
-            .style(muted)
-            .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
+    let note = read_as(
+        "0 でニュートラル、マイナスはオーバー",
+        "切った舵のうち、曲がらずに余った角度（ハンドル角、横 G 1 あたり）。表示中の全周から",
+    );
     let mut out = column![table, note].spacing(8);
     if b.setup.is_empty() {
         out = out.push(
@@ -703,10 +704,10 @@ pub(super) fn line_table<'a>(
     }
     let mut out = column![
         table,
-        text("基準の周は走行距離、ほかはその差。切り始めが -- の所は前のコーナーから続けて曲がっている。ラインは速度とヨーレートから求め、切り始め手前の直線で基準に重ねた形の比較。コース幅はわからない")
-            .size(style::text::XS)
-            .style(muted)
-            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        read_as(
+            "ほかの周は基準との差",
+            "基準の周は走行距離、ほかはその差。切り始めが -- の所は前のコーナーから続けて曲がっている。ラインは速度とヨーレートから求め、切り始め手前の直線で基準に重ねた。コース幅はわからない",
+        ),
     ]
     .spacing(8);
     for (i, n) in names.iter().enumerate().skip(1) {
