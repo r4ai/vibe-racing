@@ -218,18 +218,18 @@ pub fn notes(p: &Pace) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(f) = p.fade_s {
         if f >= FADE_S {
-            // Hidden when it shows as at least 0.01 s.
-            let hidden = if ((f - p.raw_slope_s) * 100.0).round() >= 1.0 {
-                format!("（燃料が減る分で {:.2} 秒は隠れている）", f - p.raw_slope_s)
+            // The lap times alone, when the fuel hides at least 0.01 s.
+            let seen = if ((f - p.raw_slope_s) * 100.0).round() >= 1.0 {
+                format!("。見かけは +{:.2} 秒", p.raw_slope_s.max(0.0))
             } else {
                 String::new()
             };
             out.push(format!(
-                "タイヤが 1 周 {f:.2} 秒ずつ落ちている{hidden}。空気圧・キャンバーと立ち上がりの空転を見る"
+                "タイヤのたれ 1 周 +{f:.2} 秒（燃料補正後{seen}）。空気圧・キャンバー・立ち上がりの空転を見る"
             ));
         } else if f <= -FADE_S {
             out.push(format!(
-                "燃料を除いても 1 周 {:.2} 秒ずつ速くなっている: タイヤか路面が良くなっている、またはドライバーが慣れてきた",
+                "燃料補正後も 1 周 {:.2} 秒ずつ速くなる: 路面かタイヤが良くなった、またはドライバーが慣れた",
                 -f
             ));
         }
@@ -420,21 +420,21 @@ mod tests {
         assert_eq!(
             notes(&p),
             vec![
-                "タイヤが 1 周 0.05 秒ずつ落ちている（燃料が減る分で 0.03 秒は隠れている）。空気圧・キャンバーと立ち上がりの空転を見る",
+                "タイヤのたれ 1 周 +0.05 秒（燃料補正後。見かけは +0.02 秒）。空気圧・キャンバー・立ち上がりの空転を見る",
                 "周ごとのばらつき 0.30 秒。一番ばらつくのは S3（0.25 秒）。その区間のブレーキと立ち上がりを周ごとに重ねる",
             ]
         );
-        // 0.006 s shows as 0.01, 0.004 s as nothing.
+        // A hidden 0.006 s shows as 0.01, 0.004 s as nothing.
         p.raw_slope_s = FADE_S - 0.006;
-        assert!(notes(&p)[0].contains("（燃料が減る分で 0.01 秒は隠れている）"));
+        assert!(notes(&p)[0].contains("（燃料補正後。見かけは +0.04 秒）"));
         p.raw_slope_s = FADE_S - 0.004;
-        assert!(notes(&p)[0].starts_with("タイヤが 1 周 0.05 秒ずつ落ちている。"));
+        assert!(notes(&p)[0].starts_with("タイヤのたれ 1 周 +0.05 秒（燃料補正後）。"));
         p.fade_s = Some(-FADE_S);
         p.spread_s = SPREAD_S - 0.001;
         assert_eq!(
             notes(&p),
             vec![
-                "燃料を除いても 1 周 0.05 秒ずつ速くなっている: タイヤか路面が良くなっている、またはドライバーが慣れてきた"
+                "燃料補正後も 1 周 0.05 秒ずつ速くなる: 路面かタイヤが良くなった、またはドライバーが慣れた"
             ]
         );
         p.fade_s = Some(FADE_S - 0.001);
