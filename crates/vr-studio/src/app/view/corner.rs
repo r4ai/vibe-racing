@@ -326,8 +326,8 @@ pub(super) fn bias_body<'a>(
             },
         ),
         None => (
-            format!("ブレーキバランス {} のまま", pct(t.now)),
-            "前後どちらかが先に限界に達する様子がはっきりしない".to_string(),
+            format!("BB {} で維持", pct(t.now)),
+            "前後どちらも先に限界に達していない".to_string(),
         ),
     };
     column![
@@ -342,14 +342,14 @@ pub(super) fn bias_body<'a>(
             "ABS を超えて止まりかけた距離".to_string(),
         ),
         line(
-            "ブレーキバランス",
+            "BB（実測）",
             pct(t.now),
-            format!("{}から", t.now_from)
+            format!("{}から。セットアップの設定値とは別", t.now_from)
         ),
     ]
     .push(t.load.map(|l| {
         line(
-            "前の荷重の割合",
+            "前荷重",
             pct(l),
             "最も強く止まる所での前の荷重。参考値で、圧の配分とは直接比べられない".to_string(),
         )

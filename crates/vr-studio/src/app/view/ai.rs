@@ -31,9 +31,20 @@ impl App {
                 "元に戻す",
             ),
             Space::new().width(Fill),
-            text("見出しをドラッグで移動・境目で大きさを変更")
-                .size(style::text::XS)
-                .style(muted),
+            super::board::next_run(&c.board).map(|t| {
+                row![
+                    lucide::FLAG.sized(14),
+                    text(format!("次の走行: {}", super::board::todo_text(&t)))
+                        .size(style::text::SM),
+                ]
+                .spacing(6)
+                .align_y(Center)
+            }),
+            Space::new().width(Fill),
+            tooltip(
+                lucide::INFO.sized(14).style(muted),
+                "見出しをドラッグで移動、境目をドラッグで大きさを変更",
+            ),
         ]
         .spacing(8)
         .align_y(Center);
@@ -1068,7 +1079,7 @@ impl App {
                 let rows = super::board::setup_shown(node, self.setup_rows());
                 if rows.is_empty() {
                     return text(if self.previous.is_none() {
-                        "比べる前回の走行（同じ車・コース）がありません"
+                        "比べる前回の走行がありません"
                     } else {
                         "前回からセットアップは変わっていません"
                     })
@@ -1079,15 +1090,22 @@ impl App {
                 let mut t = column![].spacing(3);
                 for r in rows {
                     let mut line = row![
-                        text(format!(
-                            "{} / {}",
-                            r.group
-                                .split('/')
+                        // `リア ウイング角`: where on the car, then what,
+                        // the where left out when the what says it.
+                        text({
+                            let what = vr_lab::race::label(&r.name);
+                            let at = r
+                                .group
+                                .rsplit('/')
+                                .next()
                                 .map(vr_lab::race::label)
-                                .collect::<Vec<_>>()
-                                .join(" / "),
-                            vr_lab::race::label(&r.name)
-                        ))
+                                .unwrap_or_default();
+                            if what.contains(&*at) {
+                                what.to_string()
+                            } else {
+                                format!("{at} {what}")
+                            }
+                        })
                         .size(style::text::SM)
                         .width(Fill),
                     ]
@@ -1123,8 +1141,10 @@ impl App {
             }
             Node::LossMap { .. } => lap_panel(&|p: &'a LapPanel| loss_map(p)),
             Node::LapTimes {} => match (&self.sheet, self.coach().trends.get(&pid)) {
-                (Some(sheet), Some(cache)) => lap_times_chart(sheet, cache, 240.0)
-                    .map_or_else(|| Space::new().into(), Element::from),
+                (Some(sheet), Some(cache)) => match lap_times_chart(sheet, cache, 200.0) {
+                    Some(c) => column![lap_times_legend(), c].spacing(6).into(),
+                    None => Space::new().into(),
+                },
                 _ => text("ランシートを作成中…")
                     .size(style::text::XS)
                     .style(muted)
@@ -1145,18 +1165,68 @@ fn loss_map(p: &LapPanel) -> Element<'_, Message> {
         .fold(0.0, f64::max)
         .max(0.05);
     let total: f64 = rows.iter().map(|r| r.mean_s).sum();
+    // The quickest and the slowest lap through a stretch, in the graphs.
+    let open = |r: &vr_lab::compare::Loss| {
+        Message::ShowStretch(
+            pair(&r.laps)
+                .into_iter()
+                .filter_map(|i| p.keys.get(i).cloned())
+                .collect(),
+            (r.segment.from_m, r.segment.to_m),
+        )
+    };
+    // Where it goes most, and why: the slowest lap through it against the
+    // quickest, as the stretch list of the graphs says it.
+    let mut top = column![].spacing(4);
+    for r in rows.iter().take(3).filter(|r| r.mean_s >= 0.005) {
+        let [quick, slow] = match pair(&r.laps)[..] {
+            [q, s] => [q, s],
+            _ => continue,
+        };
+        let why = p
+            .rows
+            .iter()
+            .find(|x| x.segment.name == r.segment.name)
+            .and_then(|x| Some(vr_lab::coach::how(x.laps.get(slow)?, x.laps.get(quick)?)))
+            .unwrap_or_default();
+        let line = row![
+            text(r.segment.name.clone())
+                .size(style::text::SM)
+                .font(font::semibold())
+                .width(72),
+            text(format!("{:+.3} s/周", r.mean_s))
+                .size(style::text::SM)
+                .font(font::mono())
+                .color(palette::LOSS)
+                .width(96),
+            text(format!(
+                "{} {:+.3}  {why}",
+                p.names.get(slow).cloned().unwrap_or_default(),
+                r.laps[slow]
+            ))
+            .size(style::text::XS)
+            .style(muted),
+        ]
+        .spacing(8)
+        .align_y(Center);
+        top = top.push(
+            iced::widget::mouse_area(line)
+                .interaction(iced::mouse::Interaction::Pointer)
+                .on_press(open(r)),
+        );
+    }
     let cell = |v: f64| {
         let t = (v / worst).clamp(0.0, 1.0) as f32;
         container(
-            text(if v >= 0.005 {
-                format!("{v:.2}")
+            text(if v >= 0.0005 {
+                format!("{v:.3}")
             } else {
-                String::new()
+                "—".into()
             })
             .size(11)
             .font(font::mono()),
         )
-        .center_x(Fill)
+        .center_x(56)
         .padding([2, 0])
         .style(move |_: &Theme| container::Style {
             background: (t > 0.0).then(|| {
@@ -1170,11 +1240,11 @@ fn loss_map(p: &LapPanel) -> Element<'_, Message> {
             ..Default::default()
         })
     };
-    let names = 72;
+    let names = 84;
     let mean_w = 92;
     let mut head = row![
         text("区間").size(style::text::XS).style(muted).width(names),
-        text("平均の損")
+        text("平均ロス s")
             .size(style::text::XS)
             .style(muted)
             .width(mean_w),
@@ -1182,7 +1252,7 @@ fn loss_map(p: &LapPanel) -> Element<'_, Message> {
     .spacing(2);
     for n in &p.names {
         head =
-            head.push(container(text(n.clone()).size(style::text::XS).style(muted)).center_x(Fill));
+            head.push(container(text(n.clone()).size(style::text::XS).style(muted)).center_x(56));
     }
     let biggest = rows.first().map_or(0.0, |r| r.mean_s).max(0.001);
     let mut grid = column![head].spacing(2);
@@ -1202,23 +1272,18 @@ fn loss_map(p: &LapPanel) -> Element<'_, Message> {
                 ((1.0 - share) * 100.0).round() as u16 + 1
             )),
         ]
-        .width(40)
+        .width(36)
         .align_y(Center);
         let mut line = row![
             tooltip(
                 iced::widget::mouse_area(
                     text(r.segment.name.clone())
                         .size(style::text::XS)
+                        .wrapping(iced::widget::text::Wrapping::None)
                         .width(names),
                 )
                 .interaction(iced::mouse::Interaction::Pointer)
-                .on_press(Message::ShowStretch(
-                    pair(&r.laps)
-                        .into_iter()
-                        .filter_map(|i| p.keys.get(i).cloned())
-                        .collect(),
-                    (r.segment.from_m, r.segment.to_m),
-                )),
+                .on_press(open(r)),
                 "最速の周と一番遅い周をグラフで比べる",
             ),
             row![
@@ -1238,17 +1303,24 @@ fn loss_map(p: &LapPanel) -> Element<'_, Message> {
     }
     column![
         row![
-            text(format!("{} 周", p.names.len()))
-                .size(style::text::XS)
-                .style(muted),
-            Space::new().width(Fill),
-            text(format!("区間ベストをつないだ周まで 平均 {total:.3} 秒"))
-                .size(style::text::XS)
-                .style(muted),
-        ],
+            text(format!("理論ベストまで 平均 {total:+.3} s"))
+                .size(style::text::SM)
+                .font(font::semibold()),
+            tooltip(
+                lucide::INFO.sized(12).style(muted),
+                format!(
+                    "ペースに数える {} 周。各区間で一番速かった周との差。— がその区間の最速。平均の大きい順",
+                    p.names.len()
+                ),
+            ),
+        ]
+        .spacing(6)
+        .align_y(Center),
+        top,
+        separator(),
         grid,
     ]
-    .spacing(6)
+    .spacing(8)
     .into()
 }
 

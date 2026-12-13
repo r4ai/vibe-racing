@@ -180,19 +180,23 @@ impl App {
         let modes = Mode::ALL
             .into_iter()
             .fold(modes, |g, m| g.label(m, m.label()));
-        let fact = |k: &'static str, v: String| {
-            row![
-                text(k).size(style::text::XS).style(muted),
-                text(v).size(style::text::SM).font(font::semibold()),
-            ]
-            .spacing(5)
-            .align_y(iced::Alignment::End)
+        // Each number says on hover what it is counted from.
+        let fact = |k: &'static str, v: String, tip: &'static str| {
+            tooltip(
+                row![
+                    text(k).size(style::text::XS).style(muted),
+                    text(v).size(style::text::SM).font(font::semibold()),
+                ]
+                .spacing(5)
+                .align_y(iced::Alignment::End),
+                tip,
+            )
         };
-        let ideal = self
-            .sheet
-            .as_ref()
-            .and_then(|s| s.ideal_by_corner_s)
-            .map_or("--".into(), fmt_lap);
+        let ideal_s = self.sheet.as_ref().and_then(|s| s.ideal_by_corner_s);
+        let ideal = ideal_s.map_or("--".into(), fmt_lap);
+        let to_go = best
+            .zip(ideal_s)
+            .map(|(b, i)| format!("{:.3}", (b - i).max(0.0)));
         let toggle = |on: bool, icon: Icon, panel: Panel| {
             icon_button(icon)
                 .variant(if on {
@@ -227,9 +231,18 @@ impl App {
             ],
             container(modes).padding(iced::Padding::new(0.0).left(12)),
             Space::new().width(Fill),
-            fact("ベスト", best.map_or("--".into(), fmt_lap)),
-            fact("理論", ideal),
-            fact("周", r.laps_completed.to_string()),
+            fact(
+                "ベスト",
+                best.map_or("--".into(), fmt_lap),
+                "ペースに数える周の最速。1 周目・ピット・旗・インシデント・無効の周は除く",
+            ),
+            fact(
+                "理論",
+                ideal,
+                "ペースに数える周から、コーナーごとの最速をつないだ周",
+            ),
+            to_go.map(|g| fact("あと", g, "ベストから理論までの秒")),
+            fact("周", r.laps_completed.to_string(), "走った周"),
         ]
         .spacing(14)
         .align_y(Center);

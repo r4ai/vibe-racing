@@ -168,12 +168,7 @@ impl App {
         let mut page = column![table, container(foot).padding([0, 24])].spacing(4);
         let pace = vr_lab::pace::pace(&s.rows);
         if let Some(t) = lap_times_chart(s, &self.trend_cache, 220.0) {
-            let legend = row![
-                swatch(Color::from_rgb8(0xfa, 0xfa, 0xfa), "タイム"),
-                swatch(crate::palette::DERIVED, "最終周の燃料に直したタイム"),
-                dot(Color::from_rgb8(0xd4, 0xd4, 0xd8), "クリーンでない周"),
-            ]
-            .spacing(16);
+            let legend = lap_times_legend();
             page = page.push(separator()).push(
                 column![
                     legend,
@@ -264,6 +259,17 @@ pub(super) fn pace_line<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
 
 /// The run's lap times: the pace of the clean laps joined, the others
 /// (first lap, pits, flags) as grey points.
+/// What the lap-time chart draws, wherever it is.
+pub(super) fn lap_times_legend<'a>() -> Element<'a, Message> {
+    row![
+        swatch(Color::from_rgb8(0xfa, 0xfa, 0xfa), "タイム"),
+        swatch(crate::palette::DERIVED, "燃料補正"),
+        dot(Color::from_rgb8(0xd4, 0xd4, 0xd8), "除外周"),
+    ]
+    .spacing(16)
+    .into()
+}
+
 pub(super) fn lap_times_chart<'a>(
     s: &Sheet,
     cache: &'a Cache,
