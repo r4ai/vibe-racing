@@ -493,7 +493,10 @@ impl App {
                 k,
             ));
         }
-        panel = panel.push(through).push(separator());
+        panel = panel
+            .push(through)
+            .push(separator())
+            .push(heading("上が平均、下が最小/最大".into()));
         for (key, stats) in self.window_stats() {
             let label = if self.math.iter().any(|m| m.name == key) {
                 key.clone()
@@ -508,7 +511,7 @@ impl App {
             // A gear is a step, not a level: its mean says nothing.
             let step = key == "gear";
             let mut mean = row![heading(label).width(Fill)];
-            let mut range = row![heading("最小/最大".into()).width(Fill)];
+            let mut range = row![Space::new().width(Fill)];
             for (k, st) in stats.iter().enumerate().take(laps) {
                 let (m, r) = match st {
                     Some(s) if step => (format!("{:.0}–{:.0}", s.min, s.max), String::new()),
