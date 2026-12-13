@@ -772,7 +772,8 @@ pub fn starter() -> Board {
                 p("loss"),
                 split(Column, 0.65, p("times"), p("setup")),
             ),
-            split(Row, 0.5, p("tyres"), p("brakes")),
+            // The same line as above: one edge down the board, not two.
+            split(Row, 0.6, p("tyres"), p("brakes")),
         )),
     })
     .expect("the starter names its own panels");
@@ -1526,7 +1527,7 @@ mod tests {
         assert_eq!(ids, ["loss", "times", "tyres", "brakes", "setup"]);
         assert_eq!(
             b.layout.as_ref().map(Layout::describe).as_deref(),
-            Some("[[loss |60% [times /65% setup]] /62% [tyres |50% brakes]]")
+            Some("[[loss |60% [times /65% setup]] /62% [tyres |60% brakes]]")
         );
         assert_eq!(
             b.surface("loss").unwrap().title.as_deref(),
@@ -1535,7 +1536,7 @@ mod tests {
         assert_eq!(
             b.summary().as_deref(),
             Some(
-                "loss「どこで遅いか」、times「ラップタイム」、tyres「タイヤ」、brakes「ブレーキバランス」、setup「セットアップの変更」 · 並び [[loss |60% [times /65% setup]] /62% [tyres |50% brakes]]"
+                "loss「どこで遅いか」、times「ラップタイム」、tyres「タイヤ」、brakes「ブレーキバランス」、setup「セットアップの変更」 · 並び [[loss |60% [times /65% setup]] /62% [tyres |60% brakes]]"
             )
         );
         assert_eq!(Board::default().summary(), None);
