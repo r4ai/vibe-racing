@@ -305,7 +305,7 @@ impl App {
     pub(super) fn bias_card<'a>(&'a self, v: &'a View, narrow: bool) -> Element<'a, Message> {
         let zones: Vec<vr_lab::brake::Zone> = v.brakes.iter().map(|(z, _)| z.clone()).collect();
         let bias = vr_lab::brake::setup_bias(&self.setup_rows());
-        bias_body(vr_lab::brake::try_bias(&zones, bias), narrow)
+        bias_body(vr_lab::brake::try_bias(&zones, bias), bias, narrow)
     }
 }
 
@@ -313,6 +313,7 @@ impl App {
 /// its estimate and assumptions.
 pub(super) fn bias_body<'a>(
     t: Option<vr_lab::brake::BiasTrial>,
+    setting: Option<f64>,
     narrow: bool,
 ) -> Element<'a, Message> {
     let Some(t) = t else {
@@ -400,14 +401,26 @@ pub(super) fn bias_body<'a>(
                 "ブレーキ圧の記録がないので、セットアップの値".to_string(),
             )
         } else {
-            line(
+            // The dial beside what the pressures read: both, as the two
+            // are not the same number.
+            column![]
+                .push(setting.map(|s| {
+                    line(
+                        "BB（設定）",
+                        pct(s),
+                        "セットアップのブレーキバランス".to_string(),
+                    )
+                }))
+                .push(line(
                 "BB（実測）",
                 pct(t.now),
                 format!(
                     "{}の前後比から。セットアップの設定値とは別（キャリパーとディスクの違いで開く）",
                     t.now_from
                 ),
-            )
+            ))
+                .spacing(6)
+                .into()
         },
     )
     .push(t.load.map(|l| {

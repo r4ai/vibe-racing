@@ -967,9 +967,13 @@ impl App {
                 let zones: Vec<vr_lab::brake::Zone> =
                     p.brakes.iter().map(|(z, _)| z.clone()).collect();
                 let bias = vr_lab::brake::setup_bias(&self.setup_rows());
-                column![bias_body(vr_lab::brake::try_bias(&zones, bias), narrow),]
-                    .spacing(8)
-                    .into()
+                column![bias_body(
+                    vr_lab::brake::try_bias(&zones, bias),
+                    bias,
+                    narrow
+                ),]
+                .spacing(8)
+                .into()
             }),
             Node::Measure {
                 label,
