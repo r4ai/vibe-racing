@@ -67,18 +67,14 @@ impl App {
         s: &'a vr_lab::board::Surface,
     ) -> pane_grid::Content<'a, Message, Theme, iced::Renderer> {
         let title = s.title.clone().unwrap_or_else(|| s.id.clone());
-        let mut head = row![
+        let head = row![
             lucide::GRIP_VERTICAL.sized(14).style(muted),
-            text(title)
-                .size(style::text::SM)
-                .font(font::semibold())
-                .wrapping(iced::widget::text::Wrapping::None),
+            text(title).size(style::text::SM).font(font::semibold()),
         ]
         .spacing(6)
         .align_y(Center);
-        if let Some(scope) = self.card_scope(s) {
-            head = head.push(text(scope).size(style::text::XS).style(muted));
-        }
+        // Which laps and stretch an answer is about, under its title.
+        let scope = self.card_scope(s);
         let open = super::board::focus_of(s).map(|_| {
             tooltip(
                 icon_button(lucide::CHART_LINE)
@@ -108,6 +104,14 @@ impl App {
                     .style(muted)
                     .into()
             };
+            let inner = column![]
+                .push(
+                    scope
+                        .clone()
+                        .map(|t| text(t).size(style::text::XS).style(muted)),
+                )
+                .push(inner)
+                .spacing(8);
             scroll_area(container(inner).padding(iced::Padding::new(12.0).top(4)))
                 .height(Fill)
                 .into()
@@ -116,7 +120,6 @@ impl App {
             .title_bar(
                 pane_grid::TitleBar::new(head)
                     .controls(pane_grid::Controls::new(controls))
-                    .always_show_controls()
                     .padding([4, 4]),
             )
             .style(|theme: &Theme| {
