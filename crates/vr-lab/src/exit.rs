@@ -831,6 +831,22 @@ mod tests {
     }
 
     #[test]
+    fn the_hold_ends_just_short_of_its_length() {
+        let mut o = overlay();
+        // On for five rows, off on the sixth, exactly the hold after the
+        // first: five rows held are enough.
+        o.laps[1].time = (0..300).map(|k| (k as f64 - 125.0) * 0.04).collect();
+        o.laps[1].time[130] = PICKUP_HOLD_S;
+        let t = throttle(&mut o);
+        t[100..=124].fill(0.0);
+        t[125..=129].fill(8.0);
+        t[130] = 0.0;
+        let e = exits(&o, &[zone(110.0, 0.0), zone(290.0, 250.0)], 0);
+        let s = e[0].laps[1].shape.as_ref().unwrap();
+        assert_eq!((s.low_pct, s.pickup_m), (0.0, 125.0));
+    }
+
+    #[test]
     fn back_on_counts_from_the_row_after_the_brakes() {
         let mut o = overlay();
         o.laps[1].channels.insert(
