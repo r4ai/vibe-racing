@@ -177,22 +177,18 @@ fn rules(t: &Tyre, rear: bool) -> Vec<(&'static str, String, String)> {
         return out;
     }
     let crown = t.crown_c();
-    // Inside the range the pressure alone looks right: say the tread's
-    // heat is what is read, so the advice does not seem to contradict it.
+    // The pressure beside the read, not against it: inside the range the
+    // tread's heat still says which way to go.
     let now = t.pressure_kpa.map_or(String::new(), |p| {
         let (lo, hi) = TARGET_KPA;
-        if (lo..=hi).contains(&p) {
-            format!("。温間 {p:.0} kPa は目安 {lo:.0}〜{hi:.0} の内だが、温度の分布で見る")
-        } else {
-            format!("。今 温間 {p:.0} kPa（目安 {lo:.0}〜{hi:.0}）")
-        }
+        format!("（温間 {p:.0} kPa、目安 {lo:.0}〜{hi:.0}）")
     });
     // Half a kPa at a time.
     let step = |c: f64| (c.abs() * KPA_PER_C * 2.0).round() / 2.0;
     if crown >= PRESSURE_SPREAD_C {
         out.push((
             "pressure-",
-            format!("中央が端より {crown:.1}°C 熱い: 空気圧が高い{now}"),
+            format!("中央が端より {crown:.1}°C 熱い: 空気圧が高め{now}"),
             format!(
                 "冷間空気圧を {:.1} kPa 下げる{}",
                 step(crown),
@@ -206,7 +202,7 @@ fn rules(t: &Tyre, rear: bool) -> Vec<(&'static str, String, String)> {
     } else if crown <= -PRESSURE_SPREAD_C {
         out.push((
             "pressure+",
-            format!("中央が端より {:.1}°C 冷たい: 空気圧が低い{now}", -crown),
+            format!("中央が端より {:.1}°C 冷たい: 空気圧が低め{now}", -crown),
             format!(
                 "冷間空気圧を {:.1} kPa 上げる{}",
                 step(crown),
@@ -366,7 +362,7 @@ mod tests {
         );
         assert_eq!(
             c[0].symptom,
-            "中央が端より 6.0°C 熱い: 空気圧が高い。温間 180 kPa は目安 180〜190 の内だが、温度の分布で見る"
+            "中央が端より 6.0°C 熱い: 空気圧が高め（温間 180 kPa、目安 180〜190）"
         );
         assert_eq!(
             c[2].symptom,
@@ -418,7 +414,7 @@ mod tests {
         );
         assert_eq!(
             c[0].symptom,
-            "左右とも中央が端より 7.0°C 熱い: 空気圧が高い。温間 180 kPa は目安 180〜190 の内だが、温度の分布で見る"
+            "左右とも中央が端より 7.0°C 熱い: 空気圧が高め（温間 180 kPa、目安 180〜190）"
         );
         // Against the target: said so.
         let mut l = lap(
@@ -436,12 +432,12 @@ mod tests {
                 "冷間空気圧を 4.5 kPa 上げる。今も目安より高い: 上げる前にタイヤの目安を確かめる",
             ]
         );
-        // Just outside the range, the pressure is told as it is.
+        // At the range's edge, the pressure is told beside the read.
         assert_eq!(
             c.iter().map(|c| c.symptom.as_str()).collect::<Vec<_>>(),
             [
-                "中央が端より 4.0°C 熱い: 空気圧が高い。今 温間 180 kPa（目安 180〜190）",
-                "中央が端より 4.0°C 冷たい: 空気圧が低い。今 温間 190 kPa（目安 180〜190）",
+                "中央が端より 4.0°C 熱い: 空気圧が高め（温間 180 kPa、目安 180〜190）",
+                "中央が端より 4.0°C 冷たい: 空気圧が低め（温間 190 kPa、目安 180〜190）",
             ]
         );
         // Out of the window: the pressure waits.

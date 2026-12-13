@@ -108,11 +108,21 @@ impl App {
                         tooltip(name, en).into()
                     }
                 },
-                text(units(&row_.value))
-                    .size(scale::BODY)
-                    .font(font::mono())
-                    .color_maybe(changed.then_some(amber))
-                    .width(120),
+                // Against a previous run the changes are what is read:
+                // the rest steps back.
+                {
+                    let value = text(units(&row_.value))
+                        .size(scale::BODY)
+                        .font(font::mono())
+                        .width(120);
+                    if changed {
+                        value.color(amber)
+                    } else if self.previous.is_some() {
+                        value.style(muted)
+                    } else {
+                        value
+                    }
+                },
             ]
             .spacing(10)
             .align_y(Center);

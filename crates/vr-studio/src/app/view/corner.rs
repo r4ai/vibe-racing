@@ -221,7 +221,7 @@ impl App {
                     .width(Fill),
                     column![]
                         .push(compared.then(|| card("どこで失ったか", exit_losses(e, &v.names))))
-                        .push(card("踏み方", exit_pedal(e, &v.names)))
+                        .push(card("アクセルの踏み方", exit_pedal(e, &v.names)))
                         .spacing(8)
                         .width(SIDE),
                 ]
@@ -239,7 +239,7 @@ impl App {
                 container(shape).width(Fill),
                 column![]
                     .push(compared.then(|| card("どこで失ったか", parts)))
-                    .push(card("踏み方", pedal.into()))
+                    .push(card("ブレーキの踏み方", pedal.into()))
                     .spacing(8)
                     .width(SIDE),
             ]
