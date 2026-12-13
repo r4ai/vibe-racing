@@ -293,6 +293,11 @@ mod tests {
             "one, at least a lap apart"
         );
         assert_eq!(whole_ticks((0.6, 40.4), 1200.0)[..3], [2.0, 4.0, 6.0]);
+        assert_eq!(
+            whole_ticks((100.0, 140.0), 240.0),
+            [100.0, 110.0, 120.0, 130.0, 140.0],
+            "far from zero: the step is of the range"
+        );
     }
 
     #[test]
