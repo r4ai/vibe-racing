@@ -73,7 +73,7 @@ impl LapPanel {
         self.cache.clear();
     }
 
-    fn set_window(&mut self, a: f64, b: f64) {
+    pub fn set_window(&mut self, a: f64, b: f64) {
         let span = (b - a).clamp(20.0f64.min(self.length), self.length);
         let a = a.clamp(0.0, (self.length - span).max(0.0));
         self.window = (a, a + span);

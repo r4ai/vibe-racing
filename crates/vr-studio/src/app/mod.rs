@@ -1181,6 +1181,18 @@ impl App {
                         }
                     }
                 }
+                // And looks at the same stretch: a zoom, pan or reset of one
+                // panel's lap moves every panel's with it.
+                let moved = matches!(
+                    i,
+                    Interaction::Zoom { .. } | Interaction::Pan(_) | Interaction::Reset
+                );
+                let window = self.coach.panels.get(&id).map(|p| p.window);
+                if let (true, Mode::Board, Some((a, b))) = (moved, self.mode, window) {
+                    for (_, p) in self.coach.panels.iter_mut().filter(|(k, _)| k.0 != id.0) {
+                        p.set_window(a, b);
+                    }
+                }
                 // Beside the graphs, the graphs follow the answer's cursor.
                 if let (Interaction::Hover(Some(m)), Ai::Side, Some(_), false) =
                     (i, self.ai, &self.view, self.mode == Mode::Board)

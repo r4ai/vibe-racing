@@ -1032,11 +1032,36 @@ fn answers_build_the_board_as_they_stream_in() {
     assert_eq!(app.cursor, Some(0.0));
     let _ = app.update(Message::Graph(Interaction::Hover(Some(200.0))));
     assert_eq!(app.coach().panels[&id].cursor, Some(150.0));
+    // A zoom on one panel brings the other to the same stretch; outside
+    // the dashboard each keeps its own.
+    let _ = app.update(Message::BoardGraph(
+        id.clone(),
+        Interaction::Zoom {
+            at: 200.0,
+            factor: 0.5,
+        },
+    ));
+    let zoomed = app.coach().panels[&id].window;
+    assert_eq!(zoomed, (150.0, 250.0));
+    assert_eq!(app.coach().panels[&other].window, zoomed);
+    let _ = app.update(Message::BoardGraph(other.clone(), Interaction::Pan(10.0)));
+    assert_eq!(app.coach().panels[&id].window, (160.0, 260.0));
+    let _ = app.update(Message::BoardGraph(
+        other.clone(),
+        Interaction::Hover(Some(170.0)),
+    ));
+    assert_eq!(
+        app.coach().panels[&id].window,
+        (160.0, 260.0),
+        "a hover moves no window"
+    );
     let _ = app.update(Message::Mode(Mode::Graphs));
     let _ = app.update(Message::BoardGraph(
         id.clone(),
         Interaction::Hover(Some(150.0)),
     ));
+    let _ = app.update(Message::BoardGraph(id.clone(), Interaction::Reset));
+    assert_eq!(app.coach().panels[&other].window, (160.0, 260.0));
     let _ = app.update(chunk(2, "{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"t1\",\"components\":[{\"id\":\"g\",\"component\":\"LapGraph\",\"laps\":[\"L3\",\"best\"],\"channels\":[\"brake_pct\"],\"window\":[100.0,300.0]}]}}\n"));
     assert!(matches!(
         &app.coach().panels[&id].node,
