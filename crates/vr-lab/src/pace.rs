@@ -384,6 +384,9 @@ mod tests {
             (s[0].counted, s[0].median_s, s[0].fuel_l),
             (1, Some(60.0), None)
         );
+        // A stint of its first lap alone counts none: no best, no middle.
+        let s = stint_figures(&none[..1]);
+        assert_eq!((s[0].counted, s[0].best_s, s[0].median_s), (0, None, None));
     }
 
     #[test]
