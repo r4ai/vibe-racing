@@ -1157,7 +1157,7 @@ impl App {
             Node::LossMap { .. } => {
                 let by_loss = self.by_loss;
                 let map_h = tall(if narrow { 180.0 } else { 440.0 }, 70.0);
-                lap_panel(&move |p: &'a LapPanel| loss_map(p, narrow, by_loss, map_h))
+                lap_panel(&move |p: &'a LapPanel| loss_map(p, room.width, by_loss, map_h))
             }
             Node::LapTimes {} => match (&self.sheet, self.coach().trends.get(&pid)) {
                 (Some(sheet), Some(cache)) => {
@@ -1178,7 +1178,12 @@ impl App {
 /// Where the time goes over the run: a stretch a row, the costliest first,
 /// a lap a column; the redder, the more lost against the quickest lap
 /// through it. The mean on the left says what fixing it is worth a lap.
-fn loss_map(p: &LapPanel, narrow: bool, by_loss: bool, map_h: f32) -> Element<'_, Message> {
+fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, Message> {
+    let narrow = width < 560.0;
+    // A column a lap where they all fit; else the slowest lap of each
+    // stretch in one.
+    let table_w = if narrow { width } else { width * 0.6 };
+    let matrix = (table_w - 220.0) / 50.0 >= p.names.len() as f32;
     let mut rows = vr_lab::compare::losses(&p.rows);
     // In the order of the track, as the graphs' stretch list can be.
     if !by_loss {
@@ -1225,7 +1230,7 @@ fn loss_map(p: &LapPanel, narrow: bool, by_loss: bool, map_h: f32) -> Element<'_
             .size(11)
             .font(font::mono()),
         )
-        .center_x(56)
+        .center_x(48)
         .padding([2, 0])
         .style(move |_: &Theme| container::Style {
             background: (t > 0.0).then(|| {
@@ -1239,8 +1244,8 @@ fn loss_map(p: &LapPanel, narrow: bool, by_loss: bool, map_h: f32) -> Element<'_
             ..Default::default()
         })
     };
-    let names = 84;
-    let mean_w = 92;
+    let names = 64;
+    let mean_w = 80;
     let mut head = row![
         container(
             button(if by_loss {
@@ -1258,15 +1263,25 @@ fn loss_map(p: &LapPanel, narrow: bool, by_loss: bool, map_h: f32) -> Element<'_
             .style(muted)
             .width(mean_w),
         tooltip(
-            text("±σ").size(style::text::XS).style(muted).width(40),
+            text("±σ").size(style::text::XS).style(muted).width(36),
             "その区間のタイムのばらつき（標準偏差）。平均ロスがこれより小さい区間は灰色: 誤差の内",
         ),
     ]
     .spacing(2)
     .align_y(Center);
-    for n in &p.names {
-        head =
-            head.push(container(text(n.clone()).size(style::text::XS).style(muted)).center_x(56));
+    if matrix {
+        for n in &p.names {
+            head = head
+                .push(container(text(n.clone()).size(style::text::XS).style(muted)).center_x(48));
+        }
+    } else {
+        head = head.push(tooltip(
+            text("最遅").size(style::text::XS).style(muted),
+            format!(
+                "{} 周のうち、各区間で一番時間を失った周と、その区間の最速の周との差",
+                p.names.len()
+            ),
+        ));
     }
     let biggest = rows.iter().map(|r| r.mean_s).fold(0.0, f64::max).max(0.001);
     let mut grid = column![head].spacing(2);
@@ -1321,12 +1336,33 @@ fn loss_map(p: &LapPanel, narrow: bool, by_loss: bool, map_h: f32) -> Element<'_
                 .size(11)
                 .font(font::mono())
                 .style(muted)
-                .width(40),
+                .width(36),
         ]
         .spacing(2)
         .align_y(Center);
-        for v in &r.laps {
-            line = line.push(cell(*v));
+        if matrix {
+            for v in &r.laps {
+                line = line.push(cell(*v));
+            }
+        } else if let Some((slow, v)) = r
+            .laps
+            .iter()
+            .copied()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+        {
+            line = line.push(
+                row![
+                    text(p.names.get(slow).cloned().unwrap_or_default())
+                        .size(11)
+                        .font(font::mono())
+                        .style(muted)
+                        .width(26),
+                    cell(v),
+                ]
+                .spacing(4)
+                .align_y(Center),
+            );
         }
         grid = grid.push(line);
     }
@@ -1367,14 +1403,24 @@ fn loss_map(p: &LapPanel, narrow: bool, by_loss: bool, map_h: f32) -> Element<'_
         }),
     })
     .width(Fill);
+    // A long run's lap columns scroll sideways rather than run past the
+    // panel's edge.
+    let grid = shadcn_iced::scroll_area::horizontal_scroll_area(grid.padding(iced::Padding {
+        bottom: 10.0,
+        ..Default::default()
+    }));
     if narrow {
-        column![headline, map.height(180), grid].spacing(8).into()
+        column![headline, map.height(180), grid.width(Fill)]
+            .spacing(8)
+            .into()
     } else {
         // Wide: the table on the left as tall as it is, where on the track
         // beside it.
         row![
-            grid,
-            column![headline, map.height(map_h)].spacing(8).width(Fill)
+            grid.width(iced::Length::FillPortion(3)),
+            column![headline, map.height(map_h)]
+                .spacing(8)
+                .width(iced::Length::FillPortion(2))
         ]
         .spacing(16)
         .into()
