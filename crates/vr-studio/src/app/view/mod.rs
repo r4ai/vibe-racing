@@ -129,6 +129,16 @@ fn muted(theme: &Theme) -> text::Style {
     }
 }
 
+/// When a session began, in the computer's own time zone, to the minute:
+/// `2026-12-11 23:40`.
+pub(super) fn local_time(ms: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local.timestamp_millis_opt(ms).single().map_or_else(
+        || vr_engine::fmt_utc(ms),
+        |t| t.format("%Y-%m-%d %H:%M").to_string(),
+    )
+}
+
 /// A few words under a table, and how to read it all one hover away.
 pub(super) fn read_as<'a>(
     short: impl Into<String>,

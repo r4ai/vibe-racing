@@ -94,7 +94,7 @@ impl App {
         for e in &shown {
             let this_track = e.track.as_deref().unwrap_or("--");
             let is_open = open == Some(e.id.as_str());
-            let when = vr_engine::fmt_utc(e.started_ms);
+            let when = local_time(e.started_ms);
             let mut tags = row![].spacing(4).align_y(Center);
             for t in &e.tags {
                 // Open, a tag says it comes off with a click; outlined, as
@@ -221,9 +221,7 @@ impl App {
                 text(format!(
                     "{} · {}",
                     r.car.as_deref().unwrap_or("--"),
-                    vr_engine::fmt_utc(r.started_ms)
-                        .get(..16)
-                        .unwrap_or_default()
+                    local_time(r.started_ms)
                 ))
                 .size(style::text::XS)
                 .style(muted)
