@@ -229,6 +229,8 @@ fn main() {
     // each side of the stop.
     let mut stopped = vr_studio::app::load_sheet(&store, id).unwrap();
     stopped.rows[3].pit = true;
+    // The lap out of the pits does not count, as the rule leaves it out.
+    stopped.rows[4].clean = false;
     let _ = app.update(Message::Sheet(id.into(), Ok(stopped)));
     render("sheet-stints", &app, &theme);
     let _ = app.update(Message::Sheet(
