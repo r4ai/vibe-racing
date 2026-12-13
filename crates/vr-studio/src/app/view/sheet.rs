@@ -133,7 +133,7 @@ impl App {
             }
             let on = picked.contains(&r.lap);
             rows = rows.push(
-                iced::widget::mouse_area(container(line).padding([1, 6]).width(Fill).style(
+                iced::widget::mouse_area(container(line).padding([1, 6]).style(
                     move |theme: &Theme| container::Style {
                         background: on.then(|| shadcn_iced::tokens(theme).palette.accent.into()),
                         border: iced::border::rounded(4),
@@ -179,7 +179,10 @@ impl App {
         // rest; a long run scrolls its table and keeps the chart in view.
         let many = s.rows.len() > 14;
         let table =
-            scroll_area(rows.padding(12)).height(if many { Fill } else { iced::Length::Shrink });
+            // Both ways: beside the AI the columns run past the edge.
+            shadcn_iced::scroll_area::both_scroll_area(rows.padding(12))
+                .width(Fill)
+                .height(if many { Fill } else { iced::Length::Shrink });
         let mut page = column![table, container(foot).padding([0, 18])].spacing(2);
         // Below the table: the lap times beside the pace in figures, as a
         // timing screen sets them, so neither takes a whole width.
