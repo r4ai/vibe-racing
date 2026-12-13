@@ -296,7 +296,7 @@ fn main() {
     }
     let _ = app.update(Message::CoachInput(question));
     let _ = app.update(Message::Ask);
-    let answer = r#"T5 で L5 がベスト（L3）より 0.015 秒遅い。ブレーキの抜きが早い。
+    let answer = r#"L5 が一番失ったのは T5（その区間で最速の周より 0.048 秒）。ブレーキの抜きが早い。
 ```a2ui
 {"version":"1.0","createSurface":{"surfaceId":"t5","catalogId":"vr:telemetry/1","metadata":{"title":"T5 のブレーキング（L5 とベスト）"}}}
 {"version":"1.0","updateComponents":{"surfaceId":"t5","components":[{"id":"root","component":"Column","children":["todo","stats","graph","bottom","hist","corners","actions"]},{"id":"todo","component":"Callout","text":"次の走行: T5 のブレーキ開始と抜き方をベストにそろえる"},{"id":"stats","component":"Row","children":["loss","vmin"]},{"id":"loss","component":"Measure","label":"T5 の通過時間","laps":["best","L5"],"stat":"time","window":[2400,2850]},{"id":"vmin","component":"Measure","label":"T5 の最低速度","laps":["best","L5"],"stat":"min","channel":"speed_kmh","window":[2400,2850]},{"id":"graph","component":"LapGraph","laps":["best","L5"],"channels":["speed_kmh","brake_pct","throttle_pct"],"window":[2400,2850]},{"id":"bottom","component":"Row","children":["map","gg"]},{"id":"hist","component":"Histogram","laps":["best","L5"],"channel":"brake_pct","bins":5,"window":[2400,2850]},{"id":"corners","component":"CornerTable","laps":["best","L5","L6"]},{"id":"map","component":"TrackMap","laps":["L5"],"window":[2400,2850]},{"id":"gg","component":"Scatter","laps":["best","L5"],"x":"brake_pct","y":"long_g","window":[2400,2850]},{"id":"actions","component":"Row","children":["t9","why"]},{"id":"t9","component":"Button","child":"t9_label","action":{"event":{"name":"next_corner","userMessage":"次に損の大きい T9 も見る","context":{"corner":"T9"}}}},{"id":"t9_label","component":"Text","text":"次に損の大きい T9 も見る"},{"id":"why","component":"Button","child":"why_label","action":{"event":{"name":"explain","userMessage":"なぜ早く踏むのか","context":{"corner":"T5"}}}},{"id":"why_label","component":"Text","text":"なぜ早く踏むのか"}]}}
@@ -355,10 +355,10 @@ fn main() {
         "T5 のブレーキと立ち上がり、前後バランス、どこを直せばいい？".into(),
     ));
     let _ = app.update(Message::Ask);
-    let brakes = r#"T5 でピークが 5 ポイント低く、保持で 0.05 秒失っています。前輪だけが先に限界に達しています。
+    let brakes = r#"T5 は L3 より 0.008 秒遅く、差はブレーキの踏み方から。前後どちらも先に限界に達していません。
 ```a2ui
 {"version":"1.0","createSurface":{"surfaceId":"brakes","catalogId":"vr:telemetry/1","metadata":{"title":"T5 のブレーキ・立ち上がりと前後バランス"}}}
-{"version":"1.0","updateComponents":{"surfaceId":"brakes","components":[{"id":"root","component":"Column","children":["todo","stop","exit","line","turn","balance"]},{"id":"todo","component":"Callout","text":"次の走行: T5 はピークまで 98 % を踏み切る。ブレーキバランスは 0.5 pt 後ろへ"},{"id":"stop","component":"BrakeStop","laps":["best","L5"],"corner":"T5"},{"id":"exit","component":"CornerExit","laps":["best","L5"],"corner":"T5"},{"id":"line","component":"CornerLine","laps":["best","L5"],"corner":"T5"},{"id":"turn","component":"Understeer","laps":["best","L2","L3","L5"]},{"id":"balance","component":"BrakeBalance","laps":["best","L2","L3","L5"]}]}}
+{"version":"1.0","updateComponents":{"surfaceId":"brakes","components":[{"id":"root","component":"Column","children":["todo","stop","exit","line","turn","balance"]},{"id":"todo","component":"Callout","text":"次の走行: T5 はピークまで踏み切る。ブレーキバランスはそのまま"},{"id":"stop","component":"BrakeStop","laps":["best","L5"],"corner":"T5"},{"id":"exit","component":"CornerExit","laps":["best","L5"],"corner":"T5"},{"id":"line","component":"CornerLine","laps":["best","L5"],"corner":"T5"},{"id":"turn","component":"Understeer","laps":["best","L2","L3","L5"]},{"id":"balance","component":"BrakeBalance","laps":["best","L2","L3","L5"]}]}}
 ```
 "#;
     let _ = app.update(agent(AgentEvent::Chunk {
