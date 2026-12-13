@@ -493,6 +493,20 @@ impl App {
         (scroll_area(summary).height(Fill).into(), col.into())
     }
 
+    /// A channel's name in the window figures, with its unit.
+    fn stat_label(&self, key: &str) -> String {
+        if self.math.iter().any(|m| m.name == key) {
+            return key.to_string();
+        }
+        let i = vr_lab::channels::info(key);
+        // A unit the name already says (横 G) is not said twice.
+        if i.unit.is_empty() || i.label.ends_with(i.unit) {
+            i.label
+        } else {
+            format!("{} ({})", i.label, i.unit)
+        }
+    }
+
     /// The zoomed stretch, lap by lap: the time through it first, then
     /// each channel's mean (by time), lowest and highest.
     pub(super) fn window_panel<'a>(&'a self, v: &'a View) -> Element<'a, Message> {
@@ -532,22 +546,63 @@ impl App {
                 k,
             ));
         }
-        panel = panel.push(through).push(separator()).push(read_as(
-            "平均 / 最小〜最大",
-            "時間で重みをつけた平均。左右に振れる値（ハンドル角・横 G）は大きさの平均",
-        ));
-        for (key, stats) in self.window_stats() {
-            let label = if self.math.iter().any(|m| m.name == key) {
-                key.clone()
-            } else {
-                let i = vr_lab::channels::info(&key);
-                // A unit the name already says (横 G) is not said twice.
-                if i.unit.is_empty() || i.label.ends_with(i.unit) {
-                    i.label
-                } else {
-                    format!("{} ({})", i.label, i.unit)
-                }
+        let how = "時間で重みをつけた平均。左右に振れる値（ハンドル角・横 G・ヨー）は大きさの平均";
+        panel = panel.push(through).push(separator());
+        // One lap: its mean, lowest and highest side by side, a column each.
+        if laps == 1 {
+            let col = |t: &str| {
+                text(t.to_string())
+                    .size(scale::NOTE)
+                    .style(muted)
+                    .width(56)
+                    .align_x(iced::alignment::Horizontal::Right)
             };
+            panel = panel.push(row![
+                container(read_as("", how)).width(Fill),
+                col("平均"),
+                col("最小"),
+                col("最大")
+            ]);
+            for (key, stats) in self.window_stats() {
+                let Some(Some(s)) = stats.first() else {
+                    continue;
+                };
+                let step = key == "gear";
+                let num = |t: String| {
+                    text(t)
+                        .size(scale::NOTE)
+                        .font(font::mono())
+                        .width(56)
+                        .align_x(iced::alignment::Horizontal::Right)
+                        .wrapping(iced::widget::text::Wrapping::None)
+                };
+                panel = panel.push(row![
+                    heading(self.stat_label(&key)).width(Fill),
+                    num(if step {
+                        String::new()
+                    } else {
+                        graph::short(s.mean)
+                    }),
+                    // A gear is whole.
+                    num(if step {
+                        format!("{:.0}", s.min)
+                    } else {
+                        short0(s.min)
+                    })
+                    .style(muted),
+                    num(if step {
+                        format!("{:.0}", s.max)
+                    } else {
+                        short0(s.max)
+                    })
+                    .style(muted),
+                ]);
+            }
+            return panel.into();
+        }
+        panel = panel.push(read_as("平均 / 最小〜最大", how));
+        for (key, stats) in self.window_stats() {
+            let label = self.stat_label(&key);
             // A gear is a step, not a level: its mean says nothing.
             let step = key == "gear";
             let mut mean = row![heading(label).width(Fill)];
