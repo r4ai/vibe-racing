@@ -62,7 +62,7 @@ impl App {
                 .padding([4, 6]),
             );
         }
-        for l in &self.laps {
+        for (i, l) in self.laps.iter().enumerate() {
             let key = Key {
                 session: session.clone(),
                 lap: l.lap,
@@ -90,6 +90,8 @@ impl App {
                 "無効".to_string()
             } else if l.first {
                 "1周目".to_string()
+            } else if i > 0 && self.laps[i - 1].pit {
+                "アウト".to_string()
             } else if !l.clean {
                 // A flag or an incident: no gap to a best it is not held to.
                 "除外".to_string()
@@ -515,7 +517,7 @@ impl App {
         let mut panel = column![row![heading(scope).width(Fill), names]].spacing(2);
         let times = self.window_times();
         let base = times.first().copied().flatten();
-        let mut through = row![heading("通過タイム".into()).width(Fill)];
+        let mut through = row![heading("タイム".into()).width(Fill)];
         for (k, t) in times.iter().enumerate() {
             through = through.push(cell(
                 match (k, t, base) {

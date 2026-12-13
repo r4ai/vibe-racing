@@ -40,7 +40,7 @@ impl App {
             .push(head("全開", 56.0))
             .push(head("ブレーキ", 56.0))
             .push(head("惰行", 56.0))
-            .push(head("燃料 L", 56.0))
+            .push(head("消費 L", 56.0))
             .push(head("左前 右前 | 左後 右後 °C", 140.0));
         let mut rows = column![header].spacing(2);
         // A lap the pace does not count is greyed, its figures still read.
@@ -68,7 +68,9 @@ impl App {
         // tyres start again after a stop.
         let stints = vr_lab::pace::stint_figures(&s.rows);
         let split = stints.len() > 1;
-        for r in &s.rows {
+        for (i, r) in s.rows.iter().enumerate() {
+            // Out of the pits: the lap left out of the pace, and why.
+            let out = i > 0 && s.rows[i - 1].pit;
             if let Some((k, st)) = stints
                 .iter()
                 .enumerate()
@@ -132,6 +134,9 @@ impl App {
             if r.first {
                 line = line.push(badge("1周目").variant(badge::Variant::Outline));
             }
+            if out {
+                line = line.push(badge("アウト").variant(badge::Variant::Outline));
+            }
             if r.caution {
                 line = line.push(badge("黄旗").variant(badge::Variant::Secondary));
             }
@@ -175,13 +180,21 @@ impl App {
             vr_lab::stats::FULL_THROTTLE_PCT,
         );
         let foot = row![
-            text(format!(
-                "ベスト {} · ベストセクター {} · 理論ベスト {}（セクターをつなぐと {}）",
-                s.best_s.map_or("--".into(), fmt_lap),
-                sectors.join(" / "),
-                s.ideal_by_corner_s.map_or("--".into(), fmt_lap),
-                s.ideal_s.map_or("--".into(), fmt_lap),
-            ))
+            // The best and the ideal are in the header already; the
+            // sectors joined only where they beat the best.
+            text(
+                match s
+                    .ideal_s
+                    .filter(|i| s.best_s.is_some_and(|b| *i < b - 1e-6))
+                {
+                    Some(i) => format!(
+                        "ベストセクター {}（つなぐと {}）",
+                        sectors.join(" / "),
+                        fmt_lap(i)
+                    ),
+                    None => format!("ベストセクター {}", sectors.join(" / ")),
+                }
+            )
             .size(scale::NOTE)
             .style(muted),
             tooltip(lucide::INFO.sized(14).style(muted), how),
@@ -229,19 +242,20 @@ impl App {
 fn stint_head<'a>(k: usize, st: &vr_lab::pace::Stint) -> Element<'a, Message> {
     let mut parts = vec![
         format!("L{}–L{}", st.first_lap, st.last_lap),
-        format!("ペース {} 周", st.counted),
+        format!("有効 {} 周", st.counted),
     ];
     if let Some(b) = st.best_s {
         parts.push(format!("ベスト {}", fmt_lap(b)));
     }
-    if let Some(m) = st.median_s {
+    // A middle of one or two laps is the best again, or their mean.
+    if let Some(m) = st.median_s.filter(|_| st.counted >= 3) {
         parts.push(format!("中央値 {}", fmt_lap(m)));
     }
     if let Some(f) = st.fade_s {
         parts.push(format!("劣化 {f:+.2} 秒/周"));
     }
     if let Some(l) = st.fuel_l {
-        parts.push(format!("燃料 {l:.1} L"));
+        parts.push(format!("消費 {l:.1} L"));
     }
     container(
         row![
@@ -395,6 +409,23 @@ pub(super) fn lap_times_chart<'a>(
         }
     }
     let joined = series.len();
+    // The laps left out sit at the edge when far off, so a slow in-lap or
+    // a quick first lap does not flatten the run's trend.
+    let (lo, hi) = series
+        .iter()
+        .flatten()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p.1), hi.max(p.1))
+        });
+    let pad = ((hi - lo) * 0.15).max(0.05);
+    let other = if lo <= hi {
+        other
+            .into_iter()
+            .map(|(l, t)| (l, t.clamp(lo - pad, hi + pad)))
+            .collect()
+    } else {
+        other
+    };
     series.push(other);
     (clean.len() > 1).then(|| {
         // The fuel-corrected line, then the stints' (the laps left out

@@ -375,17 +375,25 @@ pub(super) fn bias_body<'a>(
             "前後どちらも先に限界に達していない".to_string(),
         ),
     };
-    let figures = column![
-        line(
-            "先に限界 前 / 後",
-            format!("{} / {} 回", t.front_first, t.rear_first),
-            format!("{} 回のブレーキのうち、ABS が先に効いた側", t.stops),
-        ),
-        line(
-            "ロック 前 / 後",
-            format!("{:.0} / {:.0} m", t.front_lock_m, t.rear_lock_m),
-            "ABS を超えて止まりかけた距離".to_string(),
-        ),
+    // Rows of nothing say nothing: the verdict already tells it.
+    let limits = t.front_first + t.rear_first > 0;
+    let locks = t.front_lock_m + t.rear_lock_m > 0.0;
+    let figures = column![]
+        .push(limits.then(|| {
+            line(
+                "先に限界 前 / 後",
+                format!("{} / {} 回", t.front_first, t.rear_first),
+                format!("{} 回のブレーキのうち、ABS が先に効いた側", t.stops),
+            )
+        }))
+        .push(locks.then(|| {
+            line(
+                "ロック 前 / 後",
+                format!("{:.0} / {:.0} m", t.front_lock_m, t.rear_lock_m),
+                "ABS を超えて止まりかけた距離".to_string(),
+            )
+        }))
+        .push(
         // Read off the pressures or, without them, the setting itself.
         if t.now_from == "セットアップ" {
             line(
@@ -397,15 +405,18 @@ pub(super) fn bias_body<'a>(
             line(
                 "BB（実測）",
                 pct(t.now),
-                format!("{}から。セットアップの設定値とは別", t.now_from),
+                format!(
+                    "{}の前後比から。セットアップの設定値とは別（キャリパーとディスクの違いで開く）",
+                    t.now_from
+                ),
             )
         },
-    ]
+    )
     .push(t.load.map(|l| {
         line(
             "前荷重",
             pct(l),
-            "最も強く止まる所での前の荷重。参考値で、圧の配分とは直接比べられない".to_string(),
+            "最も強く止まる所（ブレーキ中）での前の荷重。参考値で、圧の配分とは直接比べられない".to_string(),
         )
     }))
     .spacing(6);
