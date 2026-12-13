@@ -15,13 +15,13 @@ impl App {
         let pinned = self.pinned().is_some() && self.pinned() == self.picked.first();
         let mut list = column![
             row![
-                text("周").size(style::text::SM).font(font::medium()),
+                text("周").size(scale::BODY).font(font::medium()),
                 text(format!(
                     "{} 周を比較（最大 {}）",
                     self.picked.len(),
                     MAX_LAPS
                 ))
-                .size(style::text::XS)
+                .size(scale::NOTE)
                 .style(muted),
                 Space::new().width(Fill),
                 // Keeps the reference for the next session of the track.
@@ -50,7 +50,7 @@ impl App {
                             p.lap,
                             time.map_or("--".into(), fmt_lap)
                         ))
-                        .size(style::text::XS)
+                        .size(scale::NOTE)
                         .width(Fill),
                         button("解除")
                             .variant(Variant::Ghost)
@@ -103,15 +103,15 @@ impl App {
                 }),
                 swatch,
                 text(format!("L{}", l.lap))
-                    .size(style::text::SM)
+                    .size(scale::BODY)
                     .font(font::medium())
                     .width(30),
                 text(l.time_s.map_or("--".into(), fmt_lap))
-                    .size(style::text::SM)
+                    .size(scale::BODY)
                     .font(font::mono())
                     .width(64),
                 text(note)
-                    .size(style::text::XS)
+                    .size(scale::NOTE)
                     .style(muted)
                     .width(Fill)
                     .wrapping(iced::widget::text::Wrapping::None),
@@ -154,7 +154,7 @@ impl App {
         let bar = row![
             pairs,
             Space::new().width(Fill),
-            text(note).size(style::text::XS).style(muted)
+            text(note).size(scale::NOTE).style(muted)
         ]
         .spacing(8)
         .align_y(Center)
@@ -190,7 +190,7 @@ impl App {
         for (i, name) in v.names.iter().enumerate() {
             legend = legend.push(
                 text(name.clone())
-                    .size(style::text::XS)
+                    .size(scale::NOTE)
                     .color(palette::lap(&v.colors, i)),
             );
         }
@@ -315,7 +315,7 @@ impl App {
         // One lap: its own time and slowest speed in each stretch, in the
         // order of the track; with more, what each loses, worst first.
         let alone = v.names.len() < 2;
-        let mut head = row![text("区間").size(style::text::XS).style(muted)]
+        let mut head = row![text("区間").size(scale::NOTE).style(muted)]
             .push((!alone).then(|| {
                 button(if self.by_loss {
                     "損の順"
@@ -333,7 +333,7 @@ impl App {
             for t in ["タイム s", "最低 km/h"] {
                 head = head.push(
                     text(t)
-                        .size(style::text::XS)
+                        .size(scale::NOTE)
                         .style(muted)
                         .width(62)
                         .align_x(iced::alignment::Horizontal::Right),
@@ -343,7 +343,7 @@ impl App {
         for (k, name) in v.names.iter().enumerate().skip(1).take(3) {
             head = head.push(
                 text(name.clone())
-                    .size(style::text::XS)
+                    .size(scale::NOTE)
                     .color(palette::lap(colors, k))
                     .width(62),
             );
@@ -363,9 +363,7 @@ impl App {
             let r = &v.rows[i];
             let mut line = row![
                 iced::widget::mouse_area(
-                    text(r.segment.name.clone())
-                        .size(style::text::SM)
-                        .width(Fill)
+                    text(r.segment.name.clone()).size(scale::BODY).width(Fill)
                 )
                 .interaction(iced::mouse::Interaction::Pointer)
                 .on_press(Message::Segment(i))
@@ -379,7 +377,7 @@ impl App {
                 ] {
                     line = line.push(
                         text(t)
-                            .size(style::text::SM)
+                            .size(scale::BODY)
                             .font(font::mono())
                             .width(62)
                             .align_x(iced::alignment::Horizontal::Right),
@@ -389,7 +387,7 @@ impl App {
             for l in r.laps.iter().skip(1).take(3) {
                 line = line.push(
                     text(signed(l.delta_s))
-                        .size(style::text::SM)
+                        .size(scale::BODY)
                         .font(font::mono())
                         .color(palette::gain(l.delta_s))
                         .width(62),
@@ -401,7 +399,7 @@ impl App {
             if hot && let (Some(base), Some(first)) = (r.laps.first(), r.laps.get(1)) {
                 let note = how(first, base);
                 if !note.is_empty() {
-                    cell = cell.push(text(note).size(style::text::XS).style(muted));
+                    cell = cell.push(text(note).size(scale::NOTE).style(muted));
                 }
             }
             table = table.push(container(cell).padding([2, 6]).width(Fill).style(
@@ -421,7 +419,7 @@ impl App {
         let total = v.delta.iter().skip(1).take(3).enumerate().fold(
             row![
                 text("合計")
-                    .size(style::text::SM)
+                    .size(scale::BODY)
                     .font(font::medium())
                     .width(Fill)
             ]
@@ -430,7 +428,7 @@ impl App {
                 let end = d.last().copied().unwrap_or(f64::NAN);
                 row.push(
                     text(signed(end))
-                        .size(style::text::SM)
+                        .size(scale::BODY)
                         .font(font::mono())
                         .color(palette::lap(colors, k + 1))
                         .width(62),
@@ -444,7 +442,7 @@ impl App {
                 .find(|r| m >= r.segment.from_m && m < r.segment.to_m)
                 .map_or(String::new(), |r| r.segment.name.clone());
             text(format!("{m:.0} m · {name}"))
-                .size(style::text::XS)
+                .size(scale::NOTE)
                 .style(muted)
         });
         let mut col = column![
@@ -477,7 +475,7 @@ impl App {
                     fmt_lap(i.time_s),
                     parts.join("、")
                 ))
-                .size(style::text::XS)
+                .size(scale::NOTE)
                 .style(muted),
             );
         }
@@ -496,7 +494,7 @@ impl App {
         // A column a lap, the reference first: the laps side by side.
         let cell = |t: String, k: usize| {
             text(t)
-                .size(style::text::XS)
+                .size(scale::NOTE)
                 .font(font::mono())
                 .width(56)
                 .align_x(iced::alignment::Horizontal::Right)
@@ -504,7 +502,7 @@ impl App {
                 .color(palette::lap(colors, k))
         };
         let laps = v.names.len();
-        let heading = |t: String| text(t).size(style::text::XS).style(muted);
+        let heading = |t: String| text(t).size(scale::NOTE).style(muted);
         let mut names = row![].spacing(0);
         for (k, n) in v.names.iter().enumerate() {
             names = names.push(cell(n.clone(), k));
@@ -559,7 +557,7 @@ impl App {
                 mean = mean.push(cell(m, k));
                 range = range.push(
                     text(r)
-                        .size(10)
+                        .size(scale::NOTE)
                         .font(font::mono())
                         .width(56)
                         .align_x(iced::alignment::Horizontal::Right)
@@ -652,7 +650,7 @@ pub(super) fn lap_legend<'a>(names: &'a [String], colors: &[Color]) -> Element<'
                 } else {
                     n.clone()
                 })
-                .size(style::text::XS)
+                .size(scale::NOTE)
                 .font(font::mono())
                 .color(palette::lap(colors, i)),
             )

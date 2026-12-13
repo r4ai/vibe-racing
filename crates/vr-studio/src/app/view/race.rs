@@ -10,14 +10,14 @@ impl App {
         };
         let head = |t: &'static str, w: f32| {
             text(t)
-                .size(style::text::XS)
+                .size(scale::NOTE)
                 .style(muted)
                 .width(w)
                 .align_x(iced::alignment::Horizontal::Right)
         };
         let cell = |t: String, w: f32| {
             text(t)
-                .size(style::text::SM)
+                .size(scale::BODY)
                 .font(font::mono())
                 .width(w)
                 .align_x(iced::alignment::Horizontal::Right)
@@ -30,7 +30,7 @@ impl App {
                 head("前の車", 64.0),
                 head("後ろの車", 64.0),
                 head("燃料 L", 56.0),
-                text("出来事").size(style::text::XS).style(muted)
+                text("出来事").size(scale::NOTE).style(muted)
             ]
             .spacing(10)
         ]
@@ -63,7 +63,7 @@ impl App {
                     l.fuel_used_l.map_or("--".into(), |f| format!("{f:.2}")),
                     56.0
                 ),
-                text(marks.join(" · ")).size(style::text::SM),
+                text(marks.join(" · ")).size(scale::BODY),
             ]
             .spacing(10)
             .align_y(Center);
@@ -81,7 +81,7 @@ impl App {
         let mut table = column![
             row![
                 head("順位", 40.0),
-                text("車").size(style::text::XS).style(muted).width(Fill),
+                text("車").size(scale::NOTE).style(muted).width(Fill),
                 head("周", 40.0),
                 head("差", 72.0),
                 // The game's record of every car: lap 1 counts there, so it
@@ -100,7 +100,7 @@ impl App {
             let line = row![
                 cell(s.car.position.map_or("--".into(), |p| p.to_string()), 40.0),
                 text(who)
-                    .size(style::text::SM)
+                    .size(scale::BODY)
                     .width(Fill)
                     .font(if s.is_player {
                         font::semibold()
@@ -144,7 +144,7 @@ impl App {
             const COLORS: [Color; 2] = [crate::palette::MARK, crate::palette::LAPS[2]];
             column![
                 row![
-                    text("差の推移").font(font::semibold()),
+                    scale::title("差の推移"),
                     swatch(COLORS[0], "前の車"),
                     swatch(COLORS[1], "後ろの車"),
                 ]
@@ -175,7 +175,7 @@ impl App {
             scroll_area(
                 column![
                     row![
-                        text("周ごと").font(font::semibold()),
+                        scale::title("周ごと"),
                         read_as(
                             "灰色はペースに数えない周",
                             "1 周目・ピット・旗・インシデント・無効の周。ベストにもペースにも数えません。周をクリックするとグラフで基準と比べます",
@@ -191,7 +191,7 @@ impl App {
             .width(Fill),
             vertical_separator(),
             scroll_area(
-                column![text("最終順位").font(font::semibold()), table]
+                column![scale::title("最終順位"), table]
                     .spacing(8)
                     .padding(16)
             )

@@ -34,8 +34,7 @@ impl App {
             super::board::next_run(&c.board, &c.question).map(|t| {
                 row![
                     lucide::FLAG.sized(14),
-                    text(format!("次の走行: {}", super::board::todo_text(&t)))
-                        .size(style::text::SM),
+                    text(format!("次の走行: {}", super::board::todo_text(&t))).size(scale::BODY),
                 ]
                 .spacing(6)
                 .align_y(Center)
@@ -80,7 +79,7 @@ impl App {
         let title = s.title.clone().unwrap_or_else(|| s.id.clone());
         let head = row![
             lucide::GRIP_VERTICAL.sized(12).style(muted),
-            text(title).size(style::text::XS).font(font::semibold()),
+            scale::head(title),
         ]
         .spacing(4)
         .align_y(Center);
@@ -110,16 +109,13 @@ impl App {
             let inner: Element<'a, Message> = if s.components.contains_key("root") {
                 self.part(s, "root", 0, size)
             } else {
-                text("組み立て中…")
-                    .size(style::text::SM)
-                    .style(muted)
-                    .into()
+                text("組み立て中…").size(scale::BODY).style(muted).into()
             };
             let inner = column![]
                 .push(
                     scope
                         .clone()
-                        .map(|t| text(t).size(style::text::XS).style(muted)),
+                        .map(|t| text(t).size(scale::NOTE).style(muted)),
                 )
                 .push(inner)
                 .spacing(8);
@@ -197,7 +193,7 @@ impl App {
         };
         let head = row![
             lucide::SPARKLES.sized(16),
-            text("AI").font(font::semibold()),
+            scale::title("AI"),
             ghost(
                 lucide::UNDO_2,
                 "パネルを前の状態に戻す",
@@ -250,7 +246,7 @@ impl App {
                     } else {
                         &c.input
                     }))
-                    .size(style::text::XS)
+                    .size(scale::NOTE)
                     .font(font::mono())
                     .width(Fill),
                 ))
@@ -296,7 +292,7 @@ impl App {
                                 .get(&c.question)
                                 .filter(|w| **w != self.ai_context())
                                 .map(|w| {
-                                    container(text(w.clone()).size(style::text::XS).style(muted))
+                                    container(text(w.clone()).size(scale::NOTE).style(muted))
                                         .width(Fill)
                                         .align_x(iced::Alignment::End)
                                 }),
@@ -315,7 +311,7 @@ impl App {
                 .find(|(_, said)| !said.is_empty());
             if let Some((who, said)) = latest {
                 let words = text(said.clone())
-                    .size(style::text::SM)
+                    .size(scale::BODY)
                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
                 items.push(if *who == Who::Note {
                     words.style(muted).into()
@@ -334,7 +330,7 @@ impl App {
                         Some(_) => "データを確かめています…",
                         None => "パネルを組み立てています…",
                     })
-                    .size(style::text::XS)
+                    .size(scale::NOTE)
                     .style(muted)
                 ]
                 .spacing(8)
@@ -381,13 +377,13 @@ impl App {
     ) -> Element<'a, Message> {
         let mut head = column![].spacing(2).width(Fill);
         if let Some(t) = &s.title {
-            head = head.push(text(t.clone()).font(font::semibold()));
+            head = head.push(scale::title(t.clone()));
         }
         // Which laps and stretch it is about: an answer may be on another
         // corner than the one on screen now.
         // A line under the title, not a row of chips.
         if let Some(scope) = self.card_scope(s) {
-            head = head.push(text(scope).size(style::text::XS).style(muted));
+            head = head.push(text(scope).size(scale::NOTE).style(muted));
         }
         let open = super::board::focus_of(s).map(|_| {
             tooltip(
@@ -425,10 +421,7 @@ impl App {
         let body: Element<'a, Message> = if s.components.contains_key("root") {
             self.part(s, "root", 0, iced::Size::new(0.0, 0.0))
         } else {
-            text("組み立て中…")
-                .size(style::text::SM)
-                .style(muted)
-                .into()
+            text("組み立て中…").size(scale::BODY).style(muted).into()
         };
         container(column![top, body].spacing(8))
             .padding(12)
@@ -475,11 +468,11 @@ impl App {
                 ) {
                     (Some(p), _) => draw(p),
                     (None, Some(e)) => text(format!("描けません: {e}"))
-                        .size(style::text::XS)
+                        .size(scale::NOTE)
                         .style(muted)
                         .into(),
                     (None, None) => {
-                        container(text("周を読み込み中…").size(style::text::XS).style(muted))
+                        container(text("周を読み込み中…").size(scale::NOTE).style(muted))
                             .height(120)
                             .center_y(120)
                             .into()
@@ -495,13 +488,13 @@ impl App {
             {
                 let (fact, guess) = super::board::split_guess(&s.text(t));
                 column![]
-                    .push((!fact.is_empty()).then(|| text(fact).size(style::text::SM)))
+                    .push((!fact.is_empty()).then(|| text(fact).size(scale::BODY)))
                     .push(guess.map(|g| {
                         tooltip(
                             row![
                                 lucide::CIRCLE_HELP.sized(12).style(muted),
                                 text(g)
-                                    .size(style::text::SM)
+                                    .size(scale::BODY)
                                     .style(muted)
                                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                             ]
@@ -515,9 +508,9 @@ impl App {
             Node::Text { text: t, variant } => {
                 let words = text(s.text(t));
                 match variant.as_deref() {
-                    Some("h2") => words.size(style::text::LG).font(font::semibold()).into(),
-                    Some("caption") => words.size(style::text::XS).style(muted).into(),
-                    _ => words.size(style::text::SM).into(),
+                    Some("h2") => words.size(scale::TITLE).font(font::semibold()).into(),
+                    Some("caption") => words.size(scale::NOTE).style(muted).into(),
+                    _ => words.size(scale::BODY).into(),
                 }
             }
             // Beside the analysis, or beside the log, a row of numbers or
@@ -600,7 +593,7 @@ impl App {
                 row![
                     icon,
                     text(body)
-                        .size(style::text::SM)
+                        .size(scale::BODY)
                         .font(font::semibold())
                         .width(Fill)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
@@ -618,10 +611,10 @@ impl App {
                 // A number typed into the answer with nowhere to check it
                 // is shown quieter than one with its source.
                 let value = text(s.text(value))
-                    .size(style::text::XL)
+                    .size(scale::FIGURE)
                     .font(font::semibold());
                 let mut col = column![
-                    text(s.text(label)).size(style::text::XS).style(muted),
+                    text(s.text(label)).size(scale::NOTE).style(muted),
                     if source.is_some() {
                         value
                     } else {
@@ -635,7 +628,7 @@ impl App {
                         Some("bad") => Some(palette::gain(1.0)),
                         _ => None,
                     };
-                    col = col.push(text(s.text(d)).size(style::text::SM).color_maybe(color));
+                    col = col.push(text(s.text(d)).size(scale::BODY).color_maybe(color));
                 }
                 col = col.push(match source {
                     Some(src) => provenance(src),
@@ -649,17 +642,12 @@ impl App {
                 source,
             } => {
                 let head = columns.iter().fold(row![].spacing(10), |r, c| {
-                    r.push(
-                        text(c.clone())
-                            .size(style::text::XS)
-                            .style(muted)
-                            .width(Fill),
-                    )
+                    r.push(text(c.clone()).size(scale::NOTE).style(muted).width(Fill))
                 });
                 let mut t = column![head].spacing(4);
                 for cells in s.cells(rows) {
                     t = t.push(cells.into_iter().fold(row![].spacing(10), |r, c| {
-                        r.push(text(c).size(style::text::SM).font(font::mono()).width(Fill))
+                        r.push(text(c).size(scale::BODY).font(font::mono()).width(Fill))
                     }));
                 }
                 if let Some(src) = source {
@@ -738,17 +726,12 @@ impl App {
                 .into()
             }),
             Node::CornerTable { .. } => lap_panel(&|p: &'a LapPanel| {
-                let mut head = row![
-                    text("コーナー")
-                        .size(style::text::XS)
-                        .style(muted)
-                        .width(90)
-                ]
-                .spacing(10);
+                let mut head =
+                    row![text("コーナー").size(scale::NOTE).style(muted).width(90)].spacing(10);
                 for n in p.names.iter().skip(1) {
                     head = head.push(
                         text(format!("{n}（+ 遅い）"))
-                            .size(style::text::XS)
+                            .size(scale::NOTE)
                             .style(muted)
                             .width(Fill),
                     );
@@ -761,12 +744,11 @@ impl App {
                 let mut t = column![head].spacing(3);
                 for r in rows.into_iter().take(8) {
                     let mut line =
-                        row![text(r.segment.name.clone()).size(style::text::SM).width(90)]
-                            .spacing(10);
+                        row![text(r.segment.name.clone()).size(scale::BODY).width(90)].spacing(10);
                     for l in r.laps.iter().skip(1) {
                         line = line.push(
                             text(signed(l.delta_s))
-                                .size(style::text::SM)
+                                .size(scale::BODY)
                                 .font(font::mono())
                                 .color(palette::gain(l.delta_s))
                                 .width(Fill),
@@ -787,7 +769,7 @@ impl App {
             Node::BrakeStop { corner, .. } => lap_panel(&|p: &'a LapPanel| {
                 let Some(i) = super::pick_stop(&p.brakes, &p.rows, corner.as_deref()) else {
                     return text("ブレーキを踏んだ所がありません")
-                        .size(style::text::XS)
+                        .size(scale::NOTE)
                         .style(muted)
                         .into();
                 };
@@ -797,13 +779,13 @@ impl App {
                     text(format!(
                         "{c} のブレーキは見つかりません。損の大きい所を出しています"
                     ))
-                    .size(style::text::XS)
+                    .size(scale::NOTE)
                     .style(muted)
                 });
                 let head = row![
-                    text(z.corner.clone()).font(font::semibold()),
+                    scale::head(z.corner.clone()),
                     text(corner_head(z, &p.rows, &p.names))
-                        .size(style::text::XS)
+                        .size(scale::NOTE)
                         .style(muted),
                     Space::new().width(Fill),
                     tooltip(
@@ -847,7 +829,7 @@ impl App {
                 };
                 let Some(i) = at.or_else(worst) else {
                     return text("立ち上がりが見つかりません")
-                        .size(style::text::XS)
+                        .size(scale::NOTE)
                         .style(muted)
                         .into();
                 };
@@ -856,13 +838,13 @@ impl App {
                     text(format!(
                         "{c} の立ち上がりは見つかりません。損の大きい所を出しています"
                     ))
-                    .size(style::text::XS)
+                    .size(scale::NOTE)
                     .style(muted)
                 });
                 let head = row![
-                    text(format!("{} 立ち上がり", e.corner)).font(font::semibold()),
+                    scale::head(format!("{} 立ち上がり", e.corner)),
                     text(format!("{:.0}–{:.0} m", e.from_m, e.to_m))
-                        .size(style::text::XS)
+                        .size(scale::NOTE)
                         .style(muted),
                     Space::new().width(Fill),
                     tooltip(
@@ -897,14 +879,14 @@ impl App {
             Node::CornerLine { corner, .. } => lap_panel(&|p: &'a LapPanel| {
                 let Some(i) = super::pick_stop(&p.brakes, &p.rows, corner.as_deref()) else {
                     return text("コーナーが見つかりません")
-                        .size(style::text::XS)
+                        .size(scale::NOTE)
                         .style(muted)
                         .into();
                 };
                 let z = &p.brakes[i].0;
                 let Some(c) = super::line_of(z, &p.lines) else {
                     return text("ヨーレートと速度がそろわず、ラインはわかりません")
-                        .size(style::text::XS)
+                        .size(scale::NOTE)
                         .style(muted)
                         .into();
                 };
@@ -912,13 +894,13 @@ impl App {
                     text(format!(
                         "{c} は見つかりません。損の大きいコーナーを出しています"
                     ))
-                    .size(style::text::XS)
+                    .size(scale::NOTE)
                     .style(muted)
                 });
                 let head = row![
-                    text(format!("{} ライン", c.corner)).font(font::semibold()),
+                    scale::head(format!("{} ライン", c.corner)),
                     text(format!("{:.0}–{:.0} m", c.from_m, c.to_m))
-                        .size(style::text::XS)
+                        .size(scale::NOTE)
                         .style(muted),
                     Space::new().width(Fill),
                     tooltip(
@@ -964,9 +946,7 @@ impl App {
                     .spacing(8)
                     .into()
             }),
-            Node::TyreWindow { .. } => lap_panel(&|p: &'a LapPanel| {
-                column![tyre_body(&p.tyres, narrow),].spacing(8).into()
-            }),
+            Node::TyreWindow { .. } => lap_panel(&|p: &'a LapPanel| tyre_body(&p.tyres)),
             Node::Understeer { .. } => lap_panel(&|p: &'a LapPanel| {
                 column![balance_body(p.balance.as_ref(), narrow),]
                     .spacing(8)
@@ -986,13 +966,13 @@ impl App {
                 ..
             } => lap_panel(&|p: &'a LapPanel| {
                 let mut col =
-                    column![text(s.text(label)).size(style::text::XS).style(muted)].spacing(3);
+                    column![text(s.text(label)).size(scale::NOTE).style(muted)].spacing(3);
                 for (i, m) in super::board::measured(node, p).into_iter().enumerate() {
                     let swatch = palette::lap(&p.colors, i);
                     let mut line = row![
-                        text(m.name).size(style::text::SM).color(swatch).width(30),
+                        text(m.name).size(scale::BODY).color(swatch).width(30),
                         text(m.value)
-                            .size(style::text::BASE)
+                            .size(scale::TITLE)
                             .font(font::mono())
                             .wrapping(iced::widget::text::Wrapping::None),
                     ]
@@ -1001,7 +981,7 @@ impl App {
                     if let Some((d, gain)) = m.against {
                         line = line.push(
                             text(d)
-                                .size(style::text::XS)
+                                .size(scale::NOTE)
                                 .font(font::mono())
                                 .color_maybe(gain.map(palette::gain))
                                 .wrapping(iced::widget::text::Wrapping::None),
@@ -1019,7 +999,7 @@ impl App {
             Node::Histogram { channel, .. } => lap_panel(&|p: &'a LapPanel| {
                 let Some((labels, shares)) = super::board::bands(node, p) else {
                     return text(format!("{channel} がありません"))
-                        .size(style::text::XS)
+                        .size(scale::NOTE)
                         .style(muted)
                         .into();
                 };
@@ -1039,7 +1019,7 @@ impl App {
                             ""
                         }
                     ))
-                    .size(style::text::XS)
+                    .size(scale::NOTE)
                     .style(muted),
                 ]
                 .spacing(3);
@@ -1069,7 +1049,7 @@ impl App {
                                 Space::new()
                                     .width(iced::Length::FillPortion(1000 - filled.min(999))),
                                 text(format!("{:.0}%", share * 100.0))
-                                    .size(style::text::XS)
+                                    .size(scale::NOTE)
                                     .font(font::mono())
                                     .width(40)
                                     .align_x(iced::alignment::Horizontal::Right),
@@ -1080,10 +1060,7 @@ impl App {
                     }
                     t = t.push(
                         row![
-                            text(label)
-                                .size(style::text::XS)
-                                .font(font::mono())
-                                .width(80),
+                            text(label).size(scale::NOTE).font(font::mono()).width(80),
                             bars
                         ]
                         .spacing(8)
@@ -1092,7 +1069,7 @@ impl App {
                 }
                 t.push(same.then(|| {
                     text(format!("{} 周とも差は 1 % 未満", p.names.len()))
-                        .size(style::text::XS)
+                        .size(scale::NOTE)
                         .style(muted)
                 }))
                 .into()
@@ -1105,7 +1082,7 @@ impl App {
                     } else {
                         "前回からセットアップは変わっていません"
                     })
-                    .size(style::text::SM)
+                    .size(scale::BODY)
                     .style(muted)
                     .into();
                 }
@@ -1128,7 +1105,7 @@ impl App {
                                 format!("{at} {what}")
                             }
                         })
-                        .size(style::text::SM)
+                        .size(scale::BODY)
                         .width(Fill),
                     ]
                     .spacing(10)
@@ -1136,21 +1113,17 @@ impl App {
                     if let Some(b) = r.before {
                         line = line.push(
                             text(units(&b))
-                                .size(style::text::SM)
+                                .size(scale::BODY)
                                 .font(font::mono())
                                 .style(muted),
                         );
-                        line = line.push(text("→").size(style::text::SM).style(muted));
+                        line = line.push(text("→").size(scale::BODY).style(muted));
                     }
-                    line = line.push(
-                        text(units(&r.value))
-                            .size(style::text::SM)
-                            .font(font::mono()),
-                    );
+                    line = line.push(text(units(&r.value)).size(scale::BODY).font(font::mono()));
                     if let Some(d) = r.delta {
                         line = line.push(
                             text(units(&d))
-                                .size(style::text::XS)
+                                .size(scale::NOTE)
                                 .font(font::mono())
                                 .color(crate::palette::MARK)
                                 .width(70)
@@ -1174,7 +1147,7 @@ impl App {
                     }
                 }
                 _ => text("ランシートを作成中…")
-                    .size(style::text::XS)
+                    .size(scale::NOTE)
                     .style(muted)
                     .into(),
             },
@@ -1234,7 +1207,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
             } else {
                 "—".into()
             })
-            .size(11)
+            .size(scale::NOTE)
             .font(font::mono()),
         )
         .center_x(48)
@@ -1264,7 +1237,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
         )
         .width(names),
         text("平均ロス s")
-            .size(style::text::XS)
+            .size(scale::NOTE)
             .style(muted)
             .width(mean_w),
     ]
@@ -1272,18 +1245,18 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
     .align_y(Center)
     .push(spread.then(|| {
         tooltip(
-            text("±σ").size(style::text::XS).style(muted).width(36),
+            text("±σ").size(scale::NOTE).style(muted).width(36),
             "その区間のタイムのばらつき（標準偏差）。平均ロスがこれより小さい区間は灰色: 誤差の内",
         )
     }));
     if matrix {
         for n in &p.names {
-            head = head
-                .push(container(text(n.clone()).size(style::text::XS).style(muted)).center_x(48));
+            head =
+                head.push(container(text(n.clone()).size(scale::NOTE).style(muted)).center_x(48));
         }
     } else {
         head = head.push(tooltip(
-            text("最遅").size(style::text::XS).style(muted),
+            text("最遅").size(scale::NOTE).style(muted),
             format!(
                 "{} 周のうち、各区間で一番時間を失った周と、その区間の最速の周との差",
                 p.names.len()
@@ -1314,7 +1287,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
             tooltip(
                 iced::widget::mouse_area(
                     text(r.segment.name.clone())
-                        .size(style::text::XS)
+                        .size(scale::NOTE)
                         .wrapping(iced::widget::text::Wrapping::None)
                         .width(names),
                 )
@@ -1328,7 +1301,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
             row![
                 bar,
                 text(format!("{:.3}", r.mean_s))
-                    .size(11)
+                    .size(scale::NOTE)
                     .font(font::mono())
                     .style(if spread && r.mean_s < r.spread_s {
                         muted
@@ -1342,7 +1315,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
         ]
         .push(spread.then(|| {
             text(format!("{:.3}", r.spread_s))
-                .size(11)
+                .size(scale::NOTE)
                 .font(font::mono())
                 .style(muted)
                 .width(36)
@@ -1363,7 +1336,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
             line = line.push(
                 row![
                     text(p.names.get(slow).cloned().unwrap_or_default())
-                        .size(11)
+                        .size(scale::NOTE)
                         .font(font::mono())
                         .style(muted)
                         .width(26),
@@ -1377,7 +1350,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
     }
     let headline = row![
         text(format!("理論ベストまで 平均 {total:+.3} s"))
-            .size(style::text::SM)
+            .size(scale::BODY)
             .font(font::semibold()),
         tooltip(
             lucide::INFO.sized(12).style(muted),
@@ -1472,7 +1445,7 @@ pub(super) fn next_run<'a>(said: &str) -> Element<'a, Message> {
         .icon(lucide::FLAG)
         .description_element(
             text(super::board::todo_text(said))
-                .size(style::text::SM)
+                .size(scale::BODY)
                 .width(Fill)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
         )
@@ -1493,7 +1466,7 @@ pub(super) fn asked(q: &str) -> Element<'_, Message> {
     column![
         container(
             text(q)
-                .size(style::text::SM)
+                .size(scale::BODY)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
         )
         .padding([8, 12])
@@ -1517,7 +1490,7 @@ pub(super) fn provenance(source: &str) -> Element<'_, Message> {
     tooltip(
         row![
             lucide::TERMINAL.sized(12).style(muted),
-            text("出典").size(style::text::XS).style(muted),
+            text("出典").size(scale::NOTE).style(muted),
         ]
         .spacing(4)
         .align_y(Center),
@@ -1531,7 +1504,7 @@ pub(super) fn unsourced<'a>() -> Element<'a, Message> {
     tooltip(
         row![
             lucide::CIRCLE_HELP.sized(12).style(muted),
-            text("未確認").size(style::text::XS).style(muted),
+            text("未確認").size(scale::NOTE).style(muted),
         ]
         .spacing(4)
         .align_y(Center),
@@ -1548,7 +1521,7 @@ pub(super) fn verified<'a>(what: String) -> Element<'a, Message> {
     tooltip(
         row![
             lucide::BADGE_CHECK.sized(12).style(muted),
-            text(what).size(style::text::XS).style(muted),
+            text(what).size(scale::NOTE).style(muted),
         ]
         .spacing(4)
         .align_y(Center),

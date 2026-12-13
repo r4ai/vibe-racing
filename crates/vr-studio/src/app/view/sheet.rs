@@ -19,7 +19,7 @@ impl App {
         let purple = crate::palette::BEST;
         let head = |t: &'static str, w: f32| {
             text(t)
-                .size(style::text::XS)
+                .size(scale::NOTE)
                 .style(muted)
                 .width(w)
                 .align_x(iced::alignment::Horizontal::Right)
@@ -28,7 +28,7 @@ impl App {
         for k in 0..s.best_sectors.len() {
             header = header.push(
                 text(format!("S{}", k + 1))
-                    .size(style::text::XS)
+                    .size(scale::NOTE)
                     .style(muted)
                     .width(64)
                     .align_x(iced::alignment::Horizontal::Right),
@@ -46,7 +46,7 @@ impl App {
         // A lap the pace does not count is greyed, its figures still read.
         let num = |v: Option<f64>, places: usize, w: f32, color: Option<Color>, dim: bool| {
             let t = text(v.map_or("--".into(), |v| format!("{v:.places$}")))
-                .size(style::text::SM)
+                .size(scale::BODY)
                 .font(font::mono())
                 .width(w)
                 .align_x(iced::alignment::Horizontal::Right);
@@ -58,7 +58,7 @@ impl App {
         };
         let pct = |v: Option<f64>, w: f32, dim: bool| {
             let t = text(v.map_or("--".into(), |v| format!("{:.1}%", v * 100.0)))
-                .size(style::text::SM)
+                .size(scale::BODY)
                 .font(font::mono())
                 .width(w)
                 .align_x(iced::alignment::Horizontal::Right);
@@ -80,13 +80,13 @@ impl App {
             let dim = !r.clean;
             let mut line = row![
                 text(format!("L{}", r.lap))
-                    .size(style::text::SM)
+                    .size(scale::BODY)
                     .font(font::mono())
                     .style(if dim { muted } else { text::default })
                     .width(44)
                     .align_x(iced::alignment::Horizontal::Right),
                 text(r.time_s.map_or("--".into(), fmt_lap))
-                    .size(style::text::SM)
+                    .size(scale::BODY)
                     .font(if best { font::semibold() } else { font::mono() })
                     .style(move |t: &Theme| {
                         if best {
@@ -108,7 +108,7 @@ impl App {
                         signed(g)
                     }
                 }))
-                .size(style::text::SM)
+                .size(scale::BODY)
                 .font(font::mono())
                 .style(muted)
                 .width(64)
@@ -182,7 +182,7 @@ impl App {
                 s.ideal_by_corner_s.map_or("--".into(), fmt_lap),
                 s.ideal_s.map_or("--".into(), fmt_lap),
             ))
-            .size(style::text::XS)
+            .size(scale::NOTE)
             .style(muted),
             tooltip(lucide::INFO.sized(14).style(muted), how),
         ]
@@ -246,10 +246,10 @@ fn stint_head<'a>(k: usize, st: &vr_lab::pace::Stint) -> Element<'a, Message> {
     container(
         row![
             text(format!("スティント {}", k + 1))
-                .size(style::text::XS)
+                .size(scale::NOTE)
                 .font(font::semibold()),
             text(parts.join(" · "))
-                .size(style::text::XS)
+                .size(scale::NOTE)
                 .font(font::mono())
                 .style(muted),
         ]
@@ -270,7 +270,7 @@ fn stint_head<'a>(k: usize, st: &vr_lab::pace::Stint) -> Element<'a, Message> {
 pub(super) fn tyres<'a>(t: Option<[f64; 4]>) -> Element<'a, Message> {
     let Some(t) = t else {
         return text("--")
-            .size(style::text::SM)
+            .size(scale::BODY)
             .width(140)
             .align_x(iced::alignment::Horizontal::Right)
             .into();
@@ -284,7 +284,7 @@ pub(super) fn tyres<'a>(t: Option<[f64; 4]>) -> Element<'a, Message> {
             crate::palette::FINE
         };
         text(format!("{c:.0}"))
-            .size(style::text::XS)
+            .size(scale::BODY)
             .font(font::mono())
             .color(color)
             .width(28)
@@ -295,7 +295,7 @@ pub(super) fn tyres<'a>(t: Option<[f64; 4]>) -> Element<'a, Message> {
         row![
             one(t[0]),
             one(t[1]),
-            text("|").size(style::text::XS).style(muted),
+            text("|").size(scale::NOTE).style(muted),
             one(t[2]),
             one(t[3])
         ]
@@ -312,12 +312,12 @@ pub(super) fn tyres<'a>(t: Option<[f64; 4]>) -> Element<'a, Message> {
 pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
     let fact = |k: String, v: String| {
         row![
-            text(k).size(style::text::XS).style(muted).width(Fill),
-            text(v).size(style::text::SM).font(font::mono()),
+            text(k).size(scale::NOTE).style(muted).width(Fill),
+            text(v).size(scale::BODY).font(font::mono()),
         ]
         .align_y(Center)
     };
-    let mut c = column![text("ペース").size(style::text::SM).font(font::semibold())].spacing(4);
+    let mut c = column![text("ペース").size(scale::BODY).font(font::semibold())].spacing(4);
     if let Some(f) = p.fade_s {
         c = c.push(fact(
             "燃料補正後".into(),
@@ -343,7 +343,7 @@ pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
     c = c.push(fact("燃料 1 kg".into(), format!("{:.3} s", p.sec_per_kg)));
     vr_lab::pace::notes(p)
         .into_iter()
-        .fold(c, |c, n| c.push(text(n).size(style::text::XS).style(muted)))
+        .fold(c, |c, n| c.push(text(n).size(scale::NOTE).style(muted)))
         .into()
 }
 

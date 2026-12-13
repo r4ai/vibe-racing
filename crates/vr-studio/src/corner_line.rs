@@ -95,7 +95,7 @@ impl<Message> canvas::Program<Message> for Lines<'_> {
                     "入口",
                     Point::new(pts[0].x + 6.0, pts[0].y),
                     t.muted_foreground,
-                    11.0,
+                    crate::scale::TICK,
                 )));
             }
         }
@@ -168,7 +168,7 @@ impl<Message> canvas::Program<Message> for Offsets<'_> {
                 s,
                 p,
                 t.muted_foreground,
-                11.0,
+                crate::scale::TICK,
             ))));
         };
         for v in [top, 0.0, -top] {
@@ -193,13 +193,13 @@ impl<Message> canvas::Program<Message> for Offsets<'_> {
             "内側",
             Point::new(left + 4.0, up),
             t.muted_foreground,
-            11.0,
+            crate::scale::TICK,
         ));
         f.fill_text(paint::text(
             "外側",
             Point::new(left + 4.0, up + h - 14.0),
             t.muted_foreground,
-            11.0,
+            crate::scale::TICK,
         ));
         for (m, word) in self.marks.iter().zip(["切り始め", "頂点"]) {
             if let Some(m) = m.filter(|m| *m >= a && *m <= b) {
@@ -212,7 +212,7 @@ impl<Message> canvas::Program<Message> for Offsets<'_> {
                     word,
                     Point::new(p.x, up + h + 3.0),
                     t.muted_foreground,
-                    11.0,
+                    crate::scale::TICK,
                 )));
             }
         }

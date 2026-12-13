@@ -22,17 +22,14 @@ impl App {
         });
         let mut list = column![
             row![
-                text("コーナー")
-                    .size(style::text::XS)
-                    .style(muted)
-                    .width(Fill),
+                text("コーナー").size(scale::NOTE).style(muted).width(Fill),
                 // One lap has nothing to lose against: its slowest speed.
                 text(
                     v.names
                         .get(1)
                         .map_or("最低 km/h".into(), |n| format!("{n}（+ 遅い）"))
                 )
-                .size(style::text::XS)
+                .size(scale::NOTE)
                 .style(muted),
             ]
             .padding([0, 8])
@@ -42,7 +39,7 @@ impl App {
             let z = &v.brakes[i].0;
             let picked = Some(i) == self.stop();
             let line = row![
-                text(z.corner.clone()).size(style::text::SM).width(Fill),
+                text(z.corner.clone()).size(scale::BODY).width(Fill),
                 text(match (loss(z), v.names.len()) {
                     (Some(l), _) => signed(l),
                     (None, 1) => v
@@ -53,7 +50,7 @@ impl App {
                         .map_or("--".into(), |k| format!("{k:.0}")),
                     _ => "--".into(),
                 })
-                .size(style::text::SM)
+                .size(scale::BODY)
                 .font(font::mono())
                 .color_maybe(loss(z).map(palette::gain)),
             ]
@@ -94,10 +91,10 @@ impl App {
         let (z, plot) = &v.brakes[self.stop().unwrap_or(0)];
         let head = row![
             text(z.corner.clone())
-                .size(style::text::LG)
+                .size(scale::TITLE)
                 .font(font::semibold()),
             text(corner_head(z, &v.rows, &v.names))
-                .size(style::text::XS)
+                .size(scale::NOTE)
                 .style(muted),
             Space::new().width(Fill),
             lap_legend(&v.names, &v.colors),
@@ -117,13 +114,13 @@ impl App {
         let parts = stop_losses(z, &v.names);
         let cell = |t: String, color: Option<Color>| {
             text(t)
-                .size(style::text::SM)
+                .size(scale::BODY)
                 .font(font::mono())
                 .color_maybe(color)
                 .width(Fill)
                 .align_x(iced::alignment::Horizontal::Right)
         };
-        let label = |t: &str| text(t.to_string()).size(style::text::SM).width(130);
+        let label = |t: &str| text(t.to_string()).size(scale::BODY).width(130);
 
         // The pedal of each lap, the reference first.
         let shapes: Vec<Option<&vr_lab::brake::Shape>> =
@@ -140,7 +137,7 @@ impl App {
                 v.names.iter().fold(row![Space::new().width(130)], |r, n| {
                     r.push(
                         text(n.clone())
-                            .size(style::text::XS)
+                            .size(scale::NOTE)
                             .style(muted)
                             .width(Fill)
                             .align_x(iced::alignment::Horizontal::Right),
@@ -191,11 +188,7 @@ impl App {
 
         let card = |title: &'static str, body: Element<'a, Message>| {
             container(
-                column![
-                    text(title).size(style::text::SM).font(font::semibold()),
-                    body
-                ]
-                .spacing(6),
+                column![text(title).size(scale::BODY).font(font::semibold()), body].spacing(6),
             )
             .padding(10)
             .width(Fill)
@@ -210,7 +203,7 @@ impl App {
         };
         // Losses need a lap to lose against.
         let compared = v.names.len() > 1;
-        let section = |t: &'static str| text(t).size(style::text::BASE).font(font::semibold());
+        let section = |t: &'static str| text(t).size(scale::TITLE).font(font::semibold());
         // The exit after this stop, its parts cut by the throttle.
         let exit = exit_of(z, &v.exits).map(|(e, plot)| {
             column![
@@ -326,7 +319,7 @@ pub(super) fn bias_body<'a>(
 ) -> Element<'a, Message> {
     let Some(t) = t else {
         return text("ブレーキバランスがわかりません（ブレーキ圧もセットアップもない）")
-            .size(style::text::SM)
+            .size(scale::BODY)
             .style(muted)
             .into();
     };
@@ -335,7 +328,7 @@ pub(super) fn bias_body<'a>(
     let line = move |k: &str, val: String, note: String| -> Element<'a, Message> {
         let key = tooltip(
             row![
-                text(k.to_string()).size(style::text::SM),
+                text(k.to_string()).size(scale::BODY),
                 lucide::INFO.sized(12).style(muted),
             ]
             .spacing(4)
@@ -344,7 +337,7 @@ pub(super) fn bias_body<'a>(
         );
         row![
             container(key).width(if narrow { 130 } else { 150 }),
-            text(val).size(style::text::SM).font(font::mono()),
+            text(val).size(scale::BODY).font(font::mono()),
         ]
         .spacing(10)
         .align_y(Center)
@@ -358,7 +351,7 @@ pub(super) fn bias_body<'a>(
     for a in &t.assumptions {
         assumptions = assumptions.push(
             text(format!("・{a}"))
-                .size(style::text::XS)
+                .size(scale::NOTE)
                 .style(muted)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
         );
@@ -419,12 +412,7 @@ pub(super) fn bias_body<'a>(
     // The verdict without a box of its own: the panel is the box.
     let verdict = row![
         lucide::FLASK_CONICAL.sized(16),
-        column![
-            text(title).font(font::semibold()),
-            text(sub).size(style::text::SM),
-            assumptions,
-        ]
-        .spacing(4)
+        column![scale::head(title), text(sub).size(scale::BODY), assumptions,].spacing(4)
     ]
     .spacing(10);
     if narrow {
@@ -519,24 +507,24 @@ pub(super) fn losses_table<'a>(
 ) -> Element<'a, Message> {
     let cell = |t: String, color: Color| {
         text(t)
-            .size(style::text::SM)
+            .size(scale::BODY)
             .font(font::mono())
             .color(color)
             .width(Fill)
             .align_x(iced::alignment::Horizontal::Right)
     };
-    let label = |t: &str| text(t.to_string()).size(style::text::SM).width(110);
+    let label = |t: &str| text(t.to_string()).size(scale::BODY).width(110);
     let mut table = column![names.iter().skip(1).fold(
         row![
             text(format!("{from:.0}–{to:.0} m"))
-                .size(style::text::XS)
+                .size(scale::NOTE)
                 .style(muted)
                 .width(110)
         ],
         |r, n| {
             r.push(
                 text(n.clone())
-                    .size(style::text::XS)
+                    .size(scale::NOTE)
                     .style(muted)
                     .width(Fill)
                     .align_x(iced::alignment::Horizontal::Right),
@@ -552,7 +540,7 @@ pub(super) fn losses_table<'a>(
     }
     table
         .push(laps.iter().skip(1).fold(
-            row![text("合計").size(style::text::SM).font(font::semibold()).width(110)],
+            row![text("合計").size(scale::BODY).font(font::semibold()).width(110)],
             |r, (_, total)| r.push(cell(signed(*total), palette::gain(*total))),
         ))
         .into()
@@ -599,20 +587,20 @@ pub(super) fn balance_body<'a>(
     use vr_lab::lap::SPEED_BANDS as BANDS;
     let Some(b) = b else {
         return text("ハンドル角・ヨーレート・速度・横 G がそろわず、曲がり方はわかりません")
-            .size(style::text::SM)
+            .size(scale::BODY)
             .style(muted)
             .into();
     };
     let head = |t: &str| {
         text(t.to_string())
-            .size(style::text::XS)
+            .size(scale::NOTE)
             .style(muted)
             .width(Fill)
             .align_x(iced::alignment::Horizontal::Right)
     };
     let first = if narrow { 80.0 } else { 110.0 };
     let mut table = column![BANDS.iter().fold(
-        row![text("°/G").size(style::text::XS).style(muted).width(first)],
+        row![text("°/G").size(scale::NOTE).style(muted).width(first)],
         |r, band| r.push(head(&if band.2.is_finite() {
             format!("{} 〜{:.0}", band.0, band.2)
         } else {
@@ -622,11 +610,11 @@ pub(super) fn balance_body<'a>(
     .spacing(4);
     for (p, cells) in b.all.cells.iter().enumerate() {
         table = table.push(cells.iter().fold(
-            row![text(PHASES[p]).size(style::text::SM).width(first)],
+            row![text(PHASES[p]).size(scale::BODY).width(first)],
             |r, c| {
                 r.push(
                     text(c.map_or("--".into(), |c| format!("{:.1}", c.per_g)))
-                        .size(style::text::SM)
+                        .size(scale::BODY)
                         .font(font::mono())
                         .width(Fill)
                         .align_x(iced::alignment::Horizontal::Right),
@@ -642,16 +630,16 @@ pub(super) fn balance_body<'a>(
     if b.setup.is_empty() {
         out = out.push(
             text("速さと区間で偏りはありません。セットアップを変える理由は見当たりません")
-                .size(style::text::SM)
+                .size(scale::BODY)
                 .style(muted),
         );
     }
     for s in &b.setup {
-        let why = text(s.why.clone()).size(style::text::XS).style(muted);
+        let why = text(s.why.clone()).size(scale::NOTE).style(muted);
         let said = column![
-            text(s.symptom).size(style::text::SM).font(font::semibold()),
+            text(s.symptom).size(scale::BODY).font(font::semibold()),
             text(s.change)
-                .size(style::text::SM)
+                .size(scale::BODY)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
         ]
         .spacing(2);
@@ -671,7 +659,7 @@ pub(super) fn line_map<'a>(
     height: f32,
 ) -> Element<'a, Message> {
     let legend = text("○ 切り始め　● 頂点　白が基準")
-        .size(style::text::XS)
+        .size(scale::NOTE)
         .style(muted);
     let map = canvas::Canvas::new(crate::corner_line::Lines {
         drawn: &c.drawn,
@@ -713,14 +701,14 @@ pub(super) fn line_table<'a>(
 ) -> Element<'a, Message> {
     let head = |t: &str| {
         text(t.to_string())
-            .size(style::text::XS)
+            .size(scale::NOTE)
             .style(muted)
             .width(Fill)
             .align_x(iced::alignment::Horizontal::Right)
     };
     let cell = |t: String| {
         text(t)
-            .size(style::text::SM)
+            .size(scale::BODY)
             .font(font::mono())
             .width(Fill)
             .align_x(iced::alignment::Horizontal::Right)
@@ -750,7 +738,7 @@ pub(super) fn line_table<'a>(
         let first = i == 0;
         table = table.push(row![
             text(n.clone())
-                .size(style::text::SM)
+                .size(scale::BODY)
                 .color(palette::lap(colors, i))
                 .width(60),
             cell(if first {
@@ -786,12 +774,12 @@ pub(super) fn line_table<'a>(
             out = out.push(
                 row![
                     text(n.clone())
-                        .size(style::text::SM)
+                        .size(scale::BODY)
                         .color(palette::lap(colors, i))
                         .width(40),
                     badge("ライン").variant(badge::Variant::Outline),
                     text(said)
-                        .size(style::text::SM)
+                        .size(scale::BODY)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 ]
                 .spacing(10)
@@ -812,7 +800,7 @@ pub(super) fn corner_turning<'a>(
 ) -> Element<'a, Message> {
     let head = |t: &str| {
         text(t.to_string())
-            .size(style::text::XS)
+            .size(scale::NOTE)
             .style(muted)
             .width(Fill)
             .align_x(iced::alignment::Horizontal::Right)
@@ -820,7 +808,7 @@ pub(super) fn corner_turning<'a>(
     let mut table = column![vr_lab::balance::PHASES.iter().fold(
         row![
             text(format!("°/G（基準 {}）", names.first().map_or("", String::as_str)))
-                .size(style::text::XS)
+                .size(scale::NOTE)
                 .style(muted)
                 .width(110)
         ],
@@ -831,14 +819,14 @@ pub(super) fn corner_turning<'a>(
         table = table.push(l.iter().fold(
             row![
                 text(n.clone())
-                    .size(style::text::SM)
+                    .size(scale::BODY)
                     .color(palette::lap(colors, i))
                     .width(110)
             ],
             |r, d| {
                 r.push(
                     text(d.map_or("--".into(), |d| format!("{d:.1}")))
-                        .size(style::text::SM)
+                        .size(scale::BODY)
                         .font(font::mono())
                         .width(Fill)
                         .align_x(iced::alignment::Horizontal::Right),
@@ -857,12 +845,12 @@ pub(super) fn corner_turning<'a>(
             out = out.push(
                 row![
                     text(n.clone())
-                        .size(style::text::SM)
+                        .size(scale::BODY)
                         .color(palette::lap(colors, i))
                         .width(40),
                     badge(part).variant(badge::Variant::Outline),
                     text(said)
-                        .size(style::text::SM)
+                        .size(scale::BODY)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 ]
                 .spacing(10)
@@ -886,16 +874,16 @@ pub(super) fn advice_list<'a>(
             advice = advice.push(
                 row![
                     text(n.clone())
-                        .size(style::text::SM)
+                        .size(scale::BODY)
                         .color(palette::lap(colors, i))
                         .width(40),
                     badge(a.phase).variant(badge::Variant::Outline),
                     text(format!("{} s", signed(a.loss_s)))
-                        .size(style::text::SM)
+                        .size(scale::BODY)
                         .font(font::mono())
                         .color(palette::gain(a.loss_s)),
                     text(a.said)
-                        .size(style::text::SM)
+                        .size(scale::BODY)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 ]
                 .spacing(10)
@@ -917,14 +905,14 @@ pub(super) fn exit_pedal<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Elemen
     let r = e.laps.first().and_then(|l| l.shape.as_ref());
     let cell = |t: String| {
         text(t)
-            .size(style::text::SM)
+            .size(scale::BODY)
             .font(font::mono())
             .width(Fill)
             .align_x(iced::alignment::Horizontal::Right)
     };
     let metric = |name: &str, f: &dyn Fn(&vr_lab::exit::Shape) -> String| {
         e.laps.iter().fold(
-            row![text(name.to_string()).size(style::text::SM).width(130)],
+            row![text(name.to_string()).size(scale::BODY).width(130)],
             |row, l| row.push(cell(l.shape.as_ref().map_or("--".into(), f))),
         )
     };
@@ -943,7 +931,7 @@ pub(super) fn exit_pedal<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Elemen
         names.iter().fold(row![Space::new().width(130)], |r, n| {
             r.push(
                 text(n.clone())
-                    .size(style::text::XS)
+                    .size(scale::NOTE)
                     .style(muted)
                     .width(Fill)
                     .align_x(iced::alignment::Horizontal::Right),

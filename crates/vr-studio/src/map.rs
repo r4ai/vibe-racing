@@ -153,7 +153,7 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
                 "走行ラインがありません",
                 Point::new(bounds.width / 2.0, bounds.height / 2.0),
                 t.muted_foreground,
-                12.0,
+                crate::scale::NOTE,
             ))));
             return vec![f.into_geometry()];
         };
@@ -196,7 +196,7 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
                         name.clone(),
                         Point::new(p.x + 6.0, p.y - 6.0),
                         t.muted_foreground,
-                        10.0,
+                        crate::scale::TICK,
                     ));
                 }
             }

@@ -27,8 +27,8 @@ impl App {
             list = list.push(
                 iced::widget::button(
                     row![
-                        text(h.label).size(style::text::SM).width(Fill),
-                        text(h.kind).size(style::text::XS).style(muted),
+                        text(h.label).size(scale::BODY).width(Fill),
+                        text(h.kind).size(scale::NOTE).style(muted),
                     ]
                     .align_y(Center),
                 )
@@ -147,7 +147,7 @@ pub(super) fn read_as<'a>(
     tooltip(
         row![
             lucide::INFO.sized(12).style(muted),
-            text(short.into()).size(style::text::XS).style(muted),
+            text(short.into()).size(scale::NOTE).style(muted),
         ]
         .spacing(4)
         .align_y(Center),
@@ -173,7 +173,7 @@ fn key<'a>(color: Color, name: &'a str, (w, h, round): (f32, f32, f32)) -> Eleme
             border: iced::border::rounded(round),
             ..Default::default()
         }),
-        text(name).size(style::text::XS).style(muted),
+        text(name).size(scale::NOTE).style(muted),
     ]
     .spacing(6)
     .align_y(Center)

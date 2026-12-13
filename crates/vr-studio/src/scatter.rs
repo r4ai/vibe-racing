@@ -154,7 +154,7 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                     s,
                     p,
                     t.muted_foreground,
-                    11.0,
+                    crate::scale::TICK,
                 ))));
             };
             // The laps of a run: each lap where there is room.
@@ -211,7 +211,7 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                 unit(&self.y),
                 Point::new(a.x + 6.0, a.y + 8.0),
                 t.muted_foreground,
-                11.0,
+                crate::scale::TICK,
             ));
             if self.same_scale {
                 // Rings of 1 G and 2 G where they fit.

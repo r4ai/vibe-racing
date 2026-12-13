@@ -655,7 +655,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                 self.unit(),
                 Point::new(LEFT - 8.0, size.height - BOTTOM + 4.0),
                 t.muted_foreground,
-                11.0,
+                crate::scale::TICK,
             )));
             // Where each stretch begins.
             for (name, at) in self.marks {
@@ -677,7 +677,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         name.clone(),
                         Point::new(x + 3.0, first.y + 2.0),
                         paint::fade(t.muted_foreground, 0.7),
-                        10.0,
+                        crate::scale::TICK,
                     ));
                 }
             }
@@ -698,7 +698,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         what.clone(),
                         Point::new(x + 3.0, first.y + 14.0),
                         amber,
-                        10.0,
+                        crate::scale::TICK,
                     ));
                 }
             }
@@ -734,7 +734,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         tick_text(*v, &ticks),
                         Point::new(LEFT - 6.0, at),
                         t.muted_foreground,
-                        10.0,
+                        crate::scale::TICK,
                     ))));
                 }
                 // The name at the top left; the values under the cursor go
@@ -744,7 +744,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         strip.label.clone(),
                         Point::new(6.0, r.y + 2.0),
                         t.foreground,
-                        12.0,
+                        crate::scale::NOTE,
                     ),
                     LEFT - 46.0,
                 ));
@@ -753,7 +753,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         strip.unit.to_string(),
                         Point::new(6.0, r.y + 17.0),
                         t.muted_foreground,
-                        10.0,
+                        crate::scale::TICK,
                     ));
                 }
                 frame.with_clip(*r, |f| {
@@ -843,7 +843,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                                     Size::new(wide + 4.0, 13.0),
                                     paint::fade(t.background, 0.85),
                                 );
-                                frame.fill_text(paint::text(g, at, color, 10.0));
+                                frame.fill_text(paint::text(g, at, color, crate::scale::TICK));
                             }
                         }
                     }
@@ -870,7 +870,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                 tick(u, step),
                 Point::new(x, size.height - BOTTOM + 4.0),
                 t.muted_foreground,
-                11.0,
+                crate::scale::TICK,
             )));
         }
         if let Some(m) = self
@@ -905,7 +905,12 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         .flatten();
                     let content = told(v, base, strip.stepped);
                     if at_y + 11.0 <= r.y + r.height {
-                        over.fill_text(paint::text(content, Point::new(6.0, at_y), color, 10.0));
+                        over.fill_text(paint::text(
+                            content,
+                            Point::new(6.0, at_y),
+                            color,
+                            crate::scale::TICK,
+                        ));
                     }
                     at_y += 12.0;
                 }
@@ -914,7 +919,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                 format!("{} {}", tick(axis.u(m), step / 10.0), self.unit()),
                 Point::new(x, size.height - BOTTOM + 4.0),
                 t.foreground,
-                11.0,
+                crate::scale::TICK,
             )));
         }
         // A strip that can go says so by its name: a faint ×, full where

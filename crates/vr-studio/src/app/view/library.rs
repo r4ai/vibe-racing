@@ -16,15 +16,13 @@ impl App {
         });
         let mut bar = row![
             lucide::CHART_SPLINE.sized(18),
-            text("vr studio")
-                .size(style::text::BASE)
-                .font(font::semibold()),
+            text("vr studio").size(scale::TITLE).font(font::semibold()),
             text(format!(
                 "{} セッション · {}",
                 entries.len(),
                 vr_server::lake::size_text(total)
             ))
-            .size(style::text::XS)
+            .size(scale::NOTE)
             .style(muted),
             Space::new().width(Fill),
             toggle_group(&[self.order], Message::Order)
@@ -63,15 +61,15 @@ impl App {
             .into();
         }
         const W: [f32; 7] = [150.0, 200.0, 60.0, 44.0, 84.0, 84.0, 70.0];
-        let cell = |t: String, w: f32| text(t).size(style::text::SM).width(w);
+        let cell = |t: String, w: f32| text(t).size(scale::BODY).width(w);
         let num = |t: String, w: f32| {
             text(t)
-                .size(style::text::SM)
+                .size(scale::BODY)
                 .font(font::mono())
                 .width(w)
                 .align_x(iced::alignment::Horizontal::Right)
         };
-        let head = |t: &'static str, w: f32| text(t).size(style::text::XS).style(muted).width(w);
+        let head = |t: &'static str, w: f32| text(t).size(scale::NOTE).style(muted).width(w);
         let header = row![
             head("日時", W[0]),
             head("コース", 0.0).width(Fill),
@@ -122,7 +120,7 @@ impl App {
                     .font(font::mono())
                     .wrapping(iced::widget::text::Wrapping::None),
                 text(this_track)
-                    .size(style::text::SM)
+                    .size(scale::BODY)
                     .font(font::medium())
                     .width(Fill),
                 cell(e.car.clone().unwrap_or_else(|| "--".into()), W[1]).style(muted),
@@ -184,8 +182,8 @@ impl App {
         let fact = |k: &'static str, v: String, tip: &'static str| {
             tooltip(
                 row![
-                    text(k).size(style::text::XS).style(muted),
-                    text(v).size(style::text::SM).font(font::semibold()),
+                    text(k).size(scale::NOTE).style(muted),
+                    text(v).size(scale::BODY).font(font::semibold()),
                 ]
                 .spacing(5)
                 .align_y(iced::Alignment::End),
@@ -217,7 +215,7 @@ impl App {
                 .on_press(Message::Screen(Screen::Library)),
             column![
                 text(r.track.as_deref().unwrap_or("--"))
-                    .size(style::text::SM)
+                    .size(scale::BODY)
                     .font(font::semibold())
                     .wrapping(iced::widget::text::Wrapping::None),
                 text(format!(
@@ -225,7 +223,7 @@ impl App {
                     r.car.as_deref().unwrap_or("--"),
                     local_time(r.started_ms)
                 ))
-                .size(style::text::XS)
+                .size(scale::NOTE)
                 .style(muted)
                 .wrapping(iced::widget::text::Wrapping::None),
             ],

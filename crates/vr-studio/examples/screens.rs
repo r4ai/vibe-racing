@@ -29,6 +29,7 @@ fn settings() -> iced::Settings {
     iced::Settings {
         fonts,
         default_font: shadcn_iced::font::sans(),
+        default_text_size: vr_studio::scale::BODY.into(),
         ..Default::default()
     }
 }

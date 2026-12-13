@@ -42,6 +42,11 @@ fn main() -> iced::Result {
     .title(App::title)
     .subscription(App::subscription)
     .theme(|_: &App| shadcn_iced::theme::zinc(Mode::Dark).build())
+    // Before the fonts and `.shadcn_iced()`, which add to these.
+    .settings(iced::Settings {
+        default_text_size: vr_studio::scale::BODY.into(),
+        ..Default::default()
+    })
     .window(iced::window::Settings {
         size: iced::Size::new(1440.0, 900.0),
         min_size: Some(iced::Size::new(1100.0, 640.0)),

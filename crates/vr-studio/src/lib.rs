@@ -10,4 +10,5 @@ pub mod map;
 pub mod num;
 mod paint;
 pub mod palette;
+pub mod scale;
 pub mod scatter;

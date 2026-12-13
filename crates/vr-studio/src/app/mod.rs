@@ -5,12 +5,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::palette;
+use crate::scale;
 use iced::widget::canvas::{self, Cache};
 use iced::widget::{Space, container, pane_grid, row, text};
 use iced::{Center, Color, Element, Fill, Task, Theme};
 use shadcn_iced::button::{self, Variant};
 use shadcn_iced::prelude::*;
-use shadcn_iced::{badge, font, style};
+use shadcn_iced::{badge, font};
 use tokio::sync::mpsc::UnboundedSender;
 use vr_agent::agent::{AgentCmd, AgentEvent, ToolState, Turn};
 use vr_engine::SessionRecord;
