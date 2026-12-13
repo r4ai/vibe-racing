@@ -1513,7 +1513,12 @@ impl App {
                     .iter()
                     .map(|l| {
                         let c = l.channels.get(k)?.get(rows.clone())?;
-                        vr_lab::stats::size_span(l.time.get(rows.clone())?, c)
+                        let time = l.time.get(rows.clone())?;
+                        if vr_lab::channels::sided(k) {
+                            vr_lab::stats::size_span(time, c)
+                        } else {
+                            vr_lab::stats::span(time, c)
+                        }
                     })
                     .collect();
                 (k.clone(), per_lap)

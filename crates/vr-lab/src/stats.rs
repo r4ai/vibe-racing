@@ -85,8 +85,8 @@ pub fn span(time: &[f64], values: &[f64]) -> Option<Span> {
     Some(Span { min, max, mean })
 }
 
-/// [`span`] for a value read by its size: where it swings both ways
-/// (steering, lateral G), the mean of its size, as a signed mean of a
+/// [`span`] for a value whose sign is a side ([`crate::channels::sided`]):
+/// where it swings both ways, the mean of its size, as a signed mean of a
 /// left and a right turn is about nothing.
 pub fn size_span(time: &[f64], values: &[f64]) -> Option<Span> {
     let s = span(time, values)?;

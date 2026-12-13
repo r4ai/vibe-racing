@@ -154,6 +154,12 @@ fn car(key: &str) -> Option<(&'static str, Group)> {
     })
 }
 
+/// A value whose sign is a side (left or right), not more or less: its
+/// size is what an average of it means.
+pub fn sided(key: &str) -> bool {
+    matches!(key, "steer_deg" | "lat_g" | "yaw_dps" | "vel_y_mps")
+}
+
 /// What a column is.
 pub fn info(key: &str) -> ChannelInfo {
     let (label, group) = crate::lap::WHEELS
@@ -202,6 +208,13 @@ pub const DEFAULT: [&str; 6] = [
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_side_is_not_a_level() {
+        assert!(sided("steer_deg") && sided("lat_g") && sided("yaw_dps") && sided("vel_y_mps"));
+        assert!(!sided("long_g") && !sided("speed_kmh"));
+    }
+
     use super::*;
 
     #[test]
