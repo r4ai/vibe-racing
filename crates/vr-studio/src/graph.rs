@@ -905,9 +905,10 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
         for (k, r) in rects.iter().enumerate() {
             if self.strips[k].channel.is_some() {
                 let hot = state.over_name == Some(k);
+                // Between the name and the axis's numbers, clear of both.
                 over.fill_text(paint::right(paint::text(
                     "×",
-                    Point::new(LEFT - 8.0, r.y),
+                    Point::new(LEFT - 40.0, r.y + 1.0),
                     if hot {
                         t.foreground
                     } else {
