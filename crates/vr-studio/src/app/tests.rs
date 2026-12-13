@@ -188,6 +188,16 @@ fn the_brake_tab_shows_a_stop_and_opens_from_an_answer() {
     // The plot runs from just before each lap's brake point.
     assert!((plot.grid[0] + PLOT_BEFORE).abs() < 1e-9);
     assert!((plot.grid[1] - plot.grid[0] - PLOT_DT).abs() < 1e-9);
+    // To half a second past the longest press.
+    let press = z
+        .laps
+        .iter()
+        .filter_map(|l| l.shape.as_ref())
+        .map(|s| s.to_peak_s + s.hold_s + s.release_s)
+        .fold(0.0, f64::max);
+    assert!(press > 1.0, "{press}");
+    let n = ((PLOT_BEFORE + press + 0.5) / PLOT_DT).round() as usize + 1;
+    assert_eq!(plot.grid.len(), n);
     let zero = (PLOT_BEFORE / PLOT_DT).round() as usize;
     assert_eq!((plot.brake.len(), plot.decel.len()), (2, 2));
     assert!(
@@ -221,12 +231,31 @@ fn the_brake_tab_shows_a_stop_and_opens_from_an_answer() {
     assert_eq!(eplot.grid.len(), n);
     assert!((eplot.grid[0] + PLOT_BEFORE).abs() < 1e-9);
     assert!(eplot.brake.iter().all(|t| t.len() == n));
+    assert!((eplot.grid[n - 1] - ((n - 1) as f64 * PLOT_DT - PLOT_BEFORE)).abs() < 1e-9);
+    // The exit after a stop is the one that starts where the stop ends,
+    // in the same corner: one of the corner's elsewhere is not it.
+    let mut elsewhere = v.exits.clone();
+    for (x, _) in &mut elsewhere {
+        if x.corner == z.corner {
+            x.from_m += 1.0;
+        }
+    }
+    assert!(exit_of(z, &elsewhere).is_none());
+    let mut other = v.exits.clone();
+    for (x, _) in &mut other {
+        if x.from_m == z.to_m {
+            x.corner = "elsewhere".into();
+        }
+    }
+    assert!(exit_of(z, &other).is_none());
     // How the car turns, in the same corners.
     let b = v.balance.as_ref().unwrap();
     assert_eq!(b.corners.len(), v.brakes.len());
     assert_eq!(b.corners[worst].corner, z.corner);
     // And the line through it, each lap's laid on the reference's.
     let line = line_of(z, &v.lines).unwrap();
+    assert_eq!(line.corner, z.corner);
+    assert!(v.lines.len() > 1);
     assert_eq!(line.laps.len(), 2);
     assert_eq!(line.drawn.len(), 2);
     assert!(line.drawn[1].0.len() > 10, "{line:?}");
