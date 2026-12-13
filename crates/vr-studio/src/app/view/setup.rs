@@ -386,20 +386,14 @@ pub(super) fn tyre_body<'a>(
             ]
             .spacing(2),
         )
-        .padding(6)
+        // No frame: the panel is the frame, the wheels sit apart by space.
+        .padding([2, 0])
         .width(Fill)
-        .style(|theme: &Theme| {
-            let t = shadcn_iced::tokens(theme).palette;
-            container::Style {
-                border: iced::border::rounded(8).color(t.border).width(1),
-                ..Default::default()
-            }
-        })
         .into()
     };
     let car = column![
-        row![tile(0), tile(1)].spacing(8),
-        row![tile(2), tile(3)].spacing(8)
+        row![tile(0), tile(1)].spacing(24),
+        row![tile(2), tile(3)].spacing(24)
     ]
     .spacing(8);
     // Which laps, by name: the board may show other laps than the tab.

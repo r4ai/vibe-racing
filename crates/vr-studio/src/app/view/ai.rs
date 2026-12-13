@@ -1241,18 +1241,14 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
             ..Default::default()
         })
     };
-    let names = 64;
+    let names = if narrow { 64 } else { 96 };
     let mean_w = 80;
     let mut head = row![
         container(
-            button(if by_loss {
-                "区間 損の順"
-            } else {
-                "区間 コース順"
-            })
-            .variant(Variant::Ghost)
-            .size(button::Size::Sm)
-            .on_press(Message::ByLoss(!by_loss)),
+            button(if by_loss { "損の順" } else { "コース順" })
+                .variant(Variant::Ghost)
+                .size(button::Size::Sm)
+                .on_press(Message::ByLoss(!by_loss)),
         )
         .width(names),
         text("平均ロス s")
@@ -1414,7 +1410,11 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
         // Wide: the table on the left as tall as it is, where on the track
         // beside it.
         row![
-            grid.width(iced::Length::FillPortion(3)),
+            grid.width(if matrix {
+                iced::Length::Shrink
+            } else {
+                iced::Length::FillPortion(3)
+            }),
             column![headline, map.height(map_h)]
                 .spacing(8)
                 .width(iced::Length::FillPortion(2))
