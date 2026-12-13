@@ -24,7 +24,20 @@ impl App {
                 .width(w)
                 .align_x(iced::alignment::Horizontal::Right)
         };
-        let mut header = row![head("周", 44.0), head("タイム", 84.0), head("差", 64.0)].spacing(8);
+        // Each counted lap at the last lap's fuel, beside its time: the
+        // times the pace is read from.
+        let corrected: Vec<(i32, f64)> = vr_lab::pace::pace(&s.rows)
+            .map(|p| {
+                p.laps
+                    .iter()
+                    .filter_map(|l| Some((l.lap, l.corrected_s?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let fuel = !corrected.is_empty();
+        let mut header = row![head("周", 44.0), head("タイム", 84.0), head("差", 64.0)]
+            .push(fuel.then(|| head("燃料補正", 84.0)))
+            .spacing(8);
         for k in 0..s.best_sectors.len() {
             header = header.push(
                 text(format!("S{}", k + 1))
@@ -116,6 +129,19 @@ impl App {
                 .width(64)
                 .align_x(iced::alignment::Horizontal::Right),
             ]
+            .push(fuel.then(|| {
+                text(
+                    corrected
+                        .iter()
+                        .find(|(l, _)| *l == r.lap)
+                        .map_or(String::new(), |(_, t)| fmt_lap(*t)),
+                )
+                .size(scale::BODY)
+                .font(font::mono())
+                .style(muted)
+                .width(84)
+                .align_x(iced::alignment::Horizontal::Right)
+            }))
             .spacing(8)
             .align_y(Center);
             for (k, v) in r.sectors.iter().enumerate() {
