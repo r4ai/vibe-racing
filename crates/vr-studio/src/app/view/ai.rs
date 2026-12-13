@@ -234,7 +234,10 @@ impl App {
         let mut top = column![head, told].spacing(8);
         // The one thing to try next run stays in view, however far the
         // answers scroll.
-        if let Some(todo) = super::board::next_run(&c.board, &c.question) {
+        // On the dashboard its bar already says it.
+        if let Some(todo) =
+            super::board::next_run(&c.board, &c.question).filter(|_| self.mode != Mode::Board)
+        {
             top = top.push(next_run(&todo));
         }
         let mut page = column![container(top).padding([8, 12]), separator()];
@@ -319,8 +322,14 @@ impl App {
                     words.into()
                 });
             }
+            // On the dashboard the answer's panels are beside the chat: a
+            // line each here, not the same panel twice.
             for s in c.board.surfaces.iter().filter(last) {
-                items.push(self.surface_card(s));
+                if self.mode == Mode::Board && !c.unfolded.contains(&s.id) {
+                    items.push(folded(s));
+                } else {
+                    items.push(self.surface_card(s));
+                }
             }
             if c.busy {
                 // Plain words; the command it runs is one hover away.

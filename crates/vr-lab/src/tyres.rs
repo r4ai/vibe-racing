@@ -202,7 +202,10 @@ fn rules(t: &Tyre, rear: bool) -> Vec<(&'static str, String, String)> {
     } else if crown <= -PRESSURE_SPREAD_C {
         out.push((
             "pressure+",
-            format!("中央が端より {:.1}°C 冷たい: 温度では空気圧が低め{now}", -crown),
+            format!(
+                "中央が端より {:.1}°C 冷たい: 温度では空気圧が低め{now}",
+                -crown
+            ),
             format!(
                 "冷間空気圧を {:.1} kPa 上げる{}",
                 step(crown),
