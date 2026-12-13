@@ -153,35 +153,40 @@ pub fn segments(track: Option<&str>, length_m: f64) -> Vec<Segment> {
     }
 }
 
-/// A straight shorter than this between two corners is left out.
-const MIN_STRAIGHT_M: f64 = 1.0;
+/// A straight shorter than this is no stretch of its own: the corner after
+/// it starts where the one before ends, and the last corner runs to the
+/// line. A few metres timed alone read as noise (0.1 s at full speed).
+const MIN_STRAIGHT_M: f64 = 30.0;
 
 /// The corners `bends` and the straights before them and after the last.
 fn around(bends: &[vr_engine::tracks::Bend], length_m: f64) -> Vec<Segment> {
-    let mut out = Vec::new();
+    let mut out: Vec<Segment> = Vec::new();
     let mut at = 0.0;
     for b in bends {
         let (from, to) = (b.from * length_m, b.to * length_m);
-        if from > at + MIN_STRAIGHT_M {
+        if from >= at + MIN_STRAIGHT_M {
             out.push(Segment {
                 name: format!("{} 手前", b.name),
                 from_m: at,
                 to_m: from,
             });
+            at = from;
         }
         out.push(Segment {
             name: b.name.to_string(),
-            from_m: from.max(at),
+            from_m: at,
             to_m: to,
         });
         at = to;
     }
-    if at < length_m - MIN_STRAIGHT_M {
+    if at <= length_m - MIN_STRAIGHT_M {
         out.push(Segment {
             name: "ホームストレート".into(),
             from_m: at,
             to_m: length_m,
         });
+    } else if let Some(last) = out.last_mut() {
+        last.to_m = length_m;
     }
     out
 }
@@ -826,49 +831,41 @@ mod tests {
     }
 
     #[test]
-    fn a_straight_needs_more_than_a_metre() {
+    fn a_straight_needs_its_length() {
         use vr_engine::tracks::Bend;
         // 1024 m: shares of 1/1024 are whole metres, exactly.
         let m = 1.0 / 1024.0;
+        let bend = |name, from: f64, to: f64| Bend {
+            name,
+            from: from * m,
+            to: to * m,
+        };
         let bends = [
-            Bend {
-                name: "A",
-                from: 100.0 * m,
-                to: 200.0 * m,
-            },
-            // Exactly a metre after A: no straight.
-            Bend {
-                name: "B",
-                from: 201.0 * m,
-                to: 300.0 * m,
-            },
-            // Two metres after B: a straight.
-            Bend {
-                name: "C",
-                from: 302.0 * m,
-                to: 1023.0 * m,
-            },
+            bend("A", 100.0, 200.0),
+            // A metre short of a straight after A, then exactly one.
+            bend("B", 229.0, 300.0),
+            bend("C", 330.0, 994.0),
         ];
-        let names: Vec<(String, f64, f64)> = around(&bends, 1024.0)
-            .into_iter()
-            .map(|s| (s.name, s.from_m, s.to_m))
-            .collect();
+        let names = |bends: &[Bend]| -> Vec<(String, f64, f64)> {
+            around(bends, 1024.0)
+                .into_iter()
+                .map(|s| (s.name, s.from_m, s.to_m))
+                .collect()
+        };
         assert_eq!(
-            names,
+            names(&bends),
             [
                 ("A 手前".to_string(), 0.0, 100.0),
                 ("A".to_string(), 100.0, 200.0),
-                ("B".to_string(), 201.0, 300.0),
-                ("C 手前".to_string(), 300.0, 302.0),
-                // C ends a metre before the line: no home straight.
-                ("C".to_string(), 302.0, 1023.0),
+                ("B".to_string(), 200.0, 300.0),
+                ("C 手前".to_string(), 300.0, 330.0),
+                ("C".to_string(), 330.0, 994.0),
+                ("ホームストレート".to_string(), 994.0, 1024.0),
             ]
         );
-        let last = around(&bends[..2], 1024.0);
-        assert_eq!(
-            (last[3].name.as_str(), last[3].from_m, last[3].to_m),
-            ("ホームストレート", 300.0, 1024.0)
-        );
+        // 29 m to the line: the last corner runs to it.
+        let short = [bend("A", 100.0, 200.0), bend("C", 330.0, 995.0)];
+        assert_eq!(names(&short)[3], ("C".to_string(), 330.0, 1024.0));
     }
 
     #[test]

@@ -182,8 +182,7 @@ fn lab_commands_print_the_kept_race() {
          T9 手前 3640-3741 m: 1.818s min 188 | -0.003s min 189\n\
          T9 3741-3981 m: 5.369s min 120 | +0.033s min 119 brake -3m throttle -2m\n\
          T10 手前 3981-4381 m: 7.466s min 131 | +0.014s min 131\n\
-         T10 4381-4597 m: 4.126s min 141 | +0.014s min 140 brake -2m throttle -2m\n\
-         ホームストレート 4597-4602 m: 0.097s min 148 | +0.000s min 148\n\
+         T10 4381-4602 m: 4.223s min 141 | +0.015s min 140 brake -2m throttle -2m\n\
          total: +0.183s\n\
          ideal (best of each part): 1:29.354\n"
     );
