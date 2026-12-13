@@ -521,6 +521,9 @@ mod tests {
         assert!((got[1].spread_s - 0.3).abs() < 1e-9);
         let one = losses(&[row("T1", &[10.0])]);
         assert_eq!((one[0].mean_s, one[0].spread_s), (0.0, 0.0));
+        // Two laps: 0.0 and 0.2 about their mean, over one.
+        let two = losses(&[row("T1", &[10.0, 10.2])]);
+        assert!((two[0].spread_s - 0.02_f64.sqrt()).abs() < 1e-9);
     }
 
     #[test]

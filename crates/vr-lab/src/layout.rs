@@ -319,6 +319,17 @@ mod tests {
                 p("b")
             )
         );
+        // The lower of two, when it is the larger.
+        let low = split(Axis::Column, 0.25, p("a"), p("b"));
+        assert_eq!(
+            low.insert("c"),
+            split(
+                Axis::Column,
+                0.25,
+                p("a"),
+                split(Axis::Row, 0.5, p("b"), p("c"))
+            )
+        );
     }
 
     #[test]
