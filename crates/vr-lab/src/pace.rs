@@ -180,7 +180,7 @@ pub fn notes(p: &Pace) -> Vec<String> {
                 String::new()
             };
             out.push(format!(
-                "タイヤが 1 周 {f:.2} 秒ずつ落ちている{hidden} -> タイヤの窓（空気圧・キャンバー）と、立ち上がりの空転を見る"
+                "タイヤが 1 周 {f:.2} 秒ずつ落ちている{hidden}。空気圧・キャンバーと立ち上がりの空転を見る"
             ));
         } else if f <= -FADE_S {
             out.push(format!(
@@ -194,7 +194,7 @@ pub fn notes(p: &Pace) -> Vec<String> {
             format!("。一番ばらつくのは S{}（{s:.2} 秒）", i + 1)
         });
         out.push(format!(
-            "周ごとのばらつき {:.2} 秒{sector} -> その区間のブレーキと立ち上がりを周ごとに重ねて見る",
+            "周ごとのばらつき {:.2} 秒{sector}。その区間のブレーキと立ち上がりを周ごとに重ねる",
             p.spread_s
         ));
     }
@@ -332,15 +332,15 @@ mod tests {
         assert_eq!(
             notes(&p),
             vec![
-                "タイヤが 1 周 0.05 秒ずつ落ちている（燃料が減る分で 0.03 秒は隠れている） -> タイヤの窓（空気圧・キャンバー）と、立ち上がりの空転を見る",
-                "周ごとのばらつき 0.30 秒。一番ばらつくのは S3（0.25 秒） -> その区間のブレーキと立ち上がりを周ごとに重ねて見る",
+                "タイヤが 1 周 0.05 秒ずつ落ちている（燃料が減る分で 0.03 秒は隠れている）。空気圧・キャンバーと立ち上がりの空転を見る",
+                "周ごとのばらつき 0.30 秒。一番ばらつくのは S3（0.25 秒）。その区間のブレーキと立ち上がりを周ごとに重ねる",
             ]
         );
         // 0.006 s shows as 0.01, 0.004 s as nothing.
         p.raw_slope_s = FADE_S - 0.006;
         assert!(notes(&p)[0].contains("（燃料が減る分で 0.01 秒は隠れている）"));
         p.raw_slope_s = FADE_S - 0.004;
-        assert!(notes(&p)[0].starts_with("タイヤが 1 周 0.05 秒ずつ落ちている ->"));
+        assert!(notes(&p)[0].starts_with("タイヤが 1 周 0.05 秒ずつ落ちている。"));
         p.fade_s = Some(-FADE_S);
         p.spread_s = SPREAD_S - 0.001;
         assert_eq!(

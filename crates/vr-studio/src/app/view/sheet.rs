@@ -41,7 +41,7 @@ impl App {
             .push(head("ブレーキ", 56.0))
             .push(head("惰行", 56.0))
             .push(head("燃料 L", 56.0))
-            .push(head("タイヤ °C 前 / 後", 120.0));
+            .push(head("タイヤ °C 前 | 後", 140.0));
         let mut rows = column![header].spacing(2);
         let num = |v: Option<f64>, places: usize, w: f32, color: Option<Color>| {
             let t = text(v.map_or("--".into(), |v| format!("{v:.places$}")))
@@ -118,7 +118,7 @@ impl App {
             }
             let on = picked.contains(&r.lap);
             rows = rows.push(
-                iced::widget::mouse_area(container(line).padding([3, 6]).width(Fill).style(
+                iced::widget::mouse_area(container(line).padding([1, 6]).width(Fill).style(
                     move |theme: &Theme| container::Style {
                         background: on.then(|| shadcn_iced::tokens(theme).palette.accent.into()),
                         border: iced::border::rounded(4),
@@ -165,25 +165,30 @@ impl App {
         let many = s.rows.len() > 14;
         let table =
             scroll_area(rows.padding(12)).height(if many { Fill } else { iced::Length::Shrink });
-        let mut page = column![table, container(foot).padding([0, 24])].spacing(4);
+        let mut page = column![table, container(foot).padding([0, 18])].spacing(2);
+        // Below the table: the lap times beside the pace in figures, as a
+        // timing screen sets them, so neither takes a whole width.
         let pace = vr_lab::pace::pace(&s.rows);
         if let Some(t) = lap_times_chart(s, &self.trend_cache, 220.0) {
-            let legend = lap_times_legend();
-            page = page.push(separator()).push(
-                column![
-                    legend,
-                    t.height(if many {
-                        iced::Length::Fixed(220.0)
-                    } else {
-                        Fill
-                    })
-                ]
-                .spacing(8)
-                .padding([8, 12]),
-            );
-        }
-        if let Some(p) = pace {
-            page = page.push(container(pace_line(&p)).padding(iced::Padding::new(12.0).top(0.0)));
+            let chart = column![
+                lap_times_legend(),
+                t.height(if many {
+                    iced::Length::Fixed(220.0)
+                } else {
+                    Fill
+                })
+            ]
+            .spacing(4)
+            .width(Fill);
+            let mut below = row![chart].spacing(16);
+            if let Some(p) = &pace {
+                below = below.push(container(pace_panel(p)).width(340));
+            }
+            page = page
+                .push(separator())
+                .push(container(below).padding([6, 12]));
+        } else if let Some(p) = &pace {
+            page = page.push(container(pace_panel(p)).padding([6, 12]));
         }
         page.into()
     }
@@ -195,7 +200,7 @@ pub(super) fn tyres<'a>(t: Option<[f64; 4]>) -> Element<'a, Message> {
     let Some(t) = t else {
         return text("--")
             .size(style::text::SM)
-            .width(120)
+            .width(140)
             .align_x(iced::alignment::Horizontal::Right)
             .into();
     };
@@ -214,46 +219,60 @@ pub(super) fn tyres<'a>(t: Option<[f64; 4]>) -> Element<'a, Message> {
             .width(28)
             .align_x(iced::alignment::Horizontal::Right)
     };
-    container(column![
-        row![one(t[0]), one(t[1])].spacing(4),
-        row![one(t[2]), one(t[3])].spacing(4),
-    ])
-    .width(120)
+    // One line, fronts | rears, so a row stays one line tall.
+    container(
+        row![
+            one(t[0]),
+            one(t[1]),
+            text("|").size(style::text::XS).style(muted),
+            one(t[2]),
+            one(t[3])
+        ]
+        .spacing(2)
+        .align_y(Center),
+    )
+    .width(140)
     .align_x(iced::alignment::Horizontal::Right)
     .into()
 }
 
-/// The pace of the run in one line under the lap times, and what it asks
+/// The pace of the run as figures beside the lap times, and what it asks
 /// for: the fade with the fuel taken out, the spread, the loosest sector.
-pub(super) fn pace_line<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
-    let fade = p.fade_s.map_or_else(
-        || format!("1 周 {} 秒（燃料の記録なし）", signed_to(p.raw_slope_s, 2)),
-        |f| {
-            format!(
-                "燃料を除いて 1 周 {} 秒（そのままなら {}）",
-                signed_to(f, 2),
-                signed_to(p.raw_slope_s, 2)
-            )
-        },
-    );
-    let loose = vr_lab::pace::loosest(p).map_or(String::new(), |(i, s)| {
-        format!("、一番ばらつく S{} {s:.2} 秒", i + 1)
-    });
-    let head = row![
-        text("ペース").size(style::text::SM),
-        text(format!("{fade} · ばらつき {:.2} 秒{loose}", p.spread_s)).size(style::text::SM),
-        Space::new().width(Fill),
-        text(format!("燃料 1 kg = {:.3} 秒", p.sec_per_kg))
-            .size(style::text::XS)
-            .style(muted),
-    ]
-    .spacing(12)
-    .align_y(Center);
+pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
+    let fact = |k: String, v: String| {
+        row![
+            text(k).size(style::text::XS).style(muted).width(Fill),
+            text(v).size(style::text::SM).font(font::mono()),
+        ]
+        .align_y(Center)
+    };
+    let mut c = column![text("ペース").size(style::text::SM).font(font::semibold())].spacing(4);
+    if let Some(f) = p.fade_s {
+        c = c.push(fact(
+            "燃料補正後".into(),
+            format!("{} s/周", signed_to(f, 2)),
+        ));
+    }
+    c = c.push(fact(
+        if p.fade_s.is_some() {
+            "補正なし"
+        } else {
+            "1 周ごと（燃料の記録なし）"
+        }
+        .into(),
+        format!("{} s/周", signed_to(p.raw_slope_s, 2)),
+    ));
+    c = c.push(fact("ばらつき".into(), format!("{:.2} s", p.spread_s)));
+    if let Some((i, s)) = vr_lab::pace::loosest(p) {
+        c = c.push(fact(
+            format!("一番ばらつく S{}", i + 1),
+            format!("{s:.2} s"),
+        ));
+    }
+    c = c.push(fact("燃料 1 kg".into(), format!("{:.3} s", p.sec_per_kg)));
     vr_lab::pace::notes(p)
         .into_iter()
-        .fold(column![head].spacing(4), |c, n| {
-            c.push(text(n).size(style::text::SM).style(muted))
-        })
+        .fold(c, |c, n| c.push(text(n).size(style::text::XS).style(muted)))
         .into()
 }
 
