@@ -706,6 +706,7 @@ impl App {
                         y: (iy.label, iy.unit),
                         same_scale: same,
                         joined: 0,
+                        from_zero: false,
                         cache: &p.cache,
                     })
                     .width(Fill)

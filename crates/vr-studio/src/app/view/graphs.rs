@@ -186,6 +186,7 @@ impl App {
             y: (iy.label, iy.unit),
             same_scale: self.pair.same_scale(),
             joined: 0,
+            from_zero: false,
             cache: &self.scatter_cache,
         };
         let mut legend = row![].spacing(12);

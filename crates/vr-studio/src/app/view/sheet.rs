@@ -488,6 +488,7 @@ pub(super) fn lap_times_chart<'a>(
             y: (String::new(), crate::scatter::LAP),
             same_scale: false,
             joined,
+            from_zero: false,
             cache,
         })
         .width(Fill)

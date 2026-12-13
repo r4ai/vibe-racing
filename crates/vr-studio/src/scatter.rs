@@ -26,6 +26,8 @@ pub struct Scatter<'a> {
     /// Few points in order (laps of a run): larger, and this many of the
     /// first series joined by lines to read the trend.
     pub joined: usize,
+    /// Up from zero, for what cannot go under it (a gap).
+    pub from_zero: bool,
     pub cache: &'a Cache,
 }
 
@@ -153,8 +155,7 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
         let geometry = self.cache.draw(renderer, bounds.size(), |f: &mut Frame| {
             let a = area(bounds.size(), self.same_scale);
             let (bx, by) = self::bounds(&self.series, self.same_scale);
-            // Laps in order are gaps or counts: read from zero.
-            let b = (bx, if self.joined > 0 { from_zero(by) } else { by });
+            let b = (bx, if self.from_zero { from_zero(by) } else { by });
             let faint = paint::fade(t.foreground, 0.12);
             let label = |f: &mut Frame, s: String, p: Point, x: fn(Text) -> Text| {
                 f.fill_text(paint::middle(x(paint::text(

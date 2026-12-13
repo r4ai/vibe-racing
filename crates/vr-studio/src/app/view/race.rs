@@ -182,6 +182,7 @@ impl App {
                     y: ("差".into(), "s"),
                     same_scale: false,
                     joined: 2 * RUNS,
+                    from_zero: true,
                     cache: &self.gaps_cache,
                 })
                 .width(Fill)
