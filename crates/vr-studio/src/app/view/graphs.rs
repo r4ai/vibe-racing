@@ -310,7 +310,7 @@ impl App {
             button(if self.by_loss {
                 "損の順"
             } else {
-                "周の順"
+                "コース順"
             })
             .variant(Variant::Ghost)
             .size(button::Size::Sm)

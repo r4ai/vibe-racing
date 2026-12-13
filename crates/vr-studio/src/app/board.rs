@@ -561,6 +561,7 @@ mod tests {
             },
             laps: vec![],
             mean_s,
+            spread_s: 0.0,
         };
         let h = heat(&[
             loss("T1", 0.0, 0.2),

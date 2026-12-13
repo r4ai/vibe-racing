@@ -281,6 +281,9 @@ pub struct Loss {
     /// In the order of the laps.
     pub laps: Vec<f64>,
     pub mean_s: f64,
+    /// Standard deviation of the laps' times through it (n - 1), zero for
+    /// one lap: a loss under it may be noise.
+    pub spread_s: f64,
 }
 
 /// Where the time goes over many laps, the costliest stretch first. Each
@@ -298,11 +301,18 @@ pub fn losses(rows: &[SegmentRow]) -> Vec<Loss> {
                 .map(|l| l.time_s)
                 .fold(f64::INFINITY, f64::min);
             let laps: Vec<f64> = r.laps.iter().map(|l| l.time_s - quickest).collect();
-            let mean_s = laps.iter().sum::<f64>() / laps.len() as f64;
+            let n = laps.len() as f64;
+            let mean_s = laps.iter().sum::<f64>() / n;
+            let spread_s = if laps.len() < 2 {
+                0.0
+            } else {
+                (laps.iter().map(|l| (l - mean_s).powi(2)).sum::<f64>() / (n - 1.0)).sqrt()
+            };
             Loss {
                 segment: r.segment.clone(),
                 laps,
                 mean_s,
+                spread_s,
             }
         })
         .collect();
@@ -506,6 +516,11 @@ mod tests {
         assert!((got[0].mean_s - 0.175).abs() < 1e-9);
         assert!(near(&got[1].laps, &[0.0, 0.6, 0.0, 0.0]));
         assert!((got[1].mean_s - 0.15).abs() < 1e-9);
+        // The spread of the times: 0.0475 / 3 and 0.27 / 3 squared off.
+        assert!((got[0].spread_s - (0.0475_f64 / 3.0).sqrt()).abs() < 1e-9);
+        assert!((got[1].spread_s - 0.3).abs() < 1e-9);
+        let one = losses(&[row("T1", &[10.0])]);
+        assert_eq!((one[0].mean_s, one[0].spread_s), (0.0, 0.0));
     }
 
     #[test]

@@ -1139,7 +1139,10 @@ impl App {
                 }
                 t.push(verified("前回の記録と比較".into())).into()
             }
-            Node::LossMap { .. } => lap_panel(&|p: &'a LapPanel| loss_map(p, narrow)),
+            Node::LossMap { .. } => {
+                let by_loss = self.by_loss;
+                lap_panel(&move |p: &'a LapPanel| loss_map(p, narrow, by_loss))
+            }
             Node::LapTimes {} => match (&self.sheet, self.coach().trends.get(&pid)) {
                 (Some(sheet), Some(cache)) => match lap_times_chart(sheet, cache, 200.0) {
                     Some(c) => column![lap_times_legend(), c].spacing(6).into(),
@@ -1157,8 +1160,12 @@ impl App {
 /// Where the time goes over the run: a stretch a row, the costliest first,
 /// a lap a column; the redder, the more lost against the quickest lap
 /// through it. The mean on the left says what fixing it is worth a lap.
-fn loss_map(p: &LapPanel, narrow: bool) -> Element<'_, Message> {
-    let rows = vr_lab::compare::losses(&p.rows);
+fn loss_map(p: &LapPanel, narrow: bool, by_loss: bool) -> Element<'_, Message> {
+    let mut rows = vr_lab::compare::losses(&p.rows);
+    // In the order of the track, as the graphs' stretch list can be.
+    if !by_loss {
+        rows.sort_by(|a, b| a.segment.from_m.total_cmp(&b.segment.from_m));
+    }
     let worst = rows
         .iter()
         .flat_map(|r| r.laps.iter().copied())
@@ -1217,18 +1224,33 @@ fn loss_map(p: &LapPanel, narrow: bool) -> Element<'_, Message> {
     let names = 84;
     let mean_w = 92;
     let mut head = row![
-        text("区間").size(style::text::XS).style(muted).width(names),
+        container(
+            button(if by_loss {
+                "区間 損の順"
+            } else {
+                "区間 コース順"
+            })
+            .variant(Variant::Ghost)
+            .size(button::Size::Sm)
+            .on_press(Message::ByLoss(!by_loss)),
+        )
+        .width(names),
         text("平均ロス s")
             .size(style::text::XS)
             .style(muted)
             .width(mean_w),
+        tooltip(
+            text("±σ").size(style::text::XS).style(muted).width(40),
+            "その区間のタイムのばらつき（標準偏差）。平均ロスがこれより小さい区間は灰色: 誤差の内",
+        ),
     ]
-    .spacing(2);
+    .spacing(2)
+    .align_y(Center);
     for n in &p.names {
         head =
             head.push(container(text(n.clone()).size(style::text::XS).style(muted)).center_x(56));
     }
-    let biggest = rows.first().map_or(0.0, |r| r.mean_s).max(0.001);
+    let biggest = rows.iter().map(|r| r.mean_s).fold(0.0, f64::max).max(0.001);
     let mut grid = column![head].spacing(2);
     for r in &rows {
         let share = (r.mean_s / biggest) as f32;
@@ -1265,11 +1287,23 @@ fn loss_map(p: &LapPanel, narrow: bool) -> Element<'_, Message> {
             ),
             row![
                 bar,
-                text(format!("{:.3}", r.mean_s)).size(11).font(font::mono()),
+                text(format!("{:.3}", r.mean_s))
+                    .size(11)
+                    .font(font::mono())
+                    .style(if r.mean_s < r.spread_s {
+                        muted
+                    } else {
+                        text::default
+                    }),
             ]
             .spacing(6)
             .align_y(Center)
             .width(mean_w),
+            text(format!("{:.3}", r.spread_s))
+                .size(11)
+                .font(font::mono())
+                .style(muted)
+                .width(40),
         ]
         .spacing(2)
         .align_y(Center);
