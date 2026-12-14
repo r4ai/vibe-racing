@@ -235,6 +235,11 @@ impl App {
         .spacing(10)
         .align_y(Center);
         let lines = self.outing_lines();
+        let spread = self.corner_spread();
+        let names = self
+            .sheet
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.corner_names.clone());
         let vs_name = self.versus();
         let vs = vs_name.as_str();
         let table = (!lines.is_empty()).then(|| {
@@ -290,8 +295,19 @@ impl App {
                     72.0,
                 );
                 // Times: faster green, slower red; other figures plain.
+                // A corner's change inside its spread this run is not read
+                // as one: grey, as on the corner row below.
+                let noise = names
+                    .iter()
+                    .position(|n| *n == l.label)
+                    .and_then(|k| spread.get(k).copied().flatten())
+                    .unwrap_or(0.0);
                 let d = match diff {
-                    Some(x) if l.lower_better && x.abs() >= 0.5 * 10f64.powi(-(p as i32)) => {
+                    Some(x)
+                        if l.lower_better
+                            && x.abs() >= 0.5 * 10f64.powi(-(p as i32))
+                            && x.abs() > noise =>
+                    {
                         d.color(crate::palette::gain(x))
                     }
                     _ => d.style(muted),
