@@ -109,12 +109,29 @@ impl App {
                 .position(|c| *c == v.column)
                 .unwrap_or(k);
             header = header.push(tooltip(
+                // The channel over what is read of it, where, and in what.
                 iced::widget::mouse_area(
-                    text(format!("{} {}", v.label, v.unit))
+                    column![
+                        text(vr_lab::channels::info(&v.column.channel).label)
+                            .size(scale::NOTE)
+                            .style(muted),
+                        text(
+                            [
+                                v.column.stat.label(),
+                                v.column.corner.as_deref().unwrap_or(""),
+                                v.unit
+                            ]
+                            .iter()
+                            .filter(|p| !p.is_empty())
+                            .copied()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                        )
                         .size(scale::NOTE)
-                        .style(muted)
-                        .width(ADDED_W)
-                        .align_x(iced::alignment::Horizontal::Right),
+                        .style(muted),
+                    ]
+                    .width(ADDED_W)
+                    .align_x(iced::alignment::Horizontal::Right),
                 )
                 .interaction(iced::mouse::Interaction::Pointer)
                 .on_press(Message::RemoveColumn(k)),
@@ -499,14 +516,14 @@ fn gap_color(gap: f64, most: f64) -> Color {
 }
 
 /// Width of a column added: its name in two lines at most.
-const ADDED_W: f32 = 88.0;
+const ADDED_W: f32 = 104.0;
 
 /// Decimals a channel's figure is written to: none for temperatures and
 /// pedals, which move by whole units; a tenth for a speed, as a corner's
 /// slowest moves by less than one km/h from lap to lap.
 pub(super) fn places(unit: &str) -> usize {
     match unit {
-        "°C" | "%" | "rpm" | "kPa" => 0,
+        "°C" | "%" | "rpm" | "kPa" | "m" => 0,
         "g" => 2,
         "" => 2,
         _ => 1,
@@ -907,8 +924,8 @@ mod tests {
     #[test]
     fn a_figure_is_written_to_what_its_unit_moves_by() {
         assert_eq!(
-            ["km/h", "°C", "%", "rpm", "kPa", "g", "", "deg", "mm"].map(places),
-            [1, 0, 0, 0, 0, 2, 2, 1, 1]
+            ["km/h", "°C", "%", "rpm", "kPa", "m", "g", "", "deg", "mm"].map(places),
+            [1, 0, 0, 0, 0, 0, 2, 2, 1, 1]
         );
     }
 }

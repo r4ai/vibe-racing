@@ -81,8 +81,9 @@ pub enum LabCmd {
         /// Id, the beginning of one, `last`, or a number (1 is the newest).
         session: String,
         /// A column more, a figure of a channel a lap: `speed_kmh:min@T1`
-        /// (min, mean or max; over a corner of the sheet, or the whole lap
-        /// without `@`). Repeatable.
+        /// (min, mean, max, min_at for where the lowest is, on_at for where
+        /// a pedal goes on, both metres from the line; over a corner of the
+        /// sheet, or the whole lap without `@`). Repeatable.
         #[arg(long = "column", value_name = "CHANNEL:STAT[@CORNER]")]
         columns: Vec<String>,
     },

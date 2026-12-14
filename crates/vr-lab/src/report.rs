@@ -19,16 +19,28 @@ pub enum Stat {
     #[default]
     Mean,
     Max,
+    /// Where the lowest is, metres from the line: the apex of a speed.
+    MinAt,
+    /// Where it first reaches [`stats::PEDAL_ON_PCT`], metres from the
+    /// line: the brake or the throttle going on.
+    OnAt,
 }
 
 impl Stat {
-    pub const ALL: [Stat; 3] = [Stat::Min, Stat::Mean, Stat::Max];
+    pub const ALL: [Stat; 5] = [Stat::Min, Stat::Mean, Stat::Max, Stat::MinAt, Stat::OnAt];
+
+    /// A place on the lap, in metres, not a value of the channel.
+    pub fn is_place(self) -> bool {
+        matches!(self, Stat::MinAt | Stat::OnAt)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Stat::Min => "最小",
             Stat::Mean => "平均",
             Stat::Max => "最大",
+            Stat::MinAt => "最小地点",
+            Stat::OnAt => "踏み始め地点",
         }
     }
 
@@ -37,14 +49,8 @@ impl Stat {
             Stat::Min => "min",
             Stat::Mean => "mean",
             Stat::Max => "max",
-        }
-    }
-
-    fn of(self, s: &stats::Stats) -> f64 {
-        match self {
-            Stat::Min => s.min,
-            Stat::Mean => s.mean,
-            Stat::Max => s.max,
+            Stat::MinAt => "min_at",
+            Stat::OnAt => "on_at",
         }
     }
 }
@@ -67,12 +73,14 @@ impl Column {
             None => (s, None),
         };
         let Some((channel, stat)) = what.split_once(':') else {
-            bail!("列は チャンネル:min|mean|max[@コーナー] で: {s}");
+            bail!(
+                "列は チャンネル:統計[@コーナー] で（統計は min・mean・max・min_at・on_at）: {s}"
+            );
         };
         let stat = Stat::ALL
             .into_iter()
             .find(|k| k.key() == stat.trim())
-            .with_context(|| format!("min・mean・max のどれか: {stat}"))?;
+            .with_context(|| format!("min・mean・max・min_at・on_at のどれか: {stat}"))?;
         let channel = channel.trim();
         if channel.is_empty() {
             bail!("チャンネルがありません: {s}");
@@ -109,14 +117,31 @@ pub struct Values {
 pub fn figure(lap: &LapData, channel: &str, stat: Stat, range: (f64, f64)) -> Option<f64> {
     let values = lap.channel(channel)?;
     let (from, to) = (range.0 * lap.length_m, range.1 * lap.length_m);
-    let inside: Vec<f64> = lap
+    let inside: Vec<(f64, f64)> = lap
         .distance
         .iter()
         .zip(values)
-        .filter(|(d, _)| **d >= from && **d <= to)
-        .map(|(_, v)| *v)
+        .filter(|(d, v)| **d >= from && **d <= to && v.is_finite())
+        .map(|(d, v)| (*d, *v))
         .collect();
-    stats::stats(&inside).map(|s| stat.of(&s))
+    let values: Vec<f64> = inside.iter().map(|(_, v)| *v).collect();
+    match stat {
+        Stat::Min => stats::stats(&values).map(|s| s.min),
+        Stat::Mean => stats::stats(&values).map(|s| s.mean),
+        Stat::Max => stats::stats(&values).map(|s| s.max),
+        // The first of the lowest, where it is flat at the bottom.
+        Stat::MinAt => inside
+            .iter()
+            .fold(None::<(f64, f64)>, |low, &(d, v)| match low {
+                Some((_, l)) if l <= v => low,
+                _ => Some((d, v)),
+            })
+            .map(|(d, _)| d),
+        Stat::OnAt => inside
+            .iter()
+            .find(|(_, v)| *v >= stats::PEDAL_ON_PCT)
+            .map(|(d, _)| *d),
+    }
 }
 
 /// Where a corner of the sheet runs, as lap fractions: from its start to
@@ -152,7 +177,11 @@ pub fn column(store: &SessionStore, sheet: &Sheet, column: &Column) -> Result<Va
         .collect();
     Ok(Values {
         label: column.label(),
-        unit: crate::channels::unit(&column.channel),
+        unit: if column.stat.is_place() {
+            "m"
+        } else {
+            crate::channels::unit(&column.channel)
+        },
         column: column.clone(),
         laps,
     })
@@ -207,7 +236,19 @@ mod tests {
             "速度 最小 T1"
         );
         assert_eq!(Column::parse("speed_kmh:max").unwrap().label(), "速度 最大");
-        assert_eq!(Stat::ALL.map(Stat::label), ["最小", "平均", "最大"]);
+        assert_eq!(
+            Stat::ALL.map(Stat::label),
+            ["最小", "平均", "最大", "最小地点", "踏み始め地点"]
+        );
+        assert_eq!(
+            Stat::ALL.map(Stat::is_place),
+            [false, false, false, true, true]
+        );
+        assert_eq!(
+            Column::parse("speed_kmh:min_at@T1").unwrap().stat,
+            Stat::MinAt
+        );
+        assert_eq!(Column::parse("brake_pct:on_at").unwrap().stat, Stat::OnAt);
         assert_eq!(Stat::default(), Stat::Mean);
     }
 
@@ -227,6 +268,39 @@ mod tests {
         // Only the unknown sample: none.
         assert_eq!(figure(&l, "speed_kmh", Stat::Min, (0.5, 0.5)), None);
         assert_eq!(figure(&l, "rpm", Stat::Min, (0.0, 1.0)), None);
+        // Where: the lowest at 100 m; from 150 m on, the lowest left is at
+        // 300 m (the unknown at 200 m is no value).
+        assert_eq!(
+            figure(&l, "speed_kmh", Stat::MinAt, (0.0, 1.0)),
+            Some(100.0)
+        );
+        assert_eq!(
+            figure(&l, "speed_kmh", Stat::MinAt, (0.375, 1.0)),
+            Some(300.0)
+        );
+        assert_eq!(figure(&l, "speed_kmh", Stat::MinAt, (0.5, 0.5)), None);
+        let mut flat = lap();
+        flat.channels
+            .insert("speed_kmh".into(), vec![90.0, 80.0, 80.0, 85.0, 80.0]);
+        assert_eq!(
+            figure(&flat, "speed_kmh", Stat::MinAt, (0.0, 1.0)),
+            Some(100.0),
+            "the first"
+        );
+        // On: the brake from 5 % on, 4.9 is not yet.
+        let mut brake = lap();
+        brake
+            .channels
+            .insert("brake_pct".into(), vec![0.0, 4.9, 5.0, 80.0, 0.0]);
+        assert_eq!(
+            figure(&brake, "brake_pct", Stat::OnAt, (0.0, 1.0)),
+            Some(200.0)
+        );
+        assert_eq!(
+            figure(&brake, "brake_pct", Stat::OnAt, (0.75, 1.0)),
+            Some(300.0)
+        );
+        assert_eq!(figure(&brake, "brake_pct", Stat::OnAt, (1.0, 1.0)), None);
     }
 
     #[test]

@@ -248,7 +248,11 @@ fn main() {
     // Two columns added: the slowest speed in T1 and the hardest braking,
     // the picker open for a third.
     let sheet = vr_studio::app::load_sheet(&store, id).unwrap();
-    for c in ["speed_kmh:min@T1", "brake_pct:max@T1"] {
+    for c in [
+        "speed_kmh:min@T1",
+        "speed_kmh:min_at@T1",
+        "brake_pct:on_at@T1",
+    ] {
         let c = vr_lab::report::Column::parse(c).unwrap();
         let _ = app.update(Message::ColumnDraft(Some(ColumnDraft {
             channel: Some(c.channel.clone()),
@@ -264,6 +268,7 @@ fn main() {
     let _ = app.update(Message::ColumnDraft(Some(ColumnDraft::default())));
     render("sheet-columns", &app, &theme);
     let _ = app.update(Message::ColumnDraft(None));
+    let _ = app.update(Message::RemoveColumn(0));
     let _ = app.update(Message::RemoveColumn(0));
     let _ = app.update(Message::RemoveColumn(0));
     // The same run as if the car came in at the end of lap 4: a stint
