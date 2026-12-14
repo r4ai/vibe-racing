@@ -256,6 +256,14 @@ fn sheet(out: &mut String, s: &Sheet) {
         if let Some(f) = r.fuel_l {
             line.push_str(&format!(" 燃料 {f:.2} L"));
         }
+        // Where its wheels slid, the kinds that did.
+        if let Some(m) = r.slides_m {
+            for (m, kind) in m.iter().zip(["前輪ロック", "後輪ロック", "空転"]) {
+                if *m > 0.0 {
+                    line.push_str(&format!(" {kind} {m:.0} m"));
+                }
+            }
+        }
         for (on, mark) in [
             (r.first, "1周目"),
             (r.pit, "ピット"),
@@ -363,6 +371,8 @@ mod tests {
         sheet_rows[21].full_throttle = None;
         sheet_rows[21].tyres_c = None;
         sheet_rows[21].fuel_l = None;
+        // Spun and locked the rears, not the fronts: only those told.
+        sheet_rows[21].slides_m = Some([0.0, 4.0, 12.0]);
         sheet_rows[3].first = true;
         let sheet = Sheet {
             session: "s".into(),
@@ -433,7 +443,7 @@ mod tests {
         assert!(b.contains("- L21 "), "{b}");
         assert!(!b.contains("- L2 "), "only the last 20 laps: {b}");
         assert!(
-            b.ends_with("- L22 1:32.200 S 30.000/30.000/-- ピット 黄旗 無効\n\n質問: T1 は？\n"),
+            b.ends_with("- L22 1:32.200 S 30.000/30.000/-- 後輪ロック 4 m 空転 12 m ピット 黄旗 無効\n\n質問: T1 は？\n"),
             "{b}"
         );
         // The reason shows when the lap drove it differently.

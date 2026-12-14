@@ -35,7 +35,7 @@ pub(super) fn sheet_text(s: &vr_lab::Sheet) -> String {
         }
         let share = |v: Option<f64>| v.map_or("--".into(), |v| format!("{:.1}%", v * 100.0));
         out.push_str(&format!(
-            "lap {} {} {} | S {} | top {} min {} | full {} brake {} coast {} | fuel {} | tyres {}{}\n",
+            "lap {} {} {} | S {} | top {} min {} | full {} brake {} coast {} | fuel {} | tyres {}{}{}\n",
             r.lap,
             r.time_s.map_or("--".into(), fmt_lap),
             r.gap_s.map_or("--".into(), |g| format!("{g:+.3}")),
@@ -51,6 +51,13 @@ pub(super) fn sheet_text(s: &vr_lab::Sheet) -> String {
                 .map(|v| num(*v, 0))
                 .collect::<Vec<_>>()
                 .join("/")),
+            // Metres the fronts and rears locked and the rears spun.
+            r.slides_m.map_or(String::new(), |m| format!(
+                " | slid lock front {} rear {} spin {} m",
+                num(m[0], 0),
+                num(m[1], 0),
+                num(m[2], 0)
+            )),
             if flags.is_empty() {
                 String::new()
             } else {

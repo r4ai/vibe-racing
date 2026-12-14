@@ -1121,9 +1121,11 @@ mod tests {
         bare.full_throttle = None;
         bare.braking = None;
         bare.coasting = None;
+        let mut slid = row(3, Some(91.25), true);
+        slid.slides_m = Some([1.0, 0.0, 12.4]);
         let mut s = vr_lab::Sheet {
             session: "s".into(),
-            rows: vec![row(2, Some(90.0), false), row(3, Some(91.25), true), bare],
+            rows: vec![row(2, Some(90.0), false), slid, bare],
             best_s: Some(90.0),
             sector_starts: vr_lab::sheet::THIRDS.to_vec(),
             game_sectors: false,
@@ -1140,7 +1142,7 @@ mod tests {
             sheet_text(&s),
             "s\n\
              lap 2 1:30.000 +0.000 | S 30.000 29.500 30.500 | top 251 min 79 | full 55.5% brake 12.4% coast 4.6% | fuel 2.51 | tyres 88/90/80/81 | first\n\
-             lap 3 1:31.250 +1.250 | S 30.000 29.500 31.750 | top 251 min 79 | full 55.5% brake 12.4% coast 4.6% | fuel 2.51 | tyres 88/90/80/81 | pit invalid caution\n\
+             lap 3 1:31.250 +1.250 | S 30.000 29.500 31.750 | top 251 min 79 | full 55.5% brake 12.4% coast 4.6% | fuel 2.51 | tyres 88/90/80/81 | slid lock front 1 rear 0 spin 12 m | pit invalid caution\n\
              lap 4 -- -- | S 30.000 29.500 -- | top -- min 79 | full -- brake -- coast -- | fuel 2.51 | tyres --\n\
              best 1:30.000 | best sectors 30.000 29.500 30.500 | ideal 1:30.000 | ideal by corner 1:29.500\n"
         );
