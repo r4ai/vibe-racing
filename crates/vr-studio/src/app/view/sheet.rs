@@ -143,23 +143,29 @@ impl App {
                 .position(|c| *c == v.column)
                 .unwrap_or(k);
             header = header.push(tooltip(
-                // The channel over what is read of it, where, and in what.
+                // Where and the channel, over what is read of it and in what.
                 iced::widget::mouse_area(
                     column![
-                        text(vr_lab::channels::info(&v.column.channel).label)
-                            .size(scale::NOTE)
-                            .style(muted),
                         text(
                             [
-                                v.column.stat.label(),
                                 v.column.corner.as_deref().unwrap_or(""),
-                                v.unit
+                                &vr_lab::channels::info(&v.column.channel).label
                             ]
                             .iter()
                             .filter(|p| !p.is_empty())
                             .copied()
                             .collect::<Vec<_>>()
                             .join(" ")
+                        )
+                        .size(scale::NOTE)
+                        .style(muted),
+                        text(
+                            [v.column.stat.label(), v.unit]
+                                .iter()
+                                .filter(|p| !p.is_empty())
+                                .copied()
+                                .collect::<Vec<_>>()
+                                .join(" ")
                         )
                         .size(scale::NOTE)
                         .style(muted),
@@ -928,6 +934,7 @@ pub(super) fn figure_chart<'a>(
             joined,
             from_zero: false,
             band: figure.band,
+            span: crate::scatter::least_span(figure.unit),
             cache,
         })
         .width(Fill)
@@ -1007,6 +1014,7 @@ pub(super) fn lap_times_chart<'a>(
             joined,
             from_zero: false,
             band: None,
+            span: None,
             cache,
         })
         .width(Fill)

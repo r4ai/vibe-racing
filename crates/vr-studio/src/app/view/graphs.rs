@@ -188,6 +188,7 @@ impl App {
             joined: 0,
             from_zero: false,
             band: None,
+            span: None,
             cache: &self.scatter_cache,
         };
         let mut legend = row![].spacing(12);
@@ -339,6 +340,7 @@ impl App {
                 ),
                 _ => std::borrow::Cow::Owned(painted),
             },
+            stretch_width: if self.paint == Paint::Slip { 8.0 } else { 3.0 },
             cache: &self.map_cache,
             on_pick: Box::new(Message::Pick),
         };
@@ -554,15 +556,40 @@ impl App {
                         .into(),
                 );
             }
+            // Each kind's metres for each lap shown, in its color: the map
+            // paints the reference's.
+            let metres: Vec<[Option<f64>; 3]> = v
+                .overlay
+                .laps
+                .iter()
+                .take(3)
+                .map(|l| {
+                    crate::map::slides(l, &v.overlay.grid)
+                        .map(|(_, r)| r.map(|r| r.iter().map(|(a, b)| b - a).sum::<f64>()))
+                })
+                .collect();
+            let kind_of = |name: &str| {
+                crate::map::SLIDES
+                    .iter()
+                    .position(|n| *n == name)
+                    .unwrap_or(0)
+            };
             let items = kinds
                 .into_iter()
-                .fold(row![].spacing(12), |r, (name, c, runs)| {
-                    // Nothing slides: said so, not "-0 m".
-                    let m = if runs.is_empty() {
-                        "なし".to_string()
-                    } else {
-                        format!("{:.0} m", runs.iter().map(|(a, b)| b - a).sum::<f64>())
-                    };
+                .fold(row![].spacing(12), |r, (name, c, _)| {
+                    let j = kind_of(name);
+                    let figures = metres
+                        .iter()
+                        .enumerate()
+                        .fold(row![].spacing(6), |f, (k, m)| {
+                            // Nothing slides: said so, not "-0 m".
+                            let t = match m[j] {
+                                Some(m) if m > 0.0 => format!("{m:.0} m"),
+                                Some(_) => "なし".to_string(),
+                                None => "—".to_string(),
+                            };
+                            f.push(text(t).size(scale::NOTE).color(palette::lap(&v.colors, k)))
+                        });
                     r.push(
                         row![
                             container(Space::new().width(14).height(8)).style(move |_: &Theme| {
@@ -571,7 +598,8 @@ impl App {
                                     ..Default::default()
                                 }
                             }),
-                            text(format!("{name} {m}")).size(scale::NOTE),
+                            text(name).size(scale::NOTE),
+                            figures,
                         ]
                         .spacing(4)
                         .align_y(Center),
@@ -580,9 +608,8 @@ impl App {
             return Some(
                 items
                     .push(
-                        text(v.names.first()?.clone())
-                            .size(scale::NOTE)
-                            .style(muted),
+                        (v.names.len() == 1)
+                            .then(|| text(v.names[0].clone()).size(scale::NOTE).style(muted)),
                     )
                     .align_y(Center)
                     .wrap()

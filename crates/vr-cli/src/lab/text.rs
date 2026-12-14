@@ -85,7 +85,7 @@ pub(super) fn sheet_text(s: &vr_lab::Sheet) -> String {
     out
 }
 
-/// Columns added to the sheet, a line each: `速度 最小 T1 (km/h): 2 81 · 3 80`.
+/// Columns added to the sheet, a line each: `T1 速度 最小 (km/h): 2 81 · 3 80`.
 pub(super) fn columns_text(columns: &[vr_lab::report::Values]) -> String {
     columns
         .iter()

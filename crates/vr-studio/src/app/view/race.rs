@@ -184,6 +184,7 @@ impl App {
                     joined: 2 * RUNS,
                     from_zero: true,
                     band: None,
+                    span: None,
                     cache: &self.gaps_cache,
                 })
                 .width(Fill)

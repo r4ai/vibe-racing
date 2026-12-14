@@ -18,7 +18,7 @@ impl App {
             self.view.as_ref().map(|v| {
                 column![
                     scale::title("車高とダンパー"),
-                    platform_body(v.platform.as_ref(), narrow)
+                    platform_body(v.platform.as_ref(), &v.names, narrow)
                 ]
                 .spacing(8)
             })
@@ -249,6 +249,7 @@ fn corner_change<'a>(
 /// changes.
 pub(super) fn platform_body<'a>(
     p: Option<&vr_lab::platform::Platform>,
+    names: &[String],
     narrow: bool,
 ) -> Element<'a, Message> {
     use vr_lab::lap::{SPEED_BANDS, WHEELS};
@@ -330,42 +331,64 @@ pub(super) fn platform_body<'a>(
         let floor = p.bottom_m[k]
             .filter(|m| *m > 0.0)
             .map(|m| format!("底づき {m:.0} m"));
+        // The time in each zone, as i2 lists it beside the histogram.
+        let zones = format!(
+            "伸び速 {:.0}%  伸び {:.0}%  縮み {:.0}%  縮み速 {:.0}%",
+            d.share[0] * 100.0,
+            d.share[1] * 100.0,
+            d.share[2] * 100.0,
+            d.share[3] * 100.0
+        );
         Some(
-            column![
-                row![text(WHEELS[k].1).size(scale::NOTE)]
-                    .push(Space::new().width(Fill))
-                    .push(floor.map(|f| text(f).size(scale::NOTE).style(muted))),
-                bars,
+            row![
+                text(WHEELS[k].1).size(scale::NOTE).width(28),
+                column![
+                    bars,
+                    text(zones)
+                        .size(scale::NOTE)
+                        .font(font::mono())
+                        .style(muted)
+                ]
+                .push(floor.map(|f| text(f).size(scale::NOTE).style(muted)))
+                .spacing(2)
+                .width(Fill),
             ]
-            .spacing(2)
+            .spacing(4)
             .width(Fill)
             .into(),
         )
     };
-    let axis = row![
-        text(format!("← 伸び {HIST_MMS:.0}"))
-            .size(scale::NOTE)
-            .style(muted)
-            .width(Fill),
-        text("0").size(scale::NOTE).style(muted),
-        text(format!("{HIST_MMS:.0} 縮み →"))
-            .size(scale::NOTE)
-            .style(muted)
-            .width(Fill)
-            .align_x(iced::alignment::Horizontal::Right),
-    ];
+    let axis = || {
+        row![
+            Space::new().width(32),
+            text(format!("← 伸び {HIST_MMS:.0}"))
+                .size(scale::NOTE)
+                .style(muted)
+                .width(Fill),
+            text("0 mm/s").size(scale::NOTE).style(muted),
+            text(format!("{HIST_MMS:.0} 縮み →"))
+                .size(scale::NOTE)
+                .style(muted)
+                .width(Fill)
+                .align_x(iced::alignment::Horizontal::Right),
+        ]
+    };
+    // Laid out as the car, fronts above the rears; one under the other
+    // where too narrow for two.
     let dampers = if narrow {
-        (0..4).fold(column![].spacing(6), |c, k| c.push(wheel(k)))
+        (0..4)
+            .fold(column![].spacing(6), |c, k| c.push(wheel(k)))
+            .push(axis())
     } else {
         column![
             row![].push(wheel(0)).push(wheel(1)).spacing(12),
             row![].push(wheel(2)).push(wheel(3)).spacing(12),
+            row![axis(), axis()].spacing(12),
         ]
         .spacing(6)
-    }
-    .push(axis);
+    };
     let note = read_as(
-        "車高は速度帯ごとの平均",
+        format!("{} · 車高は速度帯ごとの平均", names.join("・")),
         format!(
             "車高は速度帯ごとの時間平均。ダンパーは動いていた時間の割合を {:.0} mm/s ごとに、{:.0} mm/s 以上は両端にまとめて。濃い所が {:.0} mm/s 以上（路面と縁石）。床は車高 {:.0} mm 以下",
             BIN_MMS,

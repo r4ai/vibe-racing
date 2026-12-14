@@ -711,6 +711,7 @@ impl App {
                         joined: 0,
                         from_zero: false,
                         band: None,
+                        span: None,
                         cache: &p.cache,
                     })
                     .width(Fill)
@@ -728,6 +729,7 @@ impl App {
                     color: palette::LAPS[1],
                     labels: &[],
                     stretches: std::borrow::Cow::Borrowed(&[]),
+                    stretch_width: 3.0,
                     cache: &p.cache,
                     on_pick: Box::new(move |m| {
                         Message::BoardGraph(pid.clone(), Interaction::Hover(Some(m)))
@@ -956,7 +958,7 @@ impl App {
                 .into()
             }),
             Node::Platform { .. } => lap_panel(&|p: &'a LapPanel| {
-                column![platform_body(p.platform.as_ref(), narrow),]
+                column![platform_body(p.platform.as_ref(), &p.names, narrow),]
                     .spacing(8)
                     .into()
             }),
@@ -1410,6 +1412,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
         color: palette::EVEN,
         labels: &p.labels,
         stretches: std::borrow::Cow::Borrowed(&p.heat),
+        stretch_width: 3.0,
         cache: &p.cache,
         on_pick: Box::new(move |m| {
             let at = rows
