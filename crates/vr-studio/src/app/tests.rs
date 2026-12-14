@@ -1473,6 +1473,18 @@ fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
         b.contains("セットアップ変更:\n- ArbBlades old → 3\n"),
         "{b}"
     );
+    // ... and how each corner's best moved, for the sheet of this session.
+    const CORNERS: &str = "コーナーごとの最速の差";
+    assert!(!b.contains(CORNERS), "no corners in this sheet");
+    let kept = app.sheet.clone();
+    let mut now = load_sheet(&app.store, ID).unwrap();
+    now.corner_names = vec!["T1".into()];
+    now.best_corners = vec![Some(1.5)];
+    app.sheet = Some(*now);
+    assert!(app.brief("x").contains(CORNERS), "{}", app.brief("x"));
+    app.sheet.as_mut().unwrap().session = "other".into();
+    assert!(!app.brief("x").contains(CORNERS));
+    app.sheet = kept;
 
     // A lap of the log opens in the graphs against the reference.
     let reference = app.picked[0].clone();
