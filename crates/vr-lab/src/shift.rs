@@ -566,6 +566,14 @@ mod tests {
         // A lap of the pool is never the lap read, and the laps shown count once.
         let more = [trace(&b).unwrap()];
         assert!(gearing(&[&a, &b], 2, Some(("s", &more))).is_none());
+        // A lap shown is not read again from the pool of its session...
+        assert_eq!(gearing(&[&a, &b], 1, Some(("s", &more))).unwrap().laps, 2);
+        // ...though the same lap number of another session is,
+        assert_eq!(gearing(&[&a, &b], 1, Some(("t", &more))).unwrap().laps, 3);
+        // and so is another lap of the same session.
+        let mut c = trace(&b).unwrap();
+        c.lap = 7;
+        assert_eq!(gearing(&[&a, &b], 1, Some(("s", &[c]))).unwrap().laps, 3);
         assert_eq!(
             gearing(&[&a], 0, Some(("s", &more)))
                 .unwrap()
