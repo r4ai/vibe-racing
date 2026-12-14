@@ -1102,5 +1102,28 @@ mod tests {
         );
         s.game_sectors = true;
         assert!(sheet_text(&s).starts_with("s | game sectors\nlap 2 "));
+        // A named track: the corners in a block of their own.
+        s.corner_names = vec!["T1".into(), "T2".into()];
+        s.best_corners = vec![Some(10.0), Some(20.0)];
+        for (r, c) in s.rows.iter_mut().zip([
+            [Some(10.0), Some(20.0)],
+            [Some(11.0), Some(21.0)],
+            [Some(10.5), None],
+        ]) {
+            r.corners = c.to_vec();
+        }
+        assert!(
+            sheet_text(&s).ends_with(
+                "ideal by corner 1:29.500\n\
+                 corners (exit to exit) T1 T2\n\
+                 lap 2 corners 10.000 20.000\n\
+                 lap 3 corners 11.000 21.000\n\
+                 lap 4 corners 10.500 --\n\
+                 best corners 10.000 20.000\n\
+                 mean loss 0.250 0.000\n"
+            ),
+            "{}",
+            sheet_text(&s)
+        );
     }
 }

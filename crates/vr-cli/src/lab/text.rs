@@ -66,6 +66,22 @@ pub(super) fn sheet_text(s: &vr_lab::Sheet) -> String {
         s.ideal_s.map_or("--".into(), fmt_lap),
         s.ideal_by_corner_s.map_or("--".into(), fmt_lap)
     ));
+    // A named track: each lap's corners, each from the exit before.
+    if !s.corner_names.is_empty() {
+        let line = |v: &[Option<f64>]| v.iter().map(|v| opt(*v, 3)).collect::<Vec<_>>().join(" ");
+        out.push_str(&format!(
+            "corners (exit to exit) {}\n",
+            s.corner_names.join(" ")
+        ));
+        for r in &s.rows {
+            out.push_str(&format!("lap {} corners {}\n", r.lap, line(&r.corners)));
+        }
+        out.push_str(&format!("best corners {}\n", line(&s.best_corners)));
+        out.push_str(&format!(
+            "mean loss {}\n",
+            line(&vr_lab::sheet::corner_losses(s))
+        ));
+    }
     out
 }
 
