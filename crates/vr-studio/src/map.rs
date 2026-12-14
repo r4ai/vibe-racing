@@ -307,6 +307,12 @@ mod tests {
             painted(&d, &gap, 5.0, None),
             vec![(0.0, 5.0, 0.125), (5.0, 10.0, 0.25), (15.0, 20.0, 1.0)]
         );
+        // A lap read from 100 m: the pieces cover 100–120 m, no more.
+        let late = d.map(|x| x + 100.0);
+        assert_eq!(
+            painted(&late, &v, 10.0, None),
+            vec![(100.0, 110.0, 0.25), (110.0, 120.0, 0.75)]
+        );
         assert!(painted(&d, &[1.0; 5], 10.0, None).is_empty());
         assert!(painted(&[], &[], 10.0, None).is_empty());
         assert!(painted(&d, &v, 0.0, None).is_empty());
