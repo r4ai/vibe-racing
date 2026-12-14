@@ -2412,6 +2412,8 @@ fn the_setup_tab_reads_the_changes_up_of_the_laps_shown() {
     let p = board::panel(&node, vec![key(3), key(2)], &app.data, &[], ID, None, None).unwrap();
     assert_eq!(p.gearing.unwrap().gearing.shifts, shown.shifts);
     // The second lap shown is the one read, against the first.
+    let read = vr_lab::shift::gearing(&[&app.data[&key(3)], &app.data[&key(2)]], 1, None);
+    assert_eq!(read.unwrap().gearing.shifts, shown.shifts);
     assert_eq!(shown.shifts[0].gear, 2);
     assert_ne!(shown.shifts[0].rpm, 0.0);
     assert!(shown.shifts.iter().all(|s| s.reference_rpm.is_some()));
@@ -2448,6 +2450,12 @@ fn the_setup_tab_reads_the_changes_up_of_the_laps_shown() {
     // Another session opened: its own traces, read again.
     let _ = app.update(Message::Opened(Ok(open_session(&app.store, ID).unwrap())));
     assert_eq!(traces(&app), None);
+    // One lap alone: read against itself.
+    settle(&mut app);
+    let _ = app.update(Message::ShowStop(vec![key(3)], None));
+    settle(&mut app);
+    let alone = g(&app).gearing;
+    assert!(alone.shifts.iter().all(|s| s.reference_rpm == Some(s.rpm)));
 }
 
 #[test]
@@ -2458,6 +2466,8 @@ fn revs_against_speed_are_a_series_a_gear() {
     let _ = app.update(Message::Library(load_library(&app.store)));
     let _ = app.update(Message::Opened(Ok(open_session(&app.store, ID).unwrap())));
     settle(&mut app);
+    // The gear left out of the traces: the pair reads it all the same.
+    app.channels.retain(|c| c != "gear");
     let _ = app.update(Message::ShowStop(vec![key(3), key(2)], None));
     settle(&mut app);
     assert!(
@@ -2484,6 +2494,8 @@ fn revs_against_speed_are_a_series_a_gear() {
     let thin = app.gear_points(100);
     for ((g, a), (h, b)) in all.iter().zip(&thin) {
         assert_eq!(g, h);
+        // Unthinned, the whole gear: it runs from one speed to another.
+        assert_ne!(a.first(), a.last());
         assert_eq!(b.len(), (a.len() * 100 / total).max(1));
         assert_eq!(b[0], a[0]);
         // Spread over the gear, the last kept as far on as the first.
