@@ -468,7 +468,7 @@ impl App {
 
     /// What the driver said in this session, a line each: a press shows
     /// it on the graphs, × forgets it.
-    fn notes_list(&self, v: &View) -> Option<Element<'_, Message>> {
+    fn notes_list(&self) -> Option<Element<'_, Message>> {
         if self.notes.is_empty() {
             return None;
         }
@@ -477,8 +477,10 @@ impl App {
             .iter()
             .enumerate()
             .fold(column![].spacing(2), |c, (k, n)| {
-                let at = crate::app::stretch_at(&v.marks, n.at_m)
-                    .map_or_else(|| format!("{:.0} m", n.at_m), str::to_string);
+                // The corner and the part of it said about.
+                let at = self
+                    .place_of(n.at_m)
+                    .unwrap_or_else(|| format!("{:.0} m", n.at_m));
                 // Where and what about on a line, the words under it.
                 let head = row![
                     text(format!("L{} {at}", n.lap))
@@ -758,7 +760,7 @@ impl App {
                 .style(muted)
             }));
         }
-        let summary = summary.push(self.notes_list(v));
+        let summary = summary.push(self.notes_list());
         // The whole lap, or the stretch zoomed on.
         let window: Element<'_, Message> = scroll_area(container(self.window_panel(v)).padding(12))
             .height(Fill)

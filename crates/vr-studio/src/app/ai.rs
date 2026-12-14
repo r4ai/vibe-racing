@@ -62,13 +62,7 @@ impl App {
             notes: self
                 .notes
                 .iter()
-                .map(|n| {
-                    let corner = self
-                        .view
-                        .as_ref()
-                        .and_then(|v| super::stretch_at(&v.marks, n.at_m));
-                    n.told_in(corner)
-                })
+                .map(|n| n.told_in(self.place_of(n.at_m).as_deref()))
                 .collect(),
             follow_ups: self.follow_ups().iter().map(|f| f.told()).collect(),
             targets: self.targets.clone(),

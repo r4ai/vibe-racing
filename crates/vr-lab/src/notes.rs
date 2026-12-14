@@ -195,6 +195,22 @@ pub fn sort(notes: &mut [Note]) {
     notes.sort_by(|a, b| a.lap.cmp(&b.lap).then(a.at_m.total_cmp(&b.at_m)));
 }
 
+/// Metres either side of the apex that are the apex, not the way in or
+/// out.
+pub const APEX_M: f64 = 25.0;
+
+/// Where in a corner a place is, against its apex (the lowest speed):
+/// 進入, 頂点 or 立ち上がり, as drivers tell balance.
+pub fn phase(at: f64, apex: f64) -> &'static str {
+    if at < apex - APEX_M {
+        "進入"
+    } else if at > apex + APEX_M {
+        "立ち上がり"
+    } else {
+        "頂点"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,6 +288,14 @@ mod tests {
             note(3, 1234.4, Tag::Under, "入口で逃げる").told_in(Some("T3")),
             "L3 1234 m（T3）アンダー 入口で逃げる"
         );
+    }
+
+    #[test]
+    fn a_place_in_a_corner_is_told_against_its_apex() {
+        assert_eq!(phase(74.0, 100.0), "進入");
+        assert_eq!(phase(75.0, 100.0), "頂点");
+        assert_eq!(phase(125.0, 100.0), "頂点");
+        assert_eq!(phase(126.0, 100.0), "立ち上がり");
     }
 
     #[test]

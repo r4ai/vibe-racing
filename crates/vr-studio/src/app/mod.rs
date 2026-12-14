@@ -1065,6 +1065,23 @@ impl App {
             .collect()
     }
 
+    /// Where a place on the graphs is: its stretch, and in a corner the
+    /// part of it against the reference lap's apex (`T4 立ち上がり`).
+    pub fn place_of(&self, at: f64) -> Option<String> {
+        let v = self.view.as_ref()?;
+        let corner = stretch_at(&v.marks, at)?;
+        let k = v.marks.iter().position(|(n, _)| n == corner)?;
+        let lap = self.data.get(v.keys.first()?)?;
+        let from = v.marks[k].1;
+        let to = v.marks.get(k + 1).map_or(lap.length_m, |m| m.1);
+        let range = (from / lap.length_m, to / lap.length_m);
+        let apex = vr_lab::report::figure(lap, "speed_kmh", vr_lab::report::Stat::MinAt, range);
+        Some(match apex {
+            Some(a) => format!("{corner} {}", vr_lab::notes::phase(at, a)),
+            None => corner.to_string(),
+        })
+    }
+
     fn load_targets(&mut self, session: &str) -> Vec<String> {
         vr_lab::targets::load(self.store.dir(), session).unwrap_or_else(|e| {
             self.error = Some(e);

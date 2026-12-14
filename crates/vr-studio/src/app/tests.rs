@@ -2784,7 +2784,8 @@ fn the_driver_says_what_the_car_did_where() {
     // In the brief, with the stretch said in.
     let brief = app.brief("どう？");
     let v = app.view.as_ref().unwrap();
-    let at = match super::stretch_at(&v.marks, 813.0) {
+    let _ = v;
+    let at = match app.place_of(813.0) {
         Some(c) => format!("813 m（{c}）"),
         None => "813 m ".into(),
     };
@@ -2795,8 +2796,29 @@ fn the_driver_says_what_the_car_did_where() {
     // Said in a stretch of the graphs: named.
     app.view.as_mut().unwrap().marks = vec![("T4".into(), 700.0)];
     let brief = app.brief("どう？");
+    let place = app.place_of(813.0).unwrap();
+    assert!(place.starts_with("T4 "), "{place}");
+    // The part of the corner against the reference lap's lowest speed in
+    // it, up to the next stretch.
+    app.view.as_mut().unwrap().marks = vec![("T4".into(), 700.0), ("T5".into(), 1000.0)];
+    let lap = &app.data[&app.view.as_ref().unwrap().keys[0]];
+    let len = lap.length_m;
+    let apex = vr_lab::report::figure(
+        lap,
+        "speed_kmh",
+        vr_lab::report::Stat::MinAt,
+        (700.0 / len, 1000.0 / len),
+    )
+    .unwrap();
+    for at in [701.0, 813.0, 999.0] {
+        assert_eq!(
+            app.place_of(at),
+            Some(format!("T4 {}", vr_lab::notes::phase(at, apex)))
+        );
+    }
+    assert_eq!(app.place_of(699.0), None, "before every stretch");
     assert!(
-        brief.contains("- L3 813 m（T4）オーバー 出口でリアが出る\n"),
+        brief.contains(&format!("- L3 813 m（{place}）オーバー 出口でリアが出る\n")),
         "{brief}"
     );
     // A press on one: the graphs on it, the cursor where it was said.
