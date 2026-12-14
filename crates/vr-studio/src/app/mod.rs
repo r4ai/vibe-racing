@@ -1383,12 +1383,19 @@ impl App {
                             self.sheet = Some(*s);
                             self.trend_cache.clear();
                             // The columns added, read again off this
-                            // session's laps.
+                            // session's laps; a corner this track does
+                            // not have is left out here, kept for the next.
                             self.column_values.clear();
+                            let here = |c: &vr_lab::report::Column| {
+                                self.sheet.as_ref().is_some_and(|s| {
+                                    vr_lab::report::range(s, c.corner.as_deref()).is_some()
+                                })
+                            };
                             let tasks: Vec<_> = self
                                 .columns
                                 .clone()
                                 .into_iter()
+                                .filter(here)
                                 .map(|c| self.read_column(c))
                                 .collect();
                             return Task::batch(tasks);

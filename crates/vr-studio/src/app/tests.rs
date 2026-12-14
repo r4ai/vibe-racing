@@ -691,6 +691,14 @@ fn the_studio_follows_what_the_engineer_does() {
     assert_eq!(order(&app), [brake], "taken off before it was read");
     let _ = app.update(Message::ColumnValues(ID.into(), Err("no".into())));
     assert_eq!(app.error.as_deref(), Some("no"));
+    // On a sheet read again, each column is read again, but a corner the
+    // track does not have is left out without an error.
+    app.columns
+        .push(Column::parse("speed_kmh:min@T99").unwrap());
+    let corners = app.sheet.as_ref().unwrap().corner_names.len();
+    let again = app.update(Message::Sheet(ID.into(), load_sheet(&app.store, ID)));
+    assert_eq!(again.units(), 1, "brake only; {corners} corners");
+    app.columns.pop();
     let _ = app.update(Message::RemoveColumn(0));
     app.error = None;
     // A corner of the sheet opens in the graphs: the lap over the one
