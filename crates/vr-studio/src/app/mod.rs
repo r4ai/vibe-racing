@@ -206,6 +206,63 @@ impl Mode {
     }
 }
 
+/// What the chart of the run sheet draws over the laps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Plot {
+    #[default]
+    Time,
+    MinSpeed,
+    TopSpeed,
+    Fuel,
+    FullThrottle,
+    Tyres,
+}
+
+impl Plot {
+    pub const ALL: [Plot; 6] = [
+        Plot::Time,
+        Plot::MinSpeed,
+        Plot::TopSpeed,
+        Plot::Fuel,
+        Plot::FullThrottle,
+        Plot::Tyres,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Plot::Time => "タイム",
+            Plot::MinSpeed => "最低速度",
+            Plot::TopSpeed => "最高速度",
+            Plot::Fuel => "消費",
+            Plot::FullThrottle => "全開",
+            Plot::Tyres => "タイヤ温度",
+        }
+    }
+
+    pub fn unit(self) -> &'static str {
+        match self {
+            Plot::Time => "",
+            Plot::MinSpeed | Plot::TopSpeed => "km/h",
+            Plot::Fuel => "L",
+            Plot::FullThrottle => "%",
+            Plot::Tyres => "°C",
+        }
+    }
+
+    /// The figure of a lap, for one line (the tyres draw a line a wheel:
+    /// `wheel` picks one).
+    pub fn of(self, r: &vr_lab::sheet::SheetRow, wheel: usize) -> Option<f64> {
+        match self {
+            Plot::Time => r.time_s,
+            Plot::MinSpeed => r.min_kmh,
+            Plot::TopSpeed => r.top_kmh,
+            Plot::Fuel => r.fuel_l,
+            Plot::FullThrottle => r.full_throttle.map(|f| f * 100.0),
+            Plot::Tyres => r.tyres_c.map(|t| t[wheel.min(3)]),
+        }
+    }
+}
+
 /// What the map of the graphs is colored by: the time lost in each
 /// stretch, or a channel of the reference lap along it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -375,6 +432,8 @@ pub enum Message {
     ByLoss(bool),
     /// What the map of the graphs is colored by.
     Paint(Paint),
+    /// What the run sheet's chart draws.
+    Plot(Plot),
     /// Graphs against the reference lap's time, not distance.
     TimeAxis(bool),
     Nav(Nav),
@@ -599,6 +658,7 @@ pub struct App {
     /// The stretches by time lost instead of round the lap.
     pub by_loss: bool,
     pub paint: Paint,
+    pub plot: Plot,
     pub time_axis: bool,
     /// Where the AI is shown.
     pub ai: Ai,
@@ -766,6 +826,7 @@ impl App {
             pinned: None,
             by_loss: true,
             paint: Paint::default(),
+            plot: Plot::default(),
             time_axis: false,
             ai: Ai::Closed,
             dash: None,
@@ -1238,6 +1299,10 @@ impl App {
                 self.rebuild();
             }
             Message::ByLoss(on) => self.by_loss = on,
+            Message::Plot(p) => {
+                self.plot = p;
+                self.trend_cache.clear();
+            }
             Message::Paint(p) => {
                 self.paint = p;
                 self.map_cache.clear();

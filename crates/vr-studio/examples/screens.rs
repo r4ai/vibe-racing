@@ -15,7 +15,7 @@ use vr_engine::{RaceState, SessionRecord, SourceKind};
 use vr_replay::{SynthConfig, synth_frames};
 use vr_server::SessionStore;
 use vr_server::lake::Writer;
-use vr_studio::app::{Ai, App, Message, Mode as Show, Paint, Pair, Panel, Preset, Screen};
+use vr_studio::app::{Ai, App, Message, Mode as Show, Paint, Pair, Panel, Plot, Preset, Screen};
 use vr_studio::graph::Interaction;
 
 fn settings() -> iced::Settings {
@@ -230,6 +230,10 @@ fn main() {
 
     let _ = app.update(Message::Mode(Show::Sheet));
     render("sheet", &app, &theme);
+    // The tyre temperatures of the run, a line a wheel.
+    let _ = app.update(Message::Plot(Plot::Tyres));
+    render("sheet-tyres", &app, &theme);
+    let _ = app.update(Message::Plot(Plot::Time));
     // The same run as if the car came in at the end of lap 4: a stint
     // each side of the stop.
     let mut stopped = vr_studio::app::load_sheet(&store, id).unwrap();

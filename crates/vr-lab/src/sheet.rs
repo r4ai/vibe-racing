@@ -261,10 +261,16 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
 /// the pace and how it fades with tyres and fuel, then the others (the
 /// first lap, pits, flags), which are drawn but are no pace.
 pub fn trend(rows: &[SheetRow]) -> [Vec<(f64, f64)>; 2] {
+    over_laps(rows, |r| r.time_s)
+}
+
+/// Any figure of the sheet over the run, as [`trend`] gives the times:
+/// (lap, value) for the clean laps, then the others.
+pub fn over_laps(rows: &[SheetRow], f: impl Fn(&SheetRow) -> Option<f64>) -> [Vec<(f64, f64)>; 2] {
     let mut out = [Vec::new(), Vec::new()];
     for r in rows {
-        if let Some(t) = r.time_s {
-            out[usize::from(!r.clean)].push((f64::from(r.lap), t));
+        if let Some(v) = f(r) {
+            out[usize::from(!r.clean)].push((f64::from(r.lap), v));
         }
     }
     out
@@ -445,6 +451,21 @@ mod tests {
         let empty = of("s", vec![]);
         assert_eq!((empty.best_sectors.len(), empty.ideal_s), (0, None));
         assert!(!empty.game_sectors && empty.sector_starts == THIRDS);
+    }
+
+    #[test]
+    fn any_figure_runs_over_the_laps_as_the_times_do() {
+        let rows = (1..=3)
+            .map(|l| row(&record(l, Some(92.0)), None, &THIRDS))
+            .collect();
+        let mut sheet = of("s", rows);
+        sheet.rows[0].fuel_l = Some(2.5);
+        sheet.rows[1].fuel_l = Some(2.25);
+        sheet.rows[2].fuel_l = None;
+        assert_eq!(
+            over_laps(&sheet.rows, |r| r.fuel_l),
+            [vec![(2.0, 2.25)], vec![(1.0, 2.5)]]
+        );
     }
 
     #[test]

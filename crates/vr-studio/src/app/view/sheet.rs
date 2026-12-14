@@ -239,9 +239,20 @@ impl App {
         // Below the table: the lap times beside the pace in figures, as a
         // timing screen sets them, so neither takes a whole width.
         let pace = vr_lab::pace::pace(&s.rows);
-        if let Some(t) = lap_times_chart(s, &self.trend_cache, 220.0) {
+        // Any figure of the sheet over the laps, the times first: the
+        // tyres or the fuel build over a stint as the times do.
+        let plots = Plot::ALL.into_iter().fold(
+            toggle_group(&[self.plot], Message::Plot).size(shadcn_iced::toggle::Size::Sm),
+            |g, p| g.label(p, p.label()),
+        );
+        let drawn = if self.plot == Plot::Time {
+            lap_times_chart(s, &self.trend_cache, 220.0).map(|t| (lap_times_legend(s), t))
+        } else {
+            figure_chart(s, self.plot, &self.trend_cache).map(|t| (figure_legend(self.plot), t))
+        };
+        if let Some((legend, t)) = drawn {
             let chart = column![
-                lap_times_legend(s),
+                row![plots, Space::new().width(16), legend].align_y(Center),
                 t.height(if many {
                     iced::Length::Fixed(220.0)
                 } else {
@@ -415,6 +426,88 @@ pub(super) fn lap_times_legend<'a>(s: &Sheet) -> Element<'a, Message> {
         .push(dot(Color::from_rgb8(0xd4, 0xd4, 0xd8), "除外周"))
         .spacing(16)
         .into()
+}
+
+/// What a figure's chart draws: the figure of the counted laps, the
+/// others as points; the tyres a line a wheel.
+pub(super) fn figure_legend<'a>(plot: Plot) -> Element<'a, Message> {
+    if plot == Plot::Tyres {
+        return vr_lab::lap::WHEELS
+            .iter()
+            .enumerate()
+            .fold(row![].spacing(16), |r, (k, w)| {
+                r.push(swatch(crate::palette::LAPS[k + 1], w.1))
+            })
+            .align_y(Center)
+            .into();
+    }
+    row![
+        swatch(Color::from_rgb8(0xfa, 0xfa, 0xfa), plot.label()),
+        dot(Color::from_rgb8(0xd4, 0xd4, 0xd8), "除外周"),
+    ]
+    .spacing(16)
+    .align_y(Center)
+    .into()
+}
+
+/// A figure of the sheet over the laps: the counted laps joined stint by
+/// stint, the others as points; the tyres, a line a wheel over the
+/// counted laps.
+pub(super) fn figure_chart<'a>(
+    s: &Sheet,
+    plot: Plot,
+    cache: &'a Cache,
+) -> Option<iced::widget::Canvas<Scatter<'a>, Message>> {
+    const LIGHT: Color = Color::from_rgb8(0xfa, 0xfa, 0xfa);
+    static TYRES: [Color; 5] = [
+        crate::palette::LAPS[1],
+        crate::palette::LAPS[2],
+        crate::palette::LAPS[3],
+        crate::palette::LAPS[4],
+        LIGHT,
+    ];
+    static ONE: [Color; 9] = [LIGHT; 9];
+    type Line = Vec<(f64, f64)>;
+    let (series, joined, colors): (Vec<Line>, usize, &'static [Color]) = if plot == Plot::Tyres {
+        let wheels: Vec<Line> = (0..4)
+            .map(|w| {
+                let [clean, _] = vr_lab::sheet::over_laps(&s.rows, |r| plot.of(r, w));
+                clean
+            })
+            .collect();
+        (wheels, 4, &TYRES)
+    } else {
+        let [clean, other] = vr_lab::sheet::over_laps(&s.rows, |r| plot.of(r, 0));
+        let mut series: Vec<Line> = vr_lab::pace::stints(&s.rows)
+            .iter()
+            .map(|st| {
+                let (first, last) = (f64::from(st[0].lap), f64::from(st[st.len() - 1].lap));
+                clean
+                    .iter()
+                    .copied()
+                    .filter(|(l, _)| (first..=last).contains(l))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|p| !p.is_empty())
+            .take(ONE.len() - 1)
+            .collect();
+        let joined = series.len();
+        series.push(other);
+        (series, joined, &ONE)
+    };
+    (series.iter().take(joined).flatten().count() > 1).then(|| {
+        canvas::Canvas::new(Scatter {
+            series,
+            colors,
+            x: ("周".into(), ""),
+            y: (plot.label().into(), plot.unit()),
+            same_scale: false,
+            joined,
+            from_zero: false,
+            cache,
+        })
+        .width(Fill)
+    })
 }
 
 pub(super) fn lap_times_chart<'a>(

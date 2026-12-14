@@ -2051,3 +2051,60 @@ fn the_map_is_colored_by_loss_or_a_channel() {
     let _ = app.update(Message::Paint(Paint::Gear));
     assert_eq!(app.paint, Paint::Gear);
 }
+
+#[test]
+fn the_run_sheet_plots_any_figure_over_the_laps() {
+    assert_eq!(Plot::default(), Plot::Time);
+    assert_eq!(
+        Plot::ALL.map(Plot::label),
+        [
+            "タイム",
+            "最低速度",
+            "最高速度",
+            "消費",
+            "全開",
+            "タイヤ温度"
+        ]
+    );
+    assert_eq!(
+        Plot::ALL.map(Plot::unit),
+        ["", "km/h", "km/h", "L", "%", "°C"]
+    );
+    let row = vr_lab::sheet::SheetRow {
+        lap: 2,
+        time_s: Some(90.5),
+        gap_s: None,
+        sectors: Vec::new(),
+        top_kmh: Some(280.0),
+        min_kmh: Some(72.0),
+        full_throttle: Some(0.625),
+        braking: None,
+        coasting: None,
+        fuel_l: Some(2.25),
+        tyres_c: Some([81.0, 83.0, 85.0, 87.0]),
+        pit: false,
+        invalid: false,
+        caution: false,
+        incident: false,
+        first: false,
+        clean: true,
+    };
+    assert_eq!(
+        Plot::ALL.map(|p| p.of(&row, 2)),
+        [
+            Some(90.5),
+            Some(72.0),
+            Some(280.0),
+            Some(2.25),
+            Some(62.5),
+            Some(85.0)
+        ]
+    );
+    // Past the last wheel stays on the last.
+    assert_eq!(Plot::Tyres.of(&row, 9), Some(87.0));
+    assert_eq!(Plot::Tyres.of(&row, 0), Some(81.0));
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(SessionStore::new(dir.path()));
+    let _ = app.update(Message::Plot(Plot::Tyres));
+    assert_eq!(app.plot, Plot::Tyres);
+}
