@@ -132,7 +132,8 @@ fn file(dir: &Path, session: &str) -> PathBuf {
     let name: String = session
         .chars()
         .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' {
+            // `_` stands in for the rest anyway.
+            if c.is_alphanumeric() || c == '-' {
                 c
             } else {
                 '_'

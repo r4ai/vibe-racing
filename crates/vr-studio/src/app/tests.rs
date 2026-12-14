@@ -2843,3 +2843,63 @@ fn a_place_is_in_the_last_stretch_begun() {
 fn kept_sheet(app: &App) -> Option<Sheet> {
     load_sheet(&app.store, ID).ok().map(|b| *b)
 }
+
+#[test]
+fn what_to_try_next_run_is_read_against_it() {
+    let dir = tempfile::tempdir().unwrap();
+    keep(dir.path(), 3);
+    vr_lab::targets::save(dir.path(), ID, &["T9 を奥へ".to_string()]).unwrap();
+    let mut app = App::new(SessionStore::new(dir.path()));
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    let _ = app.update(Message::Opened(Ok(open_session(&app.store, ID).unwrap())));
+    settle(&mut app);
+    assert_eq!(app.targets, ["T9 を奥へ"], "kept before, read on open");
+    // Kept trimmed, once; blank is nothing.
+    let _ = app.update(Message::KeepTarget("  T1 を奥へ ".into()));
+    let _ = app.update(Message::KeepTarget("T1 を奥へ".into()));
+    let _ = app.update(Message::KeepTarget(" ".into()));
+    assert_eq!(app.targets, ["T9 を奥へ", "T1 を奥へ"]);
+    assert_eq!(vr_lab::targets::load(dir.path(), ID).unwrap(), app.targets);
+    assert!(
+        app.brief("?")
+            .contains("次の走行の課題（決めたもの）:\n- T9 を奥へ\n- T1 を奥へ\n")
+    );
+    let _ = app.update(Message::DropTarget(9));
+    let _ = app.update(Message::DropTarget(0));
+    assert_eq!(app.targets, ["T1 を奥へ"]);
+    let _ = app.update(Message::DropTarget(0));
+    assert!(app.targets.is_empty());
+    assert!(!dir.path().join("targets").read_dir().unwrap().any(|_| true));
+
+    // Set after the run before: read against this one, corner by corner.
+    let mut now = kept_sheet(&app).unwrap();
+    now.corner_names = vec!["T1".into(), "T2".into()];
+    for r in &mut now.rows {
+        r.clean = true;
+        r.corners = vec![Some(10.0), Some(9.0)];
+    }
+    let mut before = now.clone();
+    before.session = "before".into();
+    for r in &mut before.rows {
+        r.corners = vec![Some(10.5), Some(9.0)];
+    }
+    app.sheet = Some(now.clone());
+    app.previous_sheet = Some(Box::new(before));
+    assert!(app.follow_ups().is_empty(), "nothing was set");
+    app.previous_targets = vec!["T1 を奥へ".into(), "T2 で踏む".into()];
+    let f = app.follow_ups();
+    let v: Vec<_> = f.iter().map(|f| f.verdict).collect();
+    use vr_lab::targets::Verdict;
+    assert_eq!(v, [Some(Verdict::Faster), Some(Verdict::Same)]);
+    assert!(
+        app.brief("?").contains(
+            "前回決めた課題と結果（コーナーの平均、ばらつきの内なら差なし）:\n- T1 を奥へ → T1 10.500 → 10.000 s（-0.500）速くなった\n"
+        ),
+        "{}",
+        app.brief("?")
+    );
+    // The sheet of another session: nothing to read.
+    now.session = "other".into();
+    app.sheet = Some(now);
+    assert!(app.follow_ups().is_empty());
+}

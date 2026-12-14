@@ -65,6 +65,7 @@ fn keep(dir: &Path) -> SessionStore {
     // The same race kept by an older vr: the laps' traces, no lake.
     let mut old = store.find(ID).unwrap();
     old.id = OLD.into();
+    old.started_ms -= 86_400_000;
     store.save(old).unwrap();
     for t in &traces {
         store.save_trace(OLD, t).unwrap();
@@ -101,6 +102,42 @@ fn lab_commands_print_the_kept_race() {
     // The older run kept its laps only: no tyres.
     assert!(runs.contains("\nタイヤ温度 左前 °C: 82 | --\n"), "{runs}");
     assert_eq!(out(dir, &["outings", ID, OLD]), runs);
+
+    // What to try next run, set after the older one and read against
+    // this one: the corner it names, its mean then and now.
+    assert_eq!(out(dir, &["targets", ID]), "no targets\n");
+    assert_eq!(
+        out(
+            dir,
+            &[
+                "targets",
+                OLD,
+                "--add",
+                " T1 を奥へ ",
+                "--add",
+                "ブレーキ",
+                "--add",
+                "x"
+            ]
+        ),
+        "1 T1 を奥へ\n2 ブレーキ\n3 x\n"
+    );
+    assert_eq!(
+        out(dir, &["targets", OLD, "--remove", "3"]),
+        "1 T1 を奥へ\n2 ブレーキ\n"
+    );
+    assert_eq!(
+        out(dir, &["targets", ID]),
+        format!(
+            "no targets\nset after {OLD}:\n- T1 を奥へ → T1 19.249 → 19.249 s（0.000）差はばらつきの内\n- ブレーキ → コーナーの名前なし\n"
+        )
+    );
+    let json = out(dir, &["--format", "json", "targets", ID]);
+    assert!(json.contains(&format!("\"before\":\"{OLD}\"")), "{json}");
+    assert!(json.contains("\"verdict\":\"same\""), "{json}");
+    let o = lab(dir, &["targets", OLD, "--remove", "3"]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("no target 3: there are 2"));
 
     // Laps out as CSV: the channels named, or every one recorded; the
     // second lap's time behind the first.

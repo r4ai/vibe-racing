@@ -348,6 +348,11 @@ fn main() {
         if let Some(Some(b)) = then.best_corners.get_mut(k) {
             *b -= d;
         }
+        for r in &mut then.rows {
+            if let Some(Some(c)) = r.corners.get_mut(k) {
+                *c -= d;
+            }
+        }
     }
     // Its laps a little slower, its tyres cooler.
     for r in &mut then.rows {
@@ -362,6 +367,13 @@ fn main() {
     // A gear of the shifts pressed: the graphs on its first change up.
     let _ = app.update(Message::NextChange(3));
     render("shift-step", &app, &theme);
+    // What was set to try after that run, and what is set for the next.
+    app.previous_targets = vec![
+        "T1 のブレーキを 2 m 奥へ".into(),
+        "T2 の進入で速度を残す".into(),
+        "T4 で早めに踏む".into(),
+    ];
+    let _ = app.update(Message::KeepTarget("T6 の立ち上がりでラインを広く".into()));
     let _ = app.update(Message::Mode(Show::Board));
     render("dashboard", &app, &theme);
     // The AI beside the setup: questions about the setup to start from.

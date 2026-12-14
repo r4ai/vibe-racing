@@ -125,6 +125,31 @@ pub(super) fn notes_text(notes: &[vr_lab::notes::Note]) -> String {
         .collect()
 }
 
+/// The targets set after a session, numbered; then how those set after
+/// the run before went, a line each.
+pub(super) fn targets_text(
+    targets: &[String],
+    before: Option<&str>,
+    follow_ups: &[vr_lab::targets::FollowUp],
+) -> String {
+    let mut out = if targets.is_empty() {
+        "no targets\n".to_string()
+    } else {
+        targets
+            .iter()
+            .enumerate()
+            .map(|(k, t)| format!("{} {t}\n", k + 1))
+            .collect()
+    };
+    if let (Some(b), false) = (before, follow_ups.is_empty()) {
+        out.push_str(&format!("set after {b}:\n"));
+        for f in follow_ups {
+            out.push_str(&format!("- {}\n", f.told()));
+        }
+    }
+    out
+}
+
 pub(super) fn columns_text(columns: &[vr_lab::report::Values]) -> String {
     columns
         .iter()

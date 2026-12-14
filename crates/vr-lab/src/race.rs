@@ -470,6 +470,16 @@ pub fn previous(store: &SessionStore, r: &SessionRecord) -> Option<SessionRecord
     })
 }
 
+/// The run a session is compared with by default: the last before it
+/// with a setup ([`previous`]), else the last before it at all.
+pub fn last_run(store: &SessionStore, r: &SessionRecord) -> Option<SessionRecord> {
+    previous(store, r).or_else(|| {
+        runs_like(store, r)
+            .into_iter()
+            .find(|o| o.started_ms < r.started_ms)
+    })
+}
+
 /// Every other run of the same car on the same track, newest first, with
 /// or without a setup: what a run can be compared with.
 pub fn runs_like(store: &SessionStore, r: &SessionRecord) -> Vec<SessionRecord> {
@@ -1171,6 +1181,7 @@ pub(crate) mod tests {
             run("20260104-000000-d", 4, Some("GT3"), "Monza", true),
             run("20260105-000000-e", 5, Some("GT3"), "Spa", false),
             run("20260108-000000-h", 8, None, "Spa", true),
+            run("20260110-000000-j", 10, Some("GT2"), "Spa", false),
         ] {
             store.save(r).unwrap();
         }
@@ -1181,6 +1192,7 @@ pub(crate) mod tests {
         );
         let first = run("20260101-000000-a", 1, Some("GT3"), "Spa", true);
         assert_eq!(previous(&store, &first), None, "nothing before");
+        assert_eq!(last_run(&store, &first), None);
         let nameless = run("20260109-000000-i", 9, None, "Spa", true);
         assert_eq!(
             previous(&store, &nameless),
@@ -1201,5 +1213,14 @@ pub(crate) mod tests {
         let ids = |r| -> Vec<String> { runs_like(&store, &r).into_iter().map(|r| r.id).collect() };
         assert_eq!(ids(first), ["20260105-000000-e", "20260102-000000-b"]);
         assert!(ids(nameless).is_empty());
+        // The run compared with by default: the last with a setup, else
+        // the last at all; nothing after counts.
+        let id = |r: Option<SessionRecord>| r.map(|r| r.id);
+        assert_eq!(id(last_run(&store, &now)), Some("20260102-000000-b".into()));
+        let gt2 = run("20260111-000000-k", 11, Some("GT2"), "Spa", true);
+        assert_eq!(previous(&store, &gt2), None);
+        assert_eq!(id(last_run(&store, &gt2)), Some("20260110-000000-j".into()));
+        let early = run("20260109-000000-x", 9, Some("GT2"), "Spa", true);
+        assert_eq!(last_run(&store, &early), None, "only one after it");
     }
 }

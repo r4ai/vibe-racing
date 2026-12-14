@@ -585,6 +585,10 @@ pub enum Message {
     /// Keeps the note written, on the reference lap at the cursor.
     NoteAdd,
     NoteRemove(usize),
+    /// Keeps a thing to try next run with the open session
+    /// ([`vr_lab::targets`]).
+    KeepTarget(String),
+    DropTarget(usize),
     /// The graphs on where a note was said.
     ShowNote(usize),
     /// Shows the next place the reference lap slides this way (a kind of
@@ -830,6 +834,10 @@ pub struct App {
     pub notes: Vec<vr_lab::notes::Note>,
     /// A note being written, at the cursor of the graphs.
     pub note_draft: Option<NoteDraft>,
+    /// What is set to try after the open session ([`vr_lab::targets`]).
+    pub targets: Vec<String>,
+    /// What was set after the run compared with: read against this one.
+    pub previous_targets: Vec<String>,
     pub time_axis: bool,
     /// Where the AI is shown.
     pub ai: Ai,
@@ -930,7 +938,7 @@ pub fn load_lap(store: &SessionStore, key: &Key) -> Result<Arc<LapData>, String>
 }
 
 pub fn previous(store: &SessionStore, r: &SessionRecord) -> Option<Box<SessionRecord>> {
-    vr_lab::race::previous(store, r).map(Box::new)
+    vr_lab::race::last_run(store, r).map(Box::new)
 }
 
 pub fn load_sheet(store: &SessionStore, id: &str) -> Result<Box<Sheet>, String> {
@@ -1042,6 +1050,48 @@ impl App {
                 (n.at_m, words)
             })
             .collect()
+    }
+
+    fn load_targets(&mut self, session: &str) -> Vec<String> {
+        vr_lab::targets::load(self.store.dir(), session).unwrap_or_else(|e| {
+            self.error = Some(e);
+            Vec::new()
+        })
+    }
+
+    fn keep_targets(&mut self) {
+        let Some(r) = &self.record else { return };
+        if let Err(e) = vr_lab::targets::save(self.store.dir(), &r.id, &self.targets) {
+            self.error = Some(format!("課題を保存できません: {e}"));
+        }
+    }
+
+    /// How far each corner's times stray this run
+    /// ([`vr_lab::pace::corner_spread`]).
+    pub fn corner_spread(&self) -> Vec<Option<f64>> {
+        self.sheet
+            .as_ref()
+            .map_or_else(Vec::new, |s| vr_lab::pace::corner_spread(&s.rows))
+    }
+
+    /// What was set to try after the run compared with, read against
+    /// this one ([`vr_lab::targets::follow`]); empty until both sheets
+    /// are read.
+    pub fn follow_ups(&self) -> Vec<vr_lab::targets::FollowUp> {
+        let (Some(r), Some(now), Some(before)) = (&self.record, &self.sheet, &self.previous_sheet)
+        else {
+            return Vec::new();
+        };
+        if now.session != r.id || self.previous_targets.is_empty() {
+            return Vec::new();
+        }
+        vr_lab::targets::follow(
+            &self.previous_targets,
+            &now.corner_names,
+            &vr_lab::outing::outing(before),
+            &vr_lab::outing::outing(now),
+            &self.corner_spread(),
+        )
     }
 
     /// What the run compared with is called: the last before, or one
@@ -1184,6 +1234,8 @@ impl App {
             column_draft: None,
             notes: Vec::new(),
             note_draft: None,
+            targets: Vec::new(),
+            previous_targets: Vec::new(),
             time_axis: false,
             ai: Ai::Closed,
             dash: None,
@@ -1395,6 +1447,8 @@ impl App {
                     Vec::new()
                 });
                 self.note_draft = None;
+                self.targets = self.load_targets(&id);
+                self.previous_targets.clear();
                 self.record = Some(*r);
                 self.gaps_cache.clear();
                 // Each session has its own board.
@@ -1643,6 +1697,19 @@ impl App {
                     self.keep_notes();
                 }
             }
+            Message::KeepTarget(t) => {
+                let t = t.trim().to_string();
+                if !t.is_empty() && !self.targets.contains(&t) {
+                    self.targets.push(t);
+                    self.keep_targets();
+                }
+            }
+            Message::DropTarget(k) => {
+                if k < self.targets.len() {
+                    self.targets.remove(k);
+                    self.keep_targets();
+                }
+            }
             Message::ShowNote(k) => {
                 let (Some(n), Some(r)) = (self.notes.get(k), &self.record) else {
                     return Task::none();
@@ -1863,6 +1930,7 @@ impl App {
                 let id = r.id.clone();
                 self.previous = Some(p.clone());
                 self.previous_sheet = None;
+                self.previous_targets = self.load_targets(&other);
                 let store = self.store.clone();
                 return Task::perform(
                     blocking(move || load_sheet(&store, &other).ok()),
@@ -1873,6 +1941,10 @@ impl App {
                 if self.record.as_ref().is_some_and(|r| r.id == id) {
                     self.previous = p.map(|b| *b);
                     self.default_previous = self.previous.as_ref().map(|p| p.id.clone());
+                    self.previous_targets = match &self.default_previous {
+                        Some(p) => self.load_targets(&p.clone()),
+                        None => Vec::new(),
+                    };
                     if let Some(before) = self.previous.as_ref().map(|p| p.id.clone()) {
                         let store = self.store.clone();
                         return Task::perform(

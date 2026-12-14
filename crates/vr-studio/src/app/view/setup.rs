@@ -88,13 +88,7 @@ impl App {
             };
             // How far each corner's times stray this run: a change inside
             // it is not read as one.
-            let spread: Vec<Option<f64>> = self
-                .sheet
-                .as_ref()
-                .and_then(|s| vr_lab::pace::pace(&s.rows))
-                .filter(|p| p.laps.len() >= super::sheet::SPREAD_LAPS)
-                .map(|p| p.corner_spread_s)
-                .unwrap_or_default();
+            let spread = self.corner_spread();
             if !change.is_empty() {
                 items = items
                     .push(corner_change(&change, &spread, vs))

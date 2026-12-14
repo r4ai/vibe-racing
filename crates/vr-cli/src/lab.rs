@@ -229,6 +229,20 @@ pub enum LabCmd {
         #[arg(long)]
         remove: Vec<usize>,
     },
+    /// What to try next run, kept with a session a line each; and how
+    /// what was set after the run before it went (its corner's mean time
+    /// then and now, against the corner's spread).
+    Targets {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest).
+        session: String,
+        /// Keeps a target: `T2 のブレーキを 2 m 奥へ` (the corner named
+        /// is what is read next run).
+        #[arg(long)]
+        add: Vec<String>,
+        /// Forgets the target of this number (1 is the first listed).
+        #[arg(long)]
+        remove: Vec<usize>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -1131,6 +1145,74 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                         println!("{t}");
                     }
                 }
+            }
+        }
+        LabCmd::Targets {
+            session,
+            add,
+            remove,
+        } => {
+            let r = store.find(&session)?;
+            let mut targets =
+                vr_lab::targets::load(store.dir(), &r.id).map_err(anyhow::Error::msg)?;
+            if !add.is_empty() || !remove.is_empty() {
+                for k in &remove {
+                    if *k == 0 || *k > targets.len() {
+                        bail!("no target {k}: there are {}", targets.len());
+                    }
+                }
+                let mut k = 0;
+                targets.retain(|_| {
+                    k += 1;
+                    !remove.contains(&k)
+                });
+                targets.extend(add.iter().map(|t| t.trim().to_string()));
+                vr_lab::targets::save(store.dir(), &r.id, &targets)?;
+            }
+            // What was set after the run before, read against this one.
+            let before = vr_lab::race::last_run(store, &r);
+            let follow_ups = match &before {
+                Some(b) => {
+                    let set =
+                        vr_lab::targets::load(store.dir(), &b.id).map_err(anyhow::Error::msg)?;
+                    if set.is_empty() {
+                        Vec::new()
+                    } else {
+                        let now = vr_lab::sheet::sheet(store, &r.id)?;
+                        let then = vr_lab::sheet::sheet(store, &b.id)?;
+                        vr_lab::targets::follow(
+                            &set,
+                            &now.corner_names,
+                            &vr_lab::outing::outing(&then),
+                            &vr_lab::outing::outing(&now),
+                            &vr_lab::pace::corner_spread(&now.rows),
+                        )
+                    }
+                }
+                None => Vec::new(),
+            };
+            match fmt {
+                Format::Json => {
+                    #[derive(serde::Serialize)]
+                    struct Out<'a> {
+                        targets: &'a [String],
+                        before: Option<&'a str>,
+                        follow_ups: &'a [vr_lab::targets::FollowUp],
+                    }
+                    crate::out::json(&Out {
+                        targets: &targets,
+                        before: before.as_ref().map(|b| b.id.as_str()),
+                        follow_ups: &follow_ups,
+                    })?
+                }
+                Format::Text => print!(
+                    "{}",
+                    targets_text(
+                        &targets,
+                        before.as_ref().map(|b| b.id.as_str()),
+                        &follow_ups
+                    )
+                ),
             }
         }
         LabCmd::Notes {

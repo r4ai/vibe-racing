@@ -32,9 +32,11 @@ impl App {
             ),
             Space::new().width(Fill),
             super::board::next_run(&c.board, &c.question).map(|t| {
+                let todo = super::board::todo_text(&t);
                 row![
                     lucide::FLAG.sized(14),
-                    text(format!("次の走行: {}", super::board::todo_text(&t))).size(scale::BODY),
+                    text(format!("次の走行: {todo}")).size(scale::BODY),
+                    self.keep_target(todo),
                 ]
                 .spacing(6)
                 .align_y(Center)
@@ -63,11 +65,105 @@ impl App {
         };
         column![
             container(bar).padding([2, 6]),
+            self.targets_strip().map(|t| container(t).padding([0, 10])),
             container(grid)
                 .padding(iced::Padding::new(4.0).top(0))
                 .height(Fill),
         ]
         .into()
+    }
+
+    /// A press keeps the thing to try with the run: read against the
+    /// next run of the car on the track.
+    fn keep_target<'a>(&self, todo: String) -> Element<'a, Message> {
+        if self.targets.contains(&todo) {
+            return tooltip(
+                lucide::BOOKMARK_CHECK.sized(14).style(muted),
+                "課題に残しました。次の走行で結果を出します",
+            )
+            .into();
+        }
+        tooltip(
+            icon_button(lucide::BOOKMARK_PLUS)
+                .variant(Variant::Ghost)
+                .size(button::Size::IconSm)
+                .on_press_maybe(self.record.is_some().then_some(Message::KeepTarget(todo))),
+            "課題に残す（次の走行で結果を出します）",
+        )
+        .into()
+    }
+
+    /// What was set to try last run and how it went, and what is set for
+    /// the next: a line each, none when nothing was set.
+    fn targets_strip<'a>(&self) -> Option<Element<'a, Message>> {
+        let follow = self.follow_ups();
+        if follow.is_empty() && self.targets.is_empty() {
+            return None;
+        }
+        let label = |t: &str| text(t.to_string()).size(scale::NOTE).style(muted).width(72);
+        // A line a kind, the items side by side: two lines at most.
+        let mut lines = column![].spacing(2);
+        let mut before = row![].spacing(24).align_y(Center);
+        for f in &follow {
+            let mut r = row![text(f.target.clone()).size(scale::BODY)]
+                .spacing(6)
+                .align_y(Center);
+            r = match (&f.corner, f.before_s.zip(f.now_s), f.verdict) {
+                (Some(c), Some((b, n)), Some(v)) => {
+                    let d = n - b;
+                    let shown = text(format!(
+                        "{c} {} s {}",
+                        vr_lab::targets::signed(d),
+                        v.label()
+                    ))
+                    .size(scale::BODY);
+                    r.push(match v {
+                        vr_lab::targets::Verdict::Same => shown.style(muted),
+                        _ => shown.color(crate::palette::gain(d)),
+                    })
+                }
+                (Some(c), ..) => r.push(
+                    text(format!("{c} の時間なし"))
+                        .size(scale::BODY)
+                        .style(muted),
+                ),
+                _ => r.push(
+                    text("コーナーの名前がないので測れません")
+                        .size(scale::BODY)
+                        .style(muted),
+                ),
+            };
+            before = before.push(r);
+        }
+        if !follow.is_empty() {
+            lines =
+                lines.push(row![label("前回の課題"), before.wrap().vertical_spacing(2)].spacing(8));
+        }
+        let mut next = row![].spacing(24).align_y(Center);
+        for (k, t) in self.targets.iter().enumerate() {
+            next = next.push(
+                row![
+                    text(t.clone()).size(scale::BODY),
+                    tooltip(
+                        icon_button(lucide::X)
+                            .variant(Variant::Ghost)
+                            .size(button::Size::IconSm)
+                            .on_press(Message::DropTarget(k)),
+                        "課題から外す",
+                    ),
+                ]
+                .spacing(2)
+                .align_y(Center),
+            );
+        }
+        if !self.targets.is_empty() {
+            lines = lines.push(
+                row![label("次の課題"), next.wrap().vertical_spacing(2)]
+                    .spacing(8)
+                    .align_y(Center),
+            );
+        }
+        Some(lines.into())
     }
 
     /// One panel of the dashboard: its title to drag it by, the buttons

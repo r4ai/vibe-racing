@@ -55,6 +55,11 @@ pub struct Context<'a> {
     /// What the driver said, with the corner where it was said:
     /// `L3 1234 m（T3）アンダー 入口で逃げる` ([`crate::notes`]).
     pub notes: Vec<String>,
+    /// What was set to try after the run compared with, and how it went
+    /// this run ([`crate::targets::FollowUp::told`]).
+    pub follow_ups: Vec<String>,
+    /// What is set to try next run ([`crate::targets`]).
+    pub targets: Vec<String>,
     /// The changes up of the laps compared and where the next gear pulls
     /// harder ([`crate::shift::gearing`]).
     pub gearing: Option<&'a crate::shift::Shifts>,
@@ -174,6 +179,18 @@ pub fn brief(c: &Context, question: &str) -> String {
     if !c.notes.is_empty() {
         out.push_str("\nドライバーのコメント（データと照らして答える）:\n");
         for l in &c.notes {
+            out.push_str(&format!("- {l}\n"));
+        }
+    }
+    if !c.follow_ups.is_empty() {
+        out.push_str("\n前回決めた課題と結果（コーナーの平均、ばらつきの内なら差なし）:\n");
+        for l in &c.follow_ups {
+            out.push_str(&format!("- {l}\n"));
+        }
+    }
+    if !c.targets.is_empty() {
+        out.push_str("\n次の走行の課題（決めたもの）:\n");
+        for l in &c.targets {
             out.push_str(&format!("- {l}\n"));
         }
     }
@@ -436,6 +453,8 @@ mod tests {
                 "L5 2000 m TC 3 → 4".into(),
             ],
             notes: vec!["L3 1234 m（T3）アンダー 入口で逃げる".into()],
+            follow_ups: vec!["T1 を奥へ → T1 10.000 → 9.900 s（-0.100）速くなった".into()],
+            targets: vec!["T2 を早めに".into()],
             screen: Some("グラフ"),
             dashboard: Some("a「T1」 · 並び a".into()),
         };
@@ -468,6 +487,12 @@ mod tests {
             \n\
             ドライバーのコメント（データと照らして答える）:\n\
             - L3 1234 m（T3）アンダー 入口で逃げる\n\
+            \n\
+            前回決めた課題と結果（コーナーの平均、ばらつきの内なら差なし）:\n\
+            - T1 を奥へ → T1 10.000 → 9.900 s（-0.100）速くなった\n\
+            \n\
+            次の走行の課題（決めたもの）:\n\
+            - T2 を早めに\n\
             \n\
             ランシート（クリーンな周から）: ベスト 1:30.100 · 理論ベスト コーナー -- / セクター 1:29.900\n\
             ペース（ランシートと同じ数字を使う）: 燃料補正で 1 周 +0.16 秒（そのままなら +0.10 秒）· ばらつき 0.00 秒\n\

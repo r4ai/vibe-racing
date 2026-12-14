@@ -658,7 +658,7 @@ impl App {
 const CORNER_W: f32 = 56.0;
 /// Counted laps from which the spread of a corner is shown: fewer read as
 /// noise (three laps leave one degree of freedom).
-pub(super) const SPREAD_LAPS: usize = 5;
+pub(crate) use vr_lab::pace::SPREAD_LAPS;
 /// The color of a corner's time behind its best: from grey at none to
 /// the loss red at `most`, the most any lap loses in any corner.
 fn gap_color(gap: f64, most: f64) -> Color {

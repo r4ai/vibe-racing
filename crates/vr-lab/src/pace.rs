@@ -97,6 +97,18 @@ pub fn stints(rows: &[SheetRow]) -> Vec<&[SheetRow]> {
     rows.split_inclusive(|r| r.pit).collect()
 }
 
+/// Counted laps it takes before a corner's spread is read as one.
+pub const SPREAD_LAPS: usize = 5;
+
+/// How far each corner's times stray over the counted laps, from
+/// [`SPREAD_LAPS`] of them on; empty with fewer.
+pub fn corner_spread(rows: &[SheetRow]) -> Vec<Option<f64>> {
+    pace(rows)
+        .filter(|p| p.laps.len() >= SPREAD_LAPS)
+        .map(|p| p.corner_spread_s)
+        .unwrap_or_default()
+}
+
 /// The pace of the last stint with [`MIN_LAPS`] clean laps (not the first
 /// of the session): fuel and tyres only run on within a stint. `None`
 /// when no stint has so many.
@@ -377,6 +389,14 @@ mod tests {
         assert!(pace(&rows[..1]).is_none());
         let plain: Vec<SheetRow> = (1..=5).map(|l| row(l, 60.0, Some(2.0))).collect();
         assert!(pace(&plain).unwrap().corner_spread_s.is_empty());
+        // Read from five counted laps on.
+        let mut more = rows.clone();
+        more[3].corners[1] = Some(30.4);
+        assert_eq!(corner_spread(&more[..5]), vec![None; 0], "four counted");
+        more.push(row(6, 60.0, Some(2.0)));
+        more[5].corners = vec![Some(30.0), Some(30.0)];
+        assert_eq!(corner_spread(&more), pace(&more).unwrap().corner_spread_s);
+        assert_eq!(corner_spread(&more).len(), 2);
     }
 
     #[test]

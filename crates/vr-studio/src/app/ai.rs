@@ -70,6 +70,8 @@ impl App {
                     n.told_in(corner)
                 })
                 .collect(),
+            follow_ups: self.follow_ups().iter().map(|f| f.told()).collect(),
+            targets: self.targets.clone(),
             adjustments: self.view.as_ref().map_or_else(Vec::new, |v| {
                 v.adjustments
                     .iter()
