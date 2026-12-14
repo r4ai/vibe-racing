@@ -35,6 +35,9 @@ pub struct Scatter<'a> {
     pub span: Option<f64>,
     /// The joined series drawn dashed: the rear wheels against the front.
     pub dashed: std::ops::Range<usize>,
+    /// Names written at the last point of the first joined series, with
+    /// the value there ("右後 92"): the line reads without the legend.
+    pub ends: &'a [&'a str],
     pub cache: &'a Cache,
 }
 
@@ -53,6 +56,30 @@ const LEFT: f32 = 56.0;
 const RIGHT: f32 = 16.0;
 const TOP: f32 = 12.0;
 const BOTTOM: f32 = 36.0;
+/// Room on the right for the names at the lines' ends.
+const ENDS: f32 = 64.0;
+/// Rows of the names at the ends at least this far apart.
+const END_GAP: f32 = 13.0;
+
+/// Heights for labels wanted at `ys`, pushed apart to `gap` at least and
+/// kept inside `lo..=hi`; same order as `ys`.
+pub fn spread(ys: &[f32], gap: f32, lo: f32, hi: f32) -> Vec<f32> {
+    let mut order: Vec<usize> = (0..ys.len()).collect();
+    order.sort_by(|a, b| ys[*a].total_cmp(&ys[*b]));
+    let mut out = ys.to_vec();
+    // Down from the top, then back up from the bottom when it ran over.
+    let mut last = f32::NEG_INFINITY;
+    for &i in &order {
+        out[i] = out[i].max(lo).max(last + gap);
+        last = out[i];
+    }
+    let mut next = f32::INFINITY;
+    for &i in order.iter().rev() {
+        out[i] = out[i].min(hi).min(next - gap);
+        next = out[i];
+    }
+    out
+}
 
 /// Directions the grip envelope is taken in: every 10 degrees.
 pub const ENVELOPE_BINS: usize = 36;
@@ -193,7 +220,10 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
     ) -> Vec<Geometry> {
         let t = shadcn_iced::tokens(theme).palette;
         let geometry = self.cache.draw(renderer, bounds.size(), |f: &mut Frame| {
-            let a = area(bounds.size(), self.same_scale);
+            let mut a = area(bounds.size(), self.same_scale);
+            if !self.ends.is_empty() {
+                a.width = (a.width - ENDS).max(1.0);
+            }
             let (bx, by) = self::bounds(&self.series, self.same_scale);
             let by = at_least(with_band(by, self.band), self.span);
             let b = (bx, if self.from_zero { from_zero(by) } else { by });
@@ -337,6 +367,23 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                     }
                 }
             }
+            // The names at the lines' ends, each in its line's color.
+            let last: Vec<(usize, (f64, f64))> = self
+                .ends
+                .iter()
+                .enumerate()
+                .filter_map(|(i, _)| self.series.get(i)?.last().map(|v| (i, *v)))
+                .collect();
+            let ys: Vec<f32> = last.iter().map(|(_, v)| place(a, b, *v).y).collect();
+            let at = spread(&ys, END_GAP, a.y, a.y + a.height);
+            for ((i, v), y) in last.iter().zip(at) {
+                f.fill_text(paint::middle(paint::text(
+                    format!("{} {}", self.ends[*i], tick_text(v.1, &ty)),
+                    Point::new(a.x + a.width + 8.0, y),
+                    self.colors.get(*i).copied().unwrap_or(t.foreground),
+                    crate::scale::TICK,
+                )));
+            }
         });
         vec![geometry]
     }
@@ -423,6 +470,23 @@ mod tests {
         assert!((bounds(&up, true).0.1 - 2.2).abs() < 1e-12);
         let right = vec![vec![(0.0, 0.0), (3.0, 0.0)]];
         assert!((bounds(&right, true).0.1 - 3.3).abs() < 1e-12);
+    }
+
+    #[test]
+    fn names_at_the_ends_are_pushed_apart_inside_the_chart() {
+        // Apart already: left where they are.
+        assert_eq!(super::spread(&[50.0, 10.0], 13.0, 0.0, 100.0), [50.0, 10.0]);
+        // Close: the lower one pushed down by the gap, in the order given.
+        assert_eq!(super::spread(&[20.0, 15.0], 13.0, 0.0, 100.0), [28.0, 15.0]);
+        // Exactly the gap apart: kept.
+        assert_eq!(super::spread(&[10.0, 23.0], 13.0, 0.0, 100.0), [10.0, 23.0]);
+        // At the bottom: pushed back up from it.
+        assert_eq!(
+            super::spread(&[98.0, 99.0, 100.0], 13.0, 0.0, 100.0),
+            [74.0, 87.0, 100.0]
+        );
+        // Over the top: down to it.
+        assert_eq!(super::spread(&[-5.0], 13.0, 0.0, 100.0), [0.0]);
     }
 
     #[test]

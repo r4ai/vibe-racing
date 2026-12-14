@@ -713,6 +713,7 @@ impl App {
                         band: None,
                         span: None,
                         dashed: 0..0,
+                        ends: &[],
                         cache: &p.cache,
                     })
                     .width(Fill)

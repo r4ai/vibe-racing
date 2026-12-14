@@ -212,6 +212,7 @@ impl App {
             band: None,
             span: None,
             dashed: 0..0,
+            ends: &[],
             cache: &self.scatter_cache,
         };
         let mut legend = row![].spacing(12);

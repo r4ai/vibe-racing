@@ -955,6 +955,12 @@ pub(super) fn figure_chart<'a>(
         faint(WHEELS[3]),
     ];
     static ONE: [Color; 9] = [LIGHT; 9];
+    static WHEEL_NAMES: [&str; 4] = [
+        vr_lab::lap::WHEELS[0].1,
+        vr_lab::lap::WHEELS[1].1,
+        vr_lab::lap::WHEELS[2].1,
+        vr_lab::lap::WHEELS[3].1,
+    ];
     type Line = Vec<(f64, f64)>;
     let of = figure.of;
     let (series, joined, colors): (Vec<Line>, usize, &'static [Color]) = if figure.by_wheel {
@@ -996,6 +1002,8 @@ pub(super) fn figure_chart<'a>(
             span: crate::scatter::least_span(figure.unit),
             // The rear wheels' lines, when a line a wheel.
             dashed: if figure.by_wheel { 2..4 } else { 0..0 },
+            // A wheel's name at its line's end.
+            ends: if figure.by_wheel { &WHEEL_NAMES } else { &[] },
             cache,
         })
         .width(Fill)
@@ -1077,6 +1085,7 @@ pub(super) fn lap_times_chart<'a>(
             band: None,
             span: None,
             dashed: 0..0,
+            ends: &[],
             cache,
         })
         .width(Fill)
