@@ -321,6 +321,7 @@ mod tests {
                 coasting: None,
                 fuel_l: Some(2.5),
                 tyres_c: Some([80.4, 81.0, 79.6, 79.0]),
+                pressures_kpa: None,
                 pit: false,
                 invalid: false,
                 caution: false,

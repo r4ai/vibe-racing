@@ -50,7 +50,7 @@ pub fn corner_starts(track: Option<&str>, length_m: f64) -> Option<(Vec<String>,
 }
 
 /// The channels the sheet reads.
-pub const CHANNELS: [&str; 7] = [
+pub const CHANNELS: [&str; 15] = [
     "speed_kmh",
     "throttle_pct",
     "brake_pct",
@@ -58,6 +58,14 @@ pub const CHANNELS: [&str; 7] = [
     "rf_temp_m_c",
     "lr_temp_m_c",
     "rr_temp_m_c",
+    "lf_pressure_kpa",
+    "rf_pressure_kpa",
+    "lr_pressure_kpa",
+    "rr_pressure_kpa",
+    "lf_hot_kpa",
+    "rf_hot_kpa",
+    "lr_hot_kpa",
+    "rr_hot_kpa",
 ];
 
 /// One lap of the sheet.
@@ -85,6 +93,10 @@ pub struct SheetRow {
     /// Surface temperature of each tyre (middle of the tread) in the
     /// corners, as the tyres analysis reads it: lf, rf, lr, rr.
     pub tyres_c: Option<[f64; 4]>,
+    /// Pressure of each tyre in the corners, as the tyres analysis reads
+    /// it (hot): lf, rf, lr, rr.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pressures_kpa: Option<[f64; 4]>,
     pub pit: bool,
     pub invalid: bool,
     pub caution: bool,
@@ -171,9 +183,17 @@ pub fn row(record: &LapRecord, data: Option<&LapData>, starts: &[f64]) -> SheetR
     let pedals = data.and_then(stats::pedals);
     let tyres_c = data.and_then(|d| {
         let mut out = [0.0; 4];
-        for (o, k) in out.iter_mut().zip(&CHANNELS[3..]) {
+        for (o, k) in out.iter_mut().zip(&CHANNELS[3..7]) {
             // As the tyres tab reads them: in the corners, on track.
             *o = crate::tyres::mean(d, d.channel(k)?)?;
+        }
+        Some(out)
+    });
+    let pressures_kpa = data.and_then(|d| {
+        let mut out = [0.0; 4];
+        for (k, o) in out.iter_mut().enumerate() {
+            let read = |key: &str| crate::tyres::mean(d, d.channel(key)?);
+            *o = read(CHANNELS[7 + k]).or_else(|| read(CHANNELS[11 + k]))?;
         }
         Some(out)
     });
@@ -190,6 +210,7 @@ pub fn row(record: &LapRecord, data: Option<&LapData>, starts: &[f64]) -> SheetR
         coasting: pedals.as_ref().map(|p| p.coasting),
         fuel_l: record.fuel_used_l,
         tyres_c,
+        pressures_kpa,
         pit: record.pit,
         invalid: record.invalid,
         caution: record.caution,
@@ -499,12 +520,32 @@ mod tests {
         assert!(r.clean && !r.pit && !r.invalid && !r.caution && !r.first);
         let mut yellow = record(3, Some(35.0));
         yellow.caution = true;
-        let r = row(&yellow, None, &THIRDS);
-        assert!(r.caution && !r.clean);
+        let y = row(&yellow, None, &THIRDS);
+        assert!(y.caution && !y.clean);
         let mut no_tyres = lap();
         no_tyres.channels.remove("rr_temp_m_c");
         assert_eq!(
             row(&record(3, None), Some(&no_tyres), &THIRDS).tyres_c,
+            None
+        );
+        // The pressures as the tyres tab reads them, the hot reading where
+        // the game tells no other.
+        assert_eq!(r.pressures_kpa, None, "none recorded");
+        let mut pumped = lap();
+        for (k, v) in [
+            ("lf_pressure_kpa", 180.0),
+            ("rf_pressure_kpa", 182.0),
+            ("lr_hot_kpa", 185.0),
+            ("rr_pressure_kpa", 186.0),
+            ("rr_hot_kpa", 200.0),
+        ] {
+            pumped.channels.insert(k.into(), vec![v; 4]);
+        }
+        let p = row(&record(3, None), Some(&pumped), &THIRDS).pressures_kpa;
+        assert_eq!(p, Some([180.0, 182.0, 185.0, 186.0]));
+        pumped.channels.remove("lr_hot_kpa");
+        assert_eq!(
+            row(&record(3, None), Some(&pumped), &THIRDS).pressures_kpa,
             None
         );
         let bare = row(&record(4, Some(40.0)), None, &THIRDS);

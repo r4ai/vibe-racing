@@ -183,6 +183,7 @@ impl App {
                     same_scale: false,
                     joined: 2 * RUNS,
                     from_zero: true,
+                    band: None,
                     cache: &self.gaps_cache,
                 })
                 .width(Fill)

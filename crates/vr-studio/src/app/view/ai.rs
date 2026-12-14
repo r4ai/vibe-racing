@@ -710,6 +710,7 @@ impl App {
                         same_scale: same,
                         joined: 0,
                         from_zero: false,
+                        band: None,
                         cache: &p.cache,
                     })
                     .width(Fill)

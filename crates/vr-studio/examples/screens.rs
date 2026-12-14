@@ -235,6 +235,8 @@ fn main() {
     // The tyre temperatures of the run, a line a wheel.
     let _ = app.update(Message::Plot(Plot::Tyres));
     render("sheet-tyres", &app, &theme);
+    let _ = app.update(Message::Plot(Plot::Pressures));
+    render("sheet-pressures", &app, &theme);
     let _ = app.update(Message::Plot(Plot::Time));
     // A column a corner, the best and the spread under the laps.
     let _ = app.update(Message::CornerColumns(true));

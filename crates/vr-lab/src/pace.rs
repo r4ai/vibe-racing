@@ -292,6 +292,7 @@ mod tests {
             coasting: None,
             fuel_l: fuel,
             tyres_c: None,
+            pressures_kpa: None,
             pit: false,
             invalid: false,
             caution: false,

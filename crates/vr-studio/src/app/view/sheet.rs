@@ -653,13 +653,18 @@ pub(super) fn lap_times_legend<'a>(s: &Sheet) -> Element<'a, Message> {
 /// What a figure's chart draws: the figure of the counted laps, the
 /// others as points; the tyres a line a wheel.
 pub(super) fn figure_legend<'a>(plot: Plot) -> Element<'a, Message> {
-    if plot == Plot::Tyres {
+    if plot.by_wheel() {
         return vr_lab::lap::WHEELS
             .iter()
             .enumerate()
             .fold(row![].spacing(16), |r, (k, w)| {
                 r.push(swatch(crate::palette::LAPS[k + 1], w.1))
             })
+            .push(plot.window().map(|(lo, hi)| {
+                text(format!("帯: 目安 {lo:.0}〜{hi:.0} {}", plot.unit()))
+                    .size(scale::NOTE)
+                    .style(muted)
+            }))
             .align_y(Center)
             .into();
     }
@@ -690,7 +695,7 @@ pub(super) fn figure_chart<'a>(
     ];
     static ONE: [Color; 9] = [LIGHT; 9];
     type Line = Vec<(f64, f64)>;
-    let (series, joined, colors): (Vec<Line>, usize, &'static [Color]) = if plot == Plot::Tyres {
+    let (series, joined, colors): (Vec<Line>, usize, &'static [Color]) = if plot.by_wheel() {
         let wheels: Vec<Line> = (0..4)
             .map(|w| {
                 let [clean, _] = vr_lab::sheet::over_laps(&s.rows, |r| plot.of(r, w));
@@ -726,6 +731,7 @@ pub(super) fn figure_chart<'a>(
             same_scale: false,
             joined,
             from_zero: false,
+            band: plot.window(),
             cache,
         })
         .width(Fill)
@@ -804,6 +810,7 @@ pub(super) fn lap_times_chart<'a>(
             same_scale: false,
             joined,
             from_zero: false,
+            band: None,
             cache,
         })
         .width(Fill)

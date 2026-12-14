@@ -28,6 +28,8 @@ pub struct Scatter<'a> {
     pub joined: usize,
     /// Up from zero, for what cannot go under it (a gap).
     pub from_zero: bool,
+    /// A range of values shaded across: the window to be in.
+    pub band: Option<(f64, f64)>,
     pub cache: &'a Cache,
 }
 
@@ -108,6 +110,17 @@ pub fn from_zero((lo, hi): (f64, f64)) -> (f64, f64) {
     (lo.min(0.0), hi)
 }
 
+/// A range up that shows the whole of `band` too, a little past it.
+pub fn with_band((lo, hi): (f64, f64), band: Option<(f64, f64)>) -> (f64, f64) {
+    match band {
+        Some((a, b)) => {
+            let pad = (b - a).abs() * 0.25;
+            (lo.min(a - pad), hi.max(b + pad))
+        }
+        None => (lo, hi),
+    }
+}
+
 /// Where the points go: inside the room for the labels, and square when
 /// both axes share a scale.
 pub fn area(size: Size, same_scale: bool) -> Rectangle {
@@ -155,8 +168,18 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
         let geometry = self.cache.draw(renderer, bounds.size(), |f: &mut Frame| {
             let a = area(bounds.size(), self.same_scale);
             let (bx, by) = self::bounds(&self.series, self.same_scale);
+            let by = with_band(by, self.band);
             let b = (bx, if self.from_zero { from_zero(by) } else { by });
             let faint = paint::fade(t.foreground, 0.12);
+            // The window, under everything.
+            if let Some((lo, hi)) = self.band {
+                let (top, bottom) = (place(a, b, (b.0.0, hi)), place(a, b, (b.0.0, lo)));
+                f.fill_rectangle(
+                    Point::new(a.x, top.y),
+                    Size::new(a.width, bottom.y - top.y),
+                    paint::fade(crate::palette::GAIN, 0.10),
+                );
+            }
             let label = |f: &mut Frame, s: String, p: Point, x: fn(Text) -> Text| {
                 f.fill_text(paint::middle(x(paint::text(
                     s,
@@ -419,5 +442,18 @@ mod tests {
         assert_eq!(place(a, b, (0.0, -1.0)), Point::new(10.0, 70.0));
         assert_eq!(place(a, b, (10.0, 1.0)), Point::new(110.0, 20.0));
         assert_eq!(place(a, b, (2.5, 0.5)), Point::new(35.0, 32.5));
+    }
+
+    #[test]
+    fn a_band_is_kept_in_view() {
+        assert_eq!(with_band((182.0, 186.0), None), (182.0, 186.0));
+        assert_eq!(
+            with_band((182.0, 186.0), Some((180.0, 190.0))),
+            (177.5, 192.5)
+        );
+        assert_eq!(
+            with_band((170.0, 200.0), Some((180.0, 190.0))),
+            (170.0, 200.0)
+        );
     }
 }

@@ -216,16 +216,18 @@ pub enum Plot {
     Fuel,
     FullThrottle,
     Tyres,
+    Pressures,
 }
 
 impl Plot {
-    pub const ALL: [Plot; 6] = [
+    pub const ALL: [Plot; 7] = [
         Plot::Time,
         Plot::MinSpeed,
         Plot::TopSpeed,
         Plot::Fuel,
         Plot::FullThrottle,
         Plot::Tyres,
+        Plot::Pressures,
     ];
 
     pub fn label(self) -> &'static str {
@@ -236,6 +238,7 @@ impl Plot {
             Plot::Fuel => "消費",
             Plot::FullThrottle => "全開",
             Plot::Tyres => "タイヤ温度",
+            Plot::Pressures => "空気圧",
         }
     }
 
@@ -246,6 +249,7 @@ impl Plot {
             Plot::Fuel => "L",
             Plot::FullThrottle => "%",
             Plot::Tyres => "°C",
+            Plot::Pressures => "kPa",
         }
     }
 
@@ -259,7 +263,19 @@ impl Plot {
             Plot::Fuel => r.fuel_l,
             Plot::FullThrottle => r.full_throttle.map(|f| f * 100.0),
             Plot::Tyres => r.tyres_c.map(|t| t[wheel.min(3)]),
+            Plot::Pressures => r.pressures_kpa.map(|p| p[wheel.min(3)]),
         }
+    }
+
+    /// A line a wheel, not one for the lap.
+    pub fn by_wheel(self) -> bool {
+        matches!(self, Plot::Tyres | Plot::Pressures)
+    }
+
+    /// The window to be in, shaded behind the lines: the hot pressure of
+    /// a slick.
+    pub fn window(self) -> Option<(f64, f64)> {
+        (self == Plot::Pressures).then_some(vr_lab::tyres::TARGET_KPA)
     }
 }
 
