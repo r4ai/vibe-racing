@@ -175,6 +175,19 @@ fn the_run_sheet_adds_the_sectors_up_to_each_lap() {
         );
     }
     assert!(s.best_corners.iter().all(Option::is_some));
+    // A column of the report: over the lap it reads as the sheet does;
+    // over T1 the slowest speed is no lower than the lap's.
+    let col =
+        |c: &str| vr_lab::report::column(&store, &s, &vr_lab::report::Column::parse(c).unwrap());
+    let top = col("speed_kmh:max").unwrap();
+    let slowest = col("speed_kmh:min@T1").unwrap();
+    assert_eq!(top.unit, "km/h");
+    assert_eq!(top.laps.len(), s.rows.len());
+    for ((r, (l, t)), (_, m)) in s.rows.iter().zip(&top.laps).zip(&slowest.laps) {
+        assert_eq!((r.lap, *t), (*l, r.top_kmh));
+        assert!(m.unwrap() >= r.min_kmh.unwrap(), "lap {l}");
+    }
+    assert!(col("speed_kmh:min@T99").is_err());
     let math = vr_lab::math::definitions(&["mps = speed_kmh / 3.6".into()]).unwrap();
     let mut l = lap::load(&store, &id, timed[0].lap, &lap::Want::only(&["speed_kmh"])).unwrap();
     vr_lab::math::apply(&mut l, &math).unwrap();

@@ -643,6 +643,56 @@ fn the_studio_follows_what_the_engineer_does() {
     assert!(app.sheet.is_none());
     let _ = app.update(Message::Sheet(ID.into(), load_sheet(&app.store, ID)));
     assert_eq!(app.sheet.as_ref().unwrap().rows.len(), record.laps.len());
+    // A column added: picked, read off the laps, kept in its order, taken
+    // off again.
+    use vr_lab::report::{Column, Stat, Values};
+    let draft = ColumnDraft::default();
+    assert_eq!(draft.column(), None);
+    let _ = app.update(Message::ColumnDraft(Some(draft.clone())));
+    let _ = app.update(Message::AddColumn);
+    assert_eq!(app.column_draft, Some(draft), "no channel yet: still open");
+    let pick = |channel: &str, stat, corner: Option<&str>| ColumnDraft {
+        channel: Some(channel.into()),
+        stat,
+        corner: corner.map(str::to_string),
+    };
+    for d in [
+        pick("speed_kmh", Stat::Min, Some("T1")),
+        pick("brake_pct", Stat::Max, None),
+        pick("speed_kmh", Stat::Min, Some("T1")),
+    ] {
+        let _ = app.update(Message::ColumnDraft(Some(d)));
+        let _ = app.update(Message::AddColumn);
+    }
+    assert_eq!(app.column_draft, None);
+    let (slow, brake) = (
+        Column::parse("speed_kmh:min@T1").unwrap(),
+        Column::parse("brake_pct:max").unwrap(),
+    );
+    assert_eq!(app.columns, [slow.clone(), brake.clone()], "once each");
+    let (store, sheet) = (app.store.clone(), app.sheet.clone().unwrap());
+    let read = |c: &Column| Ok(Box::new(vr_lab::report::column(&store, &sheet, c).unwrap()));
+    let (b, a) = (read(&brake), read(&slow));
+    let _ = app.update(Message::ColumnValues("other".into(), b.clone()));
+    assert!(app.column_values.is_empty(), "for another session");
+    let _ = app.update(Message::ColumnValues(ID.into(), b));
+    let _ = app.update(Message::ColumnValues(ID.into(), a.clone()));
+    let order =
+        |app: &App| -> Vec<Column> { app.column_values.iter().map(|v| v.column.clone()).collect() };
+    assert_eq!(order(&app), [slow.clone(), brake.clone()], "as added");
+    let _ = app.update(Message::ColumnValues(ID.into(), a));
+    assert_eq!(app.column_values.len(), 2, "read again, not twice");
+    let _ = app.update(Message::RemoveColumn(0));
+    let _ = app.update(Message::RemoveColumn(5));
+    assert_eq!(app.columns, std::slice::from_ref(&brake));
+    assert_eq!(order(&app), std::slice::from_ref(&brake));
+    let gone: Result<Box<Values>, String> = read(&slow);
+    let _ = app.update(Message::ColumnValues(ID.into(), gone));
+    assert_eq!(order(&app), [brake], "taken off before it was read");
+    let _ = app.update(Message::ColumnValues(ID.into(), Err("no".into())));
+    assert_eq!(app.error.as_deref(), Some("no"));
+    let _ = app.update(Message::RemoveColumn(0));
+    app.error = None;
     let _ = app.update(Message::Sheet(ID.into(), Err("slow".into())));
     assert_eq!(app.error.as_deref(), Some("slow"));
 

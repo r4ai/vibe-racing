@@ -80,6 +80,11 @@ pub enum LabCmd {
     Sheet {
         /// Id, the beginning of one, `last`, or a number (1 is the newest).
         session: String,
+        /// A column more, a figure of a channel a lap: `speed_kmh:min@T1`
+        /// (min, mean or max; over a corner of the sheet, or the whole lap
+        /// without `@`). Repeatable.
+        #[arg(long = "column", value_name = "CHANNEL:STAT[@CORNER]")]
+        columns: Vec<String>,
     },
     /// The pace of a run: each clean lap put back to the last one's fuel,
     /// how fast the tyres fade once the fuel is out, and how far the laps
@@ -501,11 +506,22 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 }
             }
         }
-        LabCmd::Sheet { session } => {
+        LabCmd::Sheet { session, columns } => {
             let sheet = vr_lab::sheet::sheet(store, &session)?;
+            let columns = columns
+                .iter()
+                .map(|c| vr_lab::report::column(store, &sheet, &vr_lab::report::Column::parse(c)?))
+                .collect::<anyhow::Result<Vec<_>>>()?;
             match fmt {
-                Format::Json => crate::out::json(&sheet)?,
-                Format::Text => print!("{}", sheet_text(&sheet)),
+                // The sheet as it always is, the columns asked for beside
+                // its fields.
+                Format::Json if columns.is_empty() => crate::out::json(&sheet)?,
+                Format::Json => {
+                    let mut v = serde_json::to_value(&sheet)?;
+                    v["columns"] = serde_json::to_value(&columns)?;
+                    crate::out::json(&v)?
+                }
+                Format::Text => print!("{}{}", sheet_text(&sheet), columns_text(&columns)),
             }
         }
         LabCmd::Pace { session } => {

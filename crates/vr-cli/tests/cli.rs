@@ -840,6 +840,43 @@ fn sessions_can_be_managed() {
          best 1:57.250 | best sectors -- -- -- | ideal -- | ideal by corner --\n",
         "laps without data show what their records tell"
     );
+    // A column more: a lap without data has no figure; a corner the
+    // track does not have is an error.
+    let sheet = stdout(&run(
+        &disc,
+        &["lab", "sheet", "last", "--column", "speed_kmh:min"],
+    ));
+    assert!(
+        sheet.ends_with("速度 最小 (km/h): 1 -- · 2 --\n"),
+        "{sheet}"
+    );
+    let v = json(&run(
+        &disc,
+        &[
+            "lab",
+            "sheet",
+            "last",
+            "--column",
+            "speed_kmh:max",
+            "-f",
+            "json",
+        ],
+    ));
+    assert_eq!(v["columns"][0]["label"], "速度 最大");
+    assert_eq!(v["columns"][0]["laps"][1], serde_json::json!([2, null]));
+    assert_eq!(v["rows"].as_array().map(Vec::len), Some(2));
+    let o = run(
+        &disc,
+        &["lab", "sheet", "last", "--column", "speed_kmh:min@T1"],
+    );
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("コーナー T1 はこのコースにありません"),
+        "{}",
+        stderr(&o)
+    );
+    let o = run(&disc, &["lab", "sheet", "last", "--column", "speed_kmh"]);
+    assert_eq!(o.status.code(), Some(1));
     let o = run(&disc, &["lab", "stats", "last:1", "--math", "bad"]);
     assert_eq!(o.status.code(), Some(1));
     assert!(

@@ -87,6 +87,7 @@ description: シムレース走行中のドライバーの無線（「前との�
 | スティントのペース（燃料補正したタイヤの落ち、ばらつき）             | `vr lab pace last`                                    |
 | 1 周のチャンネル分布・ペダルの使い方・ヒストグラム                   | `vr lab stats last:5` / `vr lab histogram`            |
 | 走行後の周回の流れ（セクター・タイヤ温度・燃料）                     | `vr lab sheet last`                                   |
+| 1 か所の数字を周ごとに追う（例: T1 の最低速度・ブレーキの最大）      | `vr lab sheet last --column speed_kmh:min@T1`         |
 | 自由集計（SQL / DuckDB）                                             | `vr query "SQL"`（スキーマは `vr query --schema`）    |
 | 過去セッション一覧・詳細・比較                                       | `vr sessions list` / `show last` / `compare 2 1`      |
 | ゲーム固有の生値／大会設定・規則                                     | `vr channels <語>` / `vr info <パス>`                 |

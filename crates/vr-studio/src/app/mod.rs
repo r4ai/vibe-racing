@@ -263,6 +263,26 @@ impl Plot {
     }
 }
 
+/// A column of the run sheet being picked: a channel, what is read of
+/// it, and over which corner (the whole lap for none).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ColumnDraft {
+    pub channel: Option<String>,
+    pub stat: vr_lab::report::Stat,
+    pub corner: Option<String>,
+}
+
+impl ColumnDraft {
+    /// The column, once a channel is picked.
+    pub fn column(&self) -> Option<vr_lab::report::Column> {
+        Some(vr_lab::report::Column {
+            channel: self.channel.clone()?,
+            stat: self.stat,
+            corner: self.corner.clone(),
+        })
+    }
+}
+
 /// What the map of the graphs is colored by: the time lost in each
 /// stretch, or a channel of the reference lap along it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -416,6 +436,13 @@ pub enum Message {
     /// Pointing on the brake plot: seconds from the brake point.
     BrakeGraph(Interaction),
     Sheet(String, Result<Box<Sheet>, String>),
+    /// The column being picked for the run sheet; `None` closes the picker.
+    ColumnDraft(Option<ColumnDraft>),
+    /// Adds the column picked to the run sheet.
+    AddColumn,
+    RemoveColumn(usize),
+    /// A column read off the laps of a session's sheet.
+    ColumnValues(String, Result<Box<vr_lab::report::Values>, String>),
     MathInput(String),
     AddMath,
     RemoveMath(String),
@@ -666,6 +693,12 @@ pub struct App {
     pub paint: Paint,
     pub plot: Plot,
     pub corner_columns: bool,
+    /// Columns added to the run sheet, kept from session to session.
+    pub columns: Vec<vr_lab::report::Column>,
+    /// Their figures for the sheet open, in the order of `columns`.
+    pub column_values: Vec<vr_lab::report::Values>,
+    /// The column being picked; `None` when the picker is closed.
+    pub column_draft: Option<ColumnDraft>,
     pub time_axis: bool,
     /// Where the AI is shown.
     pub ai: Ai,
@@ -771,6 +804,24 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 impl App {
+    /// Reads a column off the laps of the sheet open, off the interface's
+    /// thread.
+    fn read_column(&self, c: vr_lab::report::Column) -> Task<Message> {
+        let Some(sheet) = self.sheet.clone() else {
+            return Task::none();
+        };
+        let store = self.store.clone();
+        Task::perform(
+            blocking(move || {
+                let v = vr_lab::report::column(&store, &sheet, &c)
+                    .map(Box::new)
+                    .map_err(err);
+                (sheet.session, v)
+            }),
+            |(id, v)| Message::ColumnValues(id, v),
+        )
+    }
+
     /// The best of the session open among the laps that count for pace:
     /// the header, the lap list and the run sheet agree.
     pub fn best_s(&self) -> Option<f64> {
@@ -836,6 +887,9 @@ impl App {
             paint: Paint::default(),
             plot: Plot::default(),
             corner_columns: false,
+            columns: Vec::new(),
+            column_values: Vec::new(),
+            column_draft: None,
             time_axis: false,
             ai: Ai::Closed,
             dash: None,
@@ -1281,7 +1335,55 @@ impl App {
                         Ok(s) => {
                             self.sheet = Some(*s);
                             self.trend_cache.clear();
+                            // The columns added, read again off this
+                            // session's laps.
+                            self.column_values.clear();
+                            let tasks: Vec<_> = self
+                                .columns
+                                .clone()
+                                .into_iter()
+                                .map(|c| self.read_column(c))
+                                .collect();
+                            return Task::batch(tasks);
                         }
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+            }
+            Message::ColumnDraft(d) => self.column_draft = d,
+            Message::AddColumn => {
+                let Some(d) = self.column_draft.take() else {
+                    return Task::none();
+                };
+                let Some(c) = d.column() else {
+                    self.column_draft = Some(d);
+                    return Task::none();
+                };
+                if !self.columns.contains(&c) {
+                    self.columns.push(c.clone());
+                    return self.read_column(c);
+                }
+            }
+            Message::RemoveColumn(k) => {
+                if k < self.columns.len() {
+                    let c = self.columns.remove(k);
+                    self.column_values.retain(|v| v.column != c);
+                }
+            }
+            Message::ColumnValues(id, result) => {
+                if self.sheet.as_ref().is_some_and(|s| s.session == id) {
+                    match result {
+                        Ok(v) if self.columns.contains(&v.column) => {
+                            self.column_values.retain(|o| o.column != v.column);
+                            self.column_values.push(*v);
+                            let order = |v: &vr_lab::report::Values| {
+                                self.columns.iter().position(|c| *c == v.column)
+                            };
+                            let mut values = std::mem::take(&mut self.column_values);
+                            values.sort_by_key(order);
+                            self.column_values = values;
+                        }
+                        Ok(_) => {}
                         Err(e) => self.error = Some(e),
                     }
                 }

@@ -15,7 +15,9 @@ use vr_engine::{RaceState, SessionRecord, SourceKind};
 use vr_replay::{SynthConfig, synth_frames};
 use vr_server::SessionStore;
 use vr_server::lake::Writer;
-use vr_studio::app::{Ai, App, Message, Mode as Show, Paint, Pair, Panel, Plot, Preset, Screen};
+use vr_studio::app::{
+    Ai, App, ColumnDraft, Message, Mode as Show, Paint, Pair, Panel, Plot, Preset, Screen,
+};
 use vr_studio::graph::Interaction;
 
 fn settings() -> iced::Settings {
@@ -238,6 +240,27 @@ fn main() {
     let _ = app.update(Message::CornerColumns(true));
     render("sheet-corners", &app, &theme);
     let _ = app.update(Message::CornerColumns(false));
+    // Two columns added: the slowest speed in T1 and the hardest braking,
+    // the picker open for a third.
+    let sheet = vr_studio::app::load_sheet(&store, id).unwrap();
+    for c in ["speed_kmh:min@T1", "brake_pct:max@T1"] {
+        let c = vr_lab::report::Column::parse(c).unwrap();
+        let _ = app.update(Message::ColumnDraft(Some(ColumnDraft {
+            channel: Some(c.channel.clone()),
+            stat: c.stat,
+            corner: c.corner.clone(),
+        })));
+        let _ = app.update(Message::AddColumn);
+        let v = vr_lab::report::column(&store, &sheet, &c)
+            .map(Box::new)
+            .unwrap();
+        let _ = app.update(Message::ColumnValues(id.into(), Ok(v)));
+    }
+    let _ = app.update(Message::ColumnDraft(Some(ColumnDraft::default())));
+    render("sheet-columns", &app, &theme);
+    let _ = app.update(Message::ColumnDraft(None));
+    let _ = app.update(Message::RemoveColumn(0));
+    let _ = app.update(Message::RemoveColumn(0));
     // The same run as if the car came in at the end of lap 4: a stint
     // each side of the stop.
     let mut stopped = vr_studio::app::load_sheet(&store, id).unwrap();

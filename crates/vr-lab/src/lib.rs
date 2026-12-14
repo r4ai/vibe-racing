@@ -20,6 +20,7 @@ pub mod math;
 pub mod pace;
 pub mod platform;
 pub mod race;
+pub mod report;
 pub mod sheet;
 pub mod stats;
 pub mod tyres;

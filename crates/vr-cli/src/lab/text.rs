@@ -69,6 +69,21 @@ pub(super) fn sheet_text(s: &vr_lab::Sheet) -> String {
     out
 }
 
+/// Columns added to the sheet, a line each: `速度 最小 T1 (km/h): 2 81 · 3 80`.
+pub(super) fn columns_text(columns: &[vr_lab::report::Values]) -> String {
+    columns
+        .iter()
+        .map(|c| {
+            let laps: Vec<String> = c
+                .laps
+                .iter()
+                .map(|(l, v)| format!("{l} {}", opt(*v, 2)))
+                .collect();
+            format!("{} ({}): {}\n", c.label, c.unit, laps.join(" · "))
+        })
+        .collect()
+}
+
 /// The exit report as lines: each exit with each lap's loss and where it
 /// went, and the reference's throttle.
 pub(super) fn exits_text(

@@ -68,7 +68,26 @@ impl App {
                 head("左前 右前 | 左後 右後 °C", 140.0)
             ]
             .spacing(8)
-        }));
+        })); // The columns added, each with its own way out.
+        for (k, v) in self.column_values.iter().enumerate() {
+            let k = self
+                .columns
+                .iter()
+                .position(|c| *c == v.column)
+                .unwrap_or(k);
+            header = header.push(tooltip(
+                iced::widget::mouse_area(
+                    text(format!("{} {}", v.label, v.unit))
+                        .size(scale::NOTE)
+                        .style(muted)
+                        .width(ADDED_W)
+                        .align_x(iced::alignment::Horizontal::Right),
+                )
+                .interaction(iced::mouse::Interaction::Pointer)
+                .on_press(Message::RemoveColumn(k)),
+                "クリックで列を外す",
+            ));
+        }
         let mut rows = column![header].spacing(2);
         // A lap the pace does not count is greyed, its figures still read.
         let num = |v: Option<f64>, places: usize, w: f32, color: Option<Color>, dim: bool| {
@@ -176,6 +195,14 @@ impl App {
                     .push(pct(r.coasting, 56.0, dim))
                     .push(num(r.fuel_l, 2, 56.0, None, dim))
                     .push(tyres(r.tyres_c));
+            }
+            for v in &self.column_values {
+                let figure = v
+                    .laps
+                    .iter()
+                    .find(|(l, _)| *l == r.lap)
+                    .and_then(|(_, f)| *f);
+                line = line.push(num(figure, places(v.unit), ADDED_W, None, dim));
             }
             if r.first {
                 line = line.push(badge("1周目").variant(badge::Variant::Outline));
@@ -286,10 +313,21 @@ impl App {
         };
         // The best and the ideal are in the header already; the sectors
         // joined only where they beat the best.
+        let picker = match &self.column_draft {
+            None => Element::from(
+                button("列を追加")
+                    .variant(Variant::Ghost)
+                    .size(button::Size::Sm)
+                    .on_press(Message::ColumnDraft(Some(ColumnDraft::default()))),
+            ),
+            Some(d) => column_picker(d, &s.corner_names),
+        };
         let foot = row![]
             .push(parts)
             .push(text(summary).size(scale::NOTE).style(muted))
             .push(tooltip(lucide::INFO.sized(14).style(muted), how))
+            .push(Space::new().width(Fill))
+            .push(picker)
             .spacing(8)
             .align_y(Center);
         // The table as tall as its laps, the lap times below it taking the
@@ -341,6 +379,74 @@ impl App {
 
 /// Width of a corner's column: room for 10.234 and for T10.
 const CORNER_W: f32 = 56.0;
+/// Width of a column added: its name in two lines at most.
+const ADDED_W: f32 = 88.0;
+
+/// Decimals a channel's figure is written to: none for speeds,
+/// temperatures and pedals, which move by whole units.
+pub(super) fn places(unit: &str) -> usize {
+    match unit {
+        "km/h" | "°C" | "%" | "rpm" | "kPa" => 0,
+        "g" => 2,
+        "" => 2,
+        _ => 1,
+    }
+}
+
+/// The picker of a column to add: the channel, what is read of it, and
+/// over which corner, on one line.
+fn column_picker<'a>(d: &ColumnDraft, corners: &[String]) -> Element<'a, Message> {
+    let mut channel = select(d.channel.clone(), {
+        let d = d.clone();
+        move |c: String| {
+            Message::ColumnDraft(Some(ColumnDraft {
+                channel: Some(c),
+                ..d.clone()
+            }))
+        }
+    })
+    .placeholder("チャンネル");
+    for c in vr_lab::channels::all() {
+        channel = channel.option(c.key.clone(), format!("{} · {}", c.group.label(), c.label));
+    }
+    let stats = vr_lab::report::Stat::ALL.into_iter().fold(
+        toggle_group(&[d.stat], {
+            let d = d.clone();
+            move |stat| Message::ColumnDraft(Some(ColumnDraft { stat, ..d.clone() }))
+        })
+        .size(shadcn_iced::toggle::Size::Sm),
+        |g, k| g.label(k, k.label()),
+    );
+    // The whole lap first, then the corners of a named track.
+    const LAP: &str = "周全体";
+    let mut corner = select(Some(d.corner.clone().unwrap_or_else(|| LAP.to_string())), {
+        let d = d.clone();
+        move |c: String| {
+            Message::ColumnDraft(Some(ColumnDraft {
+                corner: (c != LAP).then_some(c),
+                ..d.clone()
+            }))
+        }
+    });
+    for c in std::iter::once(LAP.to_string()).chain(corners.iter().cloned()) {
+        corner = corner.option(c.clone(), c);
+    }
+    row![
+        channel.width(200),
+        stats,
+        corner.width(110),
+        button("追加")
+            .size(button::Size::Sm)
+            .on_press_maybe(d.channel.is_some().then_some(Message::AddColumn)),
+        icon_button(lucide::X)
+            .variant(Variant::Ghost)
+            .size(button::Size::IconSm)
+            .on_press(Message::ColumnDraft(None)),
+    ]
+    .spacing(6)
+    .align_y(Center)
+    .into()
+}
 
 /// A stint's figures in a line above its laps.
 fn stint_head<'a>(k: usize, st: &vr_lab::pace::Stint) -> Element<'a, Message> {
@@ -654,4 +760,17 @@ pub(super) fn lap_times_chart<'a>(
         .width(Fill)
         .height(height)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::places;
+
+    #[test]
+    fn a_figure_is_written_to_what_its_unit_moves_by() {
+        assert_eq!(
+            ["km/h", "°C", "%", "rpm", "kPa", "g", "", "deg", "mm"].map(places),
+            [0, 0, 0, 0, 0, 2, 2, 1, 1]
+        );
+    }
 }
