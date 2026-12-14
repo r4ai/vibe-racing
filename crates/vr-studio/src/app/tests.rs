@@ -779,6 +779,26 @@ fn the_studio_follows_what_the_engineer_does() {
         "the fastest lap alone"
     );
     assert!(app.corner_stretch(&cs, l2, 2, false).is_none());
+    // A lap's slides open on the corner it slid most in, that lap alone.
+    let slides = |m: Option<Message>| match m {
+        Some(Message::ShowSlides(k, r)) => Some((k, r)),
+        _ => None,
+    };
+    assert_eq!(slides(app.slide_stretch(&cs, l2)), None, "it did not slide");
+    cs.rows[1].slid_most = Some((1, 12.0));
+    assert_eq!(
+        slides(app.slide_stretch(&cs, l2)),
+        Some((vec![key(l2)], (0.25 * length, length)))
+    );
+    cs.rows[1].slid_most = Some((0, 12.0));
+    assert_eq!(
+        slides(app.slide_stretch(&cs, l2)),
+        Some((vec![key(l2)], (0.0, 0.25 * length)))
+    );
+    cs.rows[1].slid_most = Some((2, 12.0));
+    assert_eq!(slides(app.slide_stretch(&cs, l2)), None, "no such corner");
+    assert_eq!(slides(app.slide_stretch(&cs, 99)), None, "no such lap");
+    cs.rows[1].slid_most = None;
     cs.best_corners[0] = None;
     assert_eq!(
         shown(app.corner_stretch(&cs, l2, 0, false)),
@@ -2299,6 +2319,15 @@ fn painting_the_slides_loads_the_wheel_speeds() {
     // A kind not recorded, or not one: the window stays.
     let _ = app.update(Message::NextSlide(9));
     assert_eq!(app.window, shown(runs[0]));
+    // From the run sheet: a lap alone, its slides painted, the window on
+    // the stretch with its margins.
+    app.paint = Paint::Loss;
+    let _ = app.update(Message::Mode(Mode::Sheet));
+    let _ = app.update(Message::ShowSlides(vec![key(3)], (100.0, 400.0)));
+    assert_eq!(app.paint, Paint::Slip);
+    assert_eq!(app.mode, Mode::Graphs);
+    assert_eq!(app.picked, vec![key(3)]);
+    assert_eq!(app.window, around((100.0, 400.0)));
 }
 
 #[test]

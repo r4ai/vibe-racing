@@ -550,6 +550,8 @@ pub enum Message {
     /// Shows these laps through this stretch in the graphs, with some of
     /// the way in and out: a corner of an answer's table.
     ShowStretch(Vec<Key>, (f64, f64)),
+    /// A lap's slides on the graphs and the map, zoomed on a stretch.
+    ShowSlides(Vec<Key>, (f64, f64)),
     /// Shows the next place the reference lap slides this way (a kind of
     /// [`crate::map::SLIDES`]), round to the first after the last.
     NextSlide(usize),
@@ -947,6 +949,24 @@ impl App {
             keys.push(key(lap));
         }
         Some(Message::ShowStretch(keys, (from * length, to * length)))
+    }
+
+    /// A press on a lap's slides on the sheet: that lap alone, its slides
+    /// painted, on the corner it slid most in.
+    pub(super) fn slide_stretch(&self, s: &Sheet, lap: i32) -> Option<Message> {
+        let (k, _) = s.rows.iter().find(|r| r.lap == lap)?.slid_most?;
+        let length = self
+            .data
+            .iter()
+            .find(|(key, _)| key.session == s.session)
+            .map(|(_, d)| d.length_m)?;
+        let from = *s.corner_starts.get(k)?;
+        let to = s.corner_starts.get(k + 1).copied().unwrap_or(1.0);
+        let key = Key {
+            session: s.session.clone(),
+            lap,
+        };
+        Some(Message::ShowSlides(vec![key], (from * length, to * length)))
     }
 
     /// Reads a column off the laps of the sheet open, off the interface's
@@ -1466,6 +1486,11 @@ impl App {
             Message::ShowStretch(keys, (a, b)) => {
                 let pad = margin(b - a);
                 return self.show_in_graphs(keys, (a - pad, b + pad));
+            }
+            Message::ShowSlides(keys, at) => {
+                self.paint = Paint::Slip;
+                self.map_cache.clear();
+                return self.show_in_graphs(keys, around(at));
             }
             Message::ShowStop(keys, corner) => {
                 if keys.is_empty() {

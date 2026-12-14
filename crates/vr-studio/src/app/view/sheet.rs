@@ -396,15 +396,19 @@ impl App {
                         let cells = slid.iter().fold(row![].spacing(8), |line, &k| {
                             line.push(num(r.slides_m.map(|m| m[k]), 0, SLIDE_W, None, dim))
                         });
-                        // Where it slid most, on hover.
-                        match r
+                        // Where it slid most, on hover; a press shows it.
+                        let most = r
                             .slid_most
-                            .and_then(|(k, m)| Some((s.corner_names.get(k)?, m)))
-                        {
-                            Some((n, m)) => {
-                                tooltip(cells, format!("一番滑ったのは {n}（{m:.0} m）")).into()
-                            }
-                            None => Element::from(cells),
+                            .and_then(|(k, m)| Some((s.corner_names.get(k)?, m)));
+                        match (most, self.slide_stretch(s, r.lap)) {
+                            (Some((n, m)), Some(go)) => tooltip(
+                                iced::widget::mouse_area(cells)
+                                    .interaction(iced::mouse::Interaction::Pointer)
+                                    .on_press(go),
+                                format!("一番滑ったのは {n}（{m:.0} m）。押すとグラフで見る"),
+                            )
+                            .into(),
+                            _ => Element::from(cells),
                         }
                     }));
             }
