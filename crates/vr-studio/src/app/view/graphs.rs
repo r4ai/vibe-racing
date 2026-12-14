@@ -634,7 +634,7 @@ impl App {
             };
             let items = kinds
                 .into_iter()
-                .fold(row![].spacing(12), |r, (name, c, _)| {
+                .fold(row![].spacing(12), |r, (name, c, runs)| {
                     let j = kind_of(name);
                     let figures = metres
                         .iter()
@@ -651,20 +651,31 @@ impl App {
                             };
                             f.push(text(t).size(scale::NOTE).color(palette::lap(&v.colors, k)))
                         });
-                    r.push(
-                        row![
-                            container(Space::new().width(14).height(8)).style(move |_: &Theme| {
-                                container::Style {
-                                    background: Some(c.into()),
-                                    ..Default::default()
-                                }
-                            }),
-                            text(name).size(scale::NOTE),
-                            figures,
-                        ]
-                        .spacing(4)
-                        .align_y(Center),
-                    )
+                    // A press steps to the reference's next slide of
+                    // this kind.
+                    let kind = row![
+                        container(Space::new().width(14).height(8)).style(move |_: &Theme| {
+                            container::Style {
+                                background: Some(c.into()),
+                                ..Default::default()
+                            }
+                        }),
+                        text(name).size(scale::NOTE),
+                    ]
+                    .spacing(4)
+                    .align_y(Center);
+                    let kind: Element<'_, Message> = if runs.is_empty() {
+                        kind.into()
+                    } else {
+                        tooltip(
+                            iced::widget::mouse_area(kind)
+                                .interaction(iced::mouse::Interaction::Pointer)
+                                .on_press(Message::NextSlide(j)),
+                            "押すたびに次の場所へ",
+                        )
+                        .into()
+                    };
+                    r.push(row![kind, figures].spacing(4).align_y(Center))
                 });
             return Some(
                 items

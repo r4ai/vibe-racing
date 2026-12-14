@@ -199,6 +199,11 @@ fn main() {
     // Where its wheels lock or spin.
     let _ = app.update(Message::Paint(Paint::Slip));
     render("map-slides", &app, &theme);
+    // A kind of slide pressed (空転, all the demo car does): zoomed on
+    // the first of them.
+    let _ = app.update(Message::NextSlide(2));
+    render("slide-step", &app, &theme);
+    let _ = app.update(Message::Graph(Interaction::Reset));
     let _ = app.update(Message::Paint(Paint::Loss));
 
     // A third lap, the cursor at the braking for T1, zoomed on it.

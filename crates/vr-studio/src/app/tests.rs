@@ -2267,6 +2267,31 @@ fn painting_the_slides_loads_the_wheel_speeds() {
             .channels
             .contains_key("yaw_dps")
     );
+    // A kind pressed: the window on the reference's first slide of it,
+    // then its next, then round to the first again.
+    let v = app.view.as_ref().unwrap();
+    let kinds = crate::map::slides(&v.overlay.laps[0], &v.overlay.grid);
+    let (k, runs) = kinds
+        .iter()
+        .enumerate()
+        .find_map(|(k, (_, r))| Some((k, r.clone().filter(|r| r.len() >= 2)?)))
+        .expect("the demo laps slide more than once");
+    let shown = |(a, b): (f64, f64)| {
+        let pad = margin(b - a);
+        (a - pad, b + pad)
+    };
+    let _ = app.update(Message::NextSlide(k));
+    assert_eq!(app.window, shown(runs[0]));
+    let _ = app.update(Message::NextSlide(k));
+    assert_eq!(app.window, shown(runs[1]));
+    for _ in 2..runs.len() {
+        let _ = app.update(Message::NextSlide(k));
+    }
+    let _ = app.update(Message::NextSlide(k));
+    assert_eq!(app.window, shown(runs[0]), "round to the first");
+    // A kind not recorded, or not one: the window stays.
+    let _ = app.update(Message::NextSlide(9));
+    assert_eq!(app.window, shown(runs[0]));
 }
 
 #[test]

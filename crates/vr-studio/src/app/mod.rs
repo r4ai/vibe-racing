@@ -534,6 +534,9 @@ pub enum Message {
     /// Shows these laps through this stretch in the graphs, with some of
     /// the way in and out: a corner of an answer's table.
     ShowStretch(Vec<Key>, (f64, f64)),
+    /// Shows the next place the reference lap slides this way (a kind of
+    /// [`crate::map::SLIDES`]), round to the first after the last.
+    NextSlide(usize),
     /// Shows these laps in the brake tab, at the stop for this corner.
     ShowStop(Vec<Key>, Option<String>),
     /// Opens or folds an earlier answer beside the analysis.
@@ -1426,6 +1429,7 @@ impl App {
                 }
             }
             Message::OpenInGraphs(surface) => return self.open_in_graphs(&surface),
+            Message::NextSlide(kind) => self.next_slide(kind),
             Message::ShowStretch(keys, (a, b)) => {
                 let pad = margin(b - a);
                 return self.show_in_graphs(keys, (a - pad, b + pad));
@@ -1819,6 +1823,31 @@ impl App {
 
     pub fn zoomed(&self) -> bool {
         self.window.1 - self.window.0 < self.length() * 0.98
+    }
+
+    /// The window on the reference lap's next slide of `kind`, with some
+    /// of the way in and out; from the whole lap, its first.
+    fn next_slide(&mut self, kind: usize) {
+        let Some(v) = self.view.as_ref() else {
+            return;
+        };
+        let Some(lap) = v.overlay.laps.first() else {
+            return;
+        };
+        let kinds = crate::map::slides(lap, &v.overlay.grid);
+        let Some((_, Some(runs))) = kinds.get(kind) else {
+            return;
+        };
+        let (a, b) = self.window;
+        let at = if b - a >= self.length() {
+            f64::NEG_INFINITY
+        } else {
+            (a + b) / 2.0
+        };
+        if let Some((from, to)) = crate::map::next_run(runs, at) {
+            let pad = margin(to - from);
+            self.set_window(from - pad, to + pad);
+        }
     }
 
     fn set_window(&mut self, a: f64, b: f64) {

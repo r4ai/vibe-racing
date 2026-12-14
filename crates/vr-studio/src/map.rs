@@ -178,6 +178,15 @@ pub fn slid_in(kinds: &[(&str, Option<Vec<Run>>)], from: f64, to: f64) -> String
         .join(" · ")
 }
 
+/// The run after `at` (the first to start past it), else the first again:
+/// a press at a time steps through a lap's slides, round and round.
+pub fn next_run(runs: &[Run], at: f64) -> Option<Run> {
+    runs.iter()
+        .copied()
+        .find(|r| r.0 > at)
+        .or_else(|| runs.first().copied())
+}
+
 /// The kinds of [`slides`], in their order.
 pub const SLIDES: [&str; 3] = ["前輪ロック", "後輪ロック", "空転"];
 
@@ -408,6 +417,21 @@ mod tests {
         assert_eq!(slid_in(&kinds, 20.0, 30.0), "前輪ロック 5 m");
         assert_eq!(slid_in(&kinds, 15.0, 19.9), "");
         assert_eq!(slid_in(&kinds, 30.0, 40.0), "");
+    }
+
+    #[test]
+    fn a_press_steps_to_the_next_slide_then_round() {
+        let runs = [(10.0, 20.0), (50.0, 55.0)];
+        // From the start of the lap, the first.
+        assert_eq!(next_run(&runs, f64::NEG_INFINITY), Some((10.0, 20.0)));
+        // From inside the first (where it is shown), the next.
+        assert_eq!(next_run(&runs, 15.0), Some((50.0, 55.0)));
+        // One starting just where the window is: not yet passed.
+        assert_eq!(next_run(&runs, 49.0), Some((50.0, 55.0)));
+        assert_eq!(next_run(&runs, 50.0), Some((10.0, 20.0)));
+        // Past the last: round to the first.
+        assert_eq!(next_run(&runs, 60.0), Some((10.0, 20.0)));
+        assert_eq!(next_run(&[], 0.0), None);
     }
 
     #[test]
