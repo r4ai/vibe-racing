@@ -299,6 +299,7 @@ mod tests {
                 time_s: Some(90.0 + n as f64 / 10.0),
                 gap_s: None,
                 sectors: vec![Some(30.0), Some(30.0), None],
+                corners: Vec::new(),
                 top_kmh: None,
                 min_kmh: None,
                 full_throttle: Some(0.6543),
@@ -329,6 +330,9 @@ mod tests {
             game_sectors: false,
             best_sectors: vec![],
             ideal_s: Some(89.9),
+            corner_names: Vec::new(),
+            corner_starts: Vec::new(),
+            best_corners: Vec::new(),
             ideal_by_corner_s: None,
         };
         let c = Context {

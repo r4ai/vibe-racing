@@ -48,6 +48,10 @@ pub struct Pace {
     pub spread_s: f64,
     /// Spread of each sector's times around its own line.
     pub sector_spread_s: Vec<Option<f64>>,
+    /// The same for each corner ([`SheetRow::corners`]); empty on a track
+    /// without named corners.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub corner_spread_s: Vec<Option<f64>>,
     /// The time a kilogram costs on this lap length.
     pub sec_per_kg: f64,
 }
@@ -144,24 +148,32 @@ pub fn stint_pace(rows: &[SheetRow]) -> Option<Pace> {
     let (raw_slope_s, _) = line(&raw)?;
     let fade_s = corrected.as_deref().and_then(line).map(|(a, _)| a);
     let spread_s = off_line(&raw)?;
-    let sectors = used.iter().map(|r| r.sectors.len()).min().unwrap_or(0);
-    let sector_spread_s = (0..sectors)
-        .map(|i| {
-            let points: Option<Vec<(f64, f64)>> = used
-                .iter()
-                .map(|r| r.sectors[i].map(|s| (f64::from(r.lap), s)))
-                .collect();
-            off_line(&points?)
-        })
-        .collect();
+    let sector_spread_s = spreads(&used, |r| &r.sectors);
+    let corner_spread_s = spreads(&used, |r| &r.corners);
     Some(Pace {
         laps,
         raw_slope_s,
         fade_s,
         spread_s,
         sector_spread_s,
+        corner_spread_s,
         sec_per_kg,
     })
+}
+
+/// The spread of each column of `parts` around its own line over the
+/// laps; a column a lap has no time in has none.
+fn spreads(used: &[&SheetRow], parts: impl Fn(&SheetRow) -> &[Option<f64>]) -> Vec<Option<f64>> {
+    let n = used.iter().map(|r| parts(r).len()).min().unwrap_or(0);
+    (0..n)
+        .map(|i| {
+            let points: Option<Vec<(f64, f64)>> = used
+                .iter()
+                .map(|r| parts(r)[i].map(|s| (f64::from(r.lap), s)))
+                .collect();
+            off_line(&points?)
+        })
+        .collect()
 }
 
 /// One stint in figures, from its laps that count for pace.
@@ -272,6 +284,7 @@ mod tests {
             time_s: Some(time),
             gap_s: None,
             sectors: vec![Some(time / 2.0), Some(time / 2.0)],
+            corners: Vec::new(),
             top_kmh: None,
             min_kmh: None,
             full_throttle: None,
@@ -335,6 +348,31 @@ mod tests {
         assert!((fade - (0.1 + 1.5 * p.sec_per_kg)).abs() < 1e-9, "{fade}");
         assert!(p.spread_s < 1e-9);
         assert_eq!(p.sector_spread_s.len(), 2);
+    }
+
+    #[test]
+    fn each_corner_has_its_spread_as_each_sector() {
+        let mut rows: Vec<SheetRow> = (1..=5).map(|l| row(l, 60.0, Some(2.0))).collect();
+        let second = [30.0, 30.2, 30.0, 30.4];
+        for (r, b) in rows[1..].iter_mut().zip(second) {
+            r.corners = vec![Some(30.0), Some(b)];
+        }
+        // The first lap is no pace: its corners are not read.
+        rows[0].corners = vec![None];
+        let p = pace(&rows).unwrap();
+        let points = |v: [f64; 4]| -> Vec<(f64, f64)> { (2..).map(f64::from).zip(v).collect() };
+        assert_eq!(
+            p.corner_spread_s,
+            vec![off_line(&points([30.0; 4])), off_line(&points(second))]
+        );
+        assert!(p.corner_spread_s[1].unwrap() > 0.1);
+        // A counted lap without a time there: no spread for that corner.
+        rows[3].corners[1] = None;
+        assert_eq!(pace(&rows).unwrap().corner_spread_s[1], None);
+        // Without corners, none.
+        assert!(pace(&rows[..1]).is_none());
+        let plain: Vec<SheetRow> = (1..=5).map(|l| row(l, 60.0, Some(2.0))).collect();
+        assert!(pace(&plain).unwrap().corner_spread_s.is_empty());
     }
 
     #[test]
@@ -430,6 +468,7 @@ mod tests {
             fade_s: Some(FADE_S),
             spread_s: SPREAD_S,
             sector_spread_s: vec![Some(0.1), None, Some(0.25)],
+            corner_spread_s: Vec::new(),
             sec_per_kg: 0.03,
         };
         assert_eq!(loosest(&p), Some((2, 0.25)));

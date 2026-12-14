@@ -162,6 +162,19 @@ fn the_run_sheet_adds_the_sectors_up_to_each_lap() {
         "{corners} {ideal}"
     );
     assert!(s.rows[0].first && !s.rows[1].first);
+    // The demo's track is named: a column a corner, the lap cut at each
+    // exit, every timed lap's corners adding up to its time.
+    assert_eq!(s.corner_names.len(), 10);
+    assert_eq!(s.corner_starts.len(), 10);
+    for r in &timed {
+        let sum: f64 = r.corners.iter().flatten().sum();
+        assert!(
+            (sum - r.time_s.unwrap()).abs() < 0.005,
+            "lap {}: {sum}",
+            r.lap
+        );
+    }
+    assert!(s.best_corners.iter().all(Option::is_some));
     let math = vr_lab::math::definitions(&["mps = speed_kmh / 3.6".into()]).unwrap();
     let mut l = lap::load(&store, &id, timed[0].lap, &lap::Want::only(&["speed_kmh"])).unwrap();
     vr_lab::math::apply(&mut l, &math).unwrap();

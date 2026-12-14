@@ -434,6 +434,8 @@ pub enum Message {
     Paint(Paint),
     /// What the run sheet's chart draws.
     Plot(Plot),
+    /// The run sheet a column a corner, not a sector.
+    CornerColumns(bool),
     /// Graphs against the reference lap's time, not distance.
     TimeAxis(bool),
     Nav(Nav),
@@ -659,6 +661,7 @@ pub struct App {
     pub by_loss: bool,
     pub paint: Paint,
     pub plot: Plot,
+    pub corner_columns: bool,
     pub time_axis: bool,
     /// Where the AI is shown.
     pub ai: Ai,
@@ -827,6 +830,7 @@ impl App {
             by_loss: true,
             paint: Paint::default(),
             plot: Plot::default(),
+            corner_columns: false,
             time_axis: false,
             ai: Ai::Closed,
             dash: None,
@@ -1299,6 +1303,7 @@ impl App {
                 self.rebuild();
             }
             Message::ByLoss(on) => self.by_loss = on,
+            Message::CornerColumns(on) => self.corner_columns = on,
             Message::Plot(p) => {
                 self.plot = p;
                 self.trend_cache.clear();

@@ -38,23 +38,37 @@ impl App {
         let mut header = row![head("周", 44.0), head("タイム", 84.0), head("差", 64.0)]
             .push(fuel.then(|| head("燃料補正", 84.0)))
             .spacing(8);
-        for k in 0..s.best_sectors.len() {
-            header = header.push(
-                text(format!("S{}", k + 1))
-                    .size(scale::NOTE)
-                    .style(muted)
-                    .width(64)
-                    .align_x(iced::alignment::Horizontal::Right),
-            );
+        // A column a corner: the lap read where it is won, without the
+        // figures of the whole lap, which the sectors keep.
+        let by_corner = self.corner_columns && !s.corner_names.is_empty();
+        let part = |name: String, w: f32| {
+            text(name)
+                .size(scale::NOTE)
+                .style(muted)
+                .width(w)
+                .align_x(iced::alignment::Horizontal::Right)
+        };
+        if by_corner {
+            for n in &s.corner_names {
+                header = header.push(part(n.clone(), CORNER_W));
+            }
+        } else {
+            for k in 0..s.best_sectors.len() {
+                header = header.push(part(format!("S{}", k + 1), 64.0));
+            }
         }
-        header = header
-            .push(head("最高 km/h", 60.0))
-            .push(head("最低 km/h", 60.0))
-            .push(head("全開", 56.0))
-            .push(head("ブレーキ", 56.0))
-            .push(head("惰行", 56.0))
-            .push(head("消費 L", 56.0))
-            .push(head("左前 右前 | 左後 右後 °C", 140.0));
+        header = header.push((!by_corner).then(|| {
+            row![
+                head("最高 km/h", 60.0),
+                head("最低 km/h", 60.0),
+                head("全開", 56.0),
+                head("ブレーキ", 56.0),
+                head("惰行", 56.0),
+                head("消費 L", 56.0),
+                head("左前 右前 | 左後 右後 °C", 140.0)
+            ]
+            .spacing(8)
+        }));
         let mut rows = column![header].spacing(2);
         // A lap the pace does not count is greyed, its figures still read.
         let num = |v: Option<f64>, places: usize, w: f32, color: Option<Color>, dim: bool| {
@@ -144,19 +158,25 @@ impl App {
             }))
             .spacing(8)
             .align_y(Center);
-            for (k, v) in r.sectors.iter().enumerate() {
-                let fastest =
-                    r.clean && v.is_some() && *v == s.best_sectors.get(k).copied().flatten();
-                line = line.push(num(*v, 3, 64.0, fastest.then_some(purple), dim));
+            let (parts, bests, w) = if by_corner {
+                (&r.corners, &s.best_corners, CORNER_W)
+            } else {
+                (&r.sectors, &s.best_sectors, 64.0)
+            };
+            for (k, v) in parts.iter().enumerate() {
+                let fastest = r.clean && v.is_some() && *v == bests.get(k).copied().flatten();
+                line = line.push(num(*v, 3, w, fastest.then_some(purple), dim));
             }
-            line = line
-                .push(num(r.top_kmh, 0, 60.0, None, dim))
-                .push(num(r.min_kmh, 0, 60.0, None, dim))
-                .push(pct(r.full_throttle, 56.0, dim))
-                .push(pct(r.braking, 56.0, dim))
-                .push(pct(r.coasting, 56.0, dim))
-                .push(num(r.fuel_l, 2, 56.0, None, dim))
-                .push(tyres(r.tyres_c));
+            if !by_corner {
+                line = line
+                    .push(num(r.top_kmh, 0, 60.0, None, dim))
+                    .push(num(r.min_kmh, 0, 60.0, None, dim))
+                    .push(pct(r.full_throttle, 56.0, dim))
+                    .push(pct(r.braking, 56.0, dim))
+                    .push(pct(r.coasting, 56.0, dim))
+                    .push(num(r.fuel_l, 2, 56.0, None, dim))
+                    .push(tyres(r.tyres_c));
+            }
             if r.first {
                 line = line.push(badge("1周目").variant(badge::Variant::Outline));
             }
@@ -188,6 +208,36 @@ impl App {
                 .on_press(Message::Toggle(r.lap)),
             );
         }
+        let pace = vr_lab::pace::pace(&s.rows);
+        if by_corner {
+            // Under the laps, a line of each corner's best and one of how
+            // far its times stray: where the time is, and where it is not
+            // the same twice.
+            let lead = |t: &'static str| {
+                row![
+                    text(t)
+                        .size(scale::NOTE)
+                        .style(muted)
+                        .width(44 + 8 + 84 + 8 + 64)
+                ]
+                .push(fuel.then(|| Space::new().width(84)))
+                .spacing(8)
+                .align_y(Center)
+            };
+            let best = s.best_corners.iter().fold(lead("最速"), |l, v| {
+                l.push(num(*v, 3, CORNER_W, Some(purple), false))
+            });
+            rows = rows.push(container(best).padding([1, 6]));
+            let spread = pace.as_ref().map_or(&[][..], |p| &p.corner_spread_s[..]);
+            let worst = spread.iter().flatten().copied().max_by(f64::total_cmp);
+            if !spread.is_empty() {
+                let line = spread.iter().fold(lead("ばらつき"), |l, v| {
+                    let most = v.is_some() && *v == worst;
+                    l.push(num(*v, 3, CORNER_W, None, !most))
+                });
+                rows = rows.push(container(line).padding([1, 6]));
+            }
+        }
         let sectors: Vec<String> = s
             .best_sectors
             .iter()
@@ -205,28 +255,43 @@ impl App {
             vr_lab::stats::PEDAL_ON_PCT,
             vr_lab::stats::FULL_THROTTLE_PCT,
         );
-        let foot = row![
-            // The best and the ideal are in the header already; the
-            // sectors joined only where they beat the best.
-            text(
-                match s
-                    .ideal_s
-                    .filter(|i| s.best_s.is_some_and(|b| *i < b - 1e-6))
-                {
-                    Some(i) => format!(
-                        "ベストセクター {}（つなぐと {}）",
-                        sectors.join(" / "),
-                        fmt_lap(i)
-                    ),
-                    None => format!("ベストセクター {}", sectors.join(" / ")),
-                }
-            )
-            .size(scale::NOTE)
-            .style(muted),
-            tooltip(lucide::INFO.sized(14).style(muted), how),
-        ]
-        .spacing(8)
-        .align_y(Center);
+        let joined = s.best_corners.iter().copied().sum::<Option<f64>>();
+        let parts = (!s.corner_names.is_empty()).then(|| {
+            toggle_group(&[by_corner], Message::CornerColumns)
+                .size(shadcn_iced::toggle::Size::Sm)
+                .label(false, "セクター")
+                .label(true, "コーナー")
+        });
+        let how = if by_corner {
+            "クリーンな周から。コーナーは前のコーナーの出口からそのコーナーの出口まで（手前のブレーキングを含む）。ばらつきは周ごとの傾きを除いた標準偏差で、一番大きいコーナーを白で。紫は最速".to_string()
+        } else {
+            how
+        };
+        let summary = if by_corner {
+            joined.map_or(String::new(), |j| {
+                format!("コーナーの最速をつなぐと {}", fmt_lap(j))
+            })
+        } else {
+            match s
+                .ideal_s
+                .filter(|i| s.best_s.is_some_and(|b| *i < b - 1e-6))
+            {
+                Some(i) => format!(
+                    "ベストセクター {}（つなぐと {}）",
+                    sectors.join(" / "),
+                    fmt_lap(i)
+                ),
+                None => format!("ベストセクター {}", sectors.join(" / ")),
+            }
+        };
+        // The best and the ideal are in the header already; the sectors
+        // joined only where they beat the best.
+        let foot = row![]
+            .push(parts)
+            .push(text(summary).size(scale::NOTE).style(muted))
+            .push(tooltip(lucide::INFO.sized(14).style(muted), how))
+            .spacing(8)
+            .align_y(Center);
         // The table as tall as its laps, the lap times below it taking the
         // rest; a long run scrolls its table and keeps the chart in view.
         let many = s.rows.len() > 14;
@@ -238,7 +303,6 @@ impl App {
         let mut page = column![table, container(foot).padding([0, 18])].spacing(2);
         // Below the table: the lap times beside the pace in figures, as a
         // timing screen sets them, so neither takes a whole width.
-        let pace = vr_lab::pace::pace(&s.rows);
         // Any figure of the sheet over the laps, the times first: the
         // tyres or the fuel build over a stint as the times do.
         let plots = Plot::ALL.into_iter().fold(
@@ -274,6 +338,9 @@ impl App {
         page.into()
     }
 }
+
+/// Width of a corner's column: room for 10.234 and for T10.
+const CORNER_W: f32 = 56.0;
 
 /// A stint's figures in a line above its laps.
 fn stint_head<'a>(k: usize, st: &vr_lab::pace::Stint) -> Element<'a, Message> {

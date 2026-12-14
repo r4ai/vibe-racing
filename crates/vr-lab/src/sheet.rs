@@ -31,6 +31,24 @@ pub fn starts(game: &[f64]) -> Vec<f64> {
     }
 }
 
+/// The corners of a named track as sections of the lap: each from the
+/// exit of the corner before (the line for the first) to its own exit,
+/// the last to the line. The names and where each begins, as lap
+/// fractions; `None` on a track without names.
+///
+/// A section a corner, not a stretch a corner and a straight: the time is
+/// won in the braking before the turn, and a dozen columns read across
+/// where thirty would not.
+pub fn corner_starts(track: Option<&str>, length_m: f64) -> Option<(Vec<String>, Vec<f64>)> {
+    let bends = vr_engine::tracks::bends(track?, length_m)?;
+    let names = bends.iter().map(|b| b.name.to_string()).collect();
+    let starts = std::iter::once(0.0)
+        .chain(bends.iter().map(|b| b.to))
+        .take(bends.len())
+        .collect();
+    Some((names, starts))
+}
+
 /// The channels the sheet reads.
 pub const CHANNELS: [&str; 7] = [
     "speed_kmh",
@@ -51,6 +69,10 @@ pub struct SheetRow {
     pub gap_s: Option<f64>,
     /// Seconds in each sector of the lap ([`Sheet::sector_starts`]).
     pub sectors: Vec<Option<f64>>,
+    /// Seconds in each corner of the lap ([`Sheet::corner_starts`]); empty
+    /// on a track without named corners.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub corners: Vec<Option<f64>>,
     pub top_kmh: Option<f64>,
     pub min_kmh: Option<f64>,
     /// Shares of the lap's time.
@@ -91,6 +113,18 @@ pub struct Sheet {
     pub best_sectors: Vec<Option<f64>>,
     /// The best sectors added up.
     pub ideal_s: Option<f64>,
+    /// The named corners of the track, each from the exit of the one
+    /// before to its own exit: the braking, the turn and the run out of
+    /// the corner before it ([`corner_starts`]). Empty on a track without
+    /// names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub corner_names: Vec<String>,
+    /// Where the corners begin, as lap fractions.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub corner_starts: Vec<f64>,
+    /// The best of each corner among the clean laps.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub best_corners: Vec<Option<f64>>,
     /// The best of each corner and straight among the clean laps, added
     /// up: finer than the sectors, so never slower. The session's
     /// theoretical best.
@@ -148,6 +182,7 @@ pub fn row(record: &LapRecord, data: Option<&LapData>, starts: &[f64]) -> SheetR
         time_s: record.time_s,
         gap_s: None,
         sectors: data.map_or_else(|| vec![None; starts.len()], |d| sectors(d, starts)),
+        corners: Vec::new(),
         top_kmh: speed.as_ref().map(|s| s.max),
         min_kmh: speed.as_ref().map(|s| s.min),
         full_throttle: pedals.as_ref().map(|p| p.full_throttle),
@@ -180,15 +215,8 @@ pub fn of(session: &str, mut rows: Vec<SheetRow>) -> Sheet {
     for r in &mut rows {
         r.gap_s = best_s.zip(r.time_s).map(|(b, t)| t - b);
     }
-    let n = rows.iter().map(|r| r.sectors.len()).max().unwrap_or(0);
-    let best_sectors: Vec<Option<f64>> = (0..n)
-        .map(|k| {
-            rows.iter()
-                .filter(|r| r.clean)
-                .filter_map(|r| r.sectors.get(k).copied().flatten())
-                .min_by(f64::total_cmp)
-        })
-        .collect();
+    let best_sectors = bests(&rows, |r| &r.sectors);
+    let best_corners = bests(&rows, |r| &r.corners);
     let ideal_s = if best_sectors.is_empty() {
         None
     } else {
@@ -202,8 +230,24 @@ pub fn of(session: &str, mut rows: Vec<SheetRow>) -> Sheet {
         game_sectors: false,
         best_sectors,
         ideal_s,
+        corner_names: Vec::new(),
+        corner_starts: Vec::new(),
+        best_corners,
         ideal_by_corner_s: None,
     }
+}
+
+/// The best of each column of `parts` among the clean laps.
+fn bests(rows: &[SheetRow], parts: impl Fn(&SheetRow) -> &[Option<f64>]) -> Vec<Option<f64>> {
+    let n = rows.iter().map(|r| parts(r).len()).max().unwrap_or(0);
+    (0..n)
+        .map(|k| {
+            rows.iter()
+                .filter(|r| r.clean)
+                .filter_map(|r| parts(r).get(k).copied().flatten())
+                .min_by(f64::total_cmp)
+        })
+        .collect()
 }
 
 /// The best of each stretch of the track ([`compare::segments`]) over
@@ -237,22 +281,39 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
     let record = store.find(id)?;
     let starts = starts(&record.sectors);
     let want = Want::only(&CHANNELS);
-    let mut clean = Vec::new();
-    let mut rows = Vec::new();
+    let data: Vec<Option<LapData>> = record
+        .laps
+        .iter()
+        .map(|l| lap::load(store, &record.id, l.lap, &want).ok())
+        .collect();
+    let length = data.iter().flatten().map(|d| d.length_m).next();
+    let corners = length.and_then(|m| corner_starts(record.track.as_deref(), m));
     let log = crate::race::log(&record);
-    for ((l, counts), told) in record.laps.iter().zip(counts(&record)).zip(&log) {
-        let data = lap::load(store, &record.id, l.lap, &want).ok();
-        let mut r = row(l, data.as_ref(), &starts);
+    let counts = counts(&record);
+    let mut rows = Vec::new();
+    for (((l, d), counts), told) in record.laps.iter().zip(&data).zip(&counts).zip(&log) {
+        let mut r = row(l, d.as_ref(), &starts);
         r.incident = told.incident;
-        r.clean = counts;
-        rows.push(r);
-        if let Some(d) = data.filter(|_| counts) {
-            clean.push(d);
+        r.clean = *counts;
+        if let Some((_, at)) = &corners {
+            r.corners = d
+                .as_ref()
+                .map_or_else(|| vec![None; at.len()], |d| sectors(d, at));
         }
+        rows.push(r);
     }
+    let clean: Vec<LapData> = data
+        .into_iter()
+        .zip(&counts)
+        .filter_map(|(d, c)| d.filter(|_| *c))
+        .collect();
     let mut sheet = of(&record.id, rows);
     sheet.game_sectors = starts != THIRDS;
     sheet.sector_starts = starts;
+    if let Some((names, at)) = corners {
+        sheet.corner_names = names;
+        sheet.corner_starts = at;
+    }
     sheet.ideal_by_corner_s = ideal_by_corner(record.track.as_deref(), &clean);
     Ok(sheet)
 }
@@ -466,6 +527,37 @@ mod tests {
             over_laps(&sheet.rows, |r| r.fuel_l),
             [vec![(2.0, 2.25)], vec![(1.0, 2.5)]]
         );
+    }
+
+    #[test]
+    fn a_named_track_is_cut_at_each_corner_exit() {
+        let (names, starts) = corner_starts(Some("Demo Raceway GP"), 4602.0).unwrap();
+        assert_eq!(
+            names,
+            ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10"]
+        );
+        assert_eq!(
+            starts,
+            [
+                0.0, 0.234, 0.334, 0.397, 0.425, 0.604, 0.728, 0.762, 0.791, 0.865
+            ]
+        );
+        assert_eq!(corner_starts(Some("Demo Raceway GP"), 4500.0), None);
+        assert_eq!(corner_starts(None, 4602.0), None);
+    }
+
+    #[test]
+    fn the_best_corner_is_among_the_clean_laps() {
+        let mut rows: Vec<SheetRow> = (1..=3)
+            .map(|l| row(&record(l, Some(92.0)), None, &THIRDS))
+            .collect();
+        rows[0].corners = vec![Some(9.0), Some(20.0)];
+        rows[1].corners = vec![Some(10.0), Some(21.0)];
+        rows[2].corners = vec![Some(10.5), None];
+        // The first lap is no pace, however fast.
+        let sheet = of("s", rows);
+        assert_eq!(sheet.best_corners, [Some(10.0), Some(21.0)]);
+        assert_eq!(of("s", Vec::new()).best_corners, []);
     }
 
     #[test]

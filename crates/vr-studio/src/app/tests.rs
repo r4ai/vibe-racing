@@ -2075,6 +2075,7 @@ fn the_run_sheet_plots_any_figure_over_the_laps() {
         time_s: Some(90.5),
         gap_s: None,
         sectors: Vec::new(),
+        corners: Vec::new(),
         top_kmh: Some(280.0),
         min_kmh: Some(72.0),
         full_throttle: Some(0.625),
@@ -2107,4 +2108,7 @@ fn the_run_sheet_plots_any_figure_over_the_laps() {
     let mut app = App::new(SessionStore::new(dir.path()));
     let _ = app.update(Message::Plot(Plot::Tyres));
     assert_eq!(app.plot, Plot::Tyres);
+    assert!(!app.corner_columns);
+    let _ = app.update(Message::CornerColumns(true));
+    assert!(app.corner_columns);
 }

@@ -234,6 +234,10 @@ fn main() {
     let _ = app.update(Message::Plot(Plot::Tyres));
     render("sheet-tyres", &app, &theme);
     let _ = app.update(Message::Plot(Plot::Time));
+    // A column a corner, the best and the spread under the laps.
+    let _ = app.update(Message::CornerColumns(true));
+    render("sheet-corners", &app, &theme);
+    let _ = app.update(Message::CornerColumns(false));
     // The same run as if the car came in at the end of lap 4: a stint
     // each side of the stop.
     let mut stopped = vr_studio::app::load_sheet(&store, id).unwrap();
