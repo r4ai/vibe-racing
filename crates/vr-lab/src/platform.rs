@@ -23,6 +23,18 @@ pub const FAST_MMS: f64 = 100.0;
 /// The rake lost (or gained) from slow to fast past this, mm: one end
 /// sinks more than the other and the aero balance moves.
 pub const RAKE_MM: f64 = 5.0;
+/// The damper histogram: bins this wide, mm/s, out to [`HIST_MMS`] either
+/// way; faster goes in the end bins.
+pub const BIN_MMS: f64 = 25.0;
+pub const HIST_MMS: f64 = 250.0;
+/// Bins of the histogram: rebound from -[`HIST_MMS`], then bump to it.
+pub const BINS: usize = 20;
+
+/// The histogram bin of a damper speed, mm/s.
+pub fn bin(mms: f64) -> usize {
+    (((mms + HIST_MMS) / BIN_MMS).floor().max(0.0) as usize).min(BINS - 1)
+}
+
 /// Bump against rebound time past this share apart, of the time moving.
 pub const LOPSIDED: f64 = 0.15;
 
@@ -47,6 +59,8 @@ pub struct Damper {
     /// Fast rebound, slow rebound, slow bump, fast bump; a share of the
     /// time, summing to 1.
     pub share: [f64; 4],
+    /// The share of time in each [`BIN_MMS`] bin, [`bin`]: summing to 1.
+    pub histogram: [f64; BINS],
 }
 
 impl Damper {
@@ -86,6 +100,7 @@ pub fn platform(laps: &[&LapData]) -> Option<Platform> {
     let mut bottom = [None::<f64>; 4];
     let mut lowest = [None::<f64>; 4];
     let mut damper = [None::<[f64; 4]>; 4];
+    let mut histogram = [[0.0_f64; BINS]; 4];
     // Seconds each damper was read moving: what its shares are of.
     let mut read = [0.0; 4];
     let mut any = false;
@@ -133,6 +148,7 @@ pub fn platform(laps: &[&LapData]) -> Option<Platform> {
                         3
                     };
                     d[j] += dt;
+                    histogram[k][bin(s)] += dt;
                     read[k] += dt;
                 }
             }
@@ -158,6 +174,7 @@ pub fn platform(laps: &[&LapData]) -> Option<Platform> {
         dampers: std::array::from_fn(|k| {
             damper[k].map(|d| Damper {
                 share: d.map(|x| x / read[k]),
+                histogram: histogram[k].map(|x| x / read[k]),
             })
         }),
     })
@@ -359,6 +376,21 @@ mod tests {
     }
 
     #[test]
+    fn a_damper_speed_falls_in_its_bin() {
+        assert_eq!(bin(-250.0), 0);
+        assert_eq!(bin(-1000.0), 0, "faster: the end bin");
+        assert_eq!(bin(-225.1), 0);
+        assert_eq!(bin(-225.0), 1);
+        assert_eq!(bin(-0.1), 9);
+        assert_eq!(bin(0.0), 10);
+        assert_eq!(bin(24.9), 10);
+        assert_eq!(bin(25.0), 11);
+        assert_eq!(bin(249.9), 19);
+        assert_eq!(bin(250.0), 19);
+        assert_eq!(bin(1000.0), 19);
+    }
+
+    #[test]
     fn dampers_by_band_and_way() {
         // Rebound fast, rebound slow, bump slow, bump fast, m/s.
         let speeds = [-0.2, -0.1, -0.01, 0.0, 0.01, 0.099, 0.1, 0.3, 0.05];
@@ -377,6 +409,12 @@ mod tests {
         let p = platform(&[&l]).unwrap();
         let d = p.dampers[0].unwrap();
         assert_eq!(d.share.map(|s| s * 8.0), [2.0, 1.0, 3.0, 2.0]);
+        // -200 -100 -10 | 10 50 99 100 300 (past the end: the last bin).
+        let mut bins = [0.0; BINS];
+        for b in [2, 6, 9, 10, 12, 13, 14, 19] {
+            bins[b] = 1.0;
+        }
+        assert_eq!(d.histogram.map(|s| s * 8.0), bins);
         assert_eq!((d.lopsided(), d.fast()), (0.25, 0.5));
         assert_eq!(p.dampers[1], None, "never moved");
         let c = changes(&p);
@@ -394,9 +432,11 @@ mod tests {
             dampers: [
                 Some(Damper {
                     share: [0.2, 0.375, 0.3, 0.125],
+                    histogram: [0.0; BINS],
                 }),
                 Some(Damper {
                     share: [0.2, 0.37, 0.3, 0.13],
+                    histogram: [0.0; BINS],
                 }),
                 None,
                 None,

@@ -289,33 +289,38 @@ pub(super) fn platform_body<'a>(
             cell(format!("{:.1}", h.rake_mm())),
         ]);
     }
-    // The dampers: a bar each, fast rebound to fast bump.
-    let shades = [0.9_f32, 0.45, 0.45, 0.9];
+    // The dampers: a histogram each, rebound left of zero, bump right, on
+    // one scale for the four so they compare; the fast bins darker. Laid
+    // out as the car: fronts above the rears.
+    use vr_lab::platform::{BIN_MMS, BINS, FAST_MMS, HIST_MMS};
+    let tallest = p
+        .dampers
+        .iter()
+        .flatten()
+        .flat_map(|d| d.histogram)
+        .fold(0.0_f64, f64::max);
     let blue = crate::palette::COLD;
     let amber = crate::palette::MARK;
-    let mut dampers = column![row![
-        Space::new().width(first),
-        text("← 伸び").size(scale::NOTE).style(muted).width(Fill),
-        text("縮み →")
-            .size(scale::NOTE)
-            .style(muted)
-            .width(Fill)
-            .align_x(iced::alignment::Horizontal::Right),
-    ]]
-    .spacing(4);
-    for (k, (_, name)) in WHEELS.iter().enumerate() {
-        let Some(d) = p.dampers[k] else { continue };
-        let mut bar = row![].height(10);
-        for (j, s) in d.share.iter().enumerate() {
-            let parts = (s * 1000.0).round() as u16;
-            if parts == 0 {
-                continue;
-            }
-            let color = paint_fade(if j < 2 { blue } else { amber }, shades[j]);
-            bar = bar.push(
+    const HIGH: f32 = 32.0;
+    let wheel = |k: usize| -> Option<Element<'a, Message>> {
+        let d = p.dampers[k]?;
+        let mut bars = row![].spacing(1).height(HIGH).align_y(iced::Bottom);
+        for (j, share) in d.histogram.iter().enumerate() {
+            let mid = -HIST_MMS + BIN_MMS * (j as f64 + 0.5);
+            let fast = mid.abs() >= FAST_MMS;
+            let color = paint_fade(
+                if j < BINS / 2 { blue } else { amber },
+                if fast { 0.9 } else { 0.5 },
+            );
+            let h = if tallest > 0.0 {
+                (share / tallest) as f32 * HIGH
+            } else {
+                0.0
+            };
+            bars = bars.push(
                 container(Space::new())
-                    .width(iced::Length::FillPortion(parts))
-                    .height(10)
+                    .width(Fill)
+                    .height(h.max(1.0))
                     .style(move |_: &Theme| container::Style {
                         background: Some(color.into()),
                         ..Default::default()
@@ -325,18 +330,47 @@ pub(super) fn platform_body<'a>(
         let floor = p.bottom_m[k]
             .filter(|m| *m > 0.0)
             .map(|m| format!("底づき {m:.0} m"));
-        dampers = dampers.push(
-            row![text(*name).size(scale::BODY).width(first), bar]
-                .push(floor.map(|f| text(f).size(scale::NOTE).style(muted)))
-                .spacing(8)
-                .align_y(Center),
-        );
+        Some(
+            column![
+                row![text(WHEELS[k].1).size(scale::NOTE)]
+                    .push(Space::new().width(Fill))
+                    .push(floor.map(|f| text(f).size(scale::NOTE).style(muted))),
+                bars,
+            ]
+            .spacing(2)
+            .width(Fill)
+            .into(),
+        )
+    };
+    let axis = row![
+        text(format!("← 伸び {HIST_MMS:.0}"))
+            .size(scale::NOTE)
+            .style(muted)
+            .width(Fill),
+        text("0").size(scale::NOTE).style(muted),
+        text(format!("{HIST_MMS:.0} 縮み →"))
+            .size(scale::NOTE)
+            .style(muted)
+            .width(Fill)
+            .align_x(iced::alignment::Horizontal::Right),
+    ];
+    let dampers = if narrow {
+        (0..4).fold(column![].spacing(6), |c, k| c.push(wheel(k)))
+    } else {
+        column![
+            row![].push(wheel(0)).push(wheel(1)).spacing(12),
+            row![].push(wheel(2)).push(wheel(3)).spacing(12),
+        ]
+        .spacing(6)
     }
+    .push(axis);
     let note = read_as(
         "車高は速度帯ごとの平均",
         format!(
-            "車高は速度帯ごとの時間平均。ダンパーは動いていた時間の割合で、濃い所が {:.0} mm/s 以上（路面と縁石）。床は車高 {:.0} mm 以下",
-            vr_lab::platform::FAST_MMS,
+            "車高は速度帯ごとの時間平均。ダンパーは動いていた時間の割合を {:.0} mm/s ごとに、{:.0} mm/s 以上は両端にまとめて。濃い所が {:.0} mm/s 以上（路面と縁石）。床は車高 {:.0} mm 以下",
+            BIN_MMS,
+            HIST_MMS,
+            FAST_MMS,
             vr_lab::platform::BOTTOM_MM
         ),
     );
