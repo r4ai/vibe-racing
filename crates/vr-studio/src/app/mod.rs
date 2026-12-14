@@ -206,6 +206,49 @@ impl Mode {
     }
 }
 
+/// What the map of the graphs is colored by: the time lost in each
+/// stretch, or a channel of the reference lap along it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Paint {
+    #[default]
+    Loss,
+    Speed,
+    Throttle,
+    Brake,
+    Gear,
+}
+
+impl Paint {
+    pub const ALL: [Paint; 5] = [
+        Paint::Loss,
+        Paint::Speed,
+        Paint::Throttle,
+        Paint::Brake,
+        Paint::Gear,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Paint::Loss => "損",
+            Paint::Speed => "速度",
+            Paint::Throttle => "アクセル",
+            Paint::Brake => "ブレーキ",
+            Paint::Gear => "ギア",
+        }
+    }
+
+    /// The channel and its fixed ends, if any (pedals 0–100).
+    pub fn channel(self) -> Option<(&'static str, Option<(f64, f64)>)> {
+        match self {
+            Paint::Loss => None,
+            Paint::Speed => Some(("speed_kmh", None)),
+            Paint::Throttle => Some(("throttle_pct", Some((0.0, 100.0)))),
+            Paint::Brake => Some(("brake_pct", Some((0.0, 100.0)))),
+            Paint::Gear => Some(("gear", None)),
+        }
+    }
+}
+
 /// Pairs of channels drawn one against the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pair {
@@ -330,6 +373,8 @@ pub enum Message {
     Pin(bool),
     /// Lists the stretches by time lost, or round the lap.
     ByLoss(bool),
+    /// What the map of the graphs is colored by.
+    Paint(Paint),
     /// Graphs against the reference lap's time, not distance.
     TimeAxis(bool),
     Nav(Nav),
@@ -553,6 +598,7 @@ pub struct App {
     pinned: Option<Key>,
     /// The stretches by time lost instead of round the lap.
     pub by_loss: bool,
+    pub paint: Paint,
     pub time_axis: bool,
     /// Where the AI is shown.
     pub ai: Ai,
@@ -719,6 +765,7 @@ impl App {
             previous: None,
             pinned: None,
             by_loss: true,
+            paint: Paint::default(),
             time_axis: false,
             ai: Ai::Closed,
             dash: None,
@@ -1191,6 +1238,10 @@ impl App {
                 self.rebuild();
             }
             Message::ByLoss(on) => self.by_loss = on,
+            Message::Paint(p) => {
+                self.paint = p;
+                self.map_cache.clear();
+            }
             Message::TimeAxis(on) => {
                 self.time_axis = on;
                 self.graph_cache.clear();

@@ -726,7 +726,7 @@ impl App {
                     cursor: p.cursor,
                     color: palette::LAPS[1],
                     labels: &[],
-                    stretches: &[],
+                    stretches: std::borrow::Cow::Borrowed(&[]),
                     cache: &p.cache,
                     on_pick: Box::new(move |m| {
                         Message::BoardGraph(pid.clone(), Interaction::Hover(Some(m)))
@@ -1408,7 +1408,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
         cursor: p.cursor,
         color: palette::EVEN,
         labels: &p.labels,
-        stretches: &p.heat,
+        stretches: std::borrow::Cow::Borrowed(&p.heat),
         cache: &p.cache,
         on_pick: Box::new(move |m| {
             let at = rows

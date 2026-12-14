@@ -15,7 +15,7 @@ use vr_engine::{RaceState, SessionRecord, SourceKind};
 use vr_replay::{SynthConfig, synth_frames};
 use vr_server::SessionStore;
 use vr_server::lake::Writer;
-use vr_studio::app::{Ai, App, Message, Mode as Show, Pair, Panel, Preset, Screen};
+use vr_studio::app::{Ai, App, Message, Mode as Show, Paint, Pair, Panel, Preset, Screen};
 use vr_studio::graph::Interaction;
 
 fn settings() -> iced::Settings {
@@ -191,6 +191,10 @@ fn main() {
     let _ = app.update(Message::TimeAxis(true));
     render("time-axis", &app, &theme);
     let _ = app.update(Message::TimeAxis(false));
+    // The map colored by the reference lap's speed.
+    let _ = app.update(Message::Paint(Paint::Speed));
+    render("map-speed", &app, &theme);
+    let _ = app.update(Message::Paint(Paint::Loss));
 
     // A third lap, the cursor at the braking for T1, zoomed on it.
     let _ = app.update(Message::Toggle(5));

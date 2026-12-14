@@ -2028,3 +2028,26 @@ fn anything_is_reached_by_name() {
     let _ = app.update(Message::FindGo(usize::MAX));
     assert_eq!(app.find.as_deref(), Some("x"));
 }
+
+#[test]
+fn the_map_is_colored_by_loss_or_a_channel() {
+    assert_eq!(Paint::default(), Paint::Loss);
+    assert_eq!(
+        Paint::ALL.map(Paint::label),
+        ["損", "速度", "アクセル", "ブレーキ", "ギア"]
+    );
+    assert_eq!(
+        Paint::ALL.map(Paint::channel),
+        [
+            None,
+            Some(("speed_kmh", None)),
+            Some(("throttle_pct", Some((0.0, 100.0)))),
+            Some(("brake_pct", Some((0.0, 100.0)))),
+            Some(("gear", None)),
+        ]
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(SessionStore::new(dir.path()));
+    let _ = app.update(Message::Paint(Paint::Gear));
+    assert_eq!(app.paint, Paint::Gear);
+}

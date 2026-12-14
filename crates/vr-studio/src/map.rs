@@ -87,6 +87,48 @@ impl Fit {
     }
 }
 
+/// A channel along the lap in pieces of `step_m` for the map: each
+/// piece's from, to and its mean level between the channel's lowest and
+/// highest over the lap (0 to 1). `range` fixes the ends (pedals 0–100).
+/// Empty without two known values that differ.
+pub fn painted(
+    distance: &[f64],
+    values: &[f64],
+    step_m: f64,
+    range: Option<(f64, f64)>,
+) -> Vec<(f64, f64, f32)> {
+    let known = || values.iter().copied().filter(|v| v.is_finite());
+    let (lo, hi) = range.unwrap_or_else(|| {
+        (
+            known().fold(f64::INFINITY, f64::min),
+            known().fold(f64::NEG_INFINITY, f64::max),
+        )
+    });
+    let (Some(&first), Some(&last)) = (distance.first(), distance.last()) else {
+        return Vec::new();
+    };
+    if hi.partial_cmp(&lo) != Some(std::cmp::Ordering::Greater) || step_m <= 0.0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    // A bound on the pieces, whatever the step: a lap is a few thousand
+    // metres.
+    let pieces = ((last - first) / step_m).ceil().min(100_000.0) as usize;
+    for k in 0..pieces {
+        let from = first + k as f64 * step_m;
+        let to = (from + step_m).min(last);
+        let (sum, n) = distance
+            .iter()
+            .zip(values)
+            .filter(|(d, v)| **d >= from && **d <= to && v.is_finite())
+            .fold((0.0, 0usize), |(s, n), (_, v)| (s + v, n + 1));
+        if n > 0 {
+            out.push((from, to, ((sum / n as f64 - lo) / (hi - lo)) as f32));
+        }
+    }
+    out
+}
+
 pub struct Map<'a, Message> {
     pub line: &'a Line,
     /// Metres shown in the graphs.
@@ -97,7 +139,7 @@ pub struct Map<'a, Message> {
     /// Corner names and where they are (metres).
     pub labels: &'a [(String, f64)],
     /// Stretches drawn in their own color over the track: from, to.
-    pub stretches: &'a [(f64, f64, Color)],
+    pub stretches: std::borrow::Cow<'a, [(f64, f64, Color)]>,
     pub cache: &'a Cache,
     /// A click: the distance of the nearest point of the line.
     pub on_pick: Box<dyn Fn(f64) -> Message + 'a>,
@@ -171,7 +213,7 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
                     .with_color(paint::fade(t.foreground, 0.35))
                     .with_width(5.0),
             );
-            for (a, b, color) in self.stretches {
+            for (a, b, color) in self.stretches.iter() {
                 let idx: Vec<usize> = (0..l.x.len())
                     .filter(|&i| l.distance.get(i).is_some_and(|d| d >= a && d <= b))
                     .collect();
@@ -184,7 +226,14 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
                         p.line_to(fit.point(l.x[i], l.y[i]));
                     }
                 });
-                f.stroke(&part, Stroke::default().with_color(*color).with_width(3.0));
+                // Round ends: pieces next to each other join without a seam.
+                f.stroke(
+                    &part,
+                    Stroke::default()
+                        .with_color(*color)
+                        .with_width(3.0)
+                        .with_line_cap(canvas::LineCap::Round),
+                );
             }
             // The start line.
             let start = fit.point(l.x[0], l.y[0]);
@@ -232,6 +281,37 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_channel_is_painted_in_pieces_by_its_level() {
+        let d = [0.0, 5.0, 10.0, 15.0, 20.0];
+        let v = [0.0, 10.0, 20.0, 30.0, 40.0];
+        // Pieces of 10 m: rows at their edges count in both.
+        assert_eq!(
+            painted(&d, &v, 10.0, None),
+            vec![(0.0, 10.0, 0.25), (10.0, 20.0, 0.75)]
+        );
+        // The levels are from the lowest, wherever it is.
+        let up = [10.0, 20.0, 30.0, 40.0, 50.0];
+        assert_eq!(painted(&d, &up, 10.0, None), painted(&d, &v, 10.0, None));
+        // Fixed ends: 0–80 halves the levels.
+        assert_eq!(
+            painted(&d, &v, 20.0, Some((0.0, 80.0))),
+            vec![(0.0, 20.0, 0.25)]
+        );
+        // The last piece stops at the end.
+        assert_eq!(painted(&d, &v, 15.0, None)[1], (15.0, 20.0, 0.875));
+        // A piece with no value is left out.
+        let gap = [0.0, 10.0, f64::NAN, f64::NAN, 40.0];
+        assert_eq!(
+            painted(&d, &gap, 5.0, None),
+            vec![(0.0, 5.0, 0.125), (5.0, 10.0, 0.25), (15.0, 20.0, 1.0)]
+        );
+        assert!(painted(&d, &[1.0; 5], 10.0, None).is_empty());
+        assert!(painted(&[], &[], 10.0, None).is_empty());
+        assert!(painted(&d, &v, 0.0, None).is_empty());
+    }
+
     use super::*;
 
     fn square() -> Line {
@@ -327,7 +407,7 @@ mod tests {
             cursor: None,
             color: Color::WHITE,
             labels: &[],
-            stretches: &[],
+            stretches: std::borrow::Cow::Borrowed(&[]),
             cache: &cache,
             on_pick: Box::new(|m| m),
         };

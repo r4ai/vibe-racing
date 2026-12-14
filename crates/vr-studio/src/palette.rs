@@ -51,9 +51,44 @@ pub fn gain(d: f64) -> Color {
     }
 }
 
+/// A level between its low and high as a color: blue low, grey in the
+/// middle, red high, as the tyre temperatures read.
+pub fn ramp(t: f32) -> Color {
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let mix = |a: Color, b: Color, u: f32| Color {
+        r: a.r + (b.r - a.r) * u,
+        g: a.g + (b.g - a.g) * u,
+        b: a.b + (b.b - a.b) * u,
+        a: 1.0,
+    };
+    if t < 0.5 {
+        mix(COLD, FINE, t * 2.0)
+    } else {
+        mix(FINE, HOT, (t - 0.5) * 2.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ramp_runs_cold_to_hot() {
+        assert_eq!(ramp(0.0), COLD);
+        assert_eq!(ramp(0.5), FINE);
+        assert_eq!(ramp(1.0), HOT);
+        assert_eq!(ramp(-1.0), COLD);
+        assert_eq!(ramp(2.0), HOT);
+        assert_eq!(ramp(f32::NAN), FINE);
+        let quarter = ramp(0.25);
+        assert!((quarter.r - (COLD.r + FINE.r) / 2.0).abs() < 1e-6);
+        let three = ramp(0.75);
+        assert!((three.g - (FINE.g + HOT.g) / 2.0).abs() < 1e-6);
+    }
 
     #[test]
     fn a_lap_takes_its_color_or_the_palettes_in_turn() {

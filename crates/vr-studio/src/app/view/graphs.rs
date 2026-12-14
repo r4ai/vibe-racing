@@ -306,13 +306,33 @@ impl App {
             return (Space::new().into(), Space::new().into());
         };
         let colors = &v.colors;
+        // The reference lap's channel along the track, in pieces of 10 m,
+        // as a pro tool colors its map; or the time lost by stretch.
+        let painted: Vec<(f64, f64, Color)> = self
+            .paint
+            .channel()
+            .and_then(|(key, range)| {
+                let lap = v.overlay.laps.first()?;
+                let values = lap.channels.get(key)?;
+                Some(
+                    crate::map::painted(&v.overlay.grid, values, 10.0, range)
+                        .into_iter()
+                        .map(|(a, b, t)| (a, b, palette::ramp(t)))
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
         let map = Map {
             line: &v.line,
             window: self.window,
             cursor: self.cursor,
             color: palette::LAPS[1],
             labels: &v.labels,
-            stretches: &v.stretches,
+            stretches: if self.paint == Paint::Loss {
+                std::borrow::Cow::Borrowed(&v.stretches)
+            } else {
+                std::borrow::Cow::Owned(painted)
+            },
             cache: &self.map_cache,
             on_pick: Box::new(Message::Pick),
         };
@@ -449,11 +469,17 @@ impl App {
                 .size(scale::NOTE)
                 .style(muted)
         });
+        let paints = Paint::ALL.into_iter().fold(
+            toggle_group(&[self.paint], Message::Paint).size(shadcn_iced::toggle::Size::Sm),
+            |g, p| g.label(p, p.label()),
+        );
         let mut col = column![
             container(canvas::Canvas::new(map).width(Fill).height(Fill))
                 .height(280)
                 .padding(8),
-        ];
+            container(paints).padding([0, 8]),
+        ]
+        .push(self.paint_legend(v).map(|l| container(l).padding([4, 12])));
         if let Some(r) = readout {
             col = col.push(container(r).padding([0, 12]));
         }
@@ -491,6 +517,49 @@ impl App {
             .into();
         let col = col.push(separator()).push(window);
         (scroll_area(summary).height(Fill).into(), col.into())
+    }
+
+    /// What the colors of the map mean when it shows a channel: its low
+    /// and high on the reference lap, the ramp between.
+    fn paint_legend(&self, v: &View) -> Option<Element<'_, Message>> {
+        let (key, range) = self.paint.channel()?;
+        let values = v.overlay.laps.first()?.channels.get(key)?;
+        let known = || values.iter().copied().filter(|x| x.is_finite());
+        let (lo, hi) = range.unwrap_or_else(|| {
+            (
+                known().fold(f64::INFINITY, f64::min),
+                known().fold(f64::NEG_INFINITY, f64::max),
+            )
+        });
+        if hi.partial_cmp(&lo) != Some(std::cmp::Ordering::Greater) {
+            return None;
+        }
+        let unit = vr_lab::channels::info(key).unit;
+        let ramp = (0..5).fold(row![].spacing(0), |r, i| {
+            let c = palette::ramp(i as f32 / 4.0);
+            r.push(
+                container(Space::new().width(14).height(8)).style(move |_: &Theme| {
+                    container::Style {
+                        background: Some(c.into()),
+                        ..Default::default()
+                    }
+                }),
+            )
+        });
+        let n = |x: f64| text(format!("{x:.0}")).size(scale::NOTE).font(font::mono());
+        Some(
+            row![
+                n(lo),
+                ramp,
+                n(hi),
+                text(format!("{unit}（{}）", v.names.first()?))
+                    .size(scale::NOTE)
+                    .style(muted),
+            ]
+            .spacing(6)
+            .align_y(Center)
+            .into(),
+        )
     }
 
     /// A channel's name in the window figures, with its unit.
