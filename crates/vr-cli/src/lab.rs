@@ -1199,13 +1199,18 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                     } else {
                         let now = vr_lab::sheet::sheet(store, &r.id)?;
                         let then = vr_lab::sheet::sheet(store, &b.id)?;
-                        vr_lab::targets::follow(
+                        let mut f = vr_lab::targets::follow(
                             &set,
                             &now.corner_names,
                             &vr_lab::outing::outing(&then),
                             &vr_lab::outing::outing(&now),
                             &vr_lab::pace::corner_spread(&now.rows),
-                        )
+                        );
+                        let want = vr_lab::lap::Want::only(&vr_lab::targets::MEASURED);
+                        vr_lab::targets::measure(&then, &now, &mut f, |id, n| {
+                            vr_lab::lap::load(store, id, n, &want).ok()
+                        });
+                        f
                     }
                 }
                 None => Vec::new(),

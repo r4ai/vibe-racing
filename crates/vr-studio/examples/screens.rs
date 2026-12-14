@@ -386,6 +386,17 @@ fn main() {
         "T2 の進入で速度を残す".into(),
         "T4 で早めに踏む".into(),
     ];
+    // How the braking and the lowest speed moved there (the demo's run
+    // before is this one's laps: told here).
+    let _ = app.update(Message::Moves(
+        id.into(),
+        id.into(),
+        vec![
+            Some("ブレーキ 3 m 手前・最低速度 -2 km/h".into()),
+            Some("ブレーキ 同じ・最低速度 +3 km/h".into()),
+            Some("ブレーキ 同じ・最低速度 同じ".into()),
+        ],
+    ));
     let _ = app.update(Message::KeepTarget("T6 の立ち上がりでラインを広く".into()));
     let _ = app.update(Message::Mode(Show::Board));
     render("dashboard", &app, &theme);

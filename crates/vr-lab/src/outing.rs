@@ -34,7 +34,7 @@ pub struct Outing {
     pub pressures_kpa: Option<[f64; 4]>,
 }
 
-fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
+pub(crate) fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
     let (n, sum) = v.fold((0usize, 0.0), |(n, s), x| (n + 1, s + x));
     (n > 0).then(|| sum / n as f64)
 }

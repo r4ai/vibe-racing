@@ -2902,6 +2902,39 @@ fn what_to_try_next_run_is_read_against_it() {
         "{}",
         app.brief("?")
     );
+    // How the driver's braking and speed moved there, once measured:
+    // against the run compared with only, a follow-up each.
+    let before = app.previous_sheet.clone().unwrap();
+    assert_eq!(
+        app.update(Message::PreviousSheet(ID.into(), Some(before)))
+            .units(),
+        1,
+        "measured"
+    );
+    let moves = vec![Some("ブレーキ 2 m 奥".to_string()), None];
+    let _ = app.update(Message::Moves(
+        "nope".into(),
+        "before".into(),
+        moves.clone(),
+    ));
+    assert_eq!(app.follow_ups()[0].moved, None, "another session's");
+    let _ = app.update(Message::Moves(ID.into(), "other".into(), moves.clone()));
+    assert_eq!(app.follow_ups()[0].moved, None, "another run compared with");
+    let _ = app.update(Message::Moves(
+        ID.into(),
+        "before".into(),
+        moves[..1].to_vec(),
+    ));
+    assert_eq!(app.follow_ups()[0].moved, None, "not a move each");
+    let _ = app.update(Message::Moves(ID.into(), "before".into(), moves));
+    let f = app.follow_ups();
+    assert_eq!(
+        (f[0].moved.as_deref(), f[1].moved.as_deref()),
+        (Some("ブレーキ 2 m 奥"), None)
+    );
+    assert!(app.brief("?").contains("速くなった（ブレーキ 2 m 奥）\n"));
+    app.previous_targets.clear();
+    assert_eq!(app.measure_targets().units(), 0, "nothing to measure");
     // The sheet of another session: nothing to read.
     now.session = "other".into();
     app.sheet = Some(now);

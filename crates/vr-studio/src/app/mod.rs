@@ -594,6 +594,9 @@ pub enum Message {
     /// Keeps a thing to try next run with the open session
     /// ([`vr_lab::targets`]).
     KeepTarget(String),
+    /// How the brake point and the lowest speed moved at each follow-up's
+    /// corner: the session, the run compared with, a follow-up each.
+    Moves(String, String, Vec<Option<String>>),
     DropTarget(usize),
     /// The graphs on where a note was said.
     ShowNote(usize),
@@ -846,6 +849,8 @@ pub struct App {
     pub previous_targets: Vec<String>,
     /// The car of the race the laps are compared with, by number.
     pub rival: Option<String>,
+    /// The follow-ups measured against a run ([`Message::Moves`]).
+    moves: Option<(String, Vec<Option<String>>)>,
     pub time_axis: bool,
     /// Where the AI is shown.
     pub ai: Ai,
@@ -1093,12 +1098,48 @@ impl App {
         if now.session != r.id || self.previous_targets.is_empty() {
             return Vec::new();
         }
-        vr_lab::targets::follow(
+        let mut f = vr_lab::targets::follow(
             &self.previous_targets,
             &now.corner_names,
             &vr_lab::outing::outing(before),
             &vr_lab::outing::outing(now),
             &self.corner_spread(),
+        );
+        if let Some((_, moves)) = self
+            .moves
+            .as_ref()
+            .filter(|(b, m)| *b == before.session && m.len() == f.len())
+        {
+            for (f, m) in f.iter_mut().zip(moves) {
+                f.moved.clone_from(m);
+            }
+        }
+        f
+    }
+
+    /// Measures the follow-ups' corners in both runs' laps, off the
+    /// interface's thread.
+    pub(super) fn measure_targets(&self) -> Task<Message> {
+        let follow = self.follow_ups();
+        let (Some(r), Some(now), Some(before)) = (&self.record, &self.sheet, &self.previous_sheet)
+        else {
+            return Task::none();
+        };
+        if follow.is_empty() {
+            return Task::none();
+        }
+        let (store, id) = (self.store.clone(), r.id.clone());
+        let (now, before) = (now.clone(), (**before).clone());
+        Task::perform(
+            blocking(move || {
+                let mut f = follow;
+                let want = vr_lab::lap::Want::only(&vr_lab::targets::MEASURED);
+                vr_lab::targets::measure(&before, &now, &mut f, |s, n| {
+                    vr_lab::lap::load(&store, s, n, &want).ok()
+                });
+                (id, before.session, f.into_iter().map(|f| f.moved).collect())
+            }),
+            |(id, before, moves)| Message::Moves(id, before, moves),
         )
     }
 
@@ -1281,6 +1322,7 @@ impl App {
             targets: Vec::new(),
             previous_targets: Vec::new(),
             rival: None,
+            moves: None,
             time_axis: false,
             ai: Ai::Closed,
             dash: None,
@@ -1495,6 +1537,7 @@ impl App {
                 self.targets = self.load_targets(&id);
                 self.previous_targets.clear();
                 self.rival = None;
+                self.moves = None;
                 self.record = Some(*r);
                 self.gaps_cache.clear();
                 // Each session has its own board.
@@ -1833,13 +1876,14 @@ impl App {
                                     vr_lab::report::range(s, c.corner.as_deref()).is_some()
                                 })
                             };
-                            let tasks: Vec<_> = self
+                            let mut tasks: Vec<_> = self
                                 .columns
                                 .clone()
                                 .into_iter()
                                 .filter(here)
                                 .map(|c| self.read_column(c))
                                 .collect();
+                            tasks.push(self.measure_targets());
                             return Task::batch(tasks);
                         }
                         Err(e) => self.error = Some(e),
@@ -2033,6 +2077,12 @@ impl App {
             Message::PreviousSheet(id, s) => {
                 if self.record.as_ref().is_some_and(|r| r.id == id) {
                     self.previous_sheet = s;
+                    return self.measure_targets();
+                }
+            }
+            Message::Moves(id, before, moves) => {
+                if self.record.as_ref().is_some_and(|r| r.id == id) {
+                    self.moves = Some((before, moves));
                 }
             }
             Message::CoachInput(t) => self.coach.input = t,

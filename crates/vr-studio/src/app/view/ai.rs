@@ -164,6 +164,10 @@ impl App {
                         .style(muted),
                 ),
             };
+            // What the driver did there, then and now.
+            if let Some(m) = &f.moved {
+                r = r.push(text(m.clone()).size(scale::NOTE).style(muted));
+            }
             before = before.push(r);
         }
         if !follow.is_empty() {

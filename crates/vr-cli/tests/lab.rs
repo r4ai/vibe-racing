@@ -143,7 +143,7 @@ fn lab_commands_print_the_kept_race() {
     assert_eq!(
         out(dir, &["targets", ID]),
         format!(
-            "no targets\nset after {OLD}:\n- T1 を奥へ → T1 19.249 → 19.249 s（0.000）ばらつきの範囲内\n- ブレーキ → コーナーの名前なし\n"
+            "no targets\nset after {OLD}:\n- T1 を奥へ → T1 19.249 → 19.249 s（0.000）ばらつきの範囲内（ブレーキ 同じ・最低速度 同じ）\n- ブレーキ → コーナーの名前なし\n"
         )
     );
     let json = out(dir, &["--format", "json", "targets", ID]);
