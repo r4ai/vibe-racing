@@ -245,7 +245,8 @@ fn changes(t: &LapTrace) -> Vec<(i8, f64, Option<f64>)> {
         .into_iter()
         .map(|k| {
             let g = t.gear[k];
-            let landed = (k + 1..=k + AFTER_POINTS)
+            let landed = (1..=AFTER_POINTS)
+                .map(|d| k + d)
                 .filter(|&i| t.gear.get(i) == Some(&(g + 1)))
                 .map(|i| f64::from(t.rpm[i]))
                 .reduce(f64::min);
@@ -420,6 +421,17 @@ mod tests {
         t.gear[502] = 2;
         t.gear[503] = 2;
         assert_eq!(changes(&t)[0], (2, 4499.0, Some(4500.0)));
+        // Only the points after count, and only the next few: a short spell
+        // in 3rd just before (a change up of its own) and a dip past them
+        // are not this change's.
+        let mut t = trace(&lap(3000)).unwrap();
+        t.gear[496..=498].fill(3);
+        t.rpm[497] = 3000;
+        t.rpm[503] = 3500;
+        assert_eq!(
+            changes(&t),
+            vec![(2, 4495.0, Some(3000.0)), (2, 4499.0, Some(4500.0))]
+        );
         let mut skip = trace(&lap(3000)).unwrap();
         skip.gear[500..].fill(4);
         assert!(

@@ -2405,6 +2405,12 @@ fn the_setup_tab_reads_the_changes_up_of_the_laps_shown() {
     let g = |app: &App| app.view.as_ref().unwrap().gearing.clone().unwrap();
     assert_eq!(g(&app).laps, 2);
     let shown = g(&app).gearing;
+    // A panel of the same two laps reads the same lap against the same.
+    let node = vr_lab::board::Node::Shifts {
+        laps: vec!["L3".into(), "L2".into()],
+    };
+    let p = board::panel(&node, vec![key(3), key(2)], &app.data, &[], ID, None, None).unwrap();
+    assert_eq!(p.gearing.unwrap().gearing.shifts, shown.shifts);
     // The second lap shown is the one read, against the first.
     assert_eq!(shown.shifts[0].gear, 2);
     assert_ne!(shown.shifts[0].rpm, 0.0);
