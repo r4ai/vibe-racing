@@ -503,6 +503,20 @@ mod tests {
         assert_eq!(t.lat[1], 50);
         assert_eq!(t.lat[2], 100);
         assert_eq!(t.rpm[1], 4001);
+        // Point 3 is at 3 m, half way from row 1 (2 m) to row 2 (4 m).
+        assert_eq!(t.rpm[3], 4003);
+    }
+
+    #[test]
+    fn steering_and_reverse_are_kept() {
+        let mut l = lap(2000);
+        l.channels.insert("steer_deg".into(), vec![-4.5; 2000]);
+        l.channels.get_mut("gear").unwrap()[0] = -1.0;
+        let t = trace(&l).unwrap();
+        // Tenths of a degree.
+        assert_eq!(t.steer[0], -45);
+        assert_eq!(t.steer.len(), POINTS);
+        assert_eq!(t.gear[0], -1);
     }
 
     #[test]
@@ -517,6 +531,8 @@ mod tests {
         l.length_m = 0.0;
         assert!(trace(&l).is_none());
         assert!(trace(&lap(1)).is_none());
+        // Two rows are enough for a line.
+        assert!(trace(&lap(2)).is_some());
     }
 
     #[test]
