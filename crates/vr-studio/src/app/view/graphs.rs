@@ -88,6 +88,30 @@ impl App {
             {
                 let time = self.data.get(k).and_then(|d| d.time_s);
                 let swatch = colors.first().copied().unwrap_or(Color::WHITE);
+                // Any counted lap of that run, not only its best.
+                let laps = self
+                    .runs_like
+                    .iter()
+                    .find(|o| o.id == k.session)
+                    .map(vr_lab::race::counted_laps)
+                    .unwrap_or_default();
+                let name: Element<'_, Message> = if laps.len() > 1 {
+                    let run = self.lap_label(k);
+                    let run = run.trim_end_matches(&format!("L{}", k.lap)).to_string();
+                    laps.iter()
+                        .fold(select(Some(k.lap), Message::ReferenceLap), |s, (lap, t)| {
+                            s.option(*lap, format!("{run}L{lap} {}", fmt_lap(*t)))
+                        })
+                        .into()
+                } else {
+                    text(format!(
+                        "{} {}",
+                        self.lap_label(k),
+                        time.map_or("--".into(), fmt_lap)
+                    ))
+                    .size(scale::BODY)
+                    .into()
+                };
                 list = list.push(
                     row![
                         container(Space::new().width(10).height(10)).style(move |_: &Theme| {
@@ -97,13 +121,7 @@ impl App {
                                 ..Default::default()
                             }
                         }),
-                        text(format!(
-                            "{} {}",
-                            self.lap_label(k),
-                            time.map_or("--".into(), fmt_lap)
-                        ))
-                        .size(scale::BODY)
-                        .width(Fill),
+                        container(name).width(Fill),
                         text("基準").size(scale::NOTE).style(muted),
                         button("外す")
                             .variant(Variant::Ghost)

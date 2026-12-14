@@ -546,6 +546,8 @@ pub enum Message {
     /// The best counted lap of another run of the car on the track as
     /// the reference, beside the laps of this run shown.
     ReferenceFrom(String),
+    /// Another lap of the run the reference is from.
+    ReferenceLap(i32),
     /// The car of the race to compare the player's laps with, by number;
     /// `None` lets it go.
     Rival(Option<String>),
@@ -2044,6 +2046,16 @@ impl App {
                     let best =
                         vr_lab::board::best(self.laps.iter().map(|l| (l.lap, l.time_s, l.clean)));
                     keys.extend(best.map(|lap| Key { session: id, lap }));
+                }
+                let window = self.window;
+                return self.show_in_graphs(keys, window);
+            }
+            Message::ReferenceLap(lap) => {
+                let mine = self.record.as_ref().map(|r| r.id.clone());
+                let mut keys = self.picked.clone();
+                match keys.first_mut() {
+                    Some(k) if Some(&k.session) != mine.as_ref() => k.lap = lap,
+                    _ => return Task::none(),
                 }
                 let window = self.window;
                 return self.show_in_graphs(keys, window);

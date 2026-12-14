@@ -86,12 +86,20 @@ pub fn best_lap(r: &SessionRecord) -> Option<f64> {
 
 /// The lap of [`best_lap`] and its time.
 pub fn best_counted(r: &SessionRecord) -> Option<(i32, f64)> {
+    counted_laps(r)
+        .into_iter()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// The timed laps that count for pace, in order, with their times: the
+/// laps of a run worth comparing against.
+pub fn counted_laps(r: &SessionRecord) -> Vec<(i32, f64)> {
     r.laps
         .iter()
         .zip(crate::sheet::counts(r))
         .filter(|(_, counts)| *counts)
         .filter_map(|(l, _)| Some((l.lap, l.time_s?)))
-        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .collect()
 }
 
 /// The lap the dashboard's `best` names: the fastest outside the pits and
@@ -1315,6 +1323,11 @@ pub(crate) mod tests {
         four.laps[3].time_s = Some(97.0);
         assert_eq!(best_lap(&four), Some(97.0));
         assert_eq!(best_counted(&four), Some((4, 97.0)));
+        four.laps.push(lap(5, 460.0));
+        four.laps[4].time_s = Some(96.5);
+        assert_eq!(counted_laps(&four), [(4, 97.0), (5, 96.5)]);
+        assert_eq!(best_counted(&four), Some((5, 96.5)));
+        assert!(counted_laps(&r).is_empty());
         assert_eq!(best_clean(&r), Some(1));
         // A lap in the pits does not count either.
         r.laps[0].pit = true;

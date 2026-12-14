@@ -2995,6 +2995,27 @@ fn the_best_of_another_run_is_the_reference() {
     want.extend(mine.iter().cloned());
     assert_eq!(app.picked, want, "this run's laps stay");
     assert_eq!(app.mode, Mode::Graphs);
+    // Another counted lap of that run in its place, this run's untouched.
+    let other = older
+        .laps
+        .iter()
+        .filter(|l| l.time_s.is_some())
+        .map(|l| l.lap)
+        .find(|l| *l != lap)
+        .expect("another timed lap");
+    let _ = app.update(Message::ReferenceLap(other));
+    settle(&mut app);
+    assert_eq!(
+        app.picked[0],
+        Key {
+            session: ID.into(),
+            lap: other
+        }
+    );
+    assert_eq!(app.picked[1..], mine[..]);
+    let _ = app.update(Message::ReferenceLap(lap));
+    settle(&mut app);
+    assert_eq!(app.picked, want);
     // Named by when the run began; the last run as 前回.
     let v = app.view.clone().unwrap();
     let when = format!("{} L{lap}", super::view::short_time(older.started_ms));
@@ -3016,6 +3037,10 @@ fn the_best_of_another_run_is_the_reference() {
     assert_eq!(app.picked.len(), 2);
     assert_eq!(app.picked[0], reference);
     assert_eq!(app.picked[1].session, NEXT);
+    // With no other run's lap first, a lap of "that run" is no one's.
+    app.picked = mine.clone();
+    let _ = app.update(Message::ReferenceLap(other));
+    assert_eq!(app.picked, mine);
 }
 
 #[test]
