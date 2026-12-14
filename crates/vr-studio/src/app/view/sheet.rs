@@ -41,6 +41,20 @@ impl App {
         // A column a corner: the lap read where it is won, without the
         // figures of the whole lap, which the sectors keep.
         let by_corner = self.corner_columns && !s.corner_names.is_empty();
+        // Each corner as the time behind its best, the most any counted lap
+        // loses anywhere the reddest.
+        let gaps = by_corner && self.corner_gaps;
+        let most_gap = s
+            .rows
+            .iter()
+            .filter(|r| r.clean)
+            .flat_map(|r| {
+                r.corners
+                    .iter()
+                    .zip(&s.best_corners)
+                    .filter_map(|(v, b)| Some(v.as_ref()? - b.as_ref()?))
+            })
+            .fold(0.0, f64::max);
         let part = |name: String, w: f32| {
             text(name)
                 .size(scale::NOTE)
@@ -63,6 +77,12 @@ impl App {
                 header = header.push(tooltip(
                     part(n.clone(), CORNER_W),
                     format!("{before} → {n} 出口。手前のブレーキングを含む。セルのクリックでこの周と最速の周をグラフで重ねる"),
+                ));
+            }
+            if gaps {
+                header = header.push(tooltip(
+                    part("計".into(), CORNER_W),
+                    "コーナーごとの差の合計: この周のタイム − コーナー合成",
                 ));
             }
         } else {
@@ -195,9 +215,26 @@ impl App {
             } else {
                 (&r.sectors, &s.best_sectors, 64.0)
             };
+            let gap = |k: usize, v: Option<f64>| Some(v? - bests.get(k).copied().flatten()?);
             for (k, v) in parts.iter().enumerate() {
                 let fastest = r.clean && v.is_some() && *v == bests.get(k).copied().flatten();
-                let cell = num(*v, 3, w, fastest.then_some(purple), dim);
+                let cell = match gap(k, *v).filter(|_| gaps) {
+                    // Behind the best: the redder, the more of the most any
+                    // corner loses.
+                    Some(g) => text(if fastest { "最速".into() } else { signed(g) })
+                        .size(scale::BODY)
+                        .font(font::mono())
+                        .width(w)
+                        .align_x(iced::alignment::Horizontal::Right)
+                        .color(if fastest {
+                            purple
+                        } else if dim {
+                            paint_fade(crate::palette::EVEN, 0.6)
+                        } else {
+                            gap_color(g, most_gap)
+                        }),
+                    None => num(*v, 3, w, fastest.then_some(purple), dim),
+                };
                 // A corner opens in the graphs: this lap over the one
                 // fastest there.
                 match by_corner
@@ -213,6 +250,17 @@ impl App {
                     }
                     None => line = line.push(cell),
                 }
+            }
+            if gaps {
+                let total: Option<f64> = (0..parts.len()).map(|k| gap(k, parts[k])).sum();
+                line = line.push(
+                    text(total.map_or("--".into(), signed))
+                        .size(scale::BODY)
+                        .font(font::mono())
+                        .style(muted)
+                        .width(CORNER_W)
+                        .align_x(iced::alignment::Horizontal::Right),
+                );
             }
             if !by_corner {
                 line = line
@@ -331,6 +379,12 @@ impl App {
                 .label(false, "セクター")
                 .label(true, "コーナー")
         });
+        let shown = by_corner.then(|| {
+            toggle_group(&[gaps], Message::CornerGaps)
+                .size(shadcn_iced::toggle::Size::Sm)
+                .label(false, "タイム")
+                .label(true, "最速との差")
+        });
         let how = if by_corner {
             format!(
                 "数えた周から。コーナーは前のコーナーの出口からそのコーナーの出口まで（手前のブレーキングを含む）。紫は最速。平均との差は数えた周の平均 − 最速で、一番大きいコーナーを白で。ばらつき（周ごとの傾きを除いた標準偏差）は {SPREAD_LAPS} 周から。コーナー合成は各コーナーの最速の和、上の理論はコーナーと直線を分けたもっと細かい区切りの和"
@@ -369,6 +423,7 @@ impl App {
         };
         let foot = row![]
             .push(parts)
+            .push(shown)
             .push(text(summary).size(scale::NOTE).style(muted))
             .push(tooltip(lucide::INFO.sized(14).style(muted), how))
             .push(Space::new().width(Fill))
@@ -427,6 +482,22 @@ const CORNER_W: f32 = 56.0;
 /// Counted laps from which the spread of a corner is shown: fewer read as
 /// noise (three laps leave one degree of freedom).
 pub(super) const SPREAD_LAPS: usize = 5;
+/// The color of a corner's time behind its best: from grey at none to
+/// the loss red at `most`, the most any lap loses in any corner.
+fn gap_color(gap: f64, most: f64) -> Color {
+    let t = if most > 0.0 {
+        (gap / most).clamp(0.0, 1.0)
+    } else {
+        0.0
+    } as f32;
+    let (a, b) = (crate::palette::EVEN, crate::palette::LOSS);
+    Color::from_rgb(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+    )
+}
+
 /// Width of a column added: its name in two lines at most.
 const ADDED_W: f32 = 88.0;
 
@@ -820,7 +891,18 @@ pub(super) fn lap_times_chart<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::places;
+    use super::{gap_color, places};
+
+    #[test]
+    fn a_loss_reddens_with_its_share_of_the_most() {
+        use crate::palette::{EVEN, LOSS};
+        assert_eq!(gap_color(0.0, 0.2), EVEN);
+        assert_eq!(gap_color(0.2, 0.2), LOSS);
+        assert_eq!(gap_color(0.5, 0.2), LOSS);
+        assert_eq!(gap_color(0.1, 0.0), EVEN);
+        let half = gap_color(0.1, 0.2);
+        assert!((half.r - (EVEN.r + LOSS.r) / 2.0).abs() < 1e-6, "{half:?}");
+    }
 
     #[test]
     fn a_figure_is_written_to_what_its_unit_moves_by() {

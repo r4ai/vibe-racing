@@ -479,6 +479,8 @@ pub enum Message {
     Plot(Plot),
     /// The run sheet a column a corner, not a sector.
     CornerColumns(bool),
+    /// The corners of the run sheet as time lost to their best.
+    CornerGaps(bool),
     /// Graphs against the reference lap's time, not distance.
     TimeAxis(bool),
     Nav(Nav),
@@ -709,6 +711,7 @@ pub struct App {
     pub paint: Paint,
     pub plot: Plot,
     pub corner_columns: bool,
+    pub corner_gaps: bool,
     /// Columns added to the run sheet, kept from session to session.
     pub columns: Vec<vr_lab::report::Column>,
     /// Their figures for the sheet open, in the order of `columns`.
@@ -930,6 +933,7 @@ impl App {
             paint: Paint::default(),
             plot: Plot::default(),
             corner_columns: false,
+            corner_gaps: false,
             columns: Vec::new(),
             column_values: Vec::new(),
             column_draft: None,
@@ -1455,6 +1459,7 @@ impl App {
             }
             Message::ByLoss(on) => self.by_loss = on,
             Message::CornerColumns(on) => self.corner_columns = on,
+            Message::CornerGaps(on) => self.corner_gaps = on,
             Message::Plot(p) => {
                 self.plot = p;
                 self.trend_cache.clear();

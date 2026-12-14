@@ -2232,4 +2232,7 @@ fn the_run_sheet_plots_any_figure_over_the_laps() {
     assert!(!app.corner_columns);
     let _ = app.update(Message::CornerColumns(true));
     assert!(app.corner_columns);
+    assert!(!app.corner_gaps);
+    let _ = app.update(Message::CornerGaps(true));
+    assert!(app.corner_gaps);
 }

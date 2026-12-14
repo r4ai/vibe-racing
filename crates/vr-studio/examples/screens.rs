@@ -241,6 +241,9 @@ fn main() {
     // A column a corner, the best and the spread under the laps.
     let _ = app.update(Message::CornerColumns(true));
     render("sheet-corners", &app, &theme);
+    let _ = app.update(Message::CornerGaps(true));
+    render("sheet-corner-gaps", &app, &theme);
+    let _ = app.update(Message::CornerGaps(false));
     let _ = app.update(Message::CornerColumns(false));
     // Two columns added: the slowest speed in T1 and the hardest braking,
     // the picker open for a third.
