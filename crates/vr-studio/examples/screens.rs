@@ -247,6 +247,9 @@ fn main() {
     render("sheet-tyres", &app, &theme);
     let _ = app.update(Message::Plot(Plot::Pressures));
     render("sheet-pressures", &app, &theme);
+    // The metres each lap slid.
+    let _ = app.update(Message::Plot(Plot::Slides));
+    render("sheet-slides", &app, &theme);
     let _ = app.update(Message::Plot(Plot::Time));
     // A column a corner, the best and the spread under the laps.
     let _ = app.update(Message::CornerColumns(true));

@@ -2306,12 +2306,13 @@ fn the_run_sheet_plots_any_figure_over_the_laps() {
             "消費",
             "全開",
             "タイヤ温度",
-            "空気圧"
+            "空気圧",
+            "滑り"
         ]
     );
     assert_eq!(
         Plot::ALL.map(Plot::unit),
-        ["", "km/h", "km/h", "L", "%", "°C", "kPa"]
+        ["", "km/h", "km/h", "L", "%", "°C", "kPa", "m"]
     );
     let row = vr_lab::sheet::SheetRow {
         lap: 2,
@@ -2328,7 +2329,7 @@ fn the_run_sheet_plots_any_figure_over_the_laps() {
         fuel_l: Some(2.25),
         tyres_c: Some([81.0, 83.0, 85.0, 87.0]),
         pressures_kpa: Some([180.0, 181.0, 182.0, 183.0]),
-        slides_m: None,
+        slides_m: Some([1.0, 2.0, 4.5]),
         pit: false,
         invalid: false,
         caution: false,
@@ -2345,16 +2346,27 @@ fn the_run_sheet_plots_any_figure_over_the_laps() {
             Some(2.25),
             Some(62.5),
             Some(85.0),
-            Some(182.0)
+            Some(182.0),
+            // Every kind together.
+            Some(7.5)
         ]
     );
     assert_eq!(
         Plot::ALL.map(Plot::by_wheel),
-        [false, false, false, false, false, true, true]
+        [false, false, false, false, false, true, true, false]
     );
     assert_eq!(
         Plot::ALL.map(Plot::window),
-        [None, None, None, None, None, None, Some((180.0, 190.0))]
+        [
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some((180.0, 190.0)),
+            None
+        ]
     );
     assert_eq!(Plot::Pressures.of(&row, 7), Some(183.0));
     let c = Plot::Column(0);

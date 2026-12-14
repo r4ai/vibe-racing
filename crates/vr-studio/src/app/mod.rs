@@ -217,12 +217,14 @@ pub enum Plot {
     FullThrottle,
     Tyres,
     Pressures,
+    /// Metres the wheels locked or spun, all kinds.
+    Slides,
     /// A column added to the sheet ([`App::columns`]), by its place.
     Column(usize),
 }
 
 impl Plot {
-    pub const ALL: [Plot; 7] = [
+    pub const ALL: [Plot; 8] = [
         Plot::Time,
         Plot::MinSpeed,
         Plot::TopSpeed,
@@ -230,6 +232,7 @@ impl Plot {
         Plot::FullThrottle,
         Plot::Tyres,
         Plot::Pressures,
+        Plot::Slides,
     ];
 
     pub fn label(self) -> &'static str {
@@ -241,6 +244,7 @@ impl Plot {
             Plot::FullThrottle => "全開",
             Plot::Tyres => "タイヤ温度",
             Plot::Pressures => "空気圧",
+            Plot::Slides => "滑り",
             Plot::Column(_) => "列",
         }
     }
@@ -253,6 +257,7 @@ impl Plot {
             Plot::FullThrottle => "%",
             Plot::Tyres => "°C",
             Plot::Pressures => "kPa",
+            Plot::Slides => "m",
             Plot::Column(_) => "",
         }
     }
@@ -268,6 +273,7 @@ impl Plot {
             Plot::FullThrottle => r.full_throttle.map(|f| f * 100.0),
             Plot::Tyres => r.tyres_c.map(|t| t[wheel.min(3)]),
             Plot::Pressures => r.pressures_kpa.map(|p| p[wheel.min(3)]),
+            Plot::Slides => r.slides_m.map(|m| m.iter().sum()),
             // Read off the column's own figures, not the row.
             Plot::Column(_) => None,
         }
