@@ -32,6 +32,12 @@ pub struct Outing {
     /// rear) and pressures over the counted laps.
     pub tyres_c: Option<[f64; 4]>,
     pub pressures_kpa: Option<[f64; 4]>,
+    /// Air and track temperature as the run ended ([`Sheet::air_c`]).
+    pub air_c: Option<f64>,
+    pub track_c: Option<f64>,
+    /// Fuel aboard, the mean over the counted laps: the load the pace was
+    /// set with.
+    pub fuel_l: Option<f64>,
 }
 
 pub(crate) fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
@@ -77,6 +83,9 @@ pub fn outing(s: &Sheet) -> Outing {
         corners_s,
         tyres_c: wheels(&counted, |r| r.tyres_c),
         pressures_kpa: wheels(&counted, |r| r.pressures_kpa),
+        air_c: s.air_c,
+        track_c: s.track_c,
+        fuel_l: mean(counted.iter().filter_map(|r| r.fuel_l)),
     }
 }
 
@@ -92,7 +101,8 @@ pub struct Line {
     pub lower_better: bool,
 }
 
-/// The runs side by side, a line a figure: the pace first, then each
+/// The runs side by side, a line a figure: the pace first, the
+/// conditions it was set in, then each
 /// corner (named by `corners`, when every run has them), then the tyres.
 pub fn lines(runs: &[Outing], corners: &[String]) -> Vec<Line> {
     let line = |label: &str, unit, places, lower_better, f: &dyn Fn(&Outing) -> Option<f64>| Line {
@@ -108,6 +118,9 @@ pub fn lines(runs: &[Outing], corners: &[String]) -> Vec<Line> {
         line("上位3周の平均", "s", 3, true, &|o| o.best_of_s),
         line("タイヤのたれ", "s/周", 2, true, &|o| o.fade_s),
         line("ばらつき", "s", 2, true, &|o| o.spread_s),
+        line("気温", "°C", 0, false, &|o| o.air_c),
+        line("路面温度", "°C", 0, false, &|o| o.track_c),
+        line("燃料（平均）", "L", 1, false, &|o| o.fuel_l),
     ];
     for (k, name) in corners.iter().enumerate() {
         out.push(line(name, "s", 3, true, &|o| {
@@ -151,7 +164,7 @@ mod tests {
             full_throttle: None,
             braking: None,
             coasting: None,
-            fuel_l: None,
+            fuel_l: Some(60.0 - f64::from(lap)),
             tyres_c: Some([80.0 + f64::from(lap), 80.0, 70.0, 70.0]),
             pressures_kpa: None,
             slides_m: None,
@@ -179,6 +192,8 @@ mod tests {
             best_corners: vec![],
             bend_spans: vec![],
             best_bends: vec![],
+            air_c: None,
+            track_c: None,
             ideal_by_corner_s: None,
         }
     }
@@ -202,6 +217,13 @@ mod tests {
         assert_eq!(o.corners_s, [Some(92.5 / 3.0), None]);
         assert_eq!(o.tyres_c, Some([84.0, 80.0, 70.0, 70.0]));
         assert_eq!(o.pressures_kpa, None);
+        // The load of the counted laps, not of the first.
+        assert_eq!(o.fuel_l, Some(56.0));
+        assert_eq!((o.air_c, o.track_c), (None, None));
+        let mut warm = s.clone();
+        (warm.air_c, warm.track_c) = (Some(21.0), Some(34.0));
+        let w = outing(&warm);
+        assert_eq!((w.air_c, w.track_c), (Some(21.0), Some(34.0)));
         // Four timed laps: a pace line through them.
         let p = crate::pace::pace(&s.rows).unwrap();
         assert_eq!(o.fade_s, p.fade_s);
@@ -228,16 +250,20 @@ mod tests {
         let mut b = a.clone();
         b.best_s = Some(89.5);
         b.tyres_c = None;
+        b.air_c = Some(21.0);
         let l = lines(&[a, b], &["T1".into(), "T2".into()]);
         let labels: Vec<&str> = l.iter().map(|l| l.label.as_str()).collect();
-        // No pressures, no T2 time, no fade from three laps: left out.
+        // No pressures, no T2 time, no track temperature: left out.
         assert_eq!(
             labels,
             [
                 "数えた周",
                 "ベスト",
                 "上位3周の平均",
+                "タイヤのたれ",
                 "ばらつき",
+                "気温",
+                "燃料（平均）",
                 "T1",
                 "タイヤ温度 左前",
                 "タイヤ温度 右前",
@@ -250,7 +276,12 @@ mod tests {
         assert!(l[1].lower_better);
         assert!(!l[0].lower_better);
         assert_eq!((l[1].unit, l[1].places), ("s", 3));
-        assert_eq!(l[5].values, [Some(83.0), None]);
-        assert_eq!(l[5].unit, "°C");
+        assert_eq!(l[5].values, [None, Some(21.0)]);
+        assert_eq!((l[5].unit, l[5].places), ("°C", 0));
+        assert_eq!(l[6].values, [Some(57.0), Some(57.0)]);
+        assert_eq!((l[6].unit, l[6].places), ("L", 1));
+        assert!(!l[6].lower_better);
+        assert_eq!(l[8].values, [Some(83.0), None]);
+        assert_eq!(l[8].unit, "°C");
     }
 }

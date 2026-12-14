@@ -238,6 +238,12 @@ pub struct Sheet {
     /// up: finer than the sectors, so never slower. The session's
     /// theoretical best.
     pub ideal_by_corner_s: Option<f64>,
+    /// Air and track temperature as the run ended: what a run is told
+    /// against another by, besides the setup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub air_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_c: Option<f64>,
 }
 
 /// The time at `m` metres along the lap, between the rows either side.
@@ -358,6 +364,8 @@ pub fn of(session: &str, mut rows: Vec<SheetRow>) -> Sheet {
         bend_spans: Vec::new(),
         best_bends,
         ideal_by_corner_s: None,
+        air_c: None,
+        track_c: None,
     }
 }
 
@@ -494,6 +502,10 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
         sheet.bend_spans = alone;
     }
     sheet.ideal_by_corner_s = ideal_by_corner(record.track.as_deref(), &clean);
+    if let Some(w) = &record.weather {
+        sheet.air_c = w.air_temp_c;
+        sheet.track_c = w.track_temp_c;
+    }
     Ok(sheet)
 }
 

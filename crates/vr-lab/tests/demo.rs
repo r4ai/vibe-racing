@@ -132,6 +132,10 @@ fn the_run_sheet_adds_the_sectors_up_to_each_lap() {
     let dir = tempfile::tempdir().unwrap();
     let (store, id) = keep(dir.path());
     let s = vr_lab::sheet::sheet(&store, &id).unwrap();
+    // The weather the run ended in, for telling runs apart.
+    let w = store.find(&id).unwrap().weather.unwrap();
+    assert!(s.air_c.is_some() && s.track_c.is_some(), "{w:?}");
+    assert_eq!((s.air_c, s.track_c), (w.air_temp_c, w.track_temp_c));
     let timed: Vec<&vr_lab::SheetRow> = s
         .rows
         .iter()

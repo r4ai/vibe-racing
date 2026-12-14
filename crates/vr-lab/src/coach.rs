@@ -437,6 +437,8 @@ mod tests {
             best_corners: Vec::new(),
             bend_spans: Vec::new(),
             best_bends: Vec::new(),
+            air_c: None,
+            track_c: None,
             ideal_by_corner_s: None,
         };
         let c = Context {

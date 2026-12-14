@@ -433,6 +433,9 @@ mod tests {
             corners_s: corners,
             tyres_c: None,
             pressures_kpa: None,
+            air_c: None,
+            track_c: None,
+            fuel_l: None,
         }
     }
 

@@ -95,7 +95,7 @@ fn lab_commands_print_the_kept_race() {
     let runs = out(dir, &["outings", ID]);
     assert!(
         runs.starts_with(&format!(
-            "runs {ID} | {OLD}\n数えた周: 1 | 1\nベスト s: 89.750 | 89.750\nT1 s: 19.249 | 19.249\n"
+            "runs {ID} | {OLD}\n数えた周: 1 | 1\nベスト s: 89.750 | 89.750\n気温 °C: 22 | 22\n路面温度 °C: 31 | 31\n燃料（平均） L: 2.5 | 2.5\nT1 s: 19.249 | 19.249\n"
         )),
         "{runs}"
     );
