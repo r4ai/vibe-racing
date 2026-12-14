@@ -252,6 +252,27 @@ pub fn corner_change(now: &Sheet, before: &Sheet) -> Vec<(String, Option<f64>)> 
         .collect()
 }
 
+/// What the clean laps leave in each corner on average: their mean less
+/// the best. Where the time goes lap after lap, ranked by time and not by
+/// how long the corner is.
+pub fn corner_losses(sheet: &Sheet) -> Vec<Option<f64>> {
+    sheet
+        .best_corners
+        .iter()
+        .enumerate()
+        .map(|(k, best)| {
+            let times: Vec<f64> = sheet
+                .rows
+                .iter()
+                .filter(|r| r.clean)
+                .filter_map(|r| r.corners.get(k).copied().flatten())
+                .collect();
+            let mean = (!times.is_empty()).then(|| times.iter().sum::<f64>() / times.len() as f64);
+            mean.zip(*best).map(|(m, b)| m - b)
+        })
+        .collect()
+}
+
 /// The best of each column of `parts` among the clean laps.
 fn bests(rows: &[SheetRow], parts: impl Fn(&SheetRow) -> &[Option<f64>]) -> Vec<Option<f64>> {
     let n = rows.iter().map(|r| parts(r).len()).max().unwrap_or(0);
@@ -573,6 +594,21 @@ mod tests {
         let sheet = of("s", rows);
         assert_eq!(sheet.best_corners, [Some(10.0), Some(21.0)]);
         assert_eq!(of("s", Vec::new()).best_corners, []);
+    }
+
+    #[test]
+    fn a_corner_loses_the_mean_of_the_clean_laps_less_the_best() {
+        let mut rows: Vec<SheetRow> = (1..=4)
+            .map(|l| row(&record(l, Some(92.0)), None, &THIRDS))
+            .collect();
+        rows[0].corners = vec![Some(1.0), Some(1.0)];
+        rows[1].corners = vec![Some(10.0), None];
+        rows[2].corners = vec![Some(10.5), None];
+        rows[3].corners = vec![Some(11.0), None];
+        // The first lap is no pace: its 1.0 is neither best nor in the mean.
+        let s = of("s", rows);
+        assert_eq!(corner_losses(&s), [Some(0.5), None]);
+        assert!(corner_losses(&of("s", Vec::new())).is_empty());
     }
 
     #[test]

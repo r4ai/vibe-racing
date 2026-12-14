@@ -804,6 +804,33 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 impl App {
+    /// Shows corner `k` of the sheet in the graphs: `lap` over the clean
+    /// lap fastest there. `None` while no lap's length is known.
+    pub(super) fn corner_stretch(&self, s: &Sheet, lap: i32, k: usize) -> Option<Message> {
+        let length = self
+            .data
+            .iter()
+            .find(|(key, _)| key.session == s.session)
+            .map(|(_, d)| d.length_m)?;
+        let from = *s.corner_starts.get(k)?;
+        let to = s.corner_starts.get(k + 1).copied().unwrap_or(1.0);
+        let best = s.best_corners.get(k).copied().flatten();
+        let fastest = s
+            .rows
+            .iter()
+            .find(|r| r.clean && best.is_some() && r.corners.get(k).copied().flatten() == best)
+            .map(|r| r.lap);
+        let key = |lap| Key {
+            session: s.session.clone(),
+            lap,
+        };
+        let mut keys: Vec<Key> = fastest.into_iter().map(key).collect();
+        if fastest != Some(lap) {
+            keys.push(key(lap));
+        }
+        Some(Message::ShowStretch(keys, (from * length, to * length)))
+    }
+
     /// Reads a column off the laps of the sheet open, off the interface's
     /// thread.
     fn read_column(&self, c: vr_lab::report::Column) -> Task<Message> {

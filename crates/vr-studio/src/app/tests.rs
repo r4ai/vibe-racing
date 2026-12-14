@@ -693,6 +693,54 @@ fn the_studio_follows_what_the_engineer_does() {
     assert_eq!(app.error.as_deref(), Some("no"));
     let _ = app.update(Message::RemoveColumn(0));
     app.error = None;
+    // A corner of the sheet opens in the graphs: the lap over the one
+    // fastest there, through that corner of the lap.
+    let mut cs = app.sheet.clone().unwrap();
+    cs.corner_names = vec!["T1".into(), "T2".into()];
+    cs.corner_starts = vec![0.0, 0.25];
+    let n = cs.rows.len();
+    for (i, r) in cs.rows.iter_mut().enumerate() {
+        r.clean = i > 0;
+        r.corners = vec![Some(20.0 + i as f64), Some(60.0 - i as f64)];
+    }
+    cs.rows[0].corners = vec![Some(1.0), Some(1.0)];
+    cs.best_corners = vec![Some(21.0), Some(60.0 - (n - 1) as f64)];
+    let length = app
+        .data
+        .iter()
+        .find(|(k, _)| k.session == ID)
+        .map(|(_, d)| d.length_m)
+        .expect("a lap of the session loaded");
+    let shown = |m: Option<Message>| match m {
+        Some(Message::ShowStretch(k, r)) => Some((k, r)),
+        _ => None,
+    };
+    let (l2, last) = (cs.rows[1].lap, cs.rows[n - 1].lap);
+    assert_eq!(
+        shown(app.corner_stretch(&cs, last, 0)),
+        Some((vec![key(l2), key(last)], (0.0, 0.25 * length)))
+    );
+    assert_eq!(
+        shown(app.corner_stretch(&cs, l2, 1)),
+        Some((vec![key(last), key(l2)], (0.25 * length, length)))
+    );
+    assert_eq!(
+        shown(app.corner_stretch(&cs, l2, 0)),
+        Some((vec![key(l2)], (0.0, 0.25 * length))),
+        "the fastest lap alone"
+    );
+    assert!(app.corner_stretch(&cs, l2, 2).is_none());
+    cs.best_corners[0] = None;
+    assert_eq!(
+        shown(app.corner_stretch(&cs, l2, 0)),
+        Some((vec![key(l2)], (0.0, 0.25 * length))),
+        "no best: the lap alone"
+    );
+    cs.session = "other".into();
+    assert!(
+        app.corner_stretch(&cs, l2, 0).is_none(),
+        "no lap of it loaded"
+    );
     let _ = app.update(Message::Sheet(ID.into(), Err("slow".into())));
     assert_eq!(app.error.as_deref(), Some("slow"));
 

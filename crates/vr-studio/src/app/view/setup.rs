@@ -77,9 +77,18 @@ impl App {
                 }
                 _ => Vec::new(),
             };
+            // How far each corner's times stray this run: a change inside
+            // it is not read as one.
+            let spread: Vec<Option<f64>> = self
+                .sheet
+                .as_ref()
+                .and_then(|s| vr_lab::pace::pace(&s.rows))
+                .filter(|p| p.laps.len() >= super::sheet::SPREAD_LAPS)
+                .map(|p| p.corner_spread_s)
+                .unwrap_or_default();
             if !change.is_empty() {
                 items = items
-                    .push(corner_change(&change))
+                    .push(corner_change(&change, &spread))
                     .push(Space::new().height(6));
             }
         }
@@ -193,27 +202,42 @@ impl App {
 
 /// Each corner's best against the last run's: a name over its seconds,
 /// green where faster; past the width the corners run onto a second line.
-fn corner_change<'a>(change: &[(String, Option<f64>)]) -> Element<'a, Message> {
-    let cells = change.iter().fold(row![].spacing(4), |r, (n, d)| {
-        let delta = text(d.map_or("--".into(), signed))
-            .size(scale::BODY)
-            .font(font::mono());
-        r.push(
-            column![
-                text(n.clone()).size(scale::NOTE).style(muted),
-                match d {
-                    Some(d) => delta.color(crate::palette::gain(*d)),
-                    None => delta.style(muted),
-                }
-            ]
-            .width(56)
-            .align_x(iced::alignment::Horizontal::Right),
-        )
-    });
+fn corner_change<'a>(
+    change: &[(String, Option<f64>)],
+    spread: &[Option<f64>],
+) -> Element<'a, Message> {
+    let cells = change
+        .iter()
+        .enumerate()
+        .fold(row![].spacing(4), |r, (k, (n, d))| {
+            // Inside the corner's own spread: grey, as no change at all.
+            let within = d
+                .zip(spread.get(k).copied().flatten())
+                .is_some_and(|(d, s)| d.abs() < s);
+            let delta = text(d.map_or("--".into(), signed))
+                .size(scale::BODY)
+                .font(font::mono());
+            r.push(
+                column![
+                    text(n.clone()).size(scale::NOTE).style(muted),
+                    match d {
+                        Some(d) if !within => delta.color(crate::palette::gain(*d)),
+                        Some(_) => delta.style(muted),
+                        None => delta.style(muted),
+                    }
+                ]
+                .width(56)
+                .align_x(iced::alignment::Horizontal::Right),
+            )
+        });
     column![
-        text("コーナーごとの最速、前回との差")
-            .size(scale::NOTE)
-            .style(muted),
+        text(if spread.is_empty() {
+            "コーナーごとの最速、前回との差（− が速い）"
+        } else {
+            "コーナーごとの最速、前回との差（− が速い。ばらつきより小さい差は灰色）"
+        })
+        .size(scale::NOTE)
+        .style(muted),
         cells.wrap().vertical_spacing(4)
     ]
     .spacing(2)

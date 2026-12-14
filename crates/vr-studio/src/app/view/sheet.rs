@@ -49,8 +49,21 @@ impl App {
                 .align_x(iced::alignment::Horizontal::Right)
         };
         if by_corner {
-            for n in &s.corner_names {
-                header = header.push(part(n.clone(), CORNER_W));
+            // Each column is a stretch from the exit before: said on
+            // hover, as a corner's name alone reads as the turn only.
+            for (k, n) in s.corner_names.iter().enumerate() {
+                let before = if k == 0 {
+                    format!(
+                        "{} 出口（コントロールライン経由）",
+                        s.corner_names.last().unwrap_or(n)
+                    )
+                } else {
+                    format!("{} 出口", s.corner_names[k - 1])
+                };
+                header = header.push(tooltip(
+                    part(n.clone(), CORNER_W),
+                    format!("{before} → {n} 出口。手前のブレーキングを含む。セルのクリックでこの周と最速の周をグラフで重ねる"),
+                ));
             }
         } else {
             for k in 0..s.best_sectors.len() {
@@ -184,7 +197,22 @@ impl App {
             };
             for (k, v) in parts.iter().enumerate() {
                 let fastest = r.clean && v.is_some() && *v == bests.get(k).copied().flatten();
-                line = line.push(num(*v, 3, w, fastest.then_some(purple), dim));
+                let cell = num(*v, 3, w, fastest.then_some(purple), dim);
+                // A corner opens in the graphs: this lap over the one
+                // fastest there.
+                match by_corner
+                    .then(|| self.corner_stretch(s, r.lap, k))
+                    .flatten()
+                {
+                    Some(m) => {
+                        line = line.push(
+                            iced::widget::mouse_area(cell)
+                                .interaction(iced::mouse::Interaction::Pointer)
+                                .on_press(m),
+                        )
+                    }
+                    None => line = line.push(cell),
+                }
             }
             if !by_corner {
                 line = line
@@ -255,7 +283,21 @@ impl App {
                 l.push(num(*v, 3, CORNER_W, Some(purple), false))
             });
             rows = rows.push(container(best).padding([1, 6]));
-            let spread = pace.as_ref().map_or(&[][..], |p| &p.corner_spread_s[..]);
+            // What the clean laps leave behind each corner, the most in
+            // white: ranked by time, not by how long the corner is.
+            let losses = vr_lab::sheet::corner_losses(s);
+            let most = losses.iter().flatten().copied().max_by(f64::total_cmp);
+            let line = losses.iter().fold(lead("平均との差"), |l, v| {
+                let top = v.is_some() && *v == most;
+                l.push(num(*v, 3, CORNER_W, None, !top))
+            });
+            rows = rows.push(container(line).padding([1, 6]));
+            // The spread says little over a few laps: shown from
+            // SPREAD_LAPS counted laps on.
+            let spread = pace
+                .as_ref()
+                .filter(|p| p.laps.len() >= SPREAD_LAPS)
+                .map_or(&[][..], |p| &p.corner_spread_s[..]);
             let worst = spread.iter().flatten().copied().max_by(f64::total_cmp);
             if !spread.is_empty() {
                 let line = spread.iter().fold(lead("ばらつき"), |l, v| {
@@ -290,13 +332,16 @@ impl App {
                 .label(true, "コーナー")
         });
         let how = if by_corner {
-            "クリーンな周から。コーナーは前のコーナーの出口からそのコーナーの出口まで（手前のブレーキングを含む）。ばらつきは周ごとの傾きを除いた標準偏差で、一番大きいコーナーを白で。紫は最速".to_string()
+            format!(
+                "数えた周から。コーナーは前のコーナーの出口からそのコーナーの出口まで（手前のブレーキングを含む）。紫は最速。平均との差は数えた周の平均 − 最速で、一番大きいコーナーを白で。ばらつき（周ごとの傾きを除いた標準偏差）は {SPREAD_LAPS} 周から。コーナー合成は各コーナーの最速の和、上の理論はコーナーと直線を分けたもっと細かい区切りの和"
+            )
         } else {
             how
         };
         let summary = if by_corner {
-            joined.map_or(String::new(), |j| {
-                format!("コーナーの最速をつなぐと {}", fmt_lap(j))
+            joined.map_or(String::new(), |j| match s.best_s {
+                Some(b) => format!("コーナー合成 {}（ベスト比 {}）", fmt_lap(j), signed(j - b)),
+                None => format!("コーナー合成 {}", fmt_lap(j)),
             })
         } else {
             match s
@@ -379,14 +424,18 @@ impl App {
 
 /// Width of a corner's column: room for 10.234 and for T10.
 const CORNER_W: f32 = 56.0;
+/// Counted laps from which the spread of a corner is shown: fewer read as
+/// noise (three laps leave one degree of freedom).
+pub(super) const SPREAD_LAPS: usize = 5;
 /// Width of a column added: its name in two lines at most.
 const ADDED_W: f32 = 88.0;
 
-/// Decimals a channel's figure is written to: none for speeds,
-/// temperatures and pedals, which move by whole units.
+/// Decimals a channel's figure is written to: none for temperatures and
+/// pedals, which move by whole units; a tenth for a speed, as a corner's
+/// slowest moves by less than one km/h from lap to lap.
 pub(super) fn places(unit: &str) -> usize {
     match unit {
-        "km/h" | "°C" | "%" | "rpm" | "kPa" => 0,
+        "°C" | "%" | "rpm" | "kPa" => 0,
         "g" => 2,
         "" => 2,
         _ => 1,
@@ -770,7 +819,7 @@ mod tests {
     fn a_figure_is_written_to_what_its_unit_moves_by() {
         assert_eq!(
             ["km/h", "°C", "%", "rpm", "kPa", "g", "", "deg", "mm"].map(places),
-            [0, 0, 0, 0, 0, 2, 2, 1, 1]
+            [1, 0, 0, 0, 0, 2, 2, 1, 1]
         );
     }
 }
