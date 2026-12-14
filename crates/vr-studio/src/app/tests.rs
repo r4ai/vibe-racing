@@ -720,6 +720,17 @@ fn the_studio_follows_what_the_engineer_does() {
     assert_eq!(app.plot, Plot::Column(0), "the column moved up");
     let _ = app.update(Message::RemoveColumn(0));
     assert_eq!(app.plot, Plot::Time);
+    // One after the chart's goes: the chart stays; one past the last is
+    // nothing.
+    app.columns = vec![slow.clone(), brake.clone()];
+    let _ = app.update(Message::Plot(Plot::Column(0)));
+    let _ = app.update(Message::RemoveColumn(2));
+    assert_eq!(app.columns.len(), 2);
+    let _ = app.update(Message::RemoveColumn(1));
+    assert_eq!(app.plot, Plot::Column(0));
+    assert_eq!(app.columns, std::slice::from_ref(&slow));
+    app.columns.clear();
+    let _ = app.update(Message::Plot(Plot::Time));
     app.columns.push(brake.clone());
     // On a sheet read again, each column is read again, but a corner the
     // track does not have is left out without an error.
