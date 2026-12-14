@@ -531,8 +531,10 @@ mod tests {
         l.length_m = 0.0;
         assert!(trace(&l).is_none());
         assert!(trace(&lap(1)).is_none());
-        // Two rows are enough for a line.
-        assert!(trace(&lap(2)).is_some());
+        // Two rows are enough for a line; on the last row (500 m) and
+        // past it, its value holds.
+        let two = trace(&lap(2)).unwrap();
+        assert_eq!((two.rpm[500], two.rpm[750]), (4500, 4500));
     }
 
     #[test]
