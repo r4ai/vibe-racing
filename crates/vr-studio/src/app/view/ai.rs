@@ -684,6 +684,7 @@ impl App {
                     cursor: p.cursor,
                     marks: &[],
                     events: &[],
+                    focus: None,
                     cache: &p.cache,
                     on: Box::new(move |i| Message::BoardGraph(pid.clone(), i)),
                     time: None,

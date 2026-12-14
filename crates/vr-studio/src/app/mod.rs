@@ -422,6 +422,16 @@ impl Pair {
     }
 }
 
+/// A place stepped to on the graphs: a slide or a change up of the laps
+/// shown then, with where it stands among its kind.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Focus {
+    pub keys: Vec<Key>,
+    pub from: f64,
+    pub to: f64,
+    pub label: String,
+}
+
 /// What is drawn: the laps on one distance and what follows from them.
 #[derive(Debug, Clone)]
 pub struct View {
@@ -725,6 +735,8 @@ pub struct App {
     last_preset: Preset,
     view: Option<View>,
     window: (f64, f64),
+    /// The place last stepped to on the graphs, for the laps then shown.
+    focus: Option<Focus>,
     cursor: Option<f64>,
     graph_cache: Cache,
     map_cache: Cache,
@@ -998,6 +1010,7 @@ impl App {
             last_preset: Preset::Driver,
             view: None,
             window: (0.0, 1.0),
+            focus: None,
             cursor: None,
             graph_cache: Cache::new(),
             map_cache: Cache::new(),
@@ -1859,9 +1872,24 @@ impl App {
             return;
         };
         if let Some((from, to)) = crate::map::next_run(runs, self.step_from()) {
+            self.focus = Some(Focus {
+                keys: v.keys.clone(),
+                from,
+                to,
+                label: crate::map::step_label(crate::map::SLIDES[kind], runs, (from, to)),
+            });
             let (a, b) = around((from, to));
             self.set_window(a, b);
         }
+    }
+
+    /// The place stepped to, while the laps it was on are shown.
+    pub fn focus_shown(&self) -> Option<(f64, f64, &str)> {
+        let v = self.view.as_ref()?;
+        self.focus
+            .as_ref()
+            .filter(|f| f.keys == v.keys)
+            .map(|f| (f.from, f.to, f.label.as_str()))
     }
 
     /// Where a press steps on from: the middle of the window, or before
@@ -1902,11 +1930,26 @@ impl App {
         let Some((m, _)) = crate::map::next_run(&runs, at) else {
             return Task::none();
         };
+
         // A change up read by its revs: their trace shown with the rest.
         if !self.channels.iter().any(|c| c == "rpm") {
             self.channels.push("rpm".into());
         }
-        self.show_in_graphs(self.picked.clone(), (m - CHANGE_BEFORE, m + CHANGE_AFTER))
+        let task = self.show_in_graphs(self.picked.clone(), (m - CHANGE_BEFORE, m + CHANGE_AFTER));
+        // Read once the revs are among the channels of the laps shown.
+        self.focus = self.view.as_ref().map(|v| {
+            let revs = v.overlay.laps.get(read).and_then(|l| {
+                let rpm = l.channels.get("rpm")?;
+                crate::map::change_revs(&v.overlay.grid, rpm, m)
+            });
+            Focus {
+                keys: v.keys.clone(),
+                from: m,
+                to: m,
+                label: crate::map::change_label(gear, &runs, (m, m), revs),
+            }
+        });
+        task
     }
 
     fn set_window(&mut self, a: f64, b: f64) {

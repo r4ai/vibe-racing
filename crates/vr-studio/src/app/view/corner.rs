@@ -500,6 +500,7 @@ pub(super) fn stop_graph<'a>(
         cursor,
         marks: &[],
         events: &[],
+        focus: None,
         cache,
         on,
         time: Some(&plot.grid),

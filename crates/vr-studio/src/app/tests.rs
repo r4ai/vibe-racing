@@ -2284,6 +2284,13 @@ fn painting_the_slides_loads_the_wheel_speeds() {
     assert_eq!(app.window, shown(runs[0]));
     let _ = app.update(Message::NextSlide(k));
     assert_eq!(app.window, shown(runs[1]));
+    // The slide shaded on the graphs, with where it stands.
+    let label = crate::map::step_label(crate::map::SLIDES[k], &runs, runs[1]);
+    assert!(label.contains(&format!(" 2/{} ", runs.len())));
+    assert_eq!(
+        app.focus_shown(),
+        Some((runs[1].0, runs[1].1, label.as_str()))
+    );
     for _ in 2..runs.len() {
         let _ = app.update(Message::NextSlide(k));
     }
@@ -2467,6 +2474,24 @@ fn the_setup_tab_reads_the_changes_up_of_the_laps_shown() {
     // The revs shown, once.
     assert_eq!(app.channels.iter().filter(|c| *c == "rpm").count(), 1);
     assert_eq!(app.window, (ups[0].0 - 80.0, ups[0].0 + 40.0));
+    // The change marked, with the revs the lap read went through.
+    let v = app.view.as_ref().unwrap();
+    let revs = crate::map::change_revs(
+        &v.overlay.grid,
+        &v.overlay.laps[1].channels["rpm"],
+        ups[0].0,
+    );
+    assert!(revs.is_some());
+    let label = crate::map::change_label(2, &ups, ups[0], revs);
+    assert!(label.ends_with(" rpm"));
+    assert_eq!(
+        app.focus_shown(),
+        Some((ups[0].0, ups[0].0, label.as_str()))
+    );
+    // Other laps shown: not theirs.
+    app.view.as_mut().unwrap().keys.pop();
+    assert_eq!(app.focus_shown(), None);
+    app.view.as_mut().unwrap().keys.push(key(2));
     // From the setup tab again: the first once more, wherever the graphs
     // were left.
     let _ = app.update(Message::Mode(Mode::Setup));

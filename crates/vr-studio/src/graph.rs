@@ -70,6 +70,9 @@ pub struct Graph<'a, Message> {
     pub marks: &'a [(String, f64)],
     /// What the driver changed in the car and where, drawn in amber.
     pub events: &'a [(f64, String)],
+    /// The place stepped to (a slide, a change up): shaded, or a line
+    /// when it has no length, with where it stands among its kind.
+    pub focus: Option<(f64, f64, &'a str)>,
     pub cache: &'a Cache,
     pub on: Box<dyn Fn(Interaction) -> Message + 'a>,
     /// The reference lap's time at each distance of the grid: drawn
@@ -701,6 +704,35 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         crate::scale::TICK,
                     ));
                 }
+            }
+            if let (Some((from, to, what)), Some(first), Some(last)) =
+                (self.focus, rects.first(), rects.last())
+                && to >= self.window.0
+                && from <= self.window.1
+            {
+                let a = axis.x(from.max(self.window.0));
+                let b = axis.x(to.min(self.window.1));
+                let (top, bottom) = (first.y, last.y + last.height);
+                if b - a >= 2.0 {
+                    frame.fill_rectangle(
+                        Point::new(a, top),
+                        Size::new(b - a, bottom - top),
+                        paint::fade(t.foreground, 0.08),
+                    );
+                } else {
+                    frame.stroke(
+                        &Path::line(Point::new(a, top), Point::new(a, bottom)),
+                        Stroke::default()
+                            .with_color(paint::fade(t.foreground, 0.6))
+                            .with_width(1.0),
+                    );
+                }
+                frame.fill_text(paint::text(
+                    what.to_string(),
+                    Point::new(a + 4.0, top + 26.0),
+                    t.foreground,
+                    crate::scale::TICK,
+                ));
             }
             for ((strip, r), range) in self.strips.iter().zip(&rects).zip(&ranges) {
                 frame.stroke(
@@ -1343,6 +1375,7 @@ mod tests {
             cursor: None,
             marks: &[],
             events: &[],
+            focus: None,
             cache: &cache,
             on: Box::new(Got::I),
             time: None,
@@ -1397,6 +1430,7 @@ mod tests {
             cursor: None,
             marks: &[],
             events: &[],
+            focus: None,
             cache: &cache,
             on: Box::new(Got::I),
             time: None,

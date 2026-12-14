@@ -197,6 +197,44 @@ pub fn changes_up(grid: &[f64], gears: &[f64], gear: i8) -> Vec<Run> {
         .collect()
 }
 
+/// Metres after a change up read for where the revs land.
+pub const LANDING_M: f64 = 20.0;
+
+/// The revs of a change up at `at`: the highest within [`LANDING_M`]
+/// before it (the revs fall a point before the gear reads the next), and
+/// the lowest they fall to within as far after.
+pub fn change_revs(grid: &[f64], rpm: &[f64], at: f64) -> Option<(f64, f64)> {
+    let n = grid.len().min(rpm.len());
+    let i = (1..n).find(|&i| grid[i] >= at)?;
+    let before = (0..i)
+        .rev()
+        .take_while(|&j| grid[j] >= at - LANDING_M)
+        .map(|j| rpm[j])
+        .fold(rpm[i - 1], f64::max);
+    let after = (i..n)
+        .take_while(|&j| grid[j] <= at + LANDING_M)
+        .map(|j| rpm[j])
+        .fold(f64::INFINITY, f64::min);
+    Some((before, after))
+}
+
+/// Where a step stands among its kind: "空転 2/3 · 25 m".
+pub fn step_label(kind: &str, runs: &[Run], run: Run) -> String {
+    let at = runs.iter().position(|r| *r == run).map_or(0, |k| k + 1);
+    format!("{kind} {at}/{} · {:.0} m", runs.len(), run.1 - run.0)
+}
+
+/// Where a change up stands among the lap's and the revs it went
+/// through: "2→3 1/5 · 8468→7057 rpm".
+pub fn change_label(gear: i8, runs: &[Run], run: Run, revs: Option<(f64, f64)>) -> String {
+    let at = runs.iter().position(|r| *r == run).map_or(0, |k| k + 1);
+    let head = format!("{gear}→{} {at}/{}", gear + 1, runs.len());
+    match revs {
+        Some((from, to)) => format!("{head} · {from:.0}→{to:.0} rpm"),
+        None => head,
+    }
+}
+
 /// The kinds of [`slides`], in their order.
 pub const SLIDES: [&str; 3] = ["前輪ロック", "後輪ロック", "空転"];
 
@@ -442,6 +480,33 @@ mod tests {
         // Past the last: round to the first.
         assert_eq!(next_run(&runs, 60.0), Some((10.0, 20.0)));
         assert_eq!(next_run(&[], 0.0), None);
+    }
+
+    #[test]
+    fn a_change_up_reads_the_revs_before_and_where_they_land() {
+        let grid = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0];
+        let rpm = [8000.0, 8400.0, 7200.0, 7000.0, 6900.0, 7300.0];
+        // Changed at 20 m: 8400 before; the lowest up to 40 m is 6900.
+        assert_eq!(change_revs(&grid, &rpm, 20.0), Some((8400.0, 6900.0)));
+        // Within 20 m either side only: the peak at 10 m before a change
+        // at 30 m (the revs fell first), 50 m after it not read.
+        assert_eq!(change_revs(&grid, &rpm, 30.0), Some((8400.0, 6900.0)));
+        // 0 m is 25 m before a change at 25 m: not read.
+        let early = [9000.0, 8400.0, 7200.0, 7000.0, 6900.0, 7300.0];
+        assert_eq!(change_revs(&grid, &early, 25.0), Some((8400.0, 6900.0)));
+        assert_eq!(change_revs(&grid, &rpm, 60.0), None);
+        assert_eq!(change_revs(&grid, &rpm[..2], 20.0), None);
+    }
+
+    #[test]
+    fn a_step_says_where_it_stands_among_its_kind() {
+        let runs = [(10.0, 20.0), (50.0, 75.0), (90.0, 91.0)];
+        assert_eq!(step_label("空転", &runs, (50.0, 75.0)), "空転 2/3 · 25 m");
+        assert_eq!(
+            change_label(2, &runs, (90.0, 91.0), Some((8468.4, 7057.0))),
+            "2→3 3/3 · 8468→7057 rpm"
+        );
+        assert_eq!(change_label(4, &runs, (10.0, 20.0), None), "4→5 1/3");
     }
 
     #[test]

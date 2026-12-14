@@ -322,6 +322,7 @@ impl App {
             cursor: self.cursor,
             marks: &v.marks,
             events: &v.adjustments,
+            focus: self.focus_shown(),
             cache: &self.graph_cache,
             on: Box::new(Message::Graph),
             time: self
@@ -632,6 +633,17 @@ impl App {
                     .position(|n| *n == name)
                     .unwrap_or(0)
             };
+            // Kinds no lap shown slides in: one quiet line for them all.
+            let (kinds, quiet): (Vec<_>, Vec<_>) = kinds.into_iter().partition(|(name, ..)| {
+                let j = kind_of(name);
+                metres.iter().any(|m| m[j].is_none_or(|m| m > 0.0))
+            });
+            let quiet = (!quiet.is_empty()).then(|| {
+                let names: Vec<&str> = quiet.iter().map(|(n, ..)| *n).collect();
+                text(format!("{} なし", names.join("・")))
+                    .size(scale::NOTE)
+                    .style(muted)
+            });
             let items = kinds
                 .into_iter()
                 .fold(row![].spacing(12), |r, (name, c, runs)| {
@@ -644,12 +656,15 @@ impl App {
                             // bare "なし なし".
                             let f = f.push(text(v.names[k].clone()).size(scale::NOTE).style(muted));
                             // Nothing slides: said so, not "-0 m".
+                            // in the lap's color only when there is one.
                             let t = match m[j] {
-                                Some(m) if m > 0.0 => format!("{m:.0} m"),
-                                Some(_) => "なし".to_string(),
-                                None => "—".to_string(),
+                                Some(m) if m > 0.0 => {
+                                    text(format!("{m:.0} m")).color(palette::lap(&v.colors, k))
+                                }
+                                Some(_) => text("なし").style(muted),
+                                None => text("—").style(muted),
                             };
-                            f.push(text(t).size(scale::NOTE).color(palette::lap(&v.colors, k)))
+                            f.push(t.size(scale::NOTE))
                         });
                     // A press steps to the reference's next slide of
                     // this kind.
@@ -671,7 +686,7 @@ impl App {
                             iced::widget::mouse_area(kind)
                                 .interaction(iced::mouse::Interaction::Pointer)
                                 .on_press(Message::NextSlide(j)),
-                            "押すたびに次の場所へ",
+                            "押すたびに次の場所へ（m は1周分）",
                         )
                         .into()
                     };
@@ -679,6 +694,7 @@ impl App {
                 });
             return Some(
                 items
+                    .push(quiet)
                     .push(
                         (v.names.len() == 1)
                             .then(|| text(v.names[0].clone()).size(scale::NOTE).style(muted)),
