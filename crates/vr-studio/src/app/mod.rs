@@ -1511,8 +1511,11 @@ impl App {
                     // The chart of that column goes back to the times; one
                     // after it keeps its column.
                     self.plot = match self.plot {
-                        Plot::Column(j) if j == k => Plot::Time,
-                        Plot::Column(j) if j > k => Plot::Column(j - 1),
+                        Plot::Column(j) => match j.cmp(&k) {
+                            std::cmp::Ordering::Equal => Plot::Time,
+                            std::cmp::Ordering::Greater => Plot::Column(j - 1),
+                            std::cmp::Ordering::Less => Plot::Column(j),
+                        },
                         p => p,
                     };
                     self.trend_cache.clear();

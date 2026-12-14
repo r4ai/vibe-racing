@@ -100,11 +100,11 @@ impl Column {
         }
     }
 
-    /// `速度 最小 T1`: the channel as a person reads it.
+    /// `T1 速度 最小`: the corner first, then the channel as a person reads it.
     pub fn label(&self) -> String {
         let name = crate::channels::info(&self.channel).label;
         match &self.corner {
-            Some(c) => format!("{name} {} {c}", self.stat.label()),
+            Some(c) => format!("{c} {name} {}", self.stat.label()),
             None => format!("{name} {}", self.stat.label()),
         }
     }
@@ -275,7 +275,7 @@ mod tests {
         }
         assert_eq!(
             Column::parse("speed_kmh:min@T1").unwrap().label(),
-            "速度 最小 T1"
+            "T1 速度 最小"
         );
         assert_eq!(Column::parse("speed_kmh:max").unwrap().label(), "速度 最大");
         assert_eq!(

@@ -30,6 +30,9 @@ pub struct Scatter<'a> {
     pub from_zero: bool,
     /// A range of values shaded across: the window to be in.
     pub band: Option<(f64, f64)>,
+    /// The least span of the values shown, centred on them: a metre of
+    /// noise does not fill the chart as a trend would.
+    pub span: Option<f64>,
     pub cache: &'a Cache,
 }
 
@@ -121,6 +124,28 @@ pub fn with_band((lo, hi): (f64, f64), band: Option<(f64, f64)>) -> (f64, f64) {
     }
 }
 
+/// A range widened about its middle to `span` at least.
+pub fn at_least((lo, hi): (f64, f64), span: Option<f64>) -> (f64, f64) {
+    match span {
+        Some(w) if hi - lo < w => {
+            let mid = (lo + hi) / 2.0;
+            (mid - w / 2.0, mid + w / 2.0)
+        }
+        _ => (lo, hi),
+    }
+}
+
+/// The least span worth a chart of a figure in `unit`: under it the
+/// laps are the same. None where any difference reads.
+pub fn least_span(unit: &str) -> Option<f64> {
+    match unit {
+        "m" | "kPa" => Some(5.0),
+        "km/h" | "°C" | "%" => Some(2.0),
+        "L" => Some(0.1),
+        _ => None,
+    }
+}
+
 /// Where the points go: inside the room for the labels, and square when
 /// both axes share a scale.
 pub fn area(size: Size, same_scale: bool) -> Rectangle {
@@ -168,7 +193,7 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
         let geometry = self.cache.draw(renderer, bounds.size(), |f: &mut Frame| {
             let a = area(bounds.size(), self.same_scale);
             let (bx, by) = self::bounds(&self.series, self.same_scale);
-            let by = with_band(by, self.band);
+            let by = at_least(with_band(by, self.band), self.span);
             let b = (bx, if self.from_zero { from_zero(by) } else { by });
             let faint = paint::fade(t.foreground, 0.12);
             // The window, under everything.
@@ -337,6 +362,27 @@ mod tests {
         assert_eq!(envelope(&[(1.0, -1e-300)], 8), vec![(1.0, -1e-300)]);
         assert_eq!(envelope(&[(1.0, -1e-300)], 1), vec![(1.0, -1e-300)]);
         assert!(envelope(&[(1.0, 0.0)], 0).is_empty());
+    }
+
+    #[test]
+    fn a_range_is_at_least_its_span() {
+        assert_eq!(at_least((1021.0, 1022.0), Some(5.0)), (1019.0, 1024.0));
+        assert_eq!(at_least((0.0, 5.0), Some(5.0)), (0.0, 5.0), "as wide");
+        assert_eq!(at_least((0.0, 6.0), Some(5.0)), (0.0, 6.0));
+        assert_eq!(at_least((1.0, 1.0), None), (1.0, 1.0));
+        assert_eq!(
+            ["m", "kPa", "km/h", "°C", "%", "L", "s", ""].map(least_span),
+            [
+                Some(5.0),
+                Some(5.0),
+                Some(2.0),
+                Some(2.0),
+                Some(2.0),
+                Some(0.1),
+                None,
+                None
+            ]
+        );
     }
 
     #[test]

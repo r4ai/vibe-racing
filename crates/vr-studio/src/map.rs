@@ -152,16 +152,20 @@ pub fn runs(grid: &[f64], rows: &[bool]) -> Vec<(f64, f64)> {
     out
 }
 
+/// The kinds of [`slides`], in their order.
+pub const SLIDES: [&str; 3] = ["前ロック", "後ロック", "スピン"];
+
 /// Where a lap's wheels slide: the fronts or the rears locking on the
 /// brake ([`vr_lab::brake::LOCK_SLIP`]), the rears spinning on the
 /// throttle. Each with its stretches; None for a kind whose
 /// wheel speeds are not recorded.
 pub fn slides(lap: &vr_lab::Aligned, grid: &[f64]) -> [(&'static str, Option<Vec<Run>>); 3] {
     use vr_lab::brake::{LOCK_SLIP, locking};
+    let [front, rear, spin] = SLIDES;
     [
-        ("前ロック", locking(lap, ["lf", "rf"], LOCK_SLIP)),
-        ("後ロック", locking(lap, ["lr", "rr"], LOCK_SLIP)),
-        ("スピン", vr_lab::exit::spinning(lap)),
+        (front, locking(lap, ["lf", "rf"], LOCK_SLIP)),
+        (rear, locking(lap, ["lr", "rr"], LOCK_SLIP)),
+        (spin, vr_lab::exit::spinning(lap)),
     ]
     .map(|(name, rows)| (name, rows.map(|r| runs(grid, &r))))
 }
@@ -177,6 +181,8 @@ pub struct Map<'a, Message> {
     pub labels: &'a [(String, f64)],
     /// Stretches drawn in their own color over the track: from, to.
     pub stretches: std::borrow::Cow<'a, [(f64, f64, Color)]>,
+    /// Their width: wider than the track for short marks (the slides).
+    pub stretch_width: f32,
     pub cache: &'a Cache,
     /// A click: the distance of the nearest point of the line.
     pub on_pick: Box<dyn Fn(f64) -> Message + 'a>,
@@ -254,7 +260,13 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
                 let idx: Vec<usize> = (0..l.x.len())
                     .filter(|&i| l.distance.get(i).is_some_and(|d| d >= a && d <= b))
                     .collect();
-                if idx.len() < 2 {
+                // A mark of one point (a slide of a metre or two): a dot.
+                if let [i] = idx[..] {
+                    let at = fit.point(l.x[i], l.y[i]);
+                    f.fill(&Path::circle(at, self.stretch_width / 2.0), *color);
+                    continue;
+                }
+                if idx.is_empty() {
                     continue;
                 }
                 let part = Path::new(|p| {
@@ -268,7 +280,7 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
                     &part,
                     Stroke::default()
                         .with_color(*color)
-                        .with_width(3.0)
+                        .with_width(self.stretch_width)
                         .with_line_cap(canvas::LineCap::Round),
                 );
             }
@@ -505,6 +517,7 @@ mod tests {
             color: Color::WHITE,
             labels: &[],
             stretches: std::borrow::Cow::Borrowed(&[]),
+            stretch_width: 3.0,
             cache: &cache,
             on_pick: Box::new(|m| m),
         };

@@ -720,6 +720,17 @@ fn the_studio_follows_what_the_engineer_does() {
     assert_eq!(app.plot, Plot::Column(0), "the column moved up");
     let _ = app.update(Message::RemoveColumn(0));
     assert_eq!(app.plot, Plot::Time);
+    // One after the chart's goes: the chart stays; one past the last is
+    // nothing.
+    app.columns = vec![slow.clone(), brake.clone()];
+    let _ = app.update(Message::Plot(Plot::Column(0)));
+    let _ = app.update(Message::RemoveColumn(2));
+    assert_eq!(app.columns.len(), 2);
+    let _ = app.update(Message::RemoveColumn(1));
+    assert_eq!(app.plot, Plot::Column(0));
+    assert_eq!(app.columns, std::slice::from_ref(&slow));
+    app.columns.clear();
+    let _ = app.update(Message::Plot(Plot::Time));
     app.columns.push(brake.clone());
     // On a sheet read again, each column is read again, but a corner the
     // track does not have is left out without an error.
@@ -1462,6 +1473,18 @@ fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
         b.contains("セットアップ変更:\n- ArbBlades old → 3\n"),
         "{b}"
     );
+    // ... and how each corner's best moved, for the sheet of this session.
+    const CORNERS: &str = "コーナーごとの最速の差";
+    assert!(!b.contains(CORNERS), "no corners in this sheet");
+    let kept = app.sheet.clone();
+    let mut now = load_sheet(&app.store, ID).unwrap();
+    now.corner_names = vec!["T1".into()];
+    now.best_corners = vec![Some(1.5)];
+    app.sheet = Some(*now);
+    assert!(app.brief("x").contains(CORNERS), "{}", app.brief("x"));
+    app.sheet.as_mut().unwrap().session = "other".into();
+    assert!(!app.brief("x").contains(CORNERS));
+    app.sheet = kept;
 
     // A lap of the log opens in the graphs against the reference.
     let reference = app.picked[0].clone();
