@@ -103,6 +103,20 @@ fn lab_commands_print_the_kept_race() {
     assert!(runs.contains("\nタイヤ温度 左前 °C: 82 | --\n"), "{runs}");
     assert_eq!(out(dir, &["outings", ID, OLD]), runs);
 
+    // The laps against another car of the race.
+    assert_eq!(
+        out(dir, &["rival", ID, "2"]),
+        "#2 A. Senna とのペース: -0.350 s/周（両方数えた 1 周、+ は自分が遅い）· ベスト差 -0.350 s\n\
+         L1 1:29.383 1:30.167 -0.783 ·\n\
+         L2 1:29.567 1:30.150 -0.583 ·\n\
+         L3 1:29.750 1:30.100 -0.350\n"
+    );
+    let o = lab(dir, &["rival", ID, "9"]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("no car 9 in the race: there are 2"));
+    let json = out(dir, &["--format", "json", "rival", ID, "2"]);
+    assert!(json.contains("\"pace_s\":-0.35"), "{json}");
+
     // What to try next run, set after the older one and read against
     // this one: the corner it names, its mean then and now.
     assert_eq!(out(dir, &["targets", ID]), "no targets\n");

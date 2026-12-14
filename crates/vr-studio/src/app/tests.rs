@@ -2955,3 +2955,28 @@ fn the_best_of_another_run_is_the_reference() {
     assert_eq!(app.picked[0], reference);
     assert_eq!(app.picked[1].session, NEXT);
 }
+
+#[test]
+fn the_laps_are_read_against_a_car_of_the_race() {
+    let dir = tempfile::tempdir().unwrap();
+    keep(dir.path(), 3);
+    let mut app = App::new(SessionStore::new(dir.path()));
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    let _ = app.update(Message::Opened(open_session(&app.store, ID)));
+    settle(&mut app);
+    assert_eq!(app.rival_pace(), None);
+    let number = app.record.as_ref().unwrap().others[0].car.number.clone();
+    let _ = app.update(Message::Rival(Some(number.clone())));
+    let v = app.rival_pace().unwrap();
+    assert_eq!(v.number, number);
+    assert!(
+        app.brief("?")
+            .contains(&format!("\nレースの相手: {}\n", v.told()))
+    );
+    let _ = app.update(Message::Rival(Some("nope".into())));
+    assert_eq!(app.rival_pace(), None, "no such car");
+    let _ = app.update(Message::Rival(Some(number)));
+    // Another session opened: let go.
+    let _ = app.update(Message::Opened(open_session(&app.store, ID)));
+    assert_eq!(app.rival, None);
+}

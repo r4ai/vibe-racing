@@ -72,6 +72,7 @@ impl App {
                 .collect(),
             follow_ups: self.follow_ups().iter().map(|f| f.told()).collect(),
             targets: self.targets.clone(),
+            rival: self.rival_pace().map(|r| r.told()),
             adjustments: self.view.as_ref().map_or_else(Vec::new, |v| {
                 v.adjustments
                     .iter()

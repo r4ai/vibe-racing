@@ -304,5 +304,9 @@ mod tests {
         save(dir.path(), "s/1", &[]).unwrap();
         assert!(!path.exists());
         save(dir.path(), "s/1", &[]).unwrap();
+        // A folder where the file should be: neither read nor taken away.
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(load(dir.path(), "s/1").unwrap_err().contains("s_1.tsv"));
+        assert!(save(dir.path(), "s/1", &[]).is_err());
     }
 }

@@ -125,6 +125,27 @@ pub(super) fn notes_text(notes: &[vr_lab::notes::Note]) -> String {
         .collect()
 }
 
+/// The pace against another car, then a lap a line: mine, theirs and
+/// the difference, `·` where either is no pace.
+pub(super) fn rival_text(v: &vr_lab::race::Rival) -> String {
+    let mut out = format!("{}\n", v.told());
+    for l in &v.laps {
+        let t = |t: Option<f64>| t.map_or("--".into(), fmt_lap);
+        let d = l
+            .mine_s
+            .zip(l.theirs_s)
+            .map_or("--".into(), |(m, t)| vr_lab::targets::signed(m - t));
+        let mark = if l.counted { "" } else { " ·" };
+        out.push_str(&format!(
+            "L{} {} {} {d}{mark}\n",
+            l.lap,
+            t(l.mine_s),
+            t(l.theirs_s)
+        ));
+    }
+    out
+}
+
 /// The targets set after a session, numbered; then how those set after
 /// the run before went, a line each.
 pub(super) fn targets_text(

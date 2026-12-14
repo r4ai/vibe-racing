@@ -546,6 +546,9 @@ pub enum Message {
     /// The best counted lap of another run of the car on the track as
     /// the reference, beside the laps of this run shown.
     ReferenceFrom(String),
+    /// The car of the race to compare the player's laps with, by number;
+    /// `None` lets it go.
+    Rival(Option<String>),
     /// Lists the stretches by time lost, or round the lap.
     ByLoss(bool),
     /// What the map of the graphs is colored by.
@@ -841,6 +844,8 @@ pub struct App {
     pub targets: Vec<String>,
     /// What was set after the run compared with: read against this one.
     pub previous_targets: Vec<String>,
+    /// The car of the race the laps are compared with, by number.
+    pub rival: Option<String>,
     pub time_axis: bool,
     /// Where the AI is shown.
     pub ai: Ai,
@@ -1112,6 +1117,11 @@ impl App {
         }
     }
 
+    /// The player's laps against the car picked in the race.
+    pub fn rival_pace(&self) -> Option<vr_lab::race::Rival> {
+        vr_lab::race::rival(self.record.as_ref()?, self.rival.as_deref()?)
+    }
+
     /// What the run compared with is called: the last before, or one
     /// picked.
     pub fn versus(&self) -> &'static str {
@@ -1254,6 +1264,7 @@ impl App {
             note_draft: None,
             targets: Vec::new(),
             previous_targets: Vec::new(),
+            rival: None,
             time_axis: false,
             ai: Ai::Closed,
             dash: None,
@@ -1467,6 +1478,7 @@ impl App {
                 self.note_draft = None;
                 self.targets = self.load_targets(&id);
                 self.previous_targets.clear();
+                self.rival = None;
                 self.record = Some(*r);
                 self.gaps_cache.clear();
                 // Each session has its own board.
@@ -1933,6 +1945,7 @@ impl App {
                     self.rebuild();
                 }
             }
+            Message::Rival(number) => self.rival = number,
             Message::ReferenceFrom(other) => {
                 let (Some(r), Some(o)) = (
                     self.record.as_ref(),

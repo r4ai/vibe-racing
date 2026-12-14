@@ -15,6 +15,13 @@ impl App {
                 .width(w)
                 .align_x(iced::alignment::Horizontal::Right)
         };
+        let head_owned = |t: String, w: f32| {
+            text(t)
+                .size(scale::NOTE)
+                .style(muted)
+                .width(w)
+                .align_x(iced::alignment::Horizontal::Right)
+        };
         let cell = |t: String, w: f32| {
             text(t)
                 .size(scale::BODY)
@@ -22,10 +29,15 @@ impl App {
                 .width(w)
                 .align_x(iced::alignment::Horizontal::Right)
         };
+        let rival = self.rival_pace();
         let mut laps = column![
             row![
                 head("周", 44.0),
                 head("タイム", 84.0),
+                rival
+                    .as_ref()
+                    .map(|v| head_owned(format!("#{}", v.number), 84.0)),
+                rival.as_ref().map(|_| head("差", 64.0)),
                 head("順位", 48.0),
                 head("前の車", 64.0),
                 head("後ろの車", 64.0),
@@ -56,6 +68,26 @@ impl App {
                         }
                     }
                 ),
+                rival.as_ref().map(|v| {
+                    let theirs = v.laps.iter().find(|x| x.lap == l.lap);
+                    cell(
+                        theirs.and_then(|x| x.theirs_s).map_or("--".into(), fmt_lap),
+                        84.0,
+                    )
+                }),
+                rival.as_ref().map(|v| {
+                    let theirs = v.laps.iter().find(|x| x.lap == l.lap);
+                    let d = theirs.and_then(|x| Some((x.mine_s? - x.theirs_s?, x.counted)));
+                    let c = cell(
+                        d.map_or(String::new(), |(d, _)| vr_lab::targets::signed(d)),
+                        64.0,
+                    );
+                    // Faster green, slower red, on the laps both count.
+                    match d {
+                        Some((d, true)) => c.color(crate::palette::gain(d)),
+                        _ => c.style(muted),
+                    }
+                }),
                 cell(l.position.map_or("--".into(), |p| format!("P{p}")), 48.0),
                 cell(l.ahead_s.map_or("--".into(), |g| format!("{g:.3}")), 64.0),
                 cell(l.behind_s.map_or("--".into(), |g| format!("{g:.3}")), 64.0),
@@ -97,6 +129,7 @@ impl App {
         let leader_laps = r.standings.iter().filter_map(|s| s.laps_completed).max();
         for s in &r.standings {
             let who = format!("#{} {}", s.car.number, s.car.driver);
+            let picked = self.rival.as_deref() == Some(s.car.number.as_str());
             let line = row![
                 cell(s.car.position.map_or("--".into(), |p| p.to_string()), 40.0),
                 text(who)
@@ -123,15 +156,25 @@ impl App {
             ]
             .spacing(10)
             .align_y(Center);
-            table = table.push(container(line).padding([2, 6]).style(move |theme: &Theme| {
+            let line = container(line).padding([2, 6]).style(move |theme: &Theme| {
+                let p = shadcn_iced::tokens(theme).palette;
                 container::Style {
-                    background: s
-                        .is_player
-                        .then(|| shadcn_iced::tokens(theme).palette.accent.into()),
+                    background: (s.is_player || picked)
+                        .then(|| if picked { p.secondary } else { p.accent }.into()),
                     border: iced::border::rounded(4),
                     ..Default::default()
                 }
-            }));
+            });
+            // Another car pressed: its laps beside the player's.
+            let others = r.others.iter().any(|c| c.car.number == s.car.number);
+            table = table.push(if s.is_player || !others {
+                Element::from(line)
+            } else {
+                iced::widget::mouse_area(line)
+                    .interaction(iced::mouse::Interaction::Pointer)
+                    .on_press(Message::Rival((!picked).then(|| s.car.number.clone())))
+                    .into()
+            });
         }
         // The gaps over the race under the laps: closing on the car ahead
         // (amber) and holding off the car behind (blue).
@@ -208,11 +251,37 @@ impl App {
                         scale::title("周ごと"),
                         read_as(
                             "灰色はペースに数えない周",
-                            "1 周目・ピット・旗・インシデント・無効の周。ベストにもペースにも数えません。周をクリックするとグラフで基準と比べます",
+                            "1 周目・ピット・旗・インシデント・無効の周。ベストにもペースにも数えません。周をクリックするとグラフで基準と比べます。右の最終順位で車を押すと、その車のタイムと差（+ は自分が遅い）を並べます",
                         ),
                     ]
                     .spacing(12)
                     .align_y(Center),
+                    rival.as_ref().map(|v| {
+                        let pace = v.pace_s.map_or("--".into(), |p| {
+                            format!("{} s/周", vr_lab::targets::signed(p))
+                        });
+                        let best = v.best_s.map_or("--".into(), |b| {
+                            format!("{} s", vr_lab::targets::signed(b))
+                        });
+                        row![
+                            text(format!("#{} {}", v.number, v.driver))
+                                .size(scale::BODY)
+                                .font(font::semibold()),
+                            text("ペース差").size(scale::NOTE).style(muted),
+                            text(pace).size(scale::BODY).font(font::mono()),
+                            text("ベスト差").size(scale::NOTE).style(muted),
+                            text(best).size(scale::BODY).font(font::mono()),
+                            text(format!("両方数えた {} 周", v.counted))
+                                .size(scale::NOTE)
+                                .style(muted),
+                            button("やめる")
+                                .variant(Variant::Ghost)
+                                .size(button::Size::Sm)
+                                .on_press(Message::Rival(None)),
+                        ]
+                        .spacing(10)
+                        .align_y(Center)
+                    }),
                     laps
                 ]
                 .spacing(8)
@@ -221,7 +290,15 @@ impl App {
             .width(Fill),
             vertical_separator(),
             scroll_area(
-                column![scale::title("最終順位"), table]
+                column![
+                    row![
+                        scale::title("最終順位"),
+                        read_as("車を押して比べる", "押した車の周ごとのタイムと差を左の表に並べます。もう一度押すとやめます"),
+                    ]
+                    .spacing(12)
+                    .align_y(Center),
+                    table
+                ]
                     .spacing(8)
                     .padding(16)
             )

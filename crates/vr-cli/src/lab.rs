@@ -229,6 +229,14 @@ pub enum LabCmd {
         #[arg(long)]
         remove: Vec<usize>,
     },
+    /// The player's laps in a race against another car's, lap by lap,
+    /// and the pace between them on the laps both count.
+    Rival {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest).
+        session: String,
+        /// The other car's number, as the result lists it.
+        number: String,
+    },
     /// What to try next run, kept with a session a line each; and how
     /// what was set after the run before it went (its corner's mean time
     /// then and now, against the corner's spread).
@@ -1145,6 +1153,17 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                         println!("{t}");
                     }
                 }
+            }
+        }
+        LabCmd::Rival { session, number } => {
+            let r = store.find(&session)?;
+            let Some(v) = vr_lab::race::rival(&r, &number) else {
+                let cars: Vec<&str> = r.others.iter().map(|c| c.car.number.as_str()).collect();
+                bail!("no car {number} in the race: there are {}", cars.join(", "));
+            };
+            match fmt {
+                Format::Json => crate::out::json(&v)?,
+                Format::Text => print!("{}", rival_text(&v)),
             }
         }
         LabCmd::Targets {

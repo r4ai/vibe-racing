@@ -326,6 +326,13 @@ fn main() {
     ));
     let _ = app.update(Message::Mode(Show::Race));
     render("race", &app, &theme);
+    // A car of the race pressed: its laps beside the player's.
+    let rival = vr_studio::app::open_session(&store, id)
+        .ok()
+        .and_then(|r| r.others.first().map(|c| c.car.number.clone()));
+    let _ = app.update(Message::Rival(rival));
+    render("race-rival", &app, &theme);
+    let _ = app.update(Message::Rival(None));
     // Against the run before, with the wing one click up.
     let r = vr_studio::app::open_session(&store, id).unwrap();
     let mut before = (*r).clone();

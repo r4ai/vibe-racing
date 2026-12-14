@@ -104,6 +104,90 @@ pub fn best_clean(r: &SessionRecord) -> Option<i32> {
     )
 }
 
+/// One lap of the player beside the same lap of another car.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RivalLap {
+    pub lap: i32,
+    pub mine_s: Option<f64>,
+    pub theirs_s: Option<f64>,
+    /// Both laps are pace: the player's by [`crate::sheet::counts`], the
+    /// other's not the first, not in or out of the pits, no flag, valid.
+    pub counted: bool,
+}
+
+/// The player's pace against another car's, lap by lap.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Rival {
+    pub number: String,
+    pub driver: String,
+    pub laps: Vec<RivalLap>,
+    /// Mean of mine − theirs over the laps both counted, seconds: + slower.
+    pub pace_s: Option<f64>,
+    pub counted: usize,
+    /// Best counted lap, mine − theirs.
+    pub best_s: Option<f64>,
+}
+
+/// The player against car `number` of the race, on the laps both ran.
+pub fn rival(r: &SessionRecord, number: &str) -> Option<Rival> {
+    let car = r.others.iter().find(|c| c.car.number == number)?;
+    let mine = crate::sheet::counts(r);
+    let theirs = |k: usize| {
+        let l = &car.laps[k];
+        k > 0 && !car.laps[k - 1].pit && !l.pit && !l.caution && !l.invalid && l.time_s.is_some()
+    };
+    let laps: Vec<RivalLap> = r
+        .laps
+        .iter()
+        .zip(&mine)
+        .filter_map(|(l, &m)| {
+            let k = car.laps.iter().position(|o| o.lap == l.lap)?;
+            Some(RivalLap {
+                lap: l.lap,
+                mine_s: l.time_s,
+                theirs_s: car.laps[k].time_s,
+                counted: theirs(k) && m,
+            })
+        })
+        .collect();
+    let diffs: Vec<f64> = laps
+        .iter()
+        .filter(|l| l.counted)
+        .filter_map(|l| Some(l.mine_s? - l.theirs_s?))
+        .collect();
+    let best = |t: &dyn Fn(&RivalLap) -> Option<f64>| {
+        laps.iter()
+            .filter(|l| l.counted)
+            .filter_map(t)
+            .min_by(f64::total_cmp)
+    };
+    let best_s = best(&|l| l.mine_s)
+        .zip(best(&|l| l.theirs_s))
+        .map(|(m, t)| m - t);
+    Some(Rival {
+        number: car.car.number.clone(),
+        driver: car.car.driver.clone(),
+        pace_s: (!diffs.is_empty()).then(|| diffs.iter().sum::<f64>() / diffs.len() as f64),
+        counted: diffs.len(),
+        best_s,
+        laps,
+    })
+}
+
+impl Rival {
+    /// As told: `#7 Rossi とのペース: +0.214 s/周（両方数えた 12 周）· ベスト差 +0.100 s`.
+    pub fn told(&self) -> String {
+        let pace = self.pace_s.map_or("--".into(), |p| format!("{p:+.3} s/周"));
+        let best = self
+            .best_s
+            .map_or(String::new(), |b| format!("· ベスト差 {b:+.3} s"));
+        format!(
+            "#{} {} とのペース: {pace}（両方数えた {} 周、+ は自分が遅い）{best}",
+            self.number, self.driver, self.counted
+        )
+    }
+}
+
 /// A flag by its name on a Japanese timing screen.
 pub fn flag_name(f: Flag) -> String {
     match f {
@@ -751,6 +835,75 @@ pub(crate) mod tests {
             crate::sheet::counts(&r),
             [false, false, false, true, true, true, false]
         );
+    }
+
+    #[test]
+    fn the_pace_against_another_car_is_read_on_the_laps_both_count() {
+        let mut r = record();
+        let plain = |n: i32, t: f64| LapRecord {
+            time_s: Some(t),
+            pit: false,
+            caution: false,
+            invalid: false,
+            ..lap(n, f64::from(n) * 90.0)
+        };
+        r.laps = [92.0, 90.5, 90.25, 90.5, 95.0, 90.0]
+            .iter()
+            .zip(1..)
+            .map(|(&t, n)| plain(n, t))
+            .collect();
+        r.laps[4].pit = true;
+        let mut them: Vec<LapRecord> = [91.0, 90.0, 90.5, 91.0, 90.25]
+            .iter()
+            .zip(1..)
+            .map(|(&t, n)| plain(n, t))
+            .collect();
+        them[3].invalid = true;
+        r.others = vec![vr_engine::CarLaps {
+            car: vr_engine::CarRef {
+                idx: 1,
+                number: "7".into(),
+                driver: "Rossi".into(),
+                class_name: None,
+                position: None,
+                class_position: None,
+            },
+            laps: them,
+        }];
+        assert_eq!(rival(&r, "8"), None);
+        let v = rival(&r, "7").unwrap();
+        let counted: Vec<(i32, bool)> = v.laps.iter().map(|l| (l.lap, l.counted)).collect();
+        // Lap 1 the first, lap 4 theirs invalid, lap 5 mine in the pits,
+        // lap 6 not theirs at all.
+        assert_eq!(
+            counted,
+            [(1, false), (2, true), (3, true), (4, false), (5, false)]
+        );
+        assert_eq!(
+            (v.laps[1].mine_s, v.laps[1].theirs_s),
+            (Some(90.5), Some(90.0))
+        );
+        assert_eq!(
+            (v.pace_s, v.counted, v.best_s),
+            (Some(0.125), 2, Some(0.25))
+        );
+        assert_eq!(
+            v.told(),
+            "#7 Rossi とのペース: +0.125 s/周（両方数えた 2 周、+ は自分が遅い）· ベスト差 +0.250 s"
+        );
+        // Their stop: in and out laps are not pace.
+        r.others[0].laps[1].pit = true;
+        let v = rival(&r, "7").unwrap();
+        assert_eq!((v.pace_s, v.counted, v.best_s), (None, 0, None));
+        assert_eq!(
+            v.told(),
+            "#7 Rossi とのペース: --（両方数えた 0 周、+ は自分が遅い）"
+        );
+        // A lap without their time is not pace.
+        r.others[0].laps[1].pit = false;
+        r.others[0].laps[2].time_s = None;
+        let v = rival(&r, "7").unwrap();
+        assert_eq!((v.pace_s, v.counted), (Some(0.5), 1));
     }
 
     #[test]

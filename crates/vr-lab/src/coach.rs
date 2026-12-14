@@ -60,6 +60,9 @@ pub struct Context<'a> {
     pub follow_ups: Vec<String>,
     /// What is set to try next run ([`crate::targets`]).
     pub targets: Vec<String>,
+    /// The pace against the car picked in the race
+    /// ([`crate::race::Rival::told`]).
+    pub rival: Option<String>,
     /// The changes up of the laps compared and where the next gear pulls
     /// harder ([`crate::shift::gearing`]).
     pub gearing: Option<&'a crate::shift::Shifts>,
@@ -193,6 +196,9 @@ pub fn brief(c: &Context, question: &str) -> String {
         for l in &c.targets {
             out.push_str(&format!("- {l}\n"));
         }
+    }
+    if let Some(r) = &c.rival {
+        out.push_str(&format!("\nレースの相手: {r}\n"));
     }
     if let Some(g) = c.gearing {
         out.push_str(&format!(
@@ -455,6 +461,7 @@ mod tests {
             notes: vec!["L3 1234 m（T3）アンダー 入口で逃げる".into()],
             follow_ups: vec!["T1 を奥へ → T1 10.000 → 9.900 s（-0.100）速くなった".into()],
             targets: vec!["T2 を早めに".into()],
+            rival: Some("#7 Rossi とのペース: +0.125 s/周".into()),
             screen: Some("グラフ"),
             dashboard: Some("a「T1」 · 並び a".into()),
         };
@@ -493,6 +500,8 @@ mod tests {
             \n\
             次の走行の課題（決めたもの）:\n\
             - T2 を早めに\n\
+            \n\
+            レースの相手: #7 Rossi とのペース: +0.125 s/周\n\
             \n\
             ランシート（クリーンな周から）: ベスト 1:30.100 · 理論ベスト コーナー -- / セクター 1:29.900\n\
             ペース（ランシートと同じ数字を使う）: 燃料補正で 1 周 +0.16 秒（そのままなら +0.10 秒）· ばらつき 0.00 秒\n\

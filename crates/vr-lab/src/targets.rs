@@ -224,7 +224,10 @@ mod tests {
         assert!(dir.path().join("targets/20260101-race_1.txt").exists());
         // A folder where the file should be: told where.
         std::fs::create_dir_all(&path).unwrap();
-        assert!(save(dir.path(), "s/1", &[]).is_err(), "not a file to take away");
+        assert!(
+            save(dir.path(), "s/1", &[]).is_err(),
+            "not a file to take away"
+        );
         assert!(load(dir.path(), "s/1").unwrap_err().contains("s_1.txt"));
     }
 
