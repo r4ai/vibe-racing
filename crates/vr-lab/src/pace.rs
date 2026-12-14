@@ -294,6 +294,7 @@ mod tests {
             fuel_l: fuel,
             tyres_c: None,
             pressures_kpa: None,
+            slides_m: None,
             pit: false,
             invalid: false,
             caution: false,

@@ -1107,6 +1107,7 @@ mod tests {
             fuel_l: Some(2.512),
             tyres_c: Some([88.4, 90.0, 80.2, 81.0]),
             pressures_kpa: None,
+            slides_m: None,
             pit,
             invalid: lap == 3,
             caution: lap == 3,

@@ -63,7 +63,7 @@ pub fn corner_starts(track: Option<&str>, length_m: f64) -> Option<(Vec<String>,
 }
 
 /// The channels the sheet reads.
-pub const CHANNELS: [&str; 15] = [
+pub const CHANNELS: [&str; 20] = [
     "speed_kmh",
     "throttle_pct",
     "brake_pct",
@@ -79,7 +79,36 @@ pub const CHANNELS: [&str; 15] = [
     "rf_hot_kpa",
     "lr_hot_kpa",
     "rr_hot_kpa",
+    // Where the wheels lock or spin.
+    "lf_speed_kmh",
+    "rf_speed_kmh",
+    "lr_speed_kmh",
+    "rr_speed_kmh",
+    "yaw_dps",
 ];
+
+/// Metres between the points the slides are read on: one, so a point
+/// slid is a metre.
+const SLIDE_STEP_M: f64 = 1.0;
+
+/// Metres a lap slid: the fronts locked, the rears locked (both on the
+/// brake, [`crate::brake::locking`]) and the rears spinning on the
+/// throttle ([`crate::exit::spinning`]). None without wheel speeds.
+pub fn slides_m(d: &LapData) -> Option<[f64; 3]> {
+    use crate::brake::{LOCK_SLIP, locking};
+    let grid = crate::compare::grid(std::slice::from_ref(d), SLIDE_STEP_M);
+    let a = crate::compare::resample(d, &grid);
+    let kinds = [
+        locking(&a, ["lf", "rf"], LOCK_SLIP),
+        locking(&a, ["lr", "rr"], LOCK_SLIP),
+        crate::exit::spinning(&a),
+    ];
+    if kinds.iter().all(Option::is_none) {
+        return None;
+    }
+    // A point a metre: the points slid are its metres.
+    Some(kinds.map(|k| k.map_or(0.0, |rows| rows.iter().filter(|r| **r).count() as f64)))
+}
 
 /// One lap of the sheet.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -114,6 +143,10 @@ pub struct SheetRow {
     /// it (hot): lf, rf, lr, rr.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pressures_kpa: Option<[f64; 4]>,
+    /// Metres the lap slid ([`slides_m`]): fronts locked, rears locked,
+    /// rears spinning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slides_m: Option<[f64; 3]>,
     pub pit: bool,
     pub invalid: bool,
     pub caution: bool,
@@ -236,6 +269,7 @@ pub fn row(record: &LapRecord, data: Option<&LapData>, starts: &[f64]) -> SheetR
         fuel_l: record.fuel_used_l,
         tyres_c,
         pressures_kpa,
+        slides_m: data.and_then(slides_m),
         pit: record.pit,
         invalid: record.invalid,
         caution: record.caution,
@@ -483,6 +517,48 @@ mod tests {
             session_time_s: 0.0,
             invalid: false,
         }
+    }
+
+    #[test]
+    fn a_lap_tells_the_metres_its_wheels_slid() {
+        // No wheel speeds: nothing to tell.
+        assert_eq!(slides_m(&lap()), None);
+        // A metre a row: braking on rows 10 to 19, the fronts locked on
+        // five of them; on the throttle after 50, the rears spinning on
+        // three.
+        let n = 101;
+        let rows = |f: &dyn Fn(usize) -> f64| (0..n).map(f).collect::<Vec<f64>>();
+        let mut l = lap();
+        l.distance = rows(&|i| i as f64);
+        l.time = rows(&|i| i as f64 / 10.0);
+        l.length_m = 100.0;
+        l.channels = BTreeMap::from([
+            ("speed_kmh".into(), rows(&|_| 100.0)),
+            (
+                "brake_pct".into(),
+                rows(&|i| if (10..20).contains(&i) { 50.0 } else { 0.0 }),
+            ),
+            (
+                "throttle_pct".into(),
+                rows(&|i| if i >= 50 { 100.0 } else { 0.0 }),
+            ),
+            (
+                "lf_speed_kmh".into(),
+                rows(&|i| if (10..15).contains(&i) { 50.0 } else { 100.0 }),
+            ),
+            ("rf_speed_kmh".into(), rows(&|_| 100.0)),
+        ]);
+        // The fronts alone recorded: the rears' kinds read none.
+        assert_eq!(slides_m(&l), Some([5.0, 0.0, 0.0]));
+        let rear = rows(&|i| if (60..63).contains(&i) { 120.0 } else { 100.0 });
+        l.channels.insert("lr_speed_kmh".into(), rear.clone());
+        l.channels.insert("rr_speed_kmh".into(), rear);
+        assert_eq!(slides_m(&l), Some([5.0, 0.0, 3.0]));
+        // On the sheet's row too.
+        assert_eq!(
+            row(&record(3, Some(10.0)), Some(&l), &THIRDS).slides_m,
+            Some([5.0, 0.0, 3.0])
+        );
     }
 
     #[test]

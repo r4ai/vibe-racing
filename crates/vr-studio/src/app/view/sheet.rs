@@ -67,6 +67,16 @@ impl App {
         // A column a corner: the lap read where it is won, without the
         // figures of the whole lap, which the sectors keep.
         let by_corner = self.corner_columns && !s.corner_names.is_empty();
+        // Where the wheels slid, when their speeds are recorded.
+        // A column a kind that slid at all: no column of zeros.
+        let slid: Vec<usize> = (0..3)
+            .filter(|&k| {
+                s.rows
+                    .iter()
+                    .any(|r| r.slides_m.is_some_and(|m| m[k] > 0.0))
+            })
+            .collect();
+        let slides = !slid.is_empty();
         // Each corner as the time behind its best, the most any counted lap
         // loses anywhere the reddest.
         let gaps = by_corner && self.corner_gaps;
@@ -153,6 +163,14 @@ impl App {
                     "トレッド中央の温度、コーナーを走っている間の平均。外側・内側はセットアップのタイヤで"
                 )
             ]
+            .push(slides.then(|| {
+                tooltip(
+                    slid.iter().fold(row![].spacing(8), |r, &k| {
+                        r.push(head(["前ロック m", "後ロック m", "空転 m"][k], SLIDE_W))
+                    }),
+                    "ブレーキで前輪・後輪がロックした距離と、アクセルで後輪が空転した距離。グラフの地図の「滑り」と同じ数え方",
+                )
+            }))
             .spacing(8)
         })); // The columns added, each with its own way out.
         for (k, v) in self.column_values.iter().enumerate() {
@@ -373,7 +391,12 @@ impl App {
                     .push(pct(r.braking, 56.0, dim))
                     .push(pct(r.coasting, 56.0, dim))
                     .push(num(r.fuel_l, 2, 56.0, None, dim))
-                    .push(tyres(r.tyres_c));
+                    .push(tyres(r.tyres_c))
+                    .push(slides.then(|| {
+                        slid.iter().fold(row![].spacing(8), |line, &k| {
+                            line.push(num(r.slides_m.map(|m| m[k]), 0, SLIDE_W, None, dim))
+                        })
+                    }));
             }
             for v in &self.column_values {
                 let figure = v
@@ -878,6 +901,9 @@ fn tags(r: &vr_lab::sheet::SheetRow, out: bool) -> Vec<&'static str> {
 
 /// What a figure's chart draws: the figure of the counted laps, the
 /// others as points; the tyres a line a wheel, their other laps faint.
+/// A column of the metres slid.
+const SLIDE_W: f32 = 72.0;
+
 pub(super) fn figure_legend<'a>(plot: Plot, label: &'a str) -> Element<'a, Message> {
     if plot.by_wheel() {
         return vr_lab::lap::WHEELS
