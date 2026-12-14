@@ -562,6 +562,10 @@ pub enum Message {
     Previous(String, Option<Box<SessionRecord>>),
     /// The run sheet of that run, for the session open.
     PreviousSheet(String, Option<Box<Sheet>>),
+    /// The other runs of the car on the track, for this session.
+    RunsLike(String, Vec<SessionRecord>),
+    /// The setup tab compares with this run.
+    CompareWith(String),
     CoachInput(String),
     /// Opens the AI beside the analysis or over it, or puts it away.
     Ai(Ai),
@@ -799,6 +803,11 @@ pub struct App {
     previous: Option<SessionRecord>,
     /// The run sheet of the previous run: each corner's best then.
     pub previous_sheet: Option<Box<Sheet>>,
+    /// The other runs of the car on the track, newest first: what the
+    /// setup tab can compare with ([`vr_lab::race::runs_like`]).
+    pub runs_like: Vec<SessionRecord>,
+    /// The run compared with by default: the last before with a setup.
+    pub default_previous: Option<String>,
     /// The open session's laps as traces, once read: what the shifts
     /// are read against.
     traces: Option<(String, Arc<Vec<vr_engine::LapTrace>>)>,
@@ -1035,6 +1044,29 @@ impl App {
             .collect()
     }
 
+    /// What the run compared with is called: the last before, or one
+    /// picked.
+    pub fn versus(&self) -> &'static str {
+        match (&self.previous, &self.default_previous) {
+            (Some(p), Some(d)) if p.id != *d => "比べた走行",
+            _ => "前回",
+        }
+    }
+
+    /// The run compared with and this one, a line a figure
+    /// ([`vr_lab::outing::lines`]); empty until both sheets are read.
+    pub fn outing_lines(&self) -> Vec<vr_lab::outing::Line> {
+        let (Some(r), Some(now), Some(before)) = (&self.record, &self.sheet, &self.previous_sheet)
+        else {
+            return Vec::new();
+        };
+        if now.session != r.id {
+            return Vec::new();
+        }
+        let runs = [vr_lab::outing::outing(before), vr_lab::outing::outing(now)];
+        vr_lab::outing::lines(&runs, &[])
+    }
+
     /// A press on a lap's slides on the sheet: that lap alone, its slides
     /// painted, on the corner it slid most in.
     pub(super) fn slide_stretch(&self, s: &Sheet, lap: i32) -> Option<Message> {
@@ -1137,6 +1169,8 @@ impl App {
             colors: colors::Colors::default(),
             previous: None,
             previous_sheet: None,
+            runs_like: Vec::new(),
+            default_previous: None,
             traces: None,
             pinned: None,
             by_loss: true,
@@ -1374,6 +1408,8 @@ impl App {
                 self.traces = None;
                 self.previous = None;
                 self.previous_sheet = None;
+                self.runs_like.clear();
+                self.default_previous = None;
                 let mut tasks: Vec<Task<Message>> = self
                     .picked
                     .clone()
@@ -1407,9 +1443,15 @@ impl App {
                 ));
                 if let Some(r) = self.record.clone() {
                     let store = self.store.clone();
+                    let like = r.clone();
                     tasks.push(Task::perform(
                         blocking(move || (r.id.clone(), previous(&store, &r))),
                         |(id, p)| Message::Previous(id, p),
+                    ));
+                    let store = self.store.clone();
+                    tasks.push(Task::perform(
+                        blocking(move || (like.id.clone(), vr_lab::race::runs_like(&store, &like))),
+                        |(id, runs)| Message::RunsLike(id, runs),
                     ));
                 }
                 self.rebuild();
@@ -1806,9 +1848,31 @@ impl App {
                     self.rebuild();
                 }
             }
+            Message::RunsLike(id, runs) => {
+                if self.record.as_ref().is_some_and(|r| r.id == id) {
+                    self.runs_like = runs;
+                }
+            }
+            Message::CompareWith(other) => {
+                let (Some(r), Some(p)) = (
+                    self.record.as_ref(),
+                    self.runs_like.iter().find(|o| o.id == other),
+                ) else {
+                    return Task::none();
+                };
+                let id = r.id.clone();
+                self.previous = Some(p.clone());
+                self.previous_sheet = None;
+                let store = self.store.clone();
+                return Task::perform(
+                    blocking(move || load_sheet(&store, &other).ok()),
+                    move |s| Message::PreviousSheet(id.clone(), s),
+                );
+            }
             Message::Previous(id, p) => {
                 if self.record.as_ref().is_some_and(|r| r.id == id) {
                     self.previous = p.map(|b| *b);
+                    self.default_previous = self.previous.as_ref().map(|p| p.id.clone());
                     if let Some(before) = self.previous.as_ref().map(|p| p.id.clone()) {
                         let store = self.store.clone();
                         return Task::perform(

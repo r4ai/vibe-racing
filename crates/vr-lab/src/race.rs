@@ -470,6 +470,16 @@ pub fn previous(store: &SessionStore, r: &SessionRecord) -> Option<SessionRecord
     })
 }
 
+/// Every other run of the same car on the same track, newest first, with
+/// or without a setup: what a run can be compared with.
+pub fn runs_like(store: &SessionStore, r: &SessionRecord) -> Vec<SessionRecord> {
+    store
+        .list()
+        .into_iter()
+        .filter(|o| o.id != r.id && o.car.is_some() && o.car == r.car && o.track == r.track)
+        .collect()
+}
+
 /// The gaps to the car ahead and the car behind over the race, as runs of
 /// (lap, seconds): whether the player closed on the one and pulled away
 /// from the other. A run ends where the position changes, as the car
@@ -1177,5 +1187,19 @@ pub(crate) mod tests {
             None,
             "an unknown car matches nothing"
         );
+        // Every run like it, before or after, with a setup or not, itself
+        // left out.
+        let like: Vec<String> = runs_like(&store, &now).into_iter().map(|r| r.id).collect();
+        assert_eq!(
+            like,
+            [
+                "20260105-000000-e",
+                "20260102-000000-b",
+                "20260101-000000-a"
+            ]
+        );
+        let ids = |r| -> Vec<String> { runs_like(&store, &r).into_iter().map(|r| r.id).collect() };
+        assert_eq!(ids(first), ["20260105-000000-e", "20260102-000000-b"]);
+        assert!(ids(nameless).is_empty());
     }
 }

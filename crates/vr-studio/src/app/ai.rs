@@ -44,6 +44,20 @@ impl App {
                 }
                 _ => Vec::new(),
             },
+            runs: self
+                .outing_lines()
+                .iter()
+                .map(|l| {
+                    let p = l.places;
+                    let v = |v: Option<f64>| v.map_or("--".into(), |v| format!("{v:.p$}"));
+                    let unit = if l.unit.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}", l.unit)
+                    };
+                    format!("{}{unit}: {} → {}", l.label, v(l.values[0]), v(l.values[1]))
+                })
+                .collect(),
             gearing: self.view.as_ref().and_then(|v| v.gearing.as_ref()),
             notes: self
                 .notes

@@ -175,6 +175,15 @@ pub enum LabCmd {
         #[arg(long)]
         math: Vec<String>,
     },
+    /// Runs side by side, a line a figure: counted laps, best, mean of the
+    /// best three, tyre fade, spread, each corner's mean time and the
+    /// tyres. With one run, the runs of the same car on the same track.
+    Outings {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest),
+        /// each.
+        #[arg(required = true)]
+        sessions: Vec<String>,
+    },
     /// Laps as CSV, a row every `--step` metres: each lap's time, its time
     /// behind the first and its channels (every one recorded, or those
     /// named), for a spreadsheet or another analysis tool.
@@ -961,6 +970,45 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                         println!("{}", row.join(" "));
                     }
                 }
+            }
+        }
+        LabCmd::Outings { sessions } => {
+            let mut ids: Vec<String> = Vec::new();
+            for s in &sessions {
+                ids.push(store.find(s)?.id);
+            }
+            // One run: every run like it as well, the newest first.
+            if let [one] = ids.as_slice() {
+                let r = store.find(one)?;
+                ids.extend(vr_lab::race::runs_like(store, &r).into_iter().map(|r| r.id));
+            }
+            let sheets = ids
+                .iter()
+                .map(|id| vr_lab::sheet::sheet(store, id))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            let runs: Vec<vr_lab::outing::Outing> =
+                sheets.iter().map(vr_lab::outing::outing).collect();
+            // Corners by name when every run has the same ones.
+            let corners = match sheets.split_first() {
+                Some((a, rest)) if rest.iter().all(|s| s.corner_names == a.corner_names) => {
+                    a.corner_names.clone()
+                }
+                _ => Vec::new(),
+            };
+            let lines = vr_lab::outing::lines(&runs, &corners);
+            match fmt {
+                Format::Json => {
+                    #[derive(serde::Serialize)]
+                    struct Out<'a> {
+                        outings: &'a [vr_lab::outing::Outing],
+                        lines: &'a [vr_lab::outing::Line],
+                    }
+                    crate::out::json(&Out {
+                        outings: &runs,
+                        lines: &lines,
+                    })?
+                }
+                Format::Text => print!("{}", outings_text(&ids, &lines)),
             }
         }
         LabCmd::Export {

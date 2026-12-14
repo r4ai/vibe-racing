@@ -97,6 +97,22 @@ pub(super) fn sheet_text(s: &vr_lab::Sheet) -> String {
 }
 
 /// Columns added to the sheet, a line each: `T1 速度 最小 (km/h): 2 81 · 3 80`.
+/// Runs side by side: the sessions, then a line a figure, each run's
+/// value in order.
+pub(super) fn outings_text(ids: &[String], lines: &[vr_lab::outing::Line]) -> String {
+    let mut out = format!("runs {}\n", ids.join(" | "));
+    for l in lines {
+        let values: Vec<String> = l.values.iter().map(|v| opt(*v, l.places)).collect();
+        let unit = if l.unit.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", l.unit)
+        };
+        out.push_str(&format!("{}{unit}: {}\n", l.label, values.join(" | ")));
+    }
+    out
+}
+
 /// The notes numbered as `--remove` takes them, a line each.
 pub(super) fn notes_text(notes: &[vr_lab::notes::Note]) -> String {
     if notes.is_empty() {

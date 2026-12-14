@@ -1505,6 +1505,39 @@ fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
     app.sheet.as_mut().unwrap().session = "other".into();
     assert!(!app.brief("x").contains(CORNERS));
     app.sheet = kept;
+    // The runs side by side, once both sheets are read: the same run
+    // twice, the same figures.
+    let lines = app.outing_lines();
+    assert_eq!(lines[0].label, "数えた周");
+    assert!(lines.iter().all(|l| l.values[0] == l.values[1]));
+    assert!(
+        app.brief("x")
+            .contains("走行の比較（前回 → 今回、数えた周から）:\n- 数えた周: "),
+        "{}",
+        app.brief("x")
+    );
+    app.sheet.as_mut().unwrap().session = "other".into();
+    assert!(app.outing_lines().is_empty(), "not this session's sheet");
+    app.sheet = kept_sheet(&app);
+    // The runs of the car on the track, for this session; another picked.
+    assert_eq!(app.versus(), "前回");
+    let like = vr_lab::race::runs_like(&app.store, &record);
+    assert_eq!(like.len(), 1);
+    let _ = app.update(Message::RunsLike("other".into(), like.clone()));
+    assert!(app.runs_like.is_empty());
+    let _ = app.update(Message::RunsLike(ID.into(), like));
+    assert_eq!(app.runs_like.len(), 1);
+    assert_eq!(app.update(Message::CompareWith("none".into())).units(), 0);
+    assert_eq!(
+        app.update(Message::CompareWith("earlier".into())).units(),
+        1
+    );
+    assert_eq!(app.previous.as_ref().unwrap().id, "earlier");
+    assert!(app.previous_sheet.is_none(), "read again");
+    assert!(app.outing_lines().is_empty());
+    assert_eq!(app.versus(), "比べた走行", "not the last before");
+    app.default_previous = Some("earlier".into());
+    assert_eq!(app.versus(), "前回");
 
     // A lap of the log opens in the graphs against the reference.
     let reference = app.picked[0].clone();
@@ -2804,4 +2837,9 @@ fn a_place_is_in_the_last_stretch_begun() {
     assert_eq!(super::stretch_at(&marks, 100.0), Some("T2"));
     assert_eq!(super::stretch_at(&marks, -1.0), None);
     assert_eq!(super::stretch_at(&[], 5.0), None);
+}
+
+/// The open session's sheet, read again.
+fn kept_sheet(app: &App) -> Option<Sheet> {
+    load_sheet(&app.store, ID).ok().map(|b| *b)
 }

@@ -26,6 +26,7 @@ impl App {
         let Some(setup) = &r.setup else {
             return scroll_area(
                 column![text("このセッションにはセットアップが残っていません").style(muted)]
+                    .push(self.runs_block())
                     .push(tyres())
                     .push(platform(false))
                     .push(self.view.as_ref().map(shifts))
@@ -42,13 +43,17 @@ impl App {
             Some(n) => format!("セットアップ「{n}」"),
             None => "セットアップ".to_string(),
         };
+        let vs = self.versus();
         let mut items = column![scale::title(title)].spacing(2);
+        if let Some(runs) = self.runs_block() {
+            items = items.push(runs).push(Space::new().height(8));
+        }
         if let Some(p) = &self.previous {
             let changed = rows.iter().filter(|r| r.before.is_some()).count();
             let best = |r: &SessionRecord| vr_lab::race::best_lap(r);
             let result = match (best(p), best(r)) {
                 (Some(a), Some(b)) if (b - a).abs() < 0.0005 => {
-                    format!("ベスト {}（前回と同じ）", fmt_lap(b))
+                    format!("ベスト {}（{vs}と同じ）", fmt_lap(b))
                 }
                 (Some(a), Some(b)) => format!(
                     "ベスト {} → {}（{}）",
@@ -60,9 +65,12 @@ impl App {
             };
             items = items.push(
                 row![
-                    text(format!("前回との違い {changed} 項目　{result}")).size(scale::BODY),
+                    text(format!(
+                        "{vs}とのセットアップの違い {changed} 項目　{result}"
+                    ))
+                    .size(scale::BODY),
                     Space::new().width(Fill),
-                    button("前回を開く")
+                    button(format!("{vs}を開く"))
                         .variant(Variant::Outline)
                         .size(button::Size::Sm)
                         .on_press(Message::Open(p.id.clone())),
@@ -89,7 +97,7 @@ impl App {
                 .unwrap_or_default();
             if !change.is_empty() {
                 items = items
-                    .push(corner_change(&change, &spread))
+                    .push(corner_change(&change, &spread, vs))
                     .push(Space::new().height(6));
             }
         }
@@ -154,7 +162,7 @@ impl App {
                     .delta
                     .map_or(String::new(), |d| format!("（{}）", units(&d)));
                 line = line.push(
-                    text(format!("前回 {}{moved}", units(&b)))
+                    text(format!("{vs} {}{moved}", units(&b)))
                         .size(scale::BODY)
                         .style(muted)
                         .wrapping(iced::widget::text::Wrapping::None),
@@ -207,6 +215,106 @@ impl App {
 
 /// The changes up a gear at a time: the revs and speed of the lap, the
 /// reference's, and where the next gear pulls harder; then the limiter.
+impl App {
+    /// The run compared with, picked from the runs of the car on the
+    /// track, and the two side by side: the pace, the tyres.
+    fn runs_block(&self) -> Option<Element<'_, Message>> {
+        if self.runs_like.is_empty() {
+            return None;
+        }
+        let label = |r: &SessionRecord| {
+            let best = vr_lab::race::best_lap(r).map_or("--".into(), fmt_lap);
+            format!("{} · ベスト {best}", local_time(r.started_ms))
+        };
+        let picked = self.previous.as_ref().map(|p| p.id.clone());
+        let picker = self.runs_like.iter().fold(
+            select(picked, Message::CompareWith).placeholder("比べる走行を選ぶ"),
+            |s, r| s.option(r.id.clone(), label(r)),
+        );
+        let head = row![
+            text("比べる走行").size(scale::NOTE).style(muted),
+            container(picker).width(300),
+        ]
+        .spacing(10)
+        .align_y(Center);
+        let lines = self.outing_lines();
+        let vs = self.versus();
+        let table = (!lines.is_empty()).then(|| {
+            let cell = |t: String, w: f32| {
+                text(t)
+                    .size(scale::BODY)
+                    .font(font::mono())
+                    .width(w)
+                    .align_x(iced::alignment::Horizontal::Right)
+            };
+            let header = row![
+                Space::new().width(150),
+                text(vs)
+                    .size(scale::NOTE)
+                    .style(muted)
+                    .width(88)
+                    .align_x(iced::alignment::Horizontal::Right),
+                text("今回")
+                    .size(scale::NOTE)
+                    .style(muted)
+                    .width(88)
+                    .align_x(iced::alignment::Horizontal::Right),
+                text("差")
+                    .size(scale::NOTE)
+                    .style(muted)
+                    .width(72)
+                    .align_x(iced::alignment::Horizontal::Right),
+            ]
+            .spacing(8);
+            lines.iter().fold(column![header].spacing(2), |c, l| {
+                let p = l.places;
+                let show = |v: Option<f64>| v.map_or("--".into(), |v| format!("{v:.p$}"));
+                let (a, b) = (l.values[0], l.values[1]);
+                let diff = a.zip(b).map(|(a, b)| b - a);
+                let d = cell(
+                    diff.map_or(String::new(), |d| {
+                        let t = format!("{d:+.p$}");
+                        if t.trim_start_matches(['+', '-'])
+                            .trim_matches(['0', '.'])
+                            .is_empty()
+                        {
+                            format!("{:.p$}", 0.0)
+                        } else {
+                            t
+                        }
+                    }),
+                    72.0,
+                );
+                // Times: faster green, slower red; other figures plain.
+                let d = match diff {
+                    Some(x) if l.lower_better && x.abs() >= 0.5 * 10f64.powi(-(p as i32)) => {
+                        d.color(crate::palette::gain(x))
+                    }
+                    _ => d.style(muted),
+                };
+                let unit = if l.unit.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", l.unit)
+                };
+                c.push(
+                    row![
+                        text(format!("{}{unit}", l.label))
+                            .size(scale::NOTE)
+                            .style(muted)
+                            .width(150),
+                        cell(show(a), 88.0),
+                        cell(show(b), 88.0),
+                        d,
+                    ]
+                    .spacing(8),
+                )
+            })
+        });
+        Some(column![head].push(table).spacing(8).into())
+    }
+}
+
 fn shifts<'a>(v: &View) -> Element<'a, Message> {
     column![
         scale::title("シフトアップ"),
@@ -400,6 +508,7 @@ pub(super) fn shifts_body<'a>(
 fn corner_change<'a>(
     change: &[(String, Option<f64>)],
     spread: &[Option<f64>],
+    vs: &str,
 ) -> Element<'a, Message> {
     let cells = change
         .iter()
@@ -427,9 +536,9 @@ fn corner_change<'a>(
         });
     column![
         text(if spread.is_empty() {
-            "コーナーごとの最速、前回との差（− が速い）"
+            format!("コーナーごとの最速、{vs}との差（− が速い）")
         } else {
-            "コーナーごとの最速、前回との差（− が速い。ばらつきより小さい差は灰色）"
+            format!("コーナーごとの最速、{vs}との差（− が速い。ばらつきより小さい差は灰色）")
         })
         .size(scale::NOTE)
         .style(muted),

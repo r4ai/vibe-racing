@@ -89,6 +89,19 @@ fn lab_commands_print_the_kept_race() {
     );
     assert!(library.contains(" (laps only)\n2 sessions, "), "{library}");
 
+    // Runs of the car on the track side by side: one named brings the
+    // rest.
+    let runs = out(dir, &["outings", ID]);
+    assert!(
+        runs.starts_with(&format!(
+            "runs {ID} | {OLD}\n数えた周: 1 | 1\nベスト s: 89.750 | 89.750\nT1 s: 19.249 | 19.249\n"
+        )),
+        "{runs}"
+    );
+    // The older run kept its laps only: no tyres.
+    assert!(runs.contains("\nタイヤ温度 左前 °C: 82 | --\n"), "{runs}");
+    assert_eq!(out(dir, &["outings", ID, OLD]), runs);
+
     // Laps out as CSV: the channels named, or every one recorded; the
     // second lap's time behind the first.
     let l1 = format!("{ID}:1");

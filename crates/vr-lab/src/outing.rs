@@ -1,0 +1,256 @@
+//! Runs of the same car on the same track side by side: what a test day
+//! asks after a change ("did the wing help, and where?"). Each run reduced
+//! to the same few figures from its run sheet, the laps that count only.
+
+use serde::Serialize;
+
+use crate::sheet::{Sheet, SheetRow};
+
+/// How many of a run's best counted laps its usual pace is read from.
+pub const BEST_OF: usize = 3;
+
+/// One run, read off its sheet.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Outing {
+    pub session: String,
+    /// Laps that count for pace ([`crate::sheet::counts`]).
+    pub laps: usize,
+    pub best_s: Option<f64>,
+    /// Mean of the [`BEST_OF`] best counted laps: the pace, less luck than
+    /// one lap.
+    pub best_of_s: Option<f64>,
+    /// Seconds a lap the tyres cost, fuel put back
+    /// ([`crate::pace::Pace::fade_s`]).
+    pub fade_s: Option<f64>,
+    /// How far the counted laps stray from their line.
+    pub spread_s: Option<f64>,
+    /// Mean over the counted laps of each corner's time, as the sheet's
+    /// corner columns; empty on a track without named corners.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub corners_s: Vec<Option<f64>>,
+    /// Mean tyre temperatures (left front, right front, left rear, right
+    /// rear) and pressures over the counted laps.
+    pub tyres_c: Option<[f64; 4]>,
+    pub pressures_kpa: Option<[f64; 4]>,
+}
+
+fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
+    let (n, sum) = v.fold((0usize, 0.0), |(n, s), x| (n + 1, s + x));
+    (n > 0).then(|| sum / n as f64)
+}
+
+fn wheels(rows: &[&SheetRow], f: impl Fn(&SheetRow) -> Option<[f64; 4]>) -> Option<[f64; 4]> {
+    let all: Vec<[f64; 4]> = rows.iter().filter_map(|r| f(r)).collect();
+    if all.is_empty() {
+        return None;
+    }
+    let mut out = [0.0; 4];
+    for (k, o) in out.iter_mut().enumerate() {
+        *o = all.iter().map(|w| w[k]).sum::<f64>() / all.len() as f64;
+    }
+    Some(out)
+}
+
+/// The run of a sheet in its few figures.
+pub fn outing(s: &Sheet) -> Outing {
+    let counted: Vec<&SheetRow> = s.rows.iter().filter(|r| r.clean).collect();
+    let mut times: Vec<f64> = counted.iter().filter_map(|r| r.time_s).collect();
+    times.sort_by(f64::total_cmp);
+    let best_of = (times.len() >= BEST_OF).then(|| mean(times.iter().take(BEST_OF).copied()));
+    let pace = crate::pace::pace(&s.rows);
+    let corners_s = (0..s.corner_names.len())
+        .map(|k| {
+            mean(
+                counted
+                    .iter()
+                    .filter_map(|r| r.corners.get(k).copied().flatten()),
+            )
+        })
+        .collect();
+    Outing {
+        session: s.session.clone(),
+        laps: counted.len(),
+        best_s: times.first().copied(),
+        best_of_s: best_of.flatten(),
+        fade_s: pace.as_ref().and_then(|p| p.fade_s),
+        spread_s: pace.as_ref().map(|p| p.spread_s),
+        corners_s,
+        tyres_c: wheels(&counted, |r| r.tyres_c),
+        pressures_kpa: wheels(&counted, |r| r.pressures_kpa),
+    }
+}
+
+/// A line of the comparison: what, its unit, and each run's figure.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Line {
+    pub label: String,
+    pub unit: &'static str,
+    pub values: Vec<Option<f64>>,
+    /// Places it is written to.
+    pub places: usize,
+    /// Lower is better (times): the best of the line is marked.
+    pub lower_better: bool,
+}
+
+/// The runs side by side, a line a figure: the pace first, then each
+/// corner (named by `corners`, when every run has them), then the tyres.
+pub fn lines(runs: &[Outing], corners: &[String]) -> Vec<Line> {
+    let line = |label: &str, unit, places, lower_better, f: &dyn Fn(&Outing) -> Option<f64>| Line {
+        label: label.to_string(),
+        unit,
+        values: runs.iter().map(f).collect(),
+        places,
+        lower_better,
+    };
+    let mut out = vec![
+        line("数えた周", "", 0, false, &|o| Some(o.laps as f64)),
+        line("ベスト", "s", 3, true, &|o| o.best_s),
+        line("上位3周の平均", "s", 3, true, &|o| o.best_of_s),
+        line("タイヤのたれ", "s/周", 2, true, &|o| o.fade_s),
+        line("ばらつき", "s", 2, true, &|o| o.spread_s),
+    ];
+    for (k, name) in corners.iter().enumerate() {
+        out.push(line(name, "s", 3, true, &|o| {
+            o.corners_s.get(k).copied().flatten()
+        }));
+    }
+    let wheel_names = ["左前", "右前", "左後", "右後"];
+    for (k, w) in wheel_names.iter().enumerate() {
+        out.push(line(
+            &format!("タイヤ温度 {w}"),
+            "°C",
+            0,
+            false,
+            &|o| o.tyres_c.map(|t| t[k]),
+        ));
+    }
+    for (k, w) in wheel_names.iter().enumerate() {
+        out.push(line(&format!("空気圧 {w}"), "kPa", 0, false, &|o| {
+            o.pressures_kpa.map(|t| t[k])
+        }));
+    }
+    // A line no run has says nothing.
+    out.retain(|l| l.values.iter().any(Option::is_some));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(lap: i32, time_s: Option<f64>, clean: bool) -> SheetRow {
+        SheetRow {
+            lap,
+            time_s,
+            gap_s: None,
+            sectors: vec![],
+            corners: vec![time_s.map(|t| t / 3.0), None],
+            bends: vec![],
+            top_kmh: None,
+            min_kmh: None,
+            full_throttle: None,
+            braking: None,
+            coasting: None,
+            fuel_l: None,
+            tyres_c: Some([80.0 + f64::from(lap), 80.0, 70.0, 70.0]),
+            pressures_kpa: None,
+            slides_m: None,
+            slid_most: None,
+            pit: false,
+            invalid: false,
+            caution: false,
+            incident: false,
+            first: false,
+            clean,
+        }
+    }
+
+    fn sheet(rows: Vec<SheetRow>) -> Sheet {
+        Sheet {
+            session: "s".into(),
+            rows,
+            best_s: None,
+            sector_starts: vec![],
+            game_sectors: false,
+            best_sectors: vec![],
+            ideal_s: None,
+            corner_names: vec!["T1".into(), "T2".into()],
+            corner_starts: vec![0.0, 0.5],
+            best_corners: vec![],
+            bend_spans: vec![],
+            best_bends: vec![],
+            ideal_by_corner_s: None,
+        }
+    }
+
+    #[test]
+    fn a_run_is_read_off_its_counted_laps() {
+        let s = sheet(vec![
+            row(1, Some(80.0), false),
+            row(2, Some(93.0), true),
+            row(3, Some(90.0), true),
+            row(4, Some(91.0), true),
+            row(5, Some(96.0), true),
+            row(6, None, true),
+        ]);
+        let o = outing(&s);
+        assert_eq!(o.session, "s");
+        assert_eq!(o.laps, 5);
+        // The first lap does not count, however fast.
+        assert_eq!(o.best_s, Some(90.0));
+        assert_eq!(o.best_of_s, Some(91.333_333_333_333_33));
+        assert_eq!(o.corners_s, [Some(92.5 / 3.0), None]);
+        assert_eq!(o.tyres_c, Some([84.0, 80.0, 70.0, 70.0]));
+        assert_eq!(o.pressures_kpa, None);
+        // Four timed laps: a pace line through them.
+        let p = crate::pace::pace(&s.rows).unwrap();
+        assert_eq!(o.fade_s, p.fade_s);
+        assert_eq!(o.spread_s, Some(p.spread_s));
+        // Fewer than three counted laps: no mean of three.
+        let short = outing(&sheet(vec![
+            row(2, Some(93.0), true),
+            row(3, Some(90.0), true),
+        ]));
+        assert_eq!(short.best_of_s, None);
+        assert_eq!(short.best_s, Some(90.0));
+        let none = outing(&sheet(vec![row(1, Some(80.0), false)]));
+        assert_eq!((none.laps, none.best_s, none.tyres_c), (0, None, None));
+        assert_eq!(none.corners_s, [None, None]);
+    }
+
+    #[test]
+    fn runs_side_by_side_a_line_a_figure() {
+        let a = outing(&sheet(vec![
+            row(2, Some(93.0), true),
+            row(3, Some(90.0), true),
+            row(4, Some(91.0), true),
+        ]));
+        let mut b = a.clone();
+        b.best_s = Some(89.5);
+        b.tyres_c = None;
+        let l = lines(&[a, b], &["T1".into(), "T2".into()]);
+        let labels: Vec<&str> = l.iter().map(|l| l.label.as_str()).collect();
+        // No pressures, no T2 time, no fade from three laps: left out.
+        assert_eq!(
+            labels,
+            [
+                "数えた周",
+                "ベスト",
+                "上位3周の平均",
+                "ばらつき",
+                "T1",
+                "タイヤ温度 左前",
+                "タイヤ温度 右前",
+                "タイヤ温度 左後",
+                "タイヤ温度 右後"
+            ]
+        );
+        assert_eq!(l[0].values, [Some(3.0), Some(3.0)]);
+        assert_eq!(l[1].values, [Some(90.0), Some(89.5)]);
+        assert!(l[1].lower_better);
+        assert!(!l[0].lower_better);
+        assert_eq!((l[1].unit, l[1].places), ("s", 3));
+        assert_eq!(l[5].values, [Some(83.0), None]);
+        assert_eq!(l[5].unit, "°C");
+    }
+}

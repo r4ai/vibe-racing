@@ -18,6 +18,7 @@ pub mod library;
 pub mod line;
 pub mod math;
 pub mod notes;
+pub mod outing;
 pub mod pace;
 pub mod platform;
 pub mod race;

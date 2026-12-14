@@ -329,11 +329,17 @@ fn main() {
     // Against the run before, with the wing one click up.
     let r = vr_studio::app::open_session(&store, id).unwrap();
     let mut before = (*r).clone();
+    before.id = format!("{id}-before");
     before.started_ms -= 86_400_000;
     if let Some(s) = before.setup.as_mut() {
         s.items[4].value = "6 deg".into();
         s.items[6].value = "56.5%".into();
     }
+    // The runs of the car on the track it can be compared with.
+    let mut older = before.clone();
+    older.id = format!("{id}-older");
+    older.started_ms -= 86_400_000;
+    let _ = app.update(Message::RunsLike(id.into(), vec![before.clone(), older]));
     let _ = app.update(Message::Previous(id.into(), Some(Box::new(before))));
     // That run's corners: faster into T1 and T5 with less wing, slower
     // through the quick ones.
@@ -341,6 +347,13 @@ fn main() {
     for (k, d) in [(0, 0.12), (1, -0.05), (4, 0.08), (6, -0.04), (7, -0.03)] {
         if let Some(Some(b)) = then.best_corners.get_mut(k) {
             *b -= d;
+        }
+    }
+    // Its laps a little slower, its tyres cooler.
+    for r in &mut then.rows {
+        r.time_s = r.time_s.map(|t| t + 0.18);
+        if let Some(t) = r.tyres_c.as_mut() {
+            t.iter_mut().for_each(|c| *c -= 3.0);
         }
     }
     let _ = app.update(Message::PreviousSheet(id.into(), Some(then)));
