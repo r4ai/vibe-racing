@@ -95,6 +95,17 @@ const SLIDE_STEP_M: f64 = 1.0;
 /// brake, [`crate::brake::locking`]) and the rears spinning on the
 /// throttle ([`crate::exit::spinning`]). None without wheel speeds.
 pub fn slides_m(d: &LapData) -> Option<[f64; 3]> {
+    let (_, kinds) = slid(d)?;
+    // A point a metre: the points slid are its metres.
+    Some(kinds.map(|k| k.map_or(0.0, |rows| rows.iter().filter(|r| **r).count() as f64)))
+}
+
+/// The points of the grid one kind slid on; None when not recorded.
+type Slid = Option<Vec<bool>>;
+
+/// The lap on a grid of a metre a point, and where on it each kind of
+/// [`slides_m`] slid. None without wheel speeds.
+fn slid(d: &LapData) -> Option<(Vec<f64>, [Slid; 3])> {
     use crate::brake::{LOCK_SLIP, locking};
     let grid = crate::compare::grid(std::slice::from_ref(d), SLIDE_STEP_M);
     let a = crate::compare::resample(d, &grid);
@@ -106,8 +117,33 @@ pub fn slides_m(d: &LapData) -> Option<[f64; 3]> {
     if kinds.iter().all(Option::is_none) {
         return None;
     }
-    // A point a metre: the points slid are its metres.
-    Some(kinds.map(|k| k.map_or(0.0, |rows| rows.iter().filter(|r| **r).count() as f64)))
+    Some((grid, kinds))
+}
+
+/// The corner (of `starts`, lap fractions as [`corner_starts`] gives
+/// them) a lap slid most in, every kind together, and its metres. None
+/// when it did not slide.
+pub fn slid_most(d: &LapData, starts: &[f64]) -> Option<(usize, f64)> {
+    let (grid, kinds) = slid(d)?;
+    let mut metres = vec![0.0; starts.len()];
+    for (i, x) in grid.iter().enumerate() {
+        let any = kinds
+            .iter()
+            .flatten()
+            .any(|k| k.get(i).copied().unwrap_or(false));
+        let at = starts.partition_point(|s| *s * d.length_m <= *x);
+        if any && at > 0 {
+            metres[at - 1] += SLIDE_STEP_M;
+        }
+    }
+    metres
+        .into_iter()
+        .enumerate()
+        .filter(|(_, m)| *m > 0.0)
+        .fold(None, |best: Option<(usize, f64)>, (k, m)| match best {
+            Some((_, b)) if b >= m => best,
+            _ => Some((k, m)),
+        })
 }
 
 /// One lap of the sheet.
@@ -147,6 +183,10 @@ pub struct SheetRow {
     /// rears spinning.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slides_m: Option<[f64; 3]>,
+    /// The corner of the sheet the lap slid most in, and its metres
+    /// ([`slid_most`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slid_most: Option<(usize, f64)>,
     pub pit: bool,
     pub invalid: bool,
     pub caution: bool,
@@ -270,6 +310,7 @@ pub fn row(record: &LapRecord, data: Option<&LapData>, starts: &[f64]) -> SheetR
         tyres_c,
         pressures_kpa,
         slides_m: data.and_then(slides_m),
+        slid_most: None,
         pit: record.pit,
         invalid: record.invalid,
         caution: record.caution,
@@ -435,6 +476,7 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
             r.bends = d
                 .as_ref()
                 .map_or_else(|| vec![None; alone.len()], |d| spans(d, &alone));
+            r.slid_most = d.as_ref().and_then(|d| slid_most(d, at));
         }
         rows.push(r);
     }
@@ -559,6 +601,16 @@ mod tests {
             row(&record(3, Some(10.0)), Some(&l), &THIRDS).slides_m,
             Some([5.0, 0.0, 3.0])
         );
+        // Corners from 0, 40 and 55 m: the first slid 5 m, the third 3.
+        assert_eq!(slid_most(&l, &[0.0, 0.4, 0.55]), Some((0, 5.0)));
+        // A corner from 12 m: 2 m slid before it, 3 in it, 3 in the last.
+        assert_eq!(slid_most(&l, &[0.0, 0.12, 0.55]), Some((1, 3.0)));
+        // From 60 m: the spin falls in the last.
+        assert_eq!(slid_most(&l, &[0.0, 0.6]), Some((0, 5.0)));
+        assert_eq!(slid_most(&l, &[0.2, 0.6]), Some((1, 3.0)));
+        // Before the first corner begins: none counted.
+        assert_eq!(slid_most(&l, &[0.7]), None);
+        assert_eq!(slid_most(&lap(), &[0.0]), None);
     }
 
     #[test]

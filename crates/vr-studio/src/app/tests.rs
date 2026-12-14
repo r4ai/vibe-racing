@@ -2337,6 +2337,7 @@ fn the_run_sheet_plots_any_figure_over_the_laps() {
         tyres_c: Some([81.0, 83.0, 85.0, 87.0]),
         pressures_kpa: Some([180.0, 181.0, 182.0, 183.0]),
         slides_m: Some([1.0, 2.0, 4.5]),
+        slid_most: None,
         pit: false,
         invalid: false,
         caution: false,

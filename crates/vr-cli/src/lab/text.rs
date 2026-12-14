@@ -53,10 +53,14 @@ pub(super) fn sheet_text(s: &vr_lab::Sheet) -> String {
                 .join("/")),
             // Metres the fronts and rears locked and the rears spun.
             r.slides_m.map_or(String::new(), |m| format!(
-                " | slid lock front {} rear {} spin {} m",
+                " | slid lock front {} rear {} spin {} m{}",
                 num(m[0], 0),
                 num(m[1], 0),
-                num(m[2], 0)
+                num(m[2], 0),
+                // The corner it slid most in.
+                r.slid_most
+                    .and_then(|(k, m)| Some((s.corner_names.get(k)?, m)))
+                    .map_or(String::new(), |(n, m)| format!(" most {n} {}", num(m, 0)))
             )),
             if flags.is_empty() {
                 String::new()

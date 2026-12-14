@@ -295,6 +295,7 @@ mod tests {
             tyres_c: None,
             pressures_kpa: None,
             slides_m: None,
+            slid_most: None,
             pit: false,
             invalid: false,
             caution: false,

@@ -393,9 +393,19 @@ impl App {
                     .push(num(r.fuel_l, 2, 56.0, None, dim))
                     .push(tyres(r.tyres_c))
                     .push(slides.then(|| {
-                        slid.iter().fold(row![].spacing(8), |line, &k| {
+                        let cells = slid.iter().fold(row![].spacing(8), |line, &k| {
                             line.push(num(r.slides_m.map(|m| m[k]), 0, SLIDE_W, None, dim))
-                        })
+                        });
+                        // Where it slid most, on hover.
+                        match r
+                            .slid_most
+                            .and_then(|(k, m)| Some((s.corner_names.get(k)?, m)))
+                        {
+                            Some((n, m)) => {
+                                tooltip(cells, format!("一番滑ったのは {n}（{m:.0} m）")).into()
+                            }
+                            None => Element::from(cells),
+                        }
                     }));
             }
             for v in &self.column_values {

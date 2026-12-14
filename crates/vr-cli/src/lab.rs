@@ -1108,6 +1108,7 @@ mod tests {
             tyres_c: Some([88.4, 90.0, 80.2, 81.0]),
             pressures_kpa: None,
             slides_m: None,
+            slid_most: None,
             pit,
             invalid: lap == 3,
             caution: lap == 3,
@@ -1158,6 +1159,13 @@ mod tests {
         ]) {
             r.corners = c.to_vec();
         }
+        // The corner the lap slid most in, by its name.
+        s.rows[1].slid_most = Some((1, 9.0));
+        assert!(
+            sheet_text(&s).contains("| slid lock front 1 rear 0 spin 12 m most T2 9 | pit"),
+            "{}",
+            sheet_text(&s)
+        );
         assert!(
             sheet_text(&s).ends_with(
                 "ideal by corner 1:29.500\n\

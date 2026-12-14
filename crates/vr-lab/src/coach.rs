@@ -264,6 +264,12 @@ fn sheet(out: &mut String, s: &Sheet) {
                 }
             }
         }
+        if let Some((n, m)) = r
+            .slid_most
+            .and_then(|(k, m)| Some((s.corner_names.get(k)?, m)))
+        {
+            line.push_str(&format!("（最多 {n} {m:.0} m）"));
+        }
         for (on, mark) in [
             (r.first, "1周目"),
             (r.pit, "ピット"),
@@ -357,6 +363,7 @@ mod tests {
                 tyres_c: Some([80.4, 81.0, 79.6, 79.0]),
                 pressures_kpa: None,
                 slides_m: None,
+                slid_most: None,
                 pit: false,
                 invalid: false,
                 caution: false,
@@ -373,6 +380,8 @@ mod tests {
         sheet_rows[21].fuel_l = None;
         // Spun and locked the rears, not the fronts: only those told.
         sheet_rows[21].slides_m = Some([0.0, 4.0, 12.0]);
+        // A corner past the names told: not said.
+        sheet_rows[21].slid_most = Some((5, 9.0));
         sheet_rows[3].first = true;
         let sheet = Sheet {
             session: "s".into(),
@@ -446,6 +455,17 @@ mod tests {
             b.ends_with("- L22 1:32.200 S 30.000/30.000/-- 後輪ロック 4 m 空転 12 m ピット 黄旗 無効\n\n質問: T1 は？\n"),
             "{b}"
         );
+        // Named: where it slid most told after the kinds.
+        let mut named = sheet.clone();
+        named.corner_names = (1..=6).map(|k| format!("T{k}")).collect();
+        let b = brief(
+            &Context {
+                sheet: Some(&named),
+                ..c
+            },
+            "  T1 は？ ",
+        );
+        assert!(b.contains(" 空転 12 m（最多 T6 9 m） ピット"), "{b}");
         // The reason shows when the lap drove it differently.
         let rows = [row("T1", 0.0, 0.1, 110.0)];
         let one = Context {
@@ -541,6 +561,7 @@ mod tests {
             tyres_c: None,
             pressures_kpa: None,
             slides_m: None,
+            slid_most: None,
             pit: false,
             invalid: false,
             caution: false,
