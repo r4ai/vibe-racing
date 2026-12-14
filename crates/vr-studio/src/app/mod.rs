@@ -537,6 +537,9 @@ pub enum Message {
     /// Shows the next place the reference lap slides this way (a kind of
     /// [`crate::map::SLIDES`]), round to the first after the last.
     NextSlide(usize),
+    /// Shows in the graphs the next place the lap read in the setup tab
+    /// changes up from this gear, with the run up to it.
+    NextChange(i8),
     /// Shows these laps in the brake tab, at the stop for this corner.
     ShowStop(Vec<Key>, Option<String>),
     /// Opens or folds an earlier answer beside the analysis.
@@ -805,6 +808,10 @@ pub fn context_line(names: &[String], window: Option<(f64, f64)>, name: Option<&
 
 /// Metres shown either side of a stretch picked: some of the way in and
 /// out of it.
+/// Metres shown before a change up (the pull in the gear) and after it.
+const CHANGE_BEFORE: f64 = 80.0;
+const CHANGE_AFTER: f64 = 40.0;
+
 fn margin(length: f64) -> f64 {
     (length * 0.15).max(20.0)
 }
@@ -1430,6 +1437,7 @@ impl App {
             }
             Message::OpenInGraphs(surface) => return self.open_in_graphs(&surface),
             Message::NextSlide(kind) => self.next_slide(kind),
+            Message::NextChange(gear) => return self.next_change(gear),
             Message::ShowStretch(keys, (a, b)) => {
                 let pad = margin(b - a);
                 return self.show_in_graphs(keys, (a - pad, b + pad));
@@ -1838,16 +1846,55 @@ impl App {
         let Some((_, Some(runs))) = kinds.get(kind) else {
             return;
         };
-        let (a, b) = self.window;
-        let at = if b - a >= self.length() {
-            f64::NEG_INFINITY
-        } else {
-            (a + b) / 2.0
-        };
-        if let Some((from, to)) = crate::map::next_run(runs, at) {
+        if let Some((from, to)) = crate::map::next_run(runs, self.step_from()) {
             let pad = margin(to - from);
             self.set_window(from - pad, to + pad);
         }
+    }
+
+    /// Where a press steps on from: the middle of the window, or before
+    /// the lap when the whole of it is shown.
+    fn step_from(&self) -> f64 {
+        let (a, b) = self.window;
+        if b - a >= self.length() {
+            f64::NEG_INFINITY
+        } else {
+            (a + b) / 2.0
+        }
+    }
+
+    /// The graphs on the next change up from `gear` of the lap the setup
+    /// tab reads (the second shown, else the first): the run up to it and
+    /// a little after.
+    fn next_change(&mut self, gear: i8) -> Task<Message> {
+        let Some(v) = self.view.as_ref() else {
+            return Task::none();
+        };
+        let read = usize::from(v.overlay.laps.len() > 1);
+        let Some(gears) = v
+            .overlay
+            .laps
+            .get(read)
+            .and_then(|l| l.channels.get("gear"))
+        else {
+            return Task::none();
+        };
+        let runs = crate::map::changes_up(&v.overlay.grid, gears, gear);
+        // On from the change the window shows (as far into it as a change
+        // is put), or from the start when the graphs are not open.
+        let at = if self.mode == Mode::Graphs && self.step_from().is_finite() {
+            self.window.0 + CHANGE_BEFORE
+        } else {
+            f64::NEG_INFINITY
+        };
+        let Some((m, _)) = crate::map::next_run(&runs, at) else {
+            return Task::none();
+        };
+        // A change up read by its revs: their trace shown with the rest.
+        if !self.channels.iter().any(|c| c == "rpm") {
+            self.channels.push("rpm".into());
+        }
+        self.show_in_graphs(self.picked.clone(), (m - CHANGE_BEFORE, m + CHANGE_AFTER))
     }
 
     fn set_window(&mut self, a: f64, b: f64) {

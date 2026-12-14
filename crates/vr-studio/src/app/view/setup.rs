@@ -210,7 +210,7 @@ impl App {
 fn shifts<'a>(v: &View) -> Element<'a, Message> {
     column![
         scale::title("シフトアップ"),
-        shifts_body(v.gearing.as_ref(), &v.names)
+        shifts_body(v.gearing.as_ref(), &v.names, true)
     ]
     .spacing(8)
     .into()
@@ -221,6 +221,8 @@ fn shifts<'a>(v: &View) -> Element<'a, Message> {
 pub(super) fn shifts_body<'a>(
     read: Option<&vr_lab::shift::Shifts>,
     names: &[String],
+    // A gear pressed steps the graphs through the lap's changes up from it.
+    stepped: bool,
 ) -> Element<'a, Message> {
     let Some(read) = read else {
         return text("ギアと回転数が記録されていません")
@@ -286,7 +288,21 @@ pub(super) fn shifts_body<'a>(
         });
         table = table.push(
             row![
-                container(text(format!("{}→{}", s.gear, s.gear + 1)).size(scale::BODY)).width(48),
+                {
+                    let gear = text(format!("{}→{}", s.gear, s.gear + 1)).size(scale::BODY);
+                    let gear: Element<'a, Message> = if stepped {
+                        tooltip(
+                            iced::widget::mouse_area(gear)
+                                .interaction(iced::mouse::Interaction::Pointer)
+                                .on_press(Message::NextChange(s.gear)),
+                            "押すたびにグラフで次のシフトへ",
+                        )
+                        .into()
+                    } else {
+                        gear.into()
+                    };
+                    container(gear).width(48)
+                },
                 cell(rpm(s.rpm), 76.0),
                 tooltip(
                     container(

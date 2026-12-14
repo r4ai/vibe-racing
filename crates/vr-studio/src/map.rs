@@ -187,6 +187,16 @@ pub fn next_run(runs: &[Run], at: f64) -> Option<Run> {
         .or_else(|| runs.first().copied())
 }
 
+/// Where `gears` changes up from `gear` to the next, at the first point
+/// in the next gear: runs of no length, for [`next_run`] to step through.
+pub fn changes_up(grid: &[f64], gears: &[f64], gear: i8) -> Vec<Run> {
+    let g = f64::from(gear);
+    (1..grid.len().min(gears.len()))
+        .filter(|&i| gears[i - 1].round() == g && gears[i].round() == g + 1.0)
+        .map(|i| (grid[i], grid[i]))
+        .collect()
+}
+
 /// The kinds of [`slides`], in their order.
 pub const SLIDES: [&str; 3] = ["前輪ロック", "後輪ロック", "空転"];
 
@@ -432,6 +442,18 @@ mod tests {
         // Past the last: round to the first.
         assert_eq!(next_run(&runs, 60.0), Some((10.0, 20.0)));
         assert_eq!(next_run(&[], 0.0), None);
+    }
+
+    #[test]
+    fn a_change_up_is_where_the_next_gear_begins() {
+        let grid = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0];
+        let gears = [2.0, 3.0, 3.0, 2.0, 2.0, 3.0];
+        assert_eq!(changes_up(&grid, &gears, 2), [(10.0, 10.0), (50.0, 50.0)]);
+        // Down, or up two, or another gear: none.
+        assert_eq!(changes_up(&grid, &gears, 3), []);
+        assert_eq!(changes_up(&grid, &[2.0, 4.0], 2), []);
+        // Shorter gears than grid: as far as both go.
+        assert_eq!(changes_up(&grid, &[2.0, 3.0], 2), [(10.0, 10.0)]);
     }
 
     #[test]

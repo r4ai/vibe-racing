@@ -2436,6 +2436,34 @@ fn the_setup_tab_reads_the_changes_up_of_the_laps_shown() {
     };
     let p = board::panel(&node, vec![key(3), key(2)], &app.data, &[], ID, None, None).unwrap();
     assert_eq!(p.gearing.unwrap().gearing.shifts, shown.shifts);
+    // A gear pressed: the graphs on the first change up from it of the
+    // lap read, the run up to it before; pressed again, the next.
+    let v = app.view.as_ref().unwrap();
+    let ups = crate::map::changes_up(&v.overlay.grid, &v.overlay.laps[1].channels["gear"], 2);
+    assert!(
+        ups.len() >= 2,
+        "the demo lap changes up from 2nd more than once"
+    );
+    // The reference's own changes are not the ones stepped through.
+    app.view.as_mut().unwrap().overlay.laps[0]
+        .channels
+        .insert("gear".into(), Vec::new());
+    app.channels.retain(|c| c != "rpm");
+    let _ = app.update(Message::NextChange(2));
+    assert_eq!(app.mode, Mode::Graphs);
+    // The revs shown, once.
+    assert_eq!(app.channels.iter().filter(|c| *c == "rpm").count(), 1);
+    assert_eq!(app.window, (ups[0].0 - 80.0, ups[0].0 + 40.0));
+    // From the setup tab again: the first once more, wherever the graphs
+    // were left.
+    let _ = app.update(Message::Mode(Mode::Setup));
+    let _ = app.update(Message::NextChange(2));
+    assert_eq!(app.window, (ups[0].0 - 80.0, ups[0].0 + 40.0));
+    let _ = app.update(Message::NextChange(2));
+    assert_eq!(app.window, (ups[1].0 - 80.0, ups[1].0 + 40.0));
+    // No change up from 9th: the window stays.
+    let _ = app.update(Message::NextChange(9));
+    assert_eq!(app.window, (ups[1].0 - 80.0, ups[1].0 + 40.0));
     // The second lap shown is the one read, against the first.
     let read = vr_lab::shift::gearing(&[&app.data[&key(3)], &app.data[&key(2)]], 1, None);
     assert_eq!(read.unwrap().gearing.shifts, shown.shifts);

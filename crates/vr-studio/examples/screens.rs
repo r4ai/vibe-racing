@@ -321,6 +321,9 @@ fn main() {
     let _ = app.update(Message::PreviousSheet(id.into(), Some(then)));
     let _ = app.update(Message::Mode(Show::Setup));
     render("setup", &app, &theme);
+    // A gear of the shifts pressed: the graphs on its first change up.
+    let _ = app.update(Message::NextChange(3));
+    render("shift-step", &app, &theme);
     let _ = app.update(Message::Mode(Show::Board));
     render("dashboard", &app, &theme);
     // The AI beside the setup: questions about the setup to start from.
