@@ -315,15 +315,18 @@ pub enum Paint {
     Throttle,
     Brake,
     Gear,
+    /// Where the wheels lock on the brake or the rears spin on the throttle.
+    Slip,
 }
 
 impl Paint {
-    pub const ALL: [Paint; 5] = [
+    pub const ALL: [Paint; 6] = [
         Paint::Loss,
         Paint::Speed,
         Paint::Throttle,
         Paint::Brake,
         Paint::Gear,
+        Paint::Slip,
     ];
 
     pub fn label(self) -> &'static str {
@@ -333,17 +336,34 @@ impl Paint {
             Paint::Throttle => "アクセル",
             Paint::Brake => "ブレーキ",
             Paint::Gear => "ギア",
+            Paint::Slip => "滑り",
         }
     }
 
     /// The channel and its fixed ends, if any (pedals 0–100).
     pub fn channel(self) -> Option<(&'static str, Option<(f64, f64)>)> {
         match self {
-            Paint::Loss => None,
+            Paint::Loss | Paint::Slip => None,
             Paint::Speed => Some(("speed_kmh", None)),
             Paint::Throttle => Some(("throttle_pct", Some((0.0, 100.0)))),
             Paint::Brake => Some(("brake_pct", Some((0.0, 100.0)))),
             Paint::Gear => Some(("gear", None)),
+        }
+    }
+
+    /// The channels the paint reads, besides the speed and the pedals the
+    /// graphs always load: the slides need each wheel's speed and the yaw.
+    pub fn needs(self) -> &'static [&'static str] {
+        match self {
+            Paint::Loss | Paint::Speed | Paint::Throttle | Paint::Brake => &[],
+            Paint::Gear => &["gear"],
+            Paint::Slip => &[
+                "lf_speed_kmh",
+                "rf_speed_kmh",
+                "lr_speed_kmh",
+                "rr_speed_kmh",
+                "yaw_dps",
+            ],
         }
     }
 }
@@ -1523,6 +1543,13 @@ impl App {
             Message::Paint(p) => {
                 self.paint = p;
                 self.map_cache.clear();
+                // Load what it reads, where the graphs do not show it.
+                if p.needs()
+                    .iter()
+                    .any(|c| !self.channels.iter().any(|s| s == c))
+                {
+                    self.rebuild();
+                }
             }
             Message::TimeAxis(on) => {
                 self.time_axis = on;
@@ -1956,6 +1983,7 @@ impl App {
         let mut need: Vec<&str> = self.channels.iter().map(String::as_str).collect();
         let (px, py) = self.pair.keys();
         need.extend(["speed_kmh", "brake_pct", "throttle_pct", px, py]);
+        need.extend(self.paint.needs());
         let math = vr_lab::math::reached(&need, &self.math);
         let raw = vr_lab::math::needs(&need, &math);
         let mut failed = None;

@@ -207,6 +207,18 @@ pub const HALF_TRACK_M: f64 = 0.8;
 /// slower than an inside wheel would roll, on the brake. None where the
 /// axle's wheel speeds are not recorded.
 fn locked(l: &Aligned, rows: (usize, usize), axle: [&str; 2], step: f64, slip: f64) -> Option<f64> {
+    let rows_locked = locking(l, axle, slip)?;
+    let n = (rows.0..=rows.1)
+        .filter(|&i| rows_locked.get(i).copied().unwrap_or(false))
+        .count();
+    Some(n as f64 * step)
+}
+
+/// Each row of lap `l`: whether an axle's slower wheel turns `slip` slower
+/// than an inside wheel would roll, on the brake ([`PEDAL_ON_PCT`]) and
+/// over 10 km/h. None where the axle's wheel speeds, the speed or the
+/// brake are not recorded.
+pub fn locking(l: &Aligned, axle: [&str; 2], slip: f64) -> Option<Vec<bool>> {
     let speed = l.channels.get("speed_kmh")?;
     let yaw = l.channels.get("yaw_dps");
     // An inside wheel's speed with no slip: the car's, less the turn's
@@ -228,16 +240,17 @@ fn locked(l: &Aligned, rows: (usize, usize), axle: [&str; 2], step: f64, slip: f
     if wheels.is_empty() {
         return None;
     }
-    let n = (rows.0..=rows.1)
-        .filter(|&i| {
-            brake[i] >= PEDAL_ON_PCT
-                && speed[i] > 10.0
-                && wheels
-                    .iter()
-                    .any(|w| w[i].is_finite() && w[i] < rolling(i) * (1.0 - slip))
-        })
-        .count();
-    Some(n as f64 * step)
+    Some(
+        (0..speed.len().min(brake.len()))
+            .map(|i| {
+                brake[i] >= PEDAL_ON_PCT
+                    && speed[i] > 10.0
+                    && wheels
+                        .iter()
+                        .any(|w| w[i].is_finite() && w[i] < rolling(i) * (1.0 - slip))
+            })
+            .collect(),
+    )
 }
 
 /// Front share of a per-wheel channel at a row, where all four are known.
@@ -1494,5 +1507,43 @@ mod tests {
         none.laps[1].shape = None;
         assert_eq!(advice(&none, 1), None);
         assert_eq!(advice(&none, 2), None);
+    }
+
+    fn rows_of(cols: &[(&str, Vec<f64>)]) -> Aligned {
+        Aligned {
+            session: "s".into(),
+            lap: 1,
+            time_s: None,
+            time: (0..cols[0].1.len()).map(|i| i as f64 * 0.1).collect(),
+            channels: cols
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn each_row_says_whether_an_axle_locks() {
+        // 100 km/h straight on the brake: rolling 100, LOCK_SLIP 20 % is
+        // under 80. 79.9 locks, 80 does not; off the brake or at 10 km/h
+        // nothing does.
+        let l = rows_of(&[
+            ("speed_kmh", vec![100.0, 100.0, 100.0, 10.0, 100.0]),
+            (
+                "brake_pct",
+                vec![50.0, 50.0, PEDAL_ON_PCT - 0.1, 50.0, PEDAL_ON_PCT],
+            ),
+            ("lf_speed_kmh", vec![79.9, 80.0, 50.0, 1.0, 79.0]),
+            ("rf_speed_kmh", vec![100.0; 5]),
+        ]);
+        assert_eq!(
+            locking(&l, ["lf", "rf"], LOCK_SLIP),
+            Some(vec![true, false, false, false, true])
+        );
+        assert_eq!(locking(&l, ["lr", "rr"], LOCK_SLIP), None);
+        let no_brake = rows_of(&[("speed_kmh", vec![100.0]), ("lf_speed_kmh", vec![1.0])]);
+        assert_eq!(locking(&no_brake, ["lf", "rf"], LOCK_SLIP), None);
+        let no_speed = rows_of(&[("brake_pct", vec![100.0]), ("lf_speed_kmh", vec![1.0])]);
+        assert_eq!(locking(&no_speed, ["lf", "rf"], LOCK_SLIP), None);
     }
 }

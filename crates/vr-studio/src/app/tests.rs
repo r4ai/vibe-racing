@@ -2196,7 +2196,7 @@ fn the_map_is_colored_by_loss_or_a_channel() {
     assert_eq!(Paint::default(), Paint::Loss);
     assert_eq!(
         Paint::ALL.map(Paint::label),
-        ["損", "速度", "アクセル", "ブレーキ", "ギア"]
+        ["損", "速度", "アクセル", "ブレーキ", "ギア", "滑り"]
     );
     assert_eq!(
         Paint::ALL.map(Paint::channel),
@@ -2206,12 +2206,44 @@ fn the_map_is_colored_by_loss_or_a_channel() {
             Some(("throttle_pct", Some((0.0, 100.0)))),
             Some(("brake_pct", Some((0.0, 100.0)))),
             Some(("gear", None)),
+            None,
         ]
     );
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::new(SessionStore::new(dir.path()));
     let _ = app.update(Message::Paint(Paint::Gear));
     assert_eq!(app.paint, Paint::Gear);
+    assert_eq!(
+        Paint::ALL.map(|p| p.needs().len()),
+        [0, 0, 0, 0, 1, 5],
+        "gear, or the four wheels and the yaw"
+    );
+    assert_eq!(Paint::Gear.needs(), ["gear"]);
+}
+
+#[test]
+fn painting_the_slides_loads_the_wheel_speeds() {
+    let dir = tempfile::tempdir().unwrap();
+    keep(dir.path(), 3);
+    let mut app = App::new(SessionStore::new(dir.path()));
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    let _ = app.update(Message::Opened(Ok(open_session(&app.store, ID).unwrap())));
+    settle(&mut app);
+    let _ = app.update(Message::ShowStop(vec![key(3), key(2)], None));
+    settle(&mut app);
+    let wheels = |app: &App| {
+        app.view.as_ref().unwrap().overlay.laps[0]
+            .channels
+            .contains_key("lr_speed_kmh")
+    };
+    assert!(!wheels(&app), "not shown: not loaded");
+    let _ = app.update(Message::Paint(Paint::Slip));
+    assert!(wheels(&app));
+    assert!(
+        app.view.as_ref().unwrap().overlay.laps[0]
+            .channels
+            .contains_key("yaw_dps")
+    );
 }
 
 #[test]

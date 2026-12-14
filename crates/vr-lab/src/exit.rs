@@ -169,6 +169,35 @@ pub fn exits(o: &Overlay, zones: &[Zone], reference: usize) -> Vec<Exit> {
         .collect()
 }
 
+/// Each row of lap `l`: whether the rears spin on the throttle, the
+/// slower one [`SPIN_SLIP`] and [`SPIN_KMH`] faster than the car, from
+/// [`SPIN_FROM_KMH`]. None where the rear wheel speeds or the throttle are
+/// not recorded; no row spins without the car's speed.
+pub fn spinning(l: &Aligned) -> Option<Vec<bool>> {
+    let throttle = l.channels.get("throttle_pct")?;
+    let rears: Vec<&Vec<f64>> = ["lr", "rr"]
+        .iter()
+        .filter_map(|w| l.channels.get(&format!("{w}_speed_kmh")))
+        .collect();
+    if rears.is_empty() {
+        return None;
+    }
+    let speed = l.channels.get("speed_kmh");
+    Some(
+        (0..throttle.len())
+            .map(|i| {
+                speed.is_some_and(|v| {
+                    let slower = rears.iter().map(|w| w[i]).fold(f64::INFINITY, f64::min);
+                    throttle[i] >= PEDAL_ON_PCT
+                        && v[i] >= SPIN_FROM_KMH
+                        && slower.is_finite()
+                        && slower - v[i] >= (v[i] * SPIN_SLIP).max(SPIN_KMH)
+                })
+            })
+            .collect(),
+    )
+}
+
 /// The throttle of lap `l` between rows `start` and `end` of `grid`: back
 /// on up to `early` rows before `start`, once off the brakes. The exit
 /// speed is read at row `exit`, the spin counted over `spin`, where given.
@@ -225,26 +254,13 @@ fn shape(
         })
         .unwrap_or(low);
     let step = crate::compare::step(grid);
-    let rears: Vec<&Vec<f64>> = ["lr", "rr"]
-        .iter()
-        .filter_map(|w| l.channels.get(&format!("{w}_speed_kmh")))
-        .collect();
-    let spin_m = spin
-        .filter(|_| !rears.is_empty())
-        .map(|(spin_from, spin_to)| {
-            speed.map_or(0.0, |v| {
-                (spin_from..=spin_to.max(spin_from))
-                    .filter(|&i| {
-                        let slower = rears.iter().map(|w| w[i]).fold(f64::INFINITY, f64::min);
-                        throttle[i] >= PEDAL_ON_PCT
-                            && v[i] >= SPIN_FROM_KMH
-                            && slower.is_finite()
-                            && slower - v[i] >= (v[i] * SPIN_SLIP).max(SPIN_KMH)
-                    })
-                    .count() as f64
-                    * step
-            })
-        });
+    let spinning = spinning(l);
+    let spin_m = spin.zip(spinning).map(|((spin_from, spin_to), rows)| {
+        (spin_from..=spin_to.max(spin_from))
+            .filter(|&i| rows.get(i).copied().unwrap_or(false))
+            .count() as f64
+            * step
+    });
     // Lifts once well on: less is balancing the car in the turn.
     let lifts = (pickup..=until)
         .find(|&i| throttle[i] >= LIFT_FROM_PCT)
@@ -869,5 +885,47 @@ mod tests {
         let e = exits(&o, &[zone(110.0, 0.0), zone(290.0, 250.0)], 0);
         let s = e[0].laps[1].shape.as_ref().unwrap();
         assert_eq!((s.low_pct, s.pickup_m), (2.0, 125.0));
+    }
+
+    fn rows_of(cols: &[(&str, Vec<f64>)]) -> Aligned {
+        Aligned {
+            session: "s".into(),
+            lap: 1,
+            time_s: None,
+            time: (0..cols[0].1.len()).map(|i| i as f64 * 0.1).collect(),
+            channels: cols
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn each_row_says_whether_the_rears_spin() {
+        // 100 km/h: SPIN_SLIP is 5 km/h, over SPIN_KMH. The slower rear 105
+        // spins, 104.9 does not; 40 km/h needs SPIN_KMH (2), 42 spins;
+        // under SPIN_FROM_KMH or off the throttle nothing does.
+        let l = rows_of(&[
+            (
+                "speed_kmh",
+                vec![100.0, 100.0, 40.0, SPIN_FROM_KMH - 0.1, 100.0, 100.0],
+            ),
+            (
+                "throttle_pct",
+                vec![100.0, 100.0, 100.0, 100.0, PEDAL_ON_PCT - 0.1, PEDAL_ON_PCT],
+            ),
+            ("lr_speed_kmh", vec![105.0, 104.9, 42.0, 60.0, 200.0, 120.0]),
+            ("rr_speed_kmh", vec![130.0, 130.0, 41.9, 60.0, 200.0, 105.0]),
+        ]);
+        assert_eq!(
+            spinning(&l),
+            Some(vec![true, false, false, false, false, true])
+        );
+        let no_rears = rows_of(&[("speed_kmh", vec![100.0]), ("throttle_pct", vec![100.0])]);
+        assert_eq!(spinning(&no_rears), None);
+        let no_throttle = rows_of(&[("speed_kmh", vec![100.0]), ("lr_speed_kmh", vec![200.0])]);
+        assert_eq!(spinning(&no_throttle), None);
+        let no_speed = rows_of(&[("throttle_pct", vec![100.0]), ("lr_speed_kmh", vec![200.0])]);
+        assert_eq!(spinning(&no_speed), Some(vec![false]));
     }
 }

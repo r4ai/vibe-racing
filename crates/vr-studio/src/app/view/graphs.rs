@@ -329,10 +329,15 @@ impl App {
             cursor: self.cursor,
             color: palette::LAPS[1],
             labels: &v.labels,
-            stretches: if self.paint == Paint::Loss {
-                std::borrow::Cow::Borrowed(&v.stretches)
-            } else {
-                std::borrow::Cow::Owned(painted)
+            stretches: match self.paint {
+                Paint::Loss => std::borrow::Cow::Borrowed(&v.stretches),
+                Paint::Slip => std::borrow::Cow::Owned(
+                    self.slides(v)
+                        .into_iter()
+                        .flat_map(|(_, c, runs)| runs.into_iter().map(move |(a, b)| (a, b, c)))
+                        .collect(),
+                ),
+                _ => std::borrow::Cow::Owned(painted),
             },
             cache: &self.map_cache,
             on_pick: Box::new(Message::Pick),
@@ -471,7 +476,10 @@ impl App {
                 .style(muted)
         });
         let paints = Paint::ALL.into_iter().fold(
-            toggle_group(&[self.paint], Message::Paint).size(shadcn_iced::toggle::Size::Sm),
+            // Joined: six fit the side panel.
+            toggle_group(&[self.paint], Message::Paint)
+                .size(shadcn_iced::toggle::Size::Sm)
+                .spacing(0.0),
             |g, p| g.label(p, p.label()),
         );
         let mut col = column![
@@ -522,7 +530,66 @@ impl App {
 
     /// What the colors of the map mean when it shows a channel: its low
     /// and high on the reference lap, the ramp between.
+    /// The reference lap's slides, each kind in its own color: the kinds
+    /// its wheel speeds tell.
+    fn slides(&self, v: &View) -> Vec<(&'static str, Color, Vec<crate::map::Run>)> {
+        let Some(lap) = v.overlay.laps.first() else {
+            return Vec::new();
+        };
+        crate::map::slides(lap, &v.overlay.grid)
+            .into_iter()
+            .zip([palette::COLD, palette::BEST, palette::MARK])
+            .filter_map(|((name, runs), c)| Some((name, c, runs?)))
+            .collect()
+    }
+
     fn paint_legend(&self, v: &View) -> Option<Element<'_, Message>> {
+        if self.paint == Paint::Slip {
+            let kinds = self.slides(v);
+            if kinds.is_empty() {
+                return Some(
+                    text("車輪速度の記録がありません")
+                        .size(scale::NOTE)
+                        .style(muted)
+                        .into(),
+                );
+            }
+            let items = kinds
+                .into_iter()
+                .fold(row![].spacing(12), |r, (name, c, runs)| {
+                    // Nothing slides: said so, not "-0 m".
+                    let m = if runs.is_empty() {
+                        "なし".to_string()
+                    } else {
+                        format!("{:.0} m", runs.iter().map(|(a, b)| b - a).sum::<f64>())
+                    };
+                    r.push(
+                        row![
+                            container(Space::new().width(14).height(8)).style(move |_: &Theme| {
+                                container::Style {
+                                    background: Some(c.into()),
+                                    ..Default::default()
+                                }
+                            }),
+                            text(format!("{name} {m}")).size(scale::NOTE),
+                        ]
+                        .spacing(4)
+                        .align_y(Center),
+                    )
+                });
+            return Some(
+                items
+                    .push(
+                        text(v.names.first()?.clone())
+                            .size(scale::NOTE)
+                            .style(muted),
+                    )
+                    .align_y(Center)
+                    .wrap()
+                    .vertical_spacing(4)
+                    .into(),
+            );
+        }
         let (key, range) = self.paint.channel()?;
         let values = v.overlay.laps.first()?.channels.get(key)?;
         let known = || values.iter().copied().filter(|x| x.is_finite());

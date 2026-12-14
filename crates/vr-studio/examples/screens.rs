@@ -196,6 +196,9 @@ fn main() {
     // The map colored by the reference lap's speed.
     let _ = app.update(Message::Paint(Paint::Speed));
     render("map-speed", &app, &theme);
+    // Where its wheels lock or spin.
+    let _ = app.update(Message::Paint(Paint::Slip));
+    render("map-slides", &app, &theme);
     let _ = app.update(Message::Paint(Paint::Loss));
 
     // A third lap, the cursor at the braking for T1, zoomed on it.

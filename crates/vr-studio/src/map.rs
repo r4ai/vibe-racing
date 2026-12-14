@@ -129,6 +129,43 @@ pub fn painted(
     out
 }
 
+/// A stretch of the lap, from and to metres.
+pub type Run = (f64, f64);
+
+/// The stretches of `grid` (metres) where `rows` holds, each from its
+/// first row to a row's step past its last: as long as its rows count.
+pub fn runs(grid: &[f64], rows: &[bool]) -> Vec<(f64, f64)> {
+    let step = vr_lab::compare::step(grid);
+    let n = grid.len().min(rows.len());
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for i in 0..=n {
+        match (start, i < n && rows[i]) {
+            (None, true) => start = Some(i),
+            (Some(a), false) => {
+                out.push((grid[a], grid[i - 1] + step));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Where a lap's wheels slide: the fronts or the rears locking on the
+/// brake ([`vr_lab::brake::LOCK_SLIP`]), the rears spinning on the
+/// throttle. Each with its stretches; None for a kind whose
+/// wheel speeds are not recorded.
+pub fn slides(lap: &vr_lab::Aligned, grid: &[f64]) -> [(&'static str, Option<Vec<Run>>); 3] {
+    use vr_lab::brake::{LOCK_SLIP, locking};
+    [
+        ("前ロック", locking(lap, ["lf", "rf"], LOCK_SLIP)),
+        ("後ロック", locking(lap, ["lr", "rr"], LOCK_SLIP)),
+        ("スピン", vr_lab::exit::spinning(lap)),
+    ]
+    .map(|(name, rows)| (name, rows.map(|r| runs(grid, &r))))
+}
+
 pub struct Map<'a, Message> {
     pub line: &'a Line,
     /// Metres shown in the graphs.
@@ -281,6 +318,60 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_lap_slides_where_its_wheels_lock_or_spin() {
+        let ch = |v: [f64; 4]| v.to_vec();
+        let lap = vr_lab::Aligned {
+            session: "s".into(),
+            lap: 1,
+            time_s: None,
+            time: vec![0.0, 0.1, 0.2, 0.3],
+            channels: [
+                ("speed_kmh", ch([100.0; 4])),
+                ("brake_pct", ch([50.0, 50.0, 0.0, 0.0])),
+                ("throttle_pct", ch([0.0, 0.0, 100.0, 100.0])),
+                ("lf_speed_kmh", ch([50.0, 100.0, 100.0, 100.0])),
+                ("lr_speed_kmh", ch([100.0, 50.0, 100.0, 120.0])),
+                ("rr_speed_kmh", ch([100.0, 100.0, 100.0, 120.0])),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+        };
+        let g = [0.0, 10.0, 20.0, 30.0];
+        assert_eq!(
+            slides(&lap, &g),
+            [
+                ("前ロック", Some(vec![(0.0, 10.0)])),
+                ("後ロック", Some(vec![(10.0, 20.0)])),
+                ("スピン", Some(vec![(30.0, 40.0)])),
+            ]
+        );
+        let bare = vr_lab::Aligned {
+            channels: Default::default(),
+            ..lap
+        };
+        assert_eq!(slides(&bare, &g).map(|(_, r)| r), [None, None, None]);
+    }
+
+    #[test]
+    fn rows_that_hold_make_stretches_of_the_grid() {
+        let g = [0.0, 2.0, 4.0, 6.0, 8.0];
+        assert_eq!(
+            runs(&g, &[true, true, false, true, false]),
+            vec![(0.0, 4.0), (6.0, 8.0)]
+        );
+        // Held to the end: a step past the last row.
+        assert_eq!(
+            runs(&g, &[false, false, false, true, true]),
+            vec![(6.0, 10.0)]
+        );
+        assert_eq!(runs(&g, &[false; 5]), vec![]);
+        // Fewer rows than metres: only those.
+        assert_eq!(runs(&g, &[false, true]), vec![(2.0, 4.0)]);
+        assert_eq!(runs(&[], &[]), vec![]);
+    }
 
     #[test]
     fn a_channel_is_painted_in_pieces_by_its_level() {
