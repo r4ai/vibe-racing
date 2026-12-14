@@ -739,7 +739,7 @@ pub(super) fn lap_times_legend<'a>(s: &Sheet) -> Element<'a, Message> {
 }
 
 /// What a figure's chart draws: the figure of the counted laps, the
-/// others as points; the tyres a line a wheel.
+/// others as points; the tyres a line a wheel, their other laps faint.
 pub(super) fn figure_legend<'a>(plot: Plot) -> Element<'a, Message> {
     if plot.by_wheel() {
         return vr_lab::lap::WHEELS
@@ -774,23 +774,30 @@ pub(super) fn figure_chart<'a>(
     cache: &'a Cache,
 ) -> Option<iced::widget::Canvas<Scatter<'a>, Message>> {
     const LIGHT: Color = Color::from_rgb8(0xfa, 0xfa, 0xfa);
-    static TYRES: [Color; 5] = [
+    // A wheel's counted laps joined, then its other laps as faint points:
+    // the warm-up of the first laps reads too.
+    const fn faint(c: Color) -> Color {
+        Color { a: 0.45, ..c }
+    }
+    static TYRES: [Color; 8] = [
         crate::palette::LAPS[1],
         crate::palette::LAPS[2],
         crate::palette::LAPS[3],
         crate::palette::LAPS[4],
-        LIGHT,
+        faint(crate::palette::LAPS[1]),
+        faint(crate::palette::LAPS[2]),
+        faint(crate::palette::LAPS[3]),
+        faint(crate::palette::LAPS[4]),
     ];
     static ONE: [Color; 9] = [LIGHT; 9];
     type Line = Vec<(f64, f64)>;
     let (series, joined, colors): (Vec<Line>, usize, &'static [Color]) = if plot.by_wheel() {
-        let wheels: Vec<Line> = (0..4)
-            .map(|w| {
-                let [clean, _] = vr_lab::sheet::over_laps(&s.rows, |r| plot.of(r, w));
-                clean
-            })
-            .collect();
-        (wheels, 4, &TYRES)
+        let [clean, other]: [Vec<Line>; 2] = std::array::from_fn(|k| {
+            (0..4)
+                .map(|w| vr_lab::sheet::over_laps(&s.rows, |r| plot.of(r, w))[k].clone())
+                .collect()
+        });
+        (clean.into_iter().chain(other).collect(), 4, &TYRES)
     } else {
         let [clean, other] = vr_lab::sheet::over_laps(&s.rows, |r| plot.of(r, 0));
         let mut series: Vec<Line> = vr_lab::pace::stints(&s.rows)
