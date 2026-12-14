@@ -2276,10 +2276,10 @@ fn painting_the_slides_loads_the_wheel_speeds() {
         .enumerate()
         .find_map(|(k, (_, r))| Some((k, r.clone().filter(|r| r.len() >= 2)?)))
         .expect("the demo laps slide more than once");
-    let shown = |(a, b): (f64, f64)| {
-        let pad = margin(b - a);
-        (a - pad, b + pad)
-    };
+    let shown = around;
+    // A long stretch a share of its length either side, a short one 20 m.
+    assert_eq!(around((100.0, 400.0)), (55.0, 445.0));
+    assert_eq!(around((100.0, 110.0)), (80.0, 130.0));
     let _ = app.update(Message::NextSlide(k));
     assert_eq!(app.window, shown(runs[0]));
     let _ = app.update(Message::NextSlide(k));

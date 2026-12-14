@@ -812,6 +812,12 @@ pub fn context_line(names: &[String], window: Option<(f64, f64)>, name: Option<&
 const CHANGE_BEFORE: f64 = 80.0;
 const CHANGE_AFTER: f64 = 40.0;
 
+/// A stretch with its margins either side.
+fn around((from, to): (f64, f64)) -> (f64, f64) {
+    let pad = margin(to - from);
+    (from - pad, to + pad)
+}
+
 fn margin(length: f64) -> f64 {
     (length * 0.15).max(20.0)
 }
@@ -1847,8 +1853,8 @@ impl App {
             return;
         };
         if let Some((from, to)) = crate::map::next_run(runs, self.step_from()) {
-            let pad = margin(to - from);
-            self.set_window(from - pad, to + pad);
+            let (a, b) = around((from, to));
+            self.set_window(a, b);
         }
     }
 
