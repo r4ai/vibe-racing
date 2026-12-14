@@ -2167,6 +2167,31 @@ fn anything_is_reached_by_name() {
     assert_eq!(saved.parent().unwrap(), dir.path().join(export::DIR));
     let file = saved.file_name().unwrap().to_string_lossy().to_string();
     assert!(file.starts_with(&format!("{ID}-{:?}-", app.mode)), "{file}");
+    // The laps shown as CSV, a row a metre, named by their laps.
+    let _ = app.update(Message::ExportCsv);
+    let saved = app.saved.clone().unwrap();
+    let file = saved.file_name().unwrap().to_string_lossy().to_string();
+    let v = app.view.as_ref().unwrap();
+    let laps: Vec<String> = v.keys.iter().map(|k| format!("L{}", k.lap)).collect();
+    assert!(
+        file.starts_with(&format!("{ID}-{}-", laps.join("-"))),
+        "{file}"
+    );
+    assert!(file.ends_with(".csv"), "{file}");
+    let csv = std::fs::read_to_string(&saved).unwrap();
+    let head = csv.lines().next().unwrap();
+    assert!(
+        head.starts_with(&format!(
+            "distance_m,{} time_s,{} delta_s,",
+            v.names[0], v.names[0]
+        )),
+        "{head}"
+    );
+    assert!(
+        head.contains(&format!("{} speed_kmh", v.names[0])),
+        "{head}"
+    );
+    assert_eq!(csv.lines().count(), v.overlay.grid.len() + 1);
     // Nothing typed: the tabs first, no question.
     let all = app.hits("");
     assert_eq!(all.len(), find::SHOWN);

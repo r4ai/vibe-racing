@@ -572,6 +572,8 @@ pub enum Message {
     ShowStretch(Vec<Key>, (f64, f64)),
     /// A lap's slides on the graphs and the map, zoomed on a stretch.
     ShowSlides(Vec<Key>, (f64, f64)),
+    /// The laps shown, as CSV beside the sessions.
+    ExportCsv,
     /// A note opened to write, or put away.
     NoteOpen(bool),
     NoteTag(vr_lab::notes::Tag),
@@ -1884,6 +1886,28 @@ impl App {
                 return iced::window::latest()
                     .and_then(iced::window::screenshot)
                     .map(Message::Snapped);
+            }
+            Message::ExportCsv => {
+                let Some(v) = &self.view else {
+                    return Task::none();
+                };
+                let mut keys: Vec<&str> = v
+                    .overlay
+                    .laps
+                    .iter()
+                    .flat_map(|l| l.channels.keys().map(String::as_str))
+                    .collect();
+                keys.sort_unstable();
+                keys.dedup();
+                let text = vr_lab::compare::csv(&v.overlay, &v.names, &keys);
+                let session = self.record.as_ref().map_or("studio", |r| r.id.as_str());
+                let laps: Vec<String> = v.keys.iter().map(|k| format!("L{}", k.lap)).collect();
+                let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+                let name = export::named(session, &laps.join("-"), &stamp, "csv");
+                match export::save_text(&self.store.dir().join(export::DIR), &name, &text) {
+                    Ok(path) => self.saved = Some(path),
+                    Err(e) => self.error = Some(e),
+                }
             }
             Message::Snapped(shot) => {
                 let session = self.record.as_ref().map_or("studio", |r| r.id.as_str());

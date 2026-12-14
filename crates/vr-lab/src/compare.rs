@@ -478,6 +478,68 @@ pub fn ideal(rows: &[SegmentRow]) -> Option<Ideal> {
     Some(Ideal { time_s: time, from })
 }
 
+/// The laps of `o` as CSV, a row a point of the grid, for a spreadsheet
+/// or another tool: the distance, then for each lap (named by `names`,
+/// in order) its time from the line, its time behind the first lap and
+/// each channel of `keys` any lap has. A value missing is left empty.
+pub fn csv(o: &Overlay, names: &[String], keys: &[&str]) -> String {
+    let keys: Vec<&str> = keys
+        .iter()
+        .copied()
+        .filter(|k| o.laps.iter().any(|l| l.channels.contains_key(*k)))
+        .collect();
+    let field = |s: String| {
+        if s.contains([',', '"', '\n']) {
+            format!("\"{}\"", s.replace('"', "\"\""))
+        } else {
+            s
+        }
+    };
+    let value = |v: Option<f64>, places: usize| match v {
+        Some(v) if v.is_finite() => {
+            let t = format!("{v:.places$}");
+            let t = if t.contains('.') {
+                t.trim_end_matches('0').trim_end_matches('.').to_string()
+            } else {
+                t
+            };
+            if t == "-0" { "0".to_string() } else { t }
+        }
+        _ => String::new(),
+    };
+    let mut head = vec!["distance_m".to_string()];
+    for (k, _) in o.laps.iter().enumerate() {
+        let name = names
+            .get(k)
+            .cloned()
+            .unwrap_or_else(|| format!("lap{}", k + 1));
+        head.push(field(format!("{name} time_s")));
+        head.push(field(format!("{name} delta_s")));
+        for c in &keys {
+            head.push(field(format!("{name} {c}")));
+        }
+    }
+    let deltas: Vec<Vec<f64>> = match o.laps.first() {
+        Some(first) => o.laps.iter().map(|l| delta(first, l)).collect(),
+        None => Vec::new(),
+    };
+    let mut out = head.join(",");
+    out.push('\n');
+    for (i, m) in o.grid.iter().enumerate() {
+        let mut row = vec![value(Some(*m), 2)];
+        for (l, d) in o.laps.iter().zip(&deltas) {
+            row.push(value(l.time.get(i).copied(), 3));
+            row.push(value(d.get(i).copied(), 3));
+            for c in &keys {
+                row.push(value(l.channels.get(*c).and_then(|v| v.get(i).copied()), 4));
+            }
+        }
+        out.push_str(&row.join(","));
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -930,5 +992,41 @@ mod tests {
         }];
         let row = &by_segment(&o, &seg, 0)[0].laps[0];
         assert_eq!((row.brake_m, row.throttle_m), (Some(30.0), Some(60.0)));
+    }
+
+    #[test]
+    fn laps_go_out_as_csv_a_row_a_point() {
+        let lap = |time: Vec<f64>, speed: Option<Vec<f64>>| Aligned {
+            session: "s".into(),
+            lap: 1,
+            time_s: None,
+            time,
+            channels: speed
+                .map(|v| BTreeMap::from([("speed_kmh".to_string(), v)]))
+                .unwrap_or_default(),
+        };
+        let o = Overlay {
+            grid: vec![0.0, 10.0, 20.5],
+            laps: vec![
+                lap(vec![0.0, 0.5, 1.0], Some(vec![100.0, 101.25, f64::NAN])),
+                // A hair below zero reads as zero.
+                lap(vec![-0.00001, 0.625, 1.1], None),
+            ],
+        };
+        let names = ["L3".to_string(), "a, \"b\"".to_string()];
+        assert_eq!(
+            csv(&o, &names, &["speed_kmh", "rpm"]),
+            "distance_m,L3 time_s,L3 delta_s,L3 speed_kmh,\"a, \"\"b\"\" time_s\",\"a, \"\"b\"\" delta_s\",\"a, \"\"b\"\" speed_kmh\"\n\
+             0,0,0,100,0,0,\n\
+             10,0.5,0,101.25,0.625,0.125,\n\
+             20.5,1,0,,1.1,0.1,\n"
+        );
+        // A lap past the names given is numbered.
+        assert!(csv(&o, &[], &[]).starts_with("distance_m,lap1 time_s,lap1 delta_s,lap2 time_s,"));
+        let none = Overlay {
+            grid: vec![],
+            laps: vec![],
+        };
+        assert_eq!(csv(&none, &[], &["x"]), "distance_m\n");
     }
 }

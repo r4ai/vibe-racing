@@ -89,6 +89,60 @@ fn lab_commands_print_the_kept_race() {
     );
     assert!(library.contains(" (laps only)\n2 sessions, "), "{library}");
 
+    // Laps out as CSV: the channels named, or every one recorded; the
+    // second lap's time behind the first.
+    let l1 = format!("{ID}:1");
+    let l2 = format!("{ID}:2");
+    let csv = out(
+        dir,
+        &[
+            "export",
+            &l1,
+            &l2,
+            "--channel",
+            "speed_kmh",
+            "--step",
+            "100",
+        ],
+    );
+    let mut lines = csv.lines();
+    assert_eq!(
+        lines.next().map(str::to_string),
+        Some(format!(
+            "distance_m,{l1} time_s,{l1} delta_s,{l1} speed_kmh,{l2} time_s,{l2} delta_s,{l2} speed_kmh"
+        ))
+    );
+    assert!(lines.next().unwrap().starts_with("0,0,0,"), "{csv}");
+    assert!(
+        csv.lines().skip(1).all(|l| l.split(',').count() == 7),
+        "{csv}"
+    );
+    assert!(
+        csv.lines().count() > 40,
+        "a row every 100 m of the lap: {csv}"
+    );
+    let all = out(dir, &["export", &l1, "--step", "500"]);
+    let head = all.lines().next().unwrap();
+    assert!(head.contains(&format!(",{l1} brake_pct,")), "{head}");
+    assert!(head.contains(&format!(",{l1} throttle_pct")), "{head}");
+    let file = dir.join("lap.csv");
+    let told = out(
+        dir,
+        &[
+            "export",
+            &l1,
+            &l2,
+            "--channel",
+            "speed_kmh",
+            "--step",
+            "100",
+            "--out",
+            file.to_str().unwrap(),
+        ],
+    );
+    assert!(told.starts_with(&format!("{} (", file.display())), "{told}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), csv);
+
     // By name or by key; only the groups that have one.
     assert_eq!(
         out(dir, &["channels", "速度"]),

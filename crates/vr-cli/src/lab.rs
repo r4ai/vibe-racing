@@ -175,6 +175,22 @@ pub enum LabCmd {
         #[arg(long)]
         math: Vec<String>,
     },
+    /// Laps as CSV, a row every `--step` metres: each lap's time, its time
+    /// behind the first and its channels (every one recorded, or those
+    /// named), for a spreadsheet or another analysis tool.
+    Export {
+        /// `SESSION:LAP` each; the first is the reference.
+        #[arg(required = true)]
+        laps: Vec<String>,
+        #[arg(long = "channel")]
+        channels: Vec<String>,
+        /// Metres between two rows.
+        #[arg(long, default_value_t = 1.0)]
+        step: f64,
+        /// The file to write; standard output without it.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
     /// The AI dashboard's answers: the catalog of panels, and a check of an
     /// answer before it is given.
     Board {
@@ -945,6 +961,47 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                         println!("{}", row.join(" "));
                     }
                 }
+            }
+        }
+        LabCmd::Export {
+            laps,
+            channels,
+            step,
+            out,
+        } => {
+            let (defs, _) = math(store, &[])?;
+            let data: Vec<lap::LapData> = laps
+                .iter()
+                .map(|s| {
+                    if channels.is_empty() {
+                        load(store, s, &lap::Want::default())
+                    } else {
+                        let keys: Vec<&str> = channels.iter().map(String::as_str).collect();
+                        load_math(store, s, &keys, &defs)
+                    }
+                })
+                .collect::<anyhow::Result<_>>()?;
+            let keys: Vec<String> = if channels.is_empty() {
+                let mut all: Vec<String> = data
+                    .iter()
+                    .flat_map(|d| d.channels.keys().cloned())
+                    .collect();
+                all.sort();
+                all.dedup();
+                all
+            } else {
+                channels
+            };
+            let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+            let o = in_common(&data).map(|_| compare::overlay(&data, step.max(0.1)))?;
+            let names: Vec<String> = laps.clone();
+            let text = compare::csv(&o, &names, &keys);
+            match out {
+                Some(path) => {
+                    std::fs::write(&path, &text).with_context(|| format!("{}", path.display()))?;
+                    println!("{} ({} rows)", path.display(), o.grid.len());
+                }
+                None => print!("{text}"),
             }
         }
         LabCmd::Board {

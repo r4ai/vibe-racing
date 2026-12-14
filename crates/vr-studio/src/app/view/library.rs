@@ -297,6 +297,16 @@ impl App {
                 None => "この画面を PNG で保存（Ctrl+S）".to_string(),
             },
         ));
+        // The laps shown, as numbers for another tool.
+        bar = bar.push(self.view.is_some().then(|| {
+            tooltip(
+                icon_button(lucide::FILE_SPREADSHEET)
+                    .variant(Variant::Ghost)
+                    .size(button::Size::IconSm)
+                    .on_press(Message::ExportCsv),
+                "表示中の周を CSV で保存（1 m ごと、読み込んだチャンネルと基準との差）",
+            )
+        }));
         let open = self.ai != Ai::Closed;
         bar = bar.push(
             button("AI")
