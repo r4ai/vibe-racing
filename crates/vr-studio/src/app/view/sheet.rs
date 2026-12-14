@@ -36,7 +36,14 @@ impl App {
             .unwrap_or_default();
         let fuel = !corrected.is_empty();
         let mut header = row![head("周", 44.0), head("タイム", 84.0), head("差", 64.0)]
-            .push(fuel.then(|| head("燃料補正", 84.0)))
+            .push(fuel.then(|| {
+                // Put back to the fuel of the last lap counted.
+                let last = corrected.last().map_or(0, |(l, _)| *l);
+                tooltip(
+                    head("燃料補正", 84.0),
+                    format!("L{last} の燃料の重さにそろえたタイム。燃料が減って速くなる分を除き、タイヤのたれだけを見るため"),
+                )
+            }))
             .spacing(8);
         // A column a corner: the lap read where it is won, without the
         // figures of the whole lap, which the sectors keep.
@@ -98,7 +105,10 @@ impl App {
                 head("ブレーキ", 56.0),
                 head("惰行", 56.0),
                 head("消費 L", 56.0),
-                head("左前 右前 | 左後 右後 °C", 140.0)
+                tooltip(
+                    head("左前 右前 | 左後 右後 °C", 140.0),
+                    "トレッド中央の温度、コーナーを走っている間の平均。外側・内側はセットアップのタイヤで"
+                )
             ]
             .spacing(8)
         })); // The columns added, each with its own way out.
