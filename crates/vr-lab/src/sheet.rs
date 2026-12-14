@@ -237,6 +237,21 @@ pub fn of(session: &str, mut rows: Vec<SheetRow>) -> Sheet {
     }
 }
 
+/// Each corner's best of `now` against its best of `before`, a run of
+/// the same track: the name and the seconds, - faster. What a change of
+/// the setup did, corner by corner. Empty when the corners are not the
+/// same.
+pub fn corner_change(now: &Sheet, before: &Sheet) -> Vec<(String, Option<f64>)> {
+    if now.corner_names != before.corner_names {
+        return Vec::new();
+    }
+    now.corner_names
+        .iter()
+        .zip(now.best_corners.iter().zip(&before.best_corners))
+        .map(|(n, (a, b))| (n.clone(), a.zip(*b).map(|(a, b)| a - b)))
+        .collect()
+}
+
 /// The best of each column of `parts` among the clean laps.
 fn bests(rows: &[SheetRow], parts: impl Fn(&SheetRow) -> &[Option<f64>]) -> Vec<Option<f64>> {
     let n = rows.iter().map(|r| parts(r).len()).max().unwrap_or(0);
@@ -558,6 +573,24 @@ mod tests {
         let sheet = of("s", rows);
         assert_eq!(sheet.best_corners, [Some(10.0), Some(21.0)]);
         assert_eq!(of("s", Vec::new()).best_corners, []);
+    }
+
+    #[test]
+    fn a_change_is_read_corner_by_corner() {
+        let named = |best: [Option<f64>; 2]| {
+            let mut s = of("s", Vec::new());
+            s.corner_names = vec!["T1".into(), "T2".into()];
+            s.best_corners = best.to_vec();
+            s
+        };
+        let now = named([Some(10.0), None]);
+        assert_eq!(
+            corner_change(&now, &named([Some(10.25), Some(21.0)])),
+            [("T1".to_string(), Some(-0.25)), ("T2".to_string(), None)]
+        );
+        let mut other = named([Some(10.0), Some(21.0)]);
+        other.corner_names[1] = "T3".into();
+        assert!(corner_change(&now, &other).is_empty());
     }
 
     #[test]

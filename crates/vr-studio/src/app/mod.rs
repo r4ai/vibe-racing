@@ -441,6 +441,8 @@ pub enum Message {
     Nav(Nav),
     /// The last run of the same car on the same track, for the setup.
     Previous(String, Option<Box<SessionRecord>>),
+    /// The run sheet of that run, for the session open.
+    PreviousSheet(String, Option<Box<Sheet>>),
     CoachInput(String),
     /// Opens the AI beside the analysis or over it, or puts it away.
     Ai(Ai),
@@ -655,6 +657,8 @@ pub struct App {
     colors: colors::Colors,
     /// The last run of the open session's car on its track.
     previous: Option<SessionRecord>,
+    /// The run sheet of the previous run: each corner's best then.
+    pub previous_sheet: Option<Box<Sheet>>,
     /// A reference lap kept across sessions of its track.
     pinned: Option<Key>,
     /// The stretches by time lost instead of round the lap.
@@ -826,6 +830,7 @@ impl App {
             coach: Coach::default(),
             colors: colors::Colors::default(),
             previous: None,
+            previous_sheet: None,
             pinned: None,
             by_loss: true,
             paint: Paint::default(),
@@ -1048,6 +1053,7 @@ impl App {
                 self.cursor = None;
                 self.sheet = None;
                 self.previous = None;
+                self.previous_sheet = None;
                 let mut tasks: Vec<Task<Message>> = self
                     .picked
                     .clone()
@@ -1338,6 +1344,18 @@ impl App {
             Message::Previous(id, p) => {
                 if self.record.as_ref().is_some_and(|r| r.id == id) {
                     self.previous = p.map(|b| *b);
+                    if let Some(before) = self.previous.as_ref().map(|p| p.id.clone()) {
+                        let store = self.store.clone();
+                        return Task::perform(
+                            blocking(move || load_sheet(&store, &before).ok()),
+                            move |s| Message::PreviousSheet(id.clone(), s),
+                        );
+                    }
+                }
+            }
+            Message::PreviousSheet(id, s) => {
+                if self.record.as_ref().is_some_and(|r| r.id == id) {
+                    self.previous_sheet = s;
                 }
             }
             Message::CoachInput(t) => self.coach.input = t,

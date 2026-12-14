@@ -43,6 +43,9 @@ pub struct Context<'a> {
     /// What changed in the garage since the last run of the car on the
     /// track: `WingAngle 6 deg → 7 deg（+1 deg）`.
     pub setup_changes: Vec<String>,
+    /// Each corner's best against the last run's
+    /// ([`crate::sheet::corner_change`]): what the changes did.
+    pub corner_change: Vec<(String, Option<f64>)>,
     /// What the driver changed in the car on the laps compared:
     /// `L2 1234 m BB 56.5 → 56.0`.
     pub adjustments: Vec<String>,
@@ -135,6 +138,17 @@ pub fn brief(c: &Context, question: &str) -> String {
         for l in &c.setup_changes {
             out.push_str(&format!("- {l}\n"));
         }
+    }
+    if !c.corner_change.is_empty() {
+        let each: Vec<String> = c
+            .corner_change
+            .iter()
+            .map(|(n, d)| format!("{n} {}", d.map_or("--".into(), |d| format!("{d:+.3}"))))
+            .collect();
+        out.push_str(&format!(
+            "コーナーごとの最速の差（今回 − 前回、- が速い、秒）: {}\n",
+            each.join("、")
+        ));
     }
     if !c.adjustments.is_empty() {
         out.push_str("\n走行中の調整:\n");
@@ -347,6 +361,7 @@ mod tests {
             sheet: Some(&sheet),
             window: Some((818.4, 1111.6)),
             setup_changes: vec!["WingAngle 6 deg → 7 deg（+1 deg）".into()],
+            corner_change: vec![("T1".into(), Some(-0.05)), ("T2".into(), None)],
             adjustments: vec![
                 "L5 1234 m BB 56.5 → 56.0".into(),
                 "L5 2000 m TC 3 → 4".into(),
@@ -373,6 +388,7 @@ mod tests {
             \n\
             前回（同じ車・同じコース）からのセットアップ変更:\n\
             - WingAngle 6 deg → 7 deg（+1 deg）\n\
+            コーナーごとの最速の差（今回 − 前回、- が速い、秒）: T1 -0.050、T2 --\n\
             \n\
             走行中の調整:\n\
             - L5 1234 m BB 56.5 → 56.0\n\

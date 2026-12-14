@@ -38,6 +38,12 @@ impl App {
                     Some(format!("{} {before} → {}{moved}", r.name, r.value))
                 })
                 .collect(),
+            corner_change: match (&self.sheet, &self.previous_sheet) {
+                (Some(now), Some(before)) if now.session == *id => {
+                    vr_lab::sheet::corner_change(now, before)
+                }
+                _ => Vec::new(),
+            },
             adjustments: self.view.as_ref().map_or_else(Vec::new, |v| {
                 v.adjustments
                     .iter()

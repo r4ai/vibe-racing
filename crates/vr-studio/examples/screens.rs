@@ -261,6 +261,15 @@ fn main() {
         s.items[6].value = "56.5%".into();
     }
     let _ = app.update(Message::Previous(id.into(), Some(Box::new(before))));
+    // That run's corners: faster into T1 and T5 with less wing, slower
+    // through the quick ones.
+    let mut then = vr_studio::app::load_sheet(&store, id).unwrap();
+    for (k, d) in [(0, 0.12), (1, -0.05), (4, 0.08), (6, -0.04), (7, -0.03)] {
+        if let Some(Some(b)) = then.best_corners.get_mut(k) {
+            *b -= d;
+        }
+    }
+    let _ = app.update(Message::PreviousSheet(id.into(), Some(then)));
     let _ = app.update(Message::Mode(Show::Setup));
     render("setup", &app, &theme);
     let _ = app.update(Message::Mode(Show::Board));

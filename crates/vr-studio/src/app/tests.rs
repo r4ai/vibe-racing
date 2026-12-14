@@ -1294,6 +1294,17 @@ fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
     assert!(app.previous.is_none(), "for another session");
     let _ = app.update(Message::Previous(ID.into(), Some(Box::new(before))));
     assert_eq!(app.setup_rows()[0].before.as_deref(), Some("old"));
+    // The previous run's sheet is for this session only.
+    let mut then = load_sheet(&app.store, ID).unwrap();
+    then.corner_names = vec!["T1".into()];
+    then.best_corners = vec![Some(1.0)];
+    let _ = app.update(Message::PreviousSheet("other".into(), Some(then.clone())));
+    assert!(app.previous_sheet.is_none(), "for another session");
+    let _ = app.update(Message::PreviousSheet(ID.into(), Some(then)));
+    assert_eq!(
+        app.previous_sheet.as_ref().unwrap().best_corners,
+        [Some(1.0)]
+    );
     // The coach is told what changed in the garage.
     let b = app.brief("x");
     assert!(

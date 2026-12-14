@@ -69,6 +69,19 @@ impl App {
                 .spacing(10)
                 .align_y(Center),
             );
+            // What the changes did where: each corner's best against the
+            // last run's, a column a corner as the run sheet has them.
+            let change = match (&self.sheet, &self.previous_sheet) {
+                (Some(now), Some(before)) if now.session == r.id => {
+                    vr_lab::sheet::corner_change(now, before)
+                }
+                _ => Vec::new(),
+            };
+            if !change.is_empty() {
+                items = items
+                    .push(corner_change(&change))
+                    .push(Space::new().height(6));
+            }
         }
         // The group in its own column, named on its first item only: one
         // line an item, no line for a heading.
@@ -176,6 +189,35 @@ impl App {
         ]
         .into()
     }
+}
+
+/// Each corner's best against the last run's: a name over its seconds,
+/// green where faster; past the width the corners run onto a second line.
+fn corner_change<'a>(change: &[(String, Option<f64>)]) -> Element<'a, Message> {
+    let cells = change.iter().fold(row![].spacing(4), |r, (n, d)| {
+        let delta = text(d.map_or("--".into(), signed))
+            .size(scale::BODY)
+            .font(font::mono());
+        r.push(
+            column![
+                text(n.clone()).size(scale::NOTE).style(muted),
+                match d {
+                    Some(d) => delta.color(crate::palette::gain(*d)),
+                    None => delta.style(muted),
+                }
+            ]
+            .width(56)
+            .align_x(iced::alignment::Horizontal::Right),
+        )
+    });
+    column![
+        text("コーナーごとの最速、前回との差")
+            .size(scale::NOTE)
+            .style(muted),
+        cells.wrap().vertical_spacing(4)
+    ]
+    .spacing(2)
+    .into()
 }
 
 /// Ride heights and rake by speed band, each wheel's dampers as a bar of
