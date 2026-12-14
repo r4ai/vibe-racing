@@ -439,4 +439,10 @@ fn main() {
     let _ = app.update(Message::Mode(Show::Brakes));
     render("dock-brakes", &app, &theme);
     render_at("dock-brakes-tall", &app, &theme, 3400.0);
+    // The changes up put on the dashboard from its menu.
+    let _ = app.update(Message::Ai(Ai::Closed));
+    let _ = app.update(Message::Mode(Show::Board));
+    let _ = app.update(Message::AddPanel(vr_lab::board::Ready::Shifts));
+    settle(&mut app, &store);
+    render("board-shifts", &app, &theme);
 }
