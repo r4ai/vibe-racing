@@ -92,6 +92,14 @@ impl Column {
         })
     }
 
+    /// `speed_kmh:min@T1`: as [`Column::parse`] reads it.
+    pub fn spec(&self) -> String {
+        match &self.corner {
+            Some(c) => format!("{}:{}@{c}", self.channel, self.stat.key()),
+            None => format!("{}:{}", self.channel, self.stat.key()),
+        }
+    }
+
     /// `速度 最小 T1`: the channel as a person reads it.
     pub fn label(&self) -> String {
         let name = crate::channels::info(&self.channel).label;
@@ -100,6 +108,40 @@ impl Column {
             None => format!("{name} {}", self.stat.label()),
         }
     }
+}
+
+/// The file in the sessions folder that keeps the columns added in the
+/// studio: one `channel:stat[@corner]` a line, `#` for a note. `vr lab
+/// sheet` reads them too, as it reads the kept expressions.
+pub const FILE: &str = "columns.txt";
+
+/// The columns kept in `dir`; none when there is no file. A line that does
+/// not read is told with its number.
+pub fn load(dir: &std::path::Path) -> Result<Vec<Column>, String> {
+    let text = match std::fs::read_to_string(dir.join(FILE)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{FILE}: {e}")),
+    };
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| {
+            let l = l.trim();
+            !l.is_empty() && !l.starts_with('#')
+        })
+        .map(|(i, l)| Column::parse(l).map_err(|e| format!("{FILE}:{}: {e}", i + 1)))
+        .collect()
+}
+
+/// Keeps `columns` in `dir`, in order.
+pub fn save(dir: &std::path::Path, columns: &[Column]) -> std::io::Result<()> {
+    let mut out = String::from("# ランシートに足す列。1 行に `チャンネル:統計[@コーナー]`。\n");
+    for c in columns {
+        out.push_str(&c.spec());
+        out.push('\n');
+    }
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(FILE), out)
 }
 
 /// A column read off every lap of a sheet.
@@ -313,5 +355,25 @@ mod tests {
         assert_eq!(range(&s, Some("T1")), Some((0.0, 0.25)));
         assert_eq!(range(&s, Some("T2")), Some((0.25, 1.0)));
         assert_eq!(range(&s, Some("T3")), None);
+    }
+
+    #[test]
+    fn columns_are_kept_a_line_each() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load(dir.path()), Ok(Vec::new()), "nothing kept yet");
+        let kept = vec![
+            Column::parse("speed_kmh:min_at@T1").unwrap(),
+            Column::parse("brake_pct:on_at").unwrap(),
+        ];
+        assert_eq!(kept[0].spec(), "speed_kmh:min_at@T1");
+        assert_eq!(kept[1].spec(), "brake_pct:on_at");
+        let sub = dir.path().join("sessions");
+        save(&sub, &kept).unwrap();
+        assert_eq!(load(&sub), Ok(kept));
+        std::fs::write(sub.join(FILE), "# note\n\nspeed_kmh:max\nbad\n").unwrap();
+        assert!(load(&sub).unwrap_err().starts_with("columns.txt:4: "));
+        std::fs::remove_file(sub.join(FILE)).unwrap();
+        std::fs::create_dir(sub.join(FILE)).unwrap();
+        assert!(load(&sub).unwrap_err().starts_with("columns.txt: "));
     }
 }

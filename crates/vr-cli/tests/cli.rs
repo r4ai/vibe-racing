@@ -877,6 +877,24 @@ fn sessions_can_be_managed() {
     );
     let o = run(&disc, &["lab", "sheet", "last", "--column", "speed_kmh"]);
     assert_eq!(o.status.code(), Some(1));
+    // The columns kept in the studio come too, once each; one of a corner
+    // this track lacks is left out.
+    std::fs::write(
+        dir.join("columns.txt"),
+        "# kept\nspeed_kmh:max\nspeed_kmh:min@T1\n",
+    )
+    .unwrap();
+    let sheet = stdout(&run(
+        &disc,
+        &["lab", "sheet", "last", "--column", "speed_kmh:max"],
+    ));
+    assert_eq!(sheet.matches("速度 最大").count(), 1, "{sheet}");
+    assert!(!sheet.contains("T1"), "{sheet}");
+    std::fs::write(dir.join("columns.txt"), "bad\n").unwrap();
+    let o = run(&disc, &["lab", "sheet", "last"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("columns.txt:1: "), "{}", stderr(&o));
+    std::fs::remove_file(dir.join("columns.txt")).unwrap();
     let o = run(&disc, &["lab", "stats", "last:1", "--math", "bad"]);
     assert_eq!(o.status.code(), Some(1));
     assert!(

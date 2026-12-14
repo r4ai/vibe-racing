@@ -670,6 +670,13 @@ fn the_studio_follows_what_the_engineer_does() {
         Column::parse("brake_pct:max").unwrap(),
     );
     assert_eq!(app.columns, [slow.clone(), brake.clone()], "once each");
+    // Kept for the next start, as the expressions are.
+    assert_eq!(
+        vr_lab::report::load(app.store.dir()),
+        Ok(app.columns.clone())
+    );
+    let next = App::new(app.store.clone());
+    assert_eq!(next.columns, app.columns);
     let (store, sheet) = (app.store.clone(), app.sheet.clone().unwrap());
     let read = |c: &Column| Ok(Box::new(vr_lab::report::column(&store, &sheet, c).unwrap()));
     let (b, a) = (read(&brake), read(&slow));
@@ -685,6 +692,10 @@ fn the_studio_follows_what_the_engineer_does() {
     let _ = app.update(Message::RemoveColumn(0));
     let _ = app.update(Message::RemoveColumn(5));
     assert_eq!(app.columns, std::slice::from_ref(&brake));
+    assert_eq!(
+        vr_lab::report::load(app.store.dir()),
+        Ok(app.columns.clone())
+    );
     assert_eq!(order(&app), std::slice::from_ref(&brake));
     let gone: Result<Box<Values>, String> = read(&slow);
     let _ = app.update(Message::ColumnValues(ID.into(), gone));
@@ -2243,4 +2254,41 @@ fn the_run_sheet_plots_any_figure_over_the_laps() {
     assert!(!app.corner_gaps);
     let _ = app.update(Message::CornerGaps(true));
     assert!(app.corner_gaps);
+}
+
+#[test]
+fn a_bad_columns_file_is_told_and_nothing_added() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(vr_lab::report::FILE), "bad\n").unwrap();
+    let app = App::new(SessionStore::new(dir.path()));
+    assert!(app.columns.is_empty());
+    assert!(
+        app.error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("ランシートの列: columns.txt:1: ")),
+        "{:?}",
+        app.error
+    );
+    // A bad expression is told first.
+    std::fs::write(dir.path().join(vr_lab::math::FILE), "bad\n").unwrap();
+    let app = App::new(SessionStore::new(dir.path()));
+    assert!(
+        app.error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("数式: ")),
+        "{:?}",
+        app.error
+    );
+    // Saving where no file can be: told.
+    let mut app = App::new(SessionStore::new(dir.path().join(vr_lab::math::FILE)));
+    app.columns
+        .push(vr_lab::report::Column::parse("speed_kmh:max").unwrap());
+    app.keep_columns();
+    assert!(
+        app.error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("ランシートの列を保存できません")),
+        "{:?}",
+        app.error
+    );
 }

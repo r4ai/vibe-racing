@@ -884,6 +884,11 @@ impl App {
             Ok(m) => (m, None),
             Err(e) => (Vec::new(), Some(format!("数式: {e}"))),
         };
+        // The columns added to the run sheet before, read again.
+        let (columns, error) = match vr_lab::report::load(store.dir()) {
+            Ok(c) => (c, error),
+            Err(e) => (Vec::new(), error.or(Some(format!("ランシートの列: {e}")))),
+        };
         let channels = vr_lab::channels::DEFAULT
             .iter()
             .map(|s| s.to_string())
@@ -934,7 +939,7 @@ impl App {
             plot: Plot::default(),
             corner_columns: false,
             corner_gaps: false,
-            columns: Vec::new(),
+            columns,
             column_values: Vec::new(),
             column_draft: None,
             time_axis: false,
@@ -1415,6 +1420,7 @@ impl App {
                 };
                 if !self.columns.contains(&c) {
                     self.columns.push(c.clone());
+                    self.keep_columns();
                     return self.read_column(c);
                 }
             }
@@ -1422,6 +1428,7 @@ impl App {
                 if k < self.columns.len() {
                     let c = self.columns.remove(k);
                     self.column_values.retain(|v| v.column != c);
+                    self.keep_columns();
                 }
             }
             Message::ColumnValues(id, result) => {
@@ -1715,6 +1722,14 @@ impl App {
         self.window = (a, a + span);
         self.graph_cache.clear();
         self.scatter_cache.clear();
+    }
+
+    /// Keeps the columns of the run sheet for the next start and for
+    /// `vr lab sheet`.
+    fn keep_columns(&mut self) {
+        if let Err(e) = vr_lab::report::save(self.store.dir(), &self.columns) {
+            self.error = Some(format!("ランシートの列を保存できません: {e}"));
+        }
     }
 
     /// Keeps the expressions for the next start and for `vr lab`.

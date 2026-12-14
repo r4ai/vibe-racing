@@ -509,9 +509,22 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
         }
         LabCmd::Sheet { session, columns } => {
             let sheet = vr_lab::sheet::sheet(store, &session)?;
-            let columns = columns
+            // The columns kept in the studio (those of a corner this track
+            // has), then those asked for.
+            let mut wanted: Vec<_> = vr_lab::report::load(store.dir())
+                .map_err(anyhow::Error::msg)?
+                .into_iter()
+                .filter(|c| vr_lab::report::range(&sheet, c.corner.as_deref()).is_some())
+                .collect();
+            for c in &columns {
+                let c = vr_lab::report::Column::parse(c)?;
+                if !wanted.contains(&c) {
+                    wanted.push(c);
+                }
+            }
+            let columns = wanted
                 .iter()
-                .map(|c| vr_lab::report::column(store, &sheet, &vr_lab::report::Column::parse(c)?))
+                .map(|c| vr_lab::report::column(store, &sheet, c))
                 .collect::<anyhow::Result<Vec<_>>>()?;
             match fmt {
                 // The sheet as it always is, the columns asked for beside
