@@ -590,6 +590,8 @@ impl App {
                 )
             })
             .unwrap_or_default();
+        // Where the driver said something on the laps shown.
+        let note_at: Vec<f64> = self.note_marks().iter().map(|(m, _)| *m).collect();
         let map = Map {
             line: &v.line,
             window: self.window,
@@ -607,6 +609,7 @@ impl App {
                 _ => std::borrow::Cow::Owned(painted),
             },
             stretch_width: if self.paint == Paint::Slip { 8.0 } else { 3.0 },
+            notes: note_at.into(),
             cache: &self.map_cache,
             on_pick: Box::new(Message::Pick),
         };

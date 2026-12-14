@@ -266,6 +266,8 @@ pub struct Map<'a, Message> {
     pub stretches: std::borrow::Cow<'a, [(f64, f64, Color)]>,
     /// Their width: wider than the track for short marks (the slides).
     pub stretch_width: f32,
+    /// Where the driver said something (metres): a small ring each.
+    pub notes: std::borrow::Cow<'a, [f64]>,
     pub cache: &'a Cache,
     /// A click: the distance of the nearest point of the line.
     pub on_pick: Box<dyn Fn(f64) -> Message + 'a>,
@@ -400,6 +402,16 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
                 Stroke::default()
                     .with_color(paint::fade(t.foreground, 0.5))
                     .with_width(9.0),
+            );
+        }
+        for (x, y) in self.notes.iter().filter_map(|m| l.at(*m)) {
+            let p = fit.point(x, y);
+            over.fill(&Path::circle(p, 5.0), t.background);
+            over.stroke(
+                &Path::circle(p, 4.0),
+                Stroke::default()
+                    .with_color(crate::palette::COLD)
+                    .with_width(2.0),
             );
         }
         if let Some((x, y)) = self.cursor.and_then(|m| l.at(m)) {
@@ -672,6 +684,7 @@ mod tests {
             labels: &[],
             stretches: std::borrow::Cow::Borrowed(&[]),
             stretch_width: 3.0,
+            notes: Default::default(),
             cache: &cache,
             on_pick: Box::new(|m| m),
         };
