@@ -2509,6 +2509,17 @@ fn the_setup_tab_reads_the_changes_up_of_the_laps_shown() {
     settle(&mut app);
     let alone = g(&app).gearing;
     assert!(alone.shifts.iter().all(|s| s.reference_rpm == Some(s.rpm)));
+    // Its own changes up stepped through.
+    let v = app.view.as_ref().unwrap();
+    let ups = crate::map::changes_up(&v.overlay.grid, &v.overlay.laps[0].channels["gear"], 2);
+    let _ = app.update(Message::NextChange(2));
+    assert_eq!(app.window, (ups[0].0 - 80.0, ups[0].0 + 40.0));
+    // A press steps on from the middle of a window, even one from the
+    // start of the lap; from the whole lap, from before it.
+    app.window = (0.0, 200.0);
+    assert_eq!(app.step_from(), 100.0);
+    app.window = (0.0, app.length());
+    assert_eq!(app.step_from(), f64::NEG_INFINITY);
 }
 
 #[test]
