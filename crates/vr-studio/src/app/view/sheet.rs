@@ -51,15 +51,30 @@ impl App {
         // Each corner as the time behind its best, the most any counted lap
         // loses anywhere the reddest.
         let gaps = by_corner && self.corner_gaps;
+        // Each corner alone, entry to exit, or from the exit before.
+        let alone = by_corner && self.corner_alone && !s.bend_spans.is_empty();
+        let pick = |r: &'_ vr_lab::sheet::SheetRow| -> Vec<Option<f64>> {
+            if alone {
+                r.bends.clone()
+            } else {
+                r.corners.clone()
+            }
+        };
+        let best_parts = if alone {
+            &s.best_bends
+        } else {
+            &s.best_corners
+        };
         let most_gap = s
             .rows
             .iter()
             .filter(|r| r.clean)
             .flat_map(|r| {
-                r.corners
-                    .iter()
-                    .zip(&s.best_corners)
-                    .filter_map(|(v, b)| Some(v.as_ref()? - b.as_ref()?))
+                pick(r)
+                    .into_iter()
+                    .zip(best_parts)
+                    .filter_map(|(v, b)| Some(v? - b.as_ref()?))
+                    .collect::<Vec<_>>()
             })
             .fold(0.0, f64::max);
         let part = |name: String, w: f32| {
@@ -81,15 +96,24 @@ impl App {
                 } else {
                     format!("{} 出口", s.corner_names[k - 1])
                 };
+                let what = if alone {
+                    format!("{n} の進入から出口まで。直線とブレーキングの手前は含まない")
+                } else {
+                    format!("{before} → {n} 出口。手前のブレーキングを含む")
+                };
                 header = header.push(tooltip(
                     part(n.clone(), CORNER_W),
-                    format!("{before} → {n} 出口。手前のブレーキングを含む。セルのクリックでこの周と最速の周をグラフで重ねる"),
+                    format!("{what}。セルのクリックでこの周と最速の周をグラフで重ねる"),
                 ));
             }
             if gaps {
                 header = header.push(tooltip(
                     part("計".into(), CORNER_W),
-                    "コーナーごとの差の合計: この周のタイム − コーナー合成",
+                    if alone {
+                        "コーナーごとの差の合計（直線を含まない）"
+                    } else {
+                        "コーナーごとの差の合計: この周のタイム − コーナー合成"
+                    },
                 ));
             }
         } else {
@@ -237,8 +261,9 @@ impl App {
             }))
             .spacing(8)
             .align_y(Center);
+            let mine = pick(r);
             let (parts, bests, w) = if by_corner {
-                (&r.corners, &s.best_corners, CORNER_W)
+                (&mine, best_parts, CORNER_W)
             } else {
                 (&r.sectors, &s.best_sectors, 64.0)
             };
@@ -265,7 +290,7 @@ impl App {
                 // A corner opens in the graphs: this lap over the one
                 // fastest there.
                 match by_corner
-                    .then(|| self.corner_stretch(s, r.lap, k))
+                    .then(|| self.corner_stretch(s, r.lap, k, alone))
                     .flatten()
                 {
                     Some(m) => {
@@ -354,13 +379,17 @@ impl App {
                 .spacing(8)
                 .align_y(Center)
             };
-            let best = s.best_corners.iter().fold(lead("最速"), |l, v| {
+            let best = best_parts.iter().fold(lead("最速"), |l, v| {
                 l.push(num(*v, 3, CORNER_W, Some(purple), false))
             });
             rows = rows.push(container(best).padding([1, 6]));
             // What the clean laps leave behind each corner, the most in
             // white: ranked by time, not by how long the corner is.
-            let losses = vr_lab::sheet::corner_losses(s);
+            let losses = if alone {
+                vr_lab::sheet::bend_losses(s)
+            } else {
+                vr_lab::sheet::corner_losses(s)
+            };
             let most = losses.iter().flatten().copied().max_by(f64::total_cmp);
             let line = losses.iter().fold(lead("平均との差"), |l, v| {
                 let top = v.is_some() && *v == most;
@@ -371,7 +400,7 @@ impl App {
             // SPREAD_LAPS counted laps on.
             let spread = pace
                 .as_ref()
-                .filter(|p| p.laps.len() >= SPREAD_LAPS)
+                .filter(|p| !alone && p.laps.len() >= SPREAD_LAPS)
                 .map_or(&[][..], |p| &p.corner_spread_s[..]);
             let worst = spread.iter().flatten().copied().max_by(f64::total_cmp);
             if !spread.is_empty() {
@@ -399,7 +428,9 @@ impl App {
             vr_lab::stats::PEDAL_ON_PCT,
             vr_lab::stats::FULL_THROTTLE_PCT,
         );
-        let joined = s.best_corners.iter().copied().sum::<Option<f64>>();
+        let joined = (!alone)
+            .then(|| s.best_corners.iter().copied().sum::<Option<f64>>())
+            .flatten();
         let parts = (!s.corner_names.is_empty()).then(|| {
             toggle_group(&[by_corner], Message::CornerColumns)
                 .size(shadcn_iced::toggle::Size::Sm)
@@ -407,10 +438,19 @@ impl App {
                 .label(true, "コーナー")
         });
         let shown = by_corner.then(|| {
-            toggle_group(&[gaps], Message::CornerGaps)
-                .size(shadcn_iced::toggle::Size::Sm)
-                .label(false, "タイム")
-                .label(true, "最速との差")
+            row![
+                (!s.bend_spans.is_empty()).then(|| {
+                    toggle_group(&[alone], Message::CornerAlone)
+                        .size(shadcn_iced::toggle::Size::Sm)
+                        .label(false, "出口から出口")
+                        .label(true, "コーナーだけ")
+                }),
+                toggle_group(&[gaps], Message::CornerGaps)
+                    .size(shadcn_iced::toggle::Size::Sm)
+                    .label(false, "タイム")
+                    .label(true, "最速との差"),
+            ]
+            .spacing(8)
         });
         let how = if by_corner {
             format!(

@@ -1071,6 +1071,7 @@ mod tests {
             gap_s: time.map(|t| t - 90.0),
             sectors: vec![Some(30.0), Some(29.5), time.map(|t| t - 59.5)],
             corners: Vec::new(),
+            bends: Vec::new(),
             top_kmh: Some(251.4),
             min_kmh: Some(78.6),
             full_throttle: Some(0.555),
@@ -1103,6 +1104,8 @@ mod tests {
             corner_names: Vec::new(),
             corner_starts: Vec::new(),
             best_corners: Vec::new(),
+            bend_spans: Vec::new(),
+            best_bends: Vec::new(),
             ideal_by_corner_s: Some(89.5),
         };
         assert_eq!(

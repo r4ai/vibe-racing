@@ -330,6 +330,7 @@ mod tests {
                 gap_s: None,
                 sectors: vec![Some(30.0), Some(30.0), None],
                 corners: Vec::new(),
+                bends: Vec::new(),
                 top_kmh: None,
                 min_kmh: None,
                 full_throttle: Some(0.6543),
@@ -364,6 +365,8 @@ mod tests {
             corner_names: Vec::new(),
             corner_starts: Vec::new(),
             best_corners: Vec::new(),
+            bend_spans: Vec::new(),
+            best_bends: Vec::new(),
             ideal_by_corner_s: None,
         };
         let c = Context {
@@ -470,6 +473,7 @@ mod tests {
             gap_s: None,
             sectors: vec![],
             corners: vec![Some(a), Some(b)],
+            bends: Vec::new(),
             top_kmh: None,
             min_kmh: None,
             full_throttle: None,

@@ -31,6 +31,19 @@ pub fn starts(game: &[f64]) -> Vec<f64> {
     }
 }
 
+/// Each named corner of a track alone, from its entry to its exit, as lap
+/// fractions; `None` on a track without names.
+pub fn bend_spans(track: Option<&str>, length_m: f64) -> Option<Vec<(f64, f64)>> {
+    let bends = vr_engine::tracks::bends(track?, length_m)?;
+    Some(bends.iter().map(|b| (b.from, b.to)).collect())
+}
+
+/// The seconds a lap spent in each of `spans` (lap fractions).
+pub fn spans(lap: &LapData, spans: &[(f64, f64)]) -> Vec<Option<f64>> {
+    let at = |f: f64| time_at(lap, lap.length_m * f);
+    spans.iter().map(|(a, b)| Some(at(*b)? - at(*a)?)).collect()
+}
+
 /// The corners of a named track as sections of the lap: each from the
 /// exit of the corner before (the line for the first) to its own exit,
 /// the last to the line. The names and where each begins, as lap
@@ -81,6 +94,10 @@ pub struct SheetRow {
     /// on a track without named corners.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub corners: Vec<Option<f64>>,
+    /// Seconds in each corner alone, from its entry to its exit
+    /// ([`Sheet::bend_spans`]): the turn without the straight before it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bends: Vec<Option<f64>>,
     pub top_kmh: Option<f64>,
     pub min_kmh: Option<f64>,
     /// Shares of the lap's time.
@@ -137,6 +154,13 @@ pub struct Sheet {
     /// The best of each corner among the clean laps.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub best_corners: Vec<Option<f64>>,
+    /// Each named corner alone, from its entry to its exit, as lap
+    /// fractions: the same corners as [`Sheet::corner_names`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bend_spans: Vec<(f64, f64)>,
+    /// The best of each corner alone among the clean laps.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub best_bends: Vec<Option<f64>>,
     /// The best of each corner and straight among the clean laps, added
     /// up: finer than the sectors, so never slower. The session's
     /// theoretical best.
@@ -203,6 +227,7 @@ pub fn row(record: &LapRecord, data: Option<&LapData>, starts: &[f64]) -> SheetR
         gap_s: None,
         sectors: data.map_or_else(|| vec![None; starts.len()], |d| sectors(d, starts)),
         corners: Vec::new(),
+        bends: Vec::new(),
         top_kmh: speed.as_ref().map(|s| s.max),
         min_kmh: speed.as_ref().map(|s| s.min),
         full_throttle: pedals.as_ref().map(|p| p.full_throttle),
@@ -238,6 +263,7 @@ pub fn of(session: &str, mut rows: Vec<SheetRow>) -> Sheet {
     }
     let best_sectors = bests(&rows, |r| &r.sectors);
     let best_corners = bests(&rows, |r| &r.corners);
+    let best_bends = bests(&rows, |r| &r.bends);
     let ideal_s = if best_sectors.is_empty() {
         None
     } else {
@@ -254,6 +280,8 @@ pub fn of(session: &str, mut rows: Vec<SheetRow>) -> Sheet {
         corner_names: Vec::new(),
         corner_starts: Vec::new(),
         best_corners,
+        bend_spans: Vec::new(),
+        best_bends,
         ideal_by_corner_s: None,
     }
 }
@@ -277,16 +305,27 @@ pub fn corner_change(now: &Sheet, before: &Sheet) -> Vec<(String, Option<f64>)> 
 /// the best. Where the time goes lap after lap, ranked by time and not by
 /// how long the corner is.
 pub fn corner_losses(sheet: &Sheet) -> Vec<Option<f64>> {
-    sheet
-        .best_corners
-        .iter()
+    losses(&sheet.rows, &sheet.best_corners, |r| &r.corners)
+}
+
+/// The same for each corner alone ([`SheetRow::bends`]).
+pub fn bend_losses(sheet: &Sheet) -> Vec<Option<f64>> {
+    losses(&sheet.rows, &sheet.best_bends, |r| &r.bends)
+}
+
+/// The mean of the clean laps less the best, column by column of `parts`.
+fn losses(
+    rows: &[SheetRow],
+    best: &[Option<f64>],
+    parts: impl Fn(&SheetRow) -> &[Option<f64>],
+) -> Vec<Option<f64>> {
+    best.iter()
         .enumerate()
         .map(|(k, best)| {
-            let times: Vec<f64> = sheet
-                .rows
+            let times: Vec<f64> = rows
                 .iter()
                 .filter(|r| r.clean)
-                .filter_map(|r| r.corners.get(k).copied().flatten())
+                .filter_map(|r| parts(r).get(k).copied().flatten())
                 .collect();
             let mean = (!times.is_empty()).then(|| times.iter().sum::<f64>() / times.len() as f64);
             mean.zip(*best).map(|(m, b)| m - b)
@@ -345,6 +384,9 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
         .collect();
     let length = data.iter().flatten().map(|d| d.length_m).next();
     let corners = length.and_then(|m| corner_starts(record.track.as_deref(), m));
+    let alone = length
+        .and_then(|m| bend_spans(record.track.as_deref(), m))
+        .unwrap_or_default();
     let log = crate::race::log(&record);
     let counts = counts(&record);
     let mut rows = Vec::new();
@@ -356,6 +398,9 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
             r.corners = d
                 .as_ref()
                 .map_or_else(|| vec![None; at.len()], |d| sectors(d, at));
+            r.bends = d
+                .as_ref()
+                .map_or_else(|| vec![None; alone.len()], |d| spans(d, &alone));
         }
         rows.push(r);
     }
@@ -370,6 +415,7 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
     if let Some((names, at)) = corners {
         sheet.corner_names = names;
         sheet.corner_starts = at;
+        sheet.bend_spans = alone;
     }
     sheet.ideal_by_corner_s = ideal_by_corner(record.track.as_deref(), &clean);
     Ok(sheet)
@@ -650,6 +696,30 @@ mod tests {
         let s = of("s", rows);
         assert_eq!(corner_losses(&s), [Some(0.5), None]);
         assert!(corner_losses(&of("s", Vec::new())).is_empty());
+    }
+
+    #[test]
+    fn a_corner_alone_runs_from_its_entry_to_its_exit() {
+        let b = bend_spans(Some("Demo Raceway GP"), 4602.0).unwrap();
+        assert_eq!(b.len(), 10);
+        assert_eq!((b[0], b[9]), ((0.185, 0.234), (0.952, 0.999)));
+        assert_eq!(bend_spans(None, 4602.0), None);
+        assert_eq!(bend_spans(Some("Demo Raceway GP"), 4500.0), None);
+        // 300 m: 10 s to 100 m, 20 s at 200 m, 35 s at 300 m.
+        let l = lap();
+        assert_eq!(
+            spans(&l, &[(0.0, 1.0 / 3.0), (0.5, 1.0), (0.9, 1.1)]),
+            [Some(10.0), Some(20.0), None]
+        );
+        let mut rows: Vec<SheetRow> = (1..=3)
+            .map(|l| row(&record(l, Some(92.0)), None, &THIRDS))
+            .collect();
+        for (r, t) in rows.iter_mut().zip([1.0, 3.0, 3.5]) {
+            r.bends = vec![Some(t)];
+        }
+        let s = of("s", rows);
+        assert_eq!(s.best_bends, [Some(3.0)]);
+        assert_eq!(bend_losses(&s), [Some(0.25)]);
     }
 
     #[test]

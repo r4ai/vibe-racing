@@ -736,28 +736,43 @@ fn the_studio_follows_what_the_engineer_does() {
     };
     let (l2, last) = (cs.rows[1].lap, cs.rows[n - 1].lap);
     assert_eq!(
-        shown(app.corner_stretch(&cs, last, 0)),
+        shown(app.corner_stretch(&cs, last, 0, false)),
         Some((vec![key(l2), key(last)], (0.0, 0.25 * length)))
     );
     assert_eq!(
-        shown(app.corner_stretch(&cs, l2, 1)),
+        shown(app.corner_stretch(&cs, l2, 1, false)),
         Some((vec![key(last), key(l2)], (0.25 * length, length)))
     );
     assert_eq!(
-        shown(app.corner_stretch(&cs, l2, 0)),
+        shown(app.corner_stretch(&cs, l2, 0, false)),
         Some((vec![key(l2)], (0.0, 0.25 * length))),
         "the fastest lap alone"
     );
-    assert!(app.corner_stretch(&cs, l2, 2).is_none());
+    assert!(app.corner_stretch(&cs, l2, 2, false).is_none());
     cs.best_corners[0] = None;
     assert_eq!(
-        shown(app.corner_stretch(&cs, l2, 0)),
+        shown(app.corner_stretch(&cs, l2, 0, false)),
         Some((vec![key(l2)], (0.0, 0.25 * length))),
         "no best: the lap alone"
     );
+    // The corner alone: its own span, its own fastest lap.
+    cs.bend_spans = vec![(0.1, 0.2), (0.5, 0.75)];
+    for (i, r) in cs.rows.iter_mut().enumerate() {
+        r.bends = vec![Some(9.0 - i as f64), None];
+    }
+    cs.best_bends = vec![Some(9.0 - (n - 1) as f64), None];
+    assert_eq!(
+        shown(app.corner_stretch(&cs, l2, 0, true)),
+        Some((vec![key(last), key(l2)], (0.1 * length, 0.2 * length)))
+    );
+    assert_eq!(
+        shown(app.corner_stretch(&cs, l2, 1, true)),
+        Some((vec![key(l2)], (0.5 * length, 0.75 * length)))
+    );
+    assert!(app.corner_stretch(&cs, l2, 2, true).is_none());
     cs.session = "other".into();
     assert!(
-        app.corner_stretch(&cs, l2, 0).is_none(),
+        app.corner_stretch(&cs, l2, 0, false).is_none(),
         "no lap of it loaded"
     );
     let _ = app.update(Message::Sheet(ID.into(), Err("slow".into())));
@@ -2205,6 +2220,7 @@ fn the_run_sheet_plots_any_figure_over_the_laps() {
         gap_s: None,
         sectors: Vec::new(),
         corners: Vec::new(),
+        bends: Vec::new(),
         top_kmh: Some(280.0),
         min_kmh: Some(72.0),
         full_throttle: Some(0.625),
@@ -2254,6 +2270,9 @@ fn the_run_sheet_plots_any_figure_over_the_laps() {
     assert!(!app.corner_gaps);
     let _ = app.update(Message::CornerGaps(true));
     assert!(app.corner_gaps);
+    assert!(!app.corner_alone);
+    let _ = app.update(Message::CornerAlone(true));
+    assert!(app.corner_alone);
 }
 
 #[test]

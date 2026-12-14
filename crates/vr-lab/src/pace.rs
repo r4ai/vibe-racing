@@ -285,6 +285,7 @@ mod tests {
             gap_s: None,
             sectors: vec![Some(time / 2.0), Some(time / 2.0)],
             corners: Vec::new(),
+            bends: Vec::new(),
             top_kmh: None,
             min_kmh: None,
             full_throttle: None,

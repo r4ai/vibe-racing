@@ -243,6 +243,9 @@ fn main() {
     render("sheet-corners", &app, &theme);
     let _ = app.update(Message::CornerGaps(true));
     render("sheet-corner-gaps", &app, &theme);
+    let _ = app.update(Message::CornerAlone(true));
+    render("sheet-corner-alone", &app, &theme);
+    let _ = app.update(Message::CornerAlone(false));
     let _ = app.update(Message::CornerGaps(false));
     let _ = app.update(Message::CornerColumns(false));
     // Two columns added: the slowest speed in T1 and the hardest braking,

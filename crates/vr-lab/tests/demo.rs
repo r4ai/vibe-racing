@@ -175,6 +175,20 @@ fn the_run_sheet_adds_the_sectors_up_to_each_lap() {
         );
     }
     assert!(s.best_corners.iter().all(Option::is_some));
+    // Each corner alone is no longer than its stretch from the exit
+    // before, the same where it begins at that exit (T4 after T3).
+    assert_eq!(s.bend_spans.len(), 10);
+    for r in &timed {
+        assert_eq!(r.bends.len(), 10, "lap {}", r.lap);
+        for (b, c) in r.bends.iter().zip(&r.corners) {
+            assert!(b.unwrap() <= c.unwrap() + 1e-9, "lap {}", r.lap);
+        }
+        assert!(
+            r.bends[0].unwrap() < r.corners[0].unwrap() - 1.0,
+            "T1 has a straight"
+        );
+        assert!((r.bends[3].unwrap() - r.corners[3].unwrap()).abs() < 1e-9);
+    }
     // A column of the report: over the lap it reads as the sheet does;
     // over T1 the slowest speed is no lower than the lap's.
     let col =

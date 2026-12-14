@@ -481,6 +481,8 @@ pub enum Message {
     CornerColumns(bool),
     /// The corners of the run sheet as time lost to their best.
     CornerGaps(bool),
+    /// The corners of the run sheet alone, entry to exit.
+    CornerAlone(bool),
     /// Graphs against the reference lap's time, not distance.
     TimeAxis(bool),
     Nav(Nav),
@@ -712,6 +714,7 @@ pub struct App {
     pub plot: Plot,
     pub corner_columns: bool,
     pub corner_gaps: bool,
+    pub corner_alone: bool,
     /// Columns added to the run sheet, kept from session to session.
     pub columns: Vec<vr_lab::report::Column>,
     /// Their figures for the sheet open, in the order of `columns`.
@@ -824,20 +827,43 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 
 impl App {
     /// Shows corner `k` of the sheet in the graphs: `lap` over the clean
-    /// lap fastest there. `None` while no lap's length is known.
-    pub(super) fn corner_stretch(&self, s: &Sheet, lap: i32, k: usize) -> Option<Message> {
+    /// lap fastest there; the corner alone (entry to exit) with `alone`,
+    /// else from the exit before. `None` while no lap's length is known.
+    pub(super) fn corner_stretch(
+        &self,
+        s: &Sheet,
+        lap: i32,
+        k: usize,
+        alone: bool,
+    ) -> Option<Message> {
         let length = self
             .data
             .iter()
             .find(|(key, _)| key.session == s.session)
             .map(|(_, d)| d.length_m)?;
-        let from = *s.corner_starts.get(k)?;
-        let to = s.corner_starts.get(k + 1).copied().unwrap_or(1.0);
-        let best = s.best_corners.get(k).copied().flatten();
+        let (from, to) = if alone {
+            *s.bend_spans.get(k)?
+        } else {
+            let from = *s.corner_starts.get(k)?;
+            (from, s.corner_starts.get(k + 1).copied().unwrap_or(1.0))
+        };
+        let part = |r: &vr_lab::sheet::SheetRow| {
+            if alone {
+                r.bends.clone()
+            } else {
+                r.corners.clone()
+            }
+        };
+        let best = if alone {
+            &s.best_bends
+        } else {
+            &s.best_corners
+        };
+        let best = best.get(k).copied().flatten();
         let fastest = s
             .rows
             .iter()
-            .find(|r| r.clean && best.is_some() && r.corners.get(k).copied().flatten() == best)
+            .find(|r| r.clean && best.is_some() && part(r).get(k).copied().flatten() == best)
             .map(|r| r.lap);
         let key = |lap| Key {
             session: s.session.clone(),
@@ -939,6 +965,7 @@ impl App {
             plot: Plot::default(),
             corner_columns: false,
             corner_gaps: false,
+            corner_alone: false,
             columns,
             column_values: Vec::new(),
             column_draft: None,
@@ -1474,6 +1501,7 @@ impl App {
             Message::ByLoss(on) => self.by_loss = on,
             Message::CornerColumns(on) => self.corner_columns = on,
             Message::CornerGaps(on) => self.corner_gaps = on,
+            Message::CornerAlone(on) => self.corner_alone = on,
             Message::Plot(p) => {
                 self.plot = p;
                 self.trend_cache.clear();
