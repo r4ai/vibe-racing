@@ -35,7 +35,21 @@ impl App {
             })
             .unwrap_or_default();
         let fuel = !corrected.is_empty();
+        // The words of the longest tags, a 12 px character each.
+        let tag_w = s
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let n: usize = tags(r, i > 0 && s.rows[i - 1].pit)
+                    .iter()
+                    .map(|t| t.chars().count() + 1)
+                    .sum();
+                n as f32 * 12.0
+            })
+            .fold(0.0, f32::max);
         let mut header = row![head("周", 44.0), head("タイム", 84.0), head("差", 64.0)]
+            .push((tag_w > 0.0).then(|| Space::new().width(tag_w)))
             .push(fuel.then(|| {
                 // Put back to the fuel of the last lap counted.
                 let last = corrected.last().map_or(0, |(l, _)| *l);
@@ -207,6 +221,7 @@ impl App {
         for (i, r) in s.rows.iter().enumerate() {
             // Out of the pits: the lap left out of the pace, and why.
             let out = i > 0 && s.rows[i - 1].pit;
+            let said = tags(r, out);
             if let Some((k, st)) = stints
                 .iter()
                 .enumerate()
@@ -252,6 +267,19 @@ impl App {
                 .width(64)
                 .align_x(iced::alignment::Horizontal::Right),
             ]
+            // Why the lap is left out, beside its time: seen however many
+            // columns the table runs to.
+            .push((tag_w > 0.0).then(|| {
+                text(said.join("・"))
+                    .size(scale::NOTE)
+                    .color(if r.invalid {
+                        crate::palette::LOSS
+                    } else {
+                        crate::palette::EVEN
+                    })
+                    .width(tag_w)
+                    .wrapping(iced::widget::text::Wrapping::None)
+            }))
             .push(fuel.then(|| {
                 text(
                     corrected
@@ -337,24 +365,6 @@ impl App {
                     .find(|(l, _)| *l == r.lap)
                     .and_then(|(_, f)| *f);
                 line = line.push(num(figure, places(v.unit), ADDED_W, None, dim));
-            }
-            if r.first {
-                line = line.push(badge("1周目").variant(badge::Variant::Outline));
-            }
-            if out {
-                line = line.push(badge("アウト").variant(badge::Variant::Outline));
-            }
-            if r.caution {
-                line = line.push(badge("黄旗").variant(badge::Variant::Secondary));
-            }
-            if r.incident {
-                line = line.push(badge("インシデント").variant(badge::Variant::Secondary));
-            }
-            if r.pit {
-                line = line.push(badge("ピット").variant(badge::Variant::Secondary));
-            }
-            if r.invalid {
-                line = line.push(badge("無効").variant(badge::Variant::Destructive));
             }
             let on = picked.contains(&r.lap);
             rows = rows.push(
@@ -832,6 +842,21 @@ pub(super) fn lap_times_legend<'a>(s: &Sheet) -> Element<'a, Message> {
         .push(dot(Color::from_rgb8(0xd4, 0xd4, 0xd8), "除外周"))
         .spacing(16)
         .into()
+}
+
+/// Why a lap is not like the others: the words beside its time.
+fn tags(r: &vr_lab::sheet::SheetRow, out: bool) -> Vec<&'static str> {
+    [
+        (r.first, "1周目"),
+        (out, "アウト"),
+        (r.caution, "黄旗"),
+        (r.incident, "インシデント"),
+        (r.pit, "ピット"),
+        (r.invalid, "無効"),
+    ]
+    .into_iter()
+    .filter_map(|(on, t)| on.then_some(t))
+    .collect()
 }
 
 /// What a figure's chart draws: the figure of the counted laps, the
