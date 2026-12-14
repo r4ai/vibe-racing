@@ -510,18 +510,58 @@ impl App {
         // timing screen sets them, so neither takes a whole width.
         // Any figure of the sheet over the laps, the times first: the
         // tyres or the fuel build over a stint as the times do.
-        let plots = Plot::ALL.into_iter().fold(
-            toggle_group(&[self.plot], Message::Plot).size(shadcn_iced::toggle::Size::Sm),
-            |g, p| g.label(p, p.label()),
+        // The columns added draw too, after the sheet's own.
+        let added: Vec<(usize, &vr_lab::report::Values)> = self
+            .column_values
+            .iter()
+            .filter_map(|v| Some((self.columns.iter().position(|c| *c == v.column)?, v)))
+            .collect();
+        let plots = added.iter().fold(
+            Plot::ALL.into_iter().fold(
+                toggle_group(&[self.plot], Message::Plot).size(shadcn_iced::toggle::Size::Sm),
+                |g, p| g.label(p, p.label()),
+            ),
+            |g, (k, v)| g.label(Plot::Column(*k), v.label.clone()),
         );
-        let drawn = if self.plot == Plot::Time {
-            lap_times_chart(s, &self.trend_cache, 220.0).map(|t| (lap_times_legend(s), t))
-        } else {
-            figure_chart(s, self.plot, &self.trend_cache).map(|t| (figure_legend(self.plot), t))
+        let drawn = match self.plot {
+            Plot::Time => {
+                lap_times_chart(s, &self.trend_cache, 220.0).map(|t| (lap_times_legend(s), t))
+            }
+            Plot::Column(k) => added.iter().find(|(j, _)| *j == k).and_then(|(_, v)| {
+                let of = |r: &vr_lab::sheet::SheetRow, _| {
+                    v.laps
+                        .iter()
+                        .find(|(l, _)| *l == r.lap)
+                        .and_then(|(_, f)| *f)
+                };
+                let figure = Figure {
+                    label: v.label.clone(),
+                    unit: v.unit,
+                    of: &of,
+                    by_wheel: false,
+                    band: None,
+                };
+                figure_chart(s, figure, &self.trend_cache)
+                    .map(|t| (figure_legend(self.plot, &v.label), t))
+            }),
+            p => {
+                let of = |r: &vr_lab::sheet::SheetRow, w| p.of(r, w);
+                let figure = Figure {
+                    label: p.label().into(),
+                    unit: p.unit(),
+                    of: &of,
+                    by_wheel: p.by_wheel(),
+                    band: p.window(),
+                };
+                figure_chart(s, figure, &self.trend_cache).map(|t| (figure_legend(p, p.label()), t))
+            }
         };
         if let Some((legend, t)) = drawn {
             let chart = column![
-                row![plots, Space::new().width(16), legend].align_y(Center),
+                row![plots, Space::new().width(16), legend]
+                    .align_y(Center)
+                    .wrap()
+                    .vertical_spacing(4),
                 t.height(if many {
                     iced::Length::Fixed(220.0)
                 } else {
@@ -790,7 +830,7 @@ pub(super) fn lap_times_legend<'a>(s: &Sheet) -> Element<'a, Message> {
 
 /// What a figure's chart draws: the figure of the counted laps, the
 /// others as points; the tyres a line a wheel, their other laps faint.
-pub(super) fn figure_legend<'a>(plot: Plot) -> Element<'a, Message> {
+pub(super) fn figure_legend<'a>(plot: Plot, label: &'a str) -> Element<'a, Message> {
     if plot.by_wheel() {
         return vr_lab::lap::WHEELS
             .iter()
@@ -807,7 +847,7 @@ pub(super) fn figure_legend<'a>(plot: Plot) -> Element<'a, Message> {
             .into();
     }
     row![
-        swatch(Color::from_rgb8(0xfa, 0xfa, 0xfa), plot.label()),
+        swatch(Color::from_rgb8(0xfa, 0xfa, 0xfa), label),
         dot(Color::from_rgb8(0xd4, 0xd4, 0xd8), "除外周"),
     ]
     .spacing(16)
@@ -818,9 +858,19 @@ pub(super) fn figure_legend<'a>(plot: Plot) -> Element<'a, Message> {
 /// A figure of the sheet over the laps: the counted laps joined stint by
 /// stint, the others as points; the tyres, a line a wheel over the
 /// counted laps.
+/// A figure of the laps to chart: what it is, and how a lap gives it (a
+/// wheel at a time where it has one a wheel).
+pub(super) struct Figure<'f> {
+    pub label: String,
+    pub unit: &'static str,
+    pub of: &'f dyn Fn(&vr_lab::sheet::SheetRow, usize) -> Option<f64>,
+    pub by_wheel: bool,
+    pub band: Option<(f64, f64)>,
+}
+
 pub(super) fn figure_chart<'a>(
     s: &Sheet,
-    plot: Plot,
+    figure: Figure<'_>,
     cache: &'a Cache,
 ) -> Option<iced::widget::Canvas<Scatter<'a>, Message>> {
     const LIGHT: Color = Color::from_rgb8(0xfa, 0xfa, 0xfa);
@@ -841,15 +891,16 @@ pub(super) fn figure_chart<'a>(
     ];
     static ONE: [Color; 9] = [LIGHT; 9];
     type Line = Vec<(f64, f64)>;
-    let (series, joined, colors): (Vec<Line>, usize, &'static [Color]) = if plot.by_wheel() {
+    let of = figure.of;
+    let (series, joined, colors): (Vec<Line>, usize, &'static [Color]) = if figure.by_wheel {
         let [clean, other]: [Vec<Line>; 2] = std::array::from_fn(|k| {
             (0..4)
-                .map(|w| vr_lab::sheet::over_laps(&s.rows, |r| plot.of(r, w))[k].clone())
+                .map(|w| vr_lab::sheet::over_laps(&s.rows, |r| of(r, w))[k].clone())
                 .collect()
         });
         (clean.into_iter().chain(other).collect(), 4, &TYRES)
     } else {
-        let [clean, other] = vr_lab::sheet::over_laps(&s.rows, |r| plot.of(r, 0));
+        let [clean, other] = vr_lab::sheet::over_laps(&s.rows, |r| of(r, 0));
         let mut series: Vec<Line> = vr_lab::pace::stints(&s.rows)
             .iter()
             .map(|st| {
@@ -872,11 +923,11 @@ pub(super) fn figure_chart<'a>(
             series,
             colors,
             x: ("周".into(), ""),
-            y: (plot.label().into(), plot.unit()),
+            y: (figure.label, figure.unit),
             same_scale: false,
             joined,
             from_zero: false,
-            band: plot.window(),
+            band: figure.band,
             cache,
         })
         .width(Fill)

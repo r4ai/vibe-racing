@@ -217,6 +217,8 @@ pub enum Plot {
     FullThrottle,
     Tyres,
     Pressures,
+    /// A column added to the sheet ([`App::columns`]), by its place.
+    Column(usize),
 }
 
 impl Plot {
@@ -239,6 +241,7 @@ impl Plot {
             Plot::FullThrottle => "全開",
             Plot::Tyres => "タイヤ温度",
             Plot::Pressures => "空気圧",
+            Plot::Column(_) => "列",
         }
     }
 
@@ -250,6 +253,7 @@ impl Plot {
             Plot::FullThrottle => "%",
             Plot::Tyres => "°C",
             Plot::Pressures => "kPa",
+            Plot::Column(_) => "",
         }
     }
 
@@ -264,6 +268,8 @@ impl Plot {
             Plot::FullThrottle => r.full_throttle.map(|f| f * 100.0),
             Plot::Tyres => r.tyres_c.map(|t| t[wheel.min(3)]),
             Plot::Pressures => r.pressures_kpa.map(|p| p[wheel.min(3)]),
+            // Read off the column's own figures, not the row.
+            Plot::Column(_) => None,
         }
     }
 
@@ -1453,6 +1459,14 @@ impl App {
             }
             Message::RemoveColumn(k) => {
                 if k < self.columns.len() {
+                    // The chart of that column goes back to the times; one
+                    // after it keeps its column.
+                    self.plot = match self.plot {
+                        Plot::Column(j) if j == k => Plot::Time,
+                        Plot::Column(j) if j > k => Plot::Column(j - 1),
+                        p => p,
+                    };
+                    self.trend_cache.clear();
                     let c = self.columns.remove(k);
                     self.column_values.retain(|v| v.column != c);
                     self.keep_columns();

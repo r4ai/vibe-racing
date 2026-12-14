@@ -271,6 +271,9 @@ fn main() {
     let _ = app.update(Message::ColumnDraft(Some(ColumnDraft::default())));
     render("sheet-columns", &app, &theme);
     let _ = app.update(Message::ColumnDraft(None));
+    // The apex of T1 lap by lap, in the chart.
+    let _ = app.update(Message::Plot(Plot::Column(1)));
+    render("sheet-column-chart", &app, &theme);
     let _ = app.update(Message::RemoveColumn(0));
     let _ = app.update(Message::RemoveColumn(0));
     let _ = app.update(Message::RemoveColumn(0));

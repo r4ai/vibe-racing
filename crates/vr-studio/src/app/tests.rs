@@ -689,7 +689,11 @@ fn the_studio_follows_what_the_engineer_does() {
     assert_eq!(order(&app), [slow.clone(), brake.clone()], "as added");
     let _ = app.update(Message::ColumnValues(ID.into(), a));
     assert_eq!(app.column_values.len(), 2, "read again, not twice");
+    // The chart of a column keeps it as those before go; back to the
+    // times when it goes.
+    let _ = app.update(Message::Plot(Plot::Column(1)));
     let _ = app.update(Message::RemoveColumn(0));
+    assert_eq!(app.plot, Plot::Column(0));
     let _ = app.update(Message::RemoveColumn(5));
     assert_eq!(app.columns, std::slice::from_ref(&brake));
     assert_eq!(
@@ -699,9 +703,24 @@ fn the_studio_follows_what_the_engineer_does() {
     assert_eq!(order(&app), std::slice::from_ref(&brake));
     let gone: Result<Box<Values>, String> = read(&slow);
     let _ = app.update(Message::ColumnValues(ID.into(), gone));
-    assert_eq!(order(&app), [brake], "taken off before it was read");
+    assert_eq!(
+        order(&app),
+        std::slice::from_ref(&brake),
+        "taken off before it was read"
+    );
     let _ = app.update(Message::ColumnValues(ID.into(), Err("no".into())));
     assert_eq!(app.error.as_deref(), Some("no"));
+    let _ = app.update(Message::Plot(Plot::Tyres));
+    app.columns.push(slow.clone());
+    let _ = app.update(Message::RemoveColumn(1));
+    assert_eq!(app.plot, Plot::Tyres, "another chart stays");
+    app.columns.insert(0, slow.clone());
+    let _ = app.update(Message::Plot(Plot::Column(1)));
+    let _ = app.update(Message::RemoveColumn(0));
+    assert_eq!(app.plot, Plot::Column(0), "the column moved up");
+    let _ = app.update(Message::RemoveColumn(0));
+    assert_eq!(app.plot, Plot::Time);
+    app.columns.push(brake.clone());
     // On a sheet read again, each column is read again, but a corner the
     // track does not have is left out without an error.
     app.columns
@@ -2257,6 +2276,11 @@ fn the_run_sheet_plots_any_figure_over_the_laps() {
         [None, None, None, None, None, None, Some((180.0, 190.0))]
     );
     assert_eq!(Plot::Pressures.of(&row, 7), Some(183.0));
+    let c = Plot::Column(0);
+    assert_eq!(
+        (c.label(), c.unit(), c.of(&row, 0), c.by_wheel(), c.window()),
+        ("列", "", None, false, None)
+    );
     // Past the last wheel stays on the last.
     assert_eq!(Plot::Tyres.of(&row, 9), Some(87.0));
     assert_eq!(Plot::Tyres.of(&row, 0), Some(81.0));
