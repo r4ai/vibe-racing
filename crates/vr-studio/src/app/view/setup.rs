@@ -304,10 +304,7 @@ pub(super) fn shifts_body<'a>(
                 format!("{:.1} s", g.reference_limiter_s)
             )
         ),
-        None => format!(
-            "リミッターには当たっていません（最高 {:.0} rpm）",
-            g.max_rpm
-        ),
+        None => format!("リミッターに当たらず（最高 {:.0} rpm）", g.max_rpm),
     }];
     if g.over_revs + g.reference_over_revs > 0 {
         limiter.push(format!(

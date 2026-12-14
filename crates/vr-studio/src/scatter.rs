@@ -33,6 +33,8 @@ pub struct Scatter<'a> {
     /// The least span of the values shown, centred on them: a metre of
     /// noise does not fill the chart as a trend would.
     pub span: Option<f64>,
+    /// The joined series drawn dashed: the rear wheels against the front.
+    pub dashed: std::ops::Range<usize>,
     pub cache: &'a Cache,
 }
 
@@ -300,7 +302,15 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                             p.line_to(place(a, b, *v));
                         }
                     });
-                    f.stroke(&line, Stroke::default().with_color(color).with_width(1.5));
+                    let stroke = Stroke::default().with_color(color).with_width(1.5);
+                    f.stroke(
+                        &line,
+                        if self.dashed.contains(&i) {
+                            paint::dashed(stroke)
+                        } else {
+                            stroke
+                        },
+                    );
                 }
                 let dots = Path::new(|p| {
                     for v in s {

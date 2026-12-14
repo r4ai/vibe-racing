@@ -842,7 +842,12 @@ pub(super) fn figure_legend<'a>(plot: Plot, label: &'a str) -> Element<'a, Messa
             .iter()
             .enumerate()
             .fold(row![].spacing(16), |r, (k, w)| {
-                r.push(swatch(crate::palette::LAPS[k + 1], w.1))
+                let c = crate::palette::WHEELS[k];
+                r.push(if k < 2 {
+                    swatch(c, w.1)
+                } else {
+                    dashed_swatch(c, w.1)
+                })
             })
             .push(plot.window().map(|(lo, hi)| {
                 text(format!("帯: 目安 {lo:.0}〜{hi:.0} {}", plot.unit()))
@@ -885,15 +890,16 @@ pub(super) fn figure_chart<'a>(
     const fn faint(c: Color) -> Color {
         Color { a: 0.45, ..c }
     }
+    use crate::palette::WHEELS;
     static TYRES: [Color; 8] = [
-        crate::palette::LAPS[1],
-        crate::palette::LAPS[2],
-        crate::palette::LAPS[3],
-        crate::palette::LAPS[4],
-        faint(crate::palette::LAPS[1]),
-        faint(crate::palette::LAPS[2]),
-        faint(crate::palette::LAPS[3]),
-        faint(crate::palette::LAPS[4]),
+        WHEELS[0],
+        WHEELS[1],
+        WHEELS[2],
+        WHEELS[3],
+        faint(WHEELS[0]),
+        faint(WHEELS[1]),
+        faint(WHEELS[2]),
+        faint(WHEELS[3]),
     ];
     static ONE: [Color; 9] = [LIGHT; 9];
     type Line = Vec<(f64, f64)>;
@@ -935,6 +941,8 @@ pub(super) fn figure_chart<'a>(
             from_zero: false,
             band: figure.band,
             span: crate::scatter::least_span(figure.unit),
+            // The rear wheels' lines, when a line a wheel.
+            dashed: if figure.by_wheel { 2..4 } else { 0..0 },
             cache,
         })
         .width(Fill)
@@ -1015,6 +1023,7 @@ pub(super) fn lap_times_chart<'a>(
             from_zero: false,
             band: None,
             span: None,
+            dashed: 0..0,
             cache,
         })
         .width(Fill)

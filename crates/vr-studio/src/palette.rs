@@ -35,6 +35,16 @@ pub const LAPS: [Color; 5] = [
     Color::from_rgb8(0xe8, 0x79, 0xf9),
 ];
 
+/// The wheels in the order of `vr_lab::lap::WHEELS`: a hue an axle (blue
+/// the front, amber the rear), the right a shade lighter. The rear's
+/// lines are dashed too.
+pub const WHEELS: [Color; 4] = [
+    Color::from_rgb8(0x3b, 0x82, 0xf6),
+    Color::from_rgb8(0x93, 0xc5, 0xfd),
+    Color::from_rgb8(0xf5, 0x9e, 0x0b),
+    Color::from_rgb8(0xfc, 0xd3, 0x4d),
+];
+
 /// The `i`th lap's color of `colors`; past them, the palette's.
 pub fn lap(colors: &[Color], i: usize) -> Color {
     colors.get(i).copied().unwrap_or(LAPS[i % LAPS.len()])

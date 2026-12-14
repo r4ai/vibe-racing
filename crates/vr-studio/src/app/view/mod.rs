@@ -166,6 +166,23 @@ pub(super) fn swatch<'a>(color: Color, name: &'a str) -> Element<'a, Message> {
     key(color, name, (12.0, 2.0, 0.0))
 }
 
+/// A legend's entry for a dashed line: two short dashes, then its name.
+pub(super) fn dashed_swatch<'a>(color: Color, name: &'a str) -> Element<'a, Message> {
+    let dash = move || {
+        container(Space::new().width(5).height(2)).style(move |_: &Theme| container::Style {
+            background: Some(color.into()),
+            ..Default::default()
+        })
+    };
+    row![
+        row![dash(), dash()].spacing(2),
+        text(name).size(scale::NOTE).style(muted)
+    ]
+    .spacing(6)
+    .align_y(Center)
+    .into()
+}
+
 /// A legend's dot: what a chart draws as points.
 pub(super) fn dot<'a>(color: Color, name: &'a str) -> Element<'a, Message> {
     key(color, name, (6.0, 6.0, 3.0))

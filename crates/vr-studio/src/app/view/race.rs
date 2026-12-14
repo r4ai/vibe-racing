@@ -185,6 +185,7 @@ impl App {
                     from_zero: true,
                     band: None,
                     span: None,
+                    dashed: 0..0,
                     cache: &self.gaps_cache,
                 })
                 .width(Fill)

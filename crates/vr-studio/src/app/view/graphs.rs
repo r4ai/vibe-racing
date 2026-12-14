@@ -189,6 +189,7 @@ impl App {
             from_zero: false,
             band: None,
             span: None,
+            dashed: 0..0,
             cache: &self.scatter_cache,
         };
         let mut legend = row![].spacing(12);
@@ -391,6 +392,19 @@ impl App {
             .collect();
         worst.sort_by(|a, b| b.1.total_cmp(&a.1));
         worst.truncate(3);
+        // With the slides painted, where each stretch slid on the
+        // reference and the first lap compared: the legend's metres split
+        // by stretch, a line a lap in its color.
+        let slid: Vec<_> = if self.paint == Paint::Slip {
+            v.overlay
+                .laps
+                .iter()
+                .take(2)
+                .map(|l| crate::map::slides(l, &v.overlay.grid))
+                .collect()
+        } else {
+            Vec::new()
+        };
         for i in self.stretch_order() {
             let r = &v.rows[i];
             let mut line = row![
@@ -432,6 +446,16 @@ impl App {
                 let note = how(first, base);
                 if !note.is_empty() {
                     cell = cell.push(text(note).size(scale::NOTE).style(muted));
+                }
+            }
+            for (k, kinds) in slid.iter().enumerate() {
+                let said = crate::map::slid_in(kinds, r.segment.from_m, r.segment.to_m);
+                if !said.is_empty() {
+                    cell = cell.push(
+                        text(format!("{} {said}", v.names[k]))
+                            .size(scale::NOTE)
+                            .color(palette::lap(colors, k)),
+                    );
                 }
             }
             table = table.push(container(cell).padding([2, 6]).width(Fill).style(
