@@ -2367,3 +2367,36 @@ fn a_bad_columns_file_is_told_and_nothing_added() {
         app.error
     );
 }
+
+#[test]
+fn the_setup_tab_reads_the_changes_up_of_the_laps_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    keep(dir.path(), 3);
+    let mut app = App::new(SessionStore::new(dir.path()));
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    let _ = app.update(Message::Opened(Ok(open_session(&app.store, ID).unwrap())));
+    settle(&mut app);
+    let _ = app.update(Message::ShowStop(vec![key(3), key(2)], None));
+    settle(&mut app);
+    let g = |app: &App| app.view.as_ref().unwrap().gearing.clone().unwrap();
+    let shown = g(&app);
+    // The second lap shown is the one read, against the first.
+    assert_eq!(shown.shifts[0].gear, 2);
+    assert_ne!(shown.shifts[0].rpm, 0.0);
+    assert!(shown.shifts.iter().all(|s| s.reference_rpm.is_some()));
+    // The session's traces, of this session only, count where it pulls.
+    let traces = |app: &App| app.traces.as_ref().map(|(id, t)| (id.clone(), t.len()));
+    let t = vr_lab::shift::trace(&app.data[&key(1)]).unwrap();
+    let _ = app.update(Message::Traces("other".into(), Arc::new(vec![t.clone()])));
+    assert_eq!(traces(&app), None);
+    let _ = app.update(Message::Traces(ID.into(), Arc::new(vec![t])));
+    assert_eq!(traces(&app), Some((ID.to_string(), 1)));
+    assert_eq!(
+        g(&app).shifts,
+        shown.shifts,
+        "the lap read is still the shown one"
+    );
+    // Another session opened: its own traces, read again.
+    let _ = app.update(Message::Opened(Ok(open_session(&app.store, ID).unwrap())));
+    assert_eq!(traces(&app), None);
+}

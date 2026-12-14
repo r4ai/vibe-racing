@@ -136,6 +136,15 @@ pub enum LabCmd {
         #[arg(required = true)]
         laps: Vec<String>,
     },
+    /// The changes up of the second lap (else the first) against the
+    /// first: revs and speed in each gear, where the next gear begins to
+    /// pull harder (read off all the laps given), the limiter and changes
+    /// down past it.
+    Shifts {
+        /// `SESSION:LAP` each; the first is the reference.
+        #[arg(required = true)]
+        laps: Vec<String>,
+    },
     /// Each tyre of each lap: temperature across the tread, pressure and
     /// wear, and the pressure, camber and balance changes they ask for.
     Tyres {
@@ -608,6 +617,24 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             match fmt {
                 Format::Json => crate::out::json(&out)?,
                 Format::Text => print!("{}", platform_text(&p, &out.changes)),
+            }
+        }
+        LabCmd::Shifts { laps } => {
+            let data: Vec<lap::LapData> = laps
+                .iter()
+                .map(|s| load(store, s, &lap::Want::default()))
+                .collect::<anyhow::Result<_>>()?;
+            let refs: Vec<&lap::LapData> = data.iter().collect();
+            let pool = vr_lab::shift::pool(store, &data[0].session);
+            let g = vr_lab::shift::gearing(
+                &refs,
+                usize::from(refs.len() > 1),
+                Some((&data[0].session, &pool)),
+            )
+            .context("the laps have no gears and revs")?;
+            match fmt {
+                Format::Json => crate::out::json(&g)?,
+                Format::Text => print!("{}", g.to_text()),
             }
         }
         LabCmd::Tyres { laps } => {

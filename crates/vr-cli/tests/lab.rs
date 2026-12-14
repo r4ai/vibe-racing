@@ -226,6 +226,21 @@ fn lab_commands_print_the_kept_race() {
          右後 0 / 50 / 50 / 0, on the ground 0 m, lowest 32.7 mm\n\
          前: 床が路面に当たっている（6 m、車高 5 mm 以下） -> 車高を 1〜2 mm 上げるか、バネかバンプストップを硬く\n"
     );
+    let shifts = out(dir, &["shifts", &lap1, &lap2]);
+    // The synthetic car pulls alike in every gear: no crossing to read.
+    assert_eq!(
+        shifts,
+        "changes up: 2->3 at 8504 rpm 117 km/h (reference 8490 rpm, 117 km/h) | \
+         3->4 at 8514 rpm 146 km/h (reference 8508 rpm, 145 km/h) | \
+         4->5 at 8572 rpm 175 km/h (reference 8185 rpm, 175 km/h) | \
+         5->6 at 8562 rpm 204 km/h (reference 8564 rpm, 204 km/h) | \
+         no limiter reached, highest 9996 rpm\n"
+    );
+    let json = out(dir, &["--format", "json", "shifts", &lap1]);
+    assert!(
+        json.contains("\"max_rpm\":9996.0,\"limiter_rpm\":null"),
+        "{json}"
+    );
     let lines = |t: &str, n: usize| t.lines().take(n).collect::<Vec<_>>().join("\n");
     assert_eq!(
         lines(&brake, 6),

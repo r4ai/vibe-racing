@@ -49,6 +49,9 @@ pub struct Context<'a> {
     /// What the driver changed in the car on the laps compared:
     /// `L2 1234 m BB 56.5 → 56.0`.
     pub adjustments: Vec<String>,
+    /// The changes up of the laps compared and where the next gear pulls
+    /// harder ([`crate::shift::gearing`]).
+    pub gearing: Option<&'a vr_engine::Gearing>,
     /// The view open when asked (`ランシート`): what "this" means.
     pub screen: Option<&'a str>,
     /// The dashboard's panels and where they sit ([`Board::summary`]).
@@ -155,6 +158,12 @@ pub fn brief(c: &Context, question: &str) -> String {
         for l in &c.adjustments {
             out.push_str(&format!("- {l}\n"));
         }
+    }
+    if let Some(g) = c.gearing {
+        out.push_str(&format!(
+            "\nシフトアップ（比べている周 / 基準）: {}",
+            g.to_text()
+        ));
     }
     if let Some(s) = c.sheet {
         sheet(&mut out, s);
@@ -382,6 +391,7 @@ mod tests {
             window: Some((818.4, 1111.6)),
             setup_changes: vec!["WingAngle 6 deg → 7 deg（+1 deg）".into()],
             corner_change: vec![("T1".into(), Some(-0.05)), ("T2".into(), None)],
+            gearing: None,
             adjustments: vec![
                 "L5 1234 m BB 56.5 → 56.0".into(),
                 "L5 2000 m TC 3 → 4".into(),
@@ -462,6 +472,36 @@ mod tests {
              同じ表は `vr lab compare s:1`、波形は `vr lab trace s:1` で出せます。\n\
              \n\
              質問: ?\n"
+        );
+    }
+
+    #[test]
+    fn the_brief_tells_the_changes_up() {
+        let g = vr_engine::Gearing {
+            shifts: vec![],
+            max_rpm: 7000.0,
+            limiter_rpm: None,
+            limiter_s: 0.0,
+            reference_limiter_s: 0.0,
+            over_revs: 0,
+            over_rev_at: vec![],
+            reference_over_revs: 0,
+        };
+        let c = Context {
+            session: "s",
+            gearing: Some(&g),
+            ..Default::default()
+        };
+        assert_eq!(
+            brief(&c, "?"),
+            format!(
+                "vr-studio からの相談です。\n\
+                 セッション s\n\
+                 \n\
+                 シフトアップ（比べている周 / 基準）: {}\n\
+                 質問: ?\n",
+                g.to_text()
+            )
         );
     }
 

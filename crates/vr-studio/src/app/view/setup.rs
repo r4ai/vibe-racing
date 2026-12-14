@@ -28,6 +28,7 @@ impl App {
                 column![text("このセッションにはセットアップが残っていません").style(muted)]
                     .push(tyres())
                     .push(platform(false))
+                    .push(self.view.as_ref().map(shifts))
                     .spacing(16)
                     .padding(16)
                     .max_width(720),
@@ -161,6 +162,10 @@ impl App {
             }
             items = items.push(line);
         }
+        // The gear ratios are set here: how they were used goes under them.
+        if let Some(v) = &self.view {
+            items = items.push(Space::new().height(12)).push(shifts(v));
+        }
         // Three columns on a PC: what was set, the tyres it gave, the
         // platform and what was changed on the way.
         let mut side = column![]
@@ -198,6 +203,132 @@ impl App {
         ]
         .into()
     }
+}
+
+/// The changes up a gear at a time: the revs and speed of the lap, the
+/// reference's, and where the next gear pulls harder; then the limiter.
+fn shifts<'a>(v: &View) -> Element<'a, Message> {
+    let title = scale::title("シフトアップ");
+    let Some(g) = &v.gearing else {
+        return column![
+            title,
+            text("ギアと回転数が記録されていません")
+                .size(scale::BODY)
+                .style(muted)
+        ]
+        .spacing(8)
+        .into();
+    };
+    let name = |i: usize| v.names.get(i).cloned().unwrap_or_default();
+    let lap = name(usize::from(v.names.len() > 1));
+    let reference = name(0);
+    let compared = v.names.len() > 1;
+    // No crossing read off the laps: no column of dashes for it.
+    let crossing = g.shifts.iter().any(|s| s.best_rpm.is_some());
+    let rpm = |r: f64| format!("{r:.0}");
+    let cell = |s: String, w: f32| {
+        container(text(s).size(scale::BODY).font(font::mono()))
+            .width(w)
+            .align_x(iced::alignment::Horizontal::Right)
+    };
+    let head = |s: &'static str, w: f32| {
+        container(text(s).size(scale::NOTE).style(muted))
+            .width(w)
+            .align_x(iced::alignment::Horizontal::Right)
+    };
+    let mut table = column![
+        row![
+            container(text("ギア").size(scale::NOTE).style(muted)).width(56),
+            head("rpm", 72.0),
+            head("km/h", 56.0),
+        ]
+        .push(compared.then(|| head("基準 rpm", 88.0)))
+        .push(crossing.then(|| head("逆転点 rpm", 96.0)))
+        .spacing(10)
+    ]
+    .spacing(2);
+    for s in &g.shifts {
+        let early = vr_lab::shift::early_rpm(s);
+        let verdict = match early {
+            Some(d) if d > 0.0 => format!("{d:.0} 早い"),
+            Some(d) => format!("{:.0} 遅い", -d),
+            None if s.best_rpm.is_some() => "ちょうど".to_string(),
+            None => String::new(),
+        };
+        let verdict = text(verdict).size(scale::BODY);
+        table = table.push(
+            row![
+                container(text(format!("{}→{}", s.gear, s.gear + 1)).size(scale::BODY)).width(56),
+                cell(rpm(s.rpm), 72.0),
+                cell(format!("{:.0}", s.kmh), 56.0),
+            ]
+            .push(compared.then(|| cell(s.reference_rpm.map_or("--".into(), rpm), 88.0)))
+            .push(crossing.then(|| cell(s.best_rpm.map_or("--".into(), rpm), 96.0)))
+            .push(if early.is_some() {
+                verdict.color(crate::palette::MARK)
+            } else {
+                verdict.style(muted)
+            })
+            .spacing(10)
+            .align_y(Center),
+        );
+    }
+    if g.shifts.is_empty() {
+        table = table.push(
+            text("全開でのシフトアップがありません")
+                .size(scale::BODY)
+                .style(muted),
+        );
+    }
+    let against = |mine: String, theirs: String| {
+        if compared {
+            format!("{mine}（基準 {theirs}）")
+        } else {
+            mine
+        }
+    };
+    let mut limiter = vec![match g.limiter_rpm {
+        Some(l) => format!(
+            "リミッター 約 {l:.0} rpm、当たった時間 {}",
+            against(
+                format!("{:.1} s", g.limiter_s),
+                format!("{:.1} s", g.reference_limiter_s)
+            )
+        ),
+        None => format!(
+            "リミッターには当たっていません（最高 {:.0} rpm）",
+            g.max_rpm
+        ),
+    }];
+    if g.over_revs + g.reference_over_revs > 0 {
+        limiter.push(format!(
+            "シフトダウンで回し過ぎ {}",
+            against(
+                format!("{} 回", g.over_revs),
+                format!("{} 回", g.reference_over_revs)
+            )
+        ));
+    }
+    let limiter = limiter.into_iter().fold(column![].spacing(2), |c, l| {
+        c.push(text(l).size(scale::BODY))
+    });
+    let note = read_as(
+        {
+            let mut short = format!("{lap} の中央値");
+            if compared {
+                short += &format!(" · 基準 {reference}");
+            }
+            if !crossing {
+                short += " · 逆転点は読めず";
+            }
+            short
+        },
+        format!(
+            "シフトアップは全開で変えた時の回転数と速度の中央値。逆転点はこのセッションの周（ピットを除く）と表示中の周の全開・直線の加速をギアと速度ごとに比べ、次のギアの方が強く加速し始める回転数。シフトにかかる時間は含まない目安で、{:.0} rpm 以上離れたら早い・遅いと出す",
+            vr_lab::shift::SAME_RPM
+        ),
+    );
+    column![title, table, limiter, note].spacing(8).into()
 }
 
 /// Each corner's best against the last run's: a name over its seconds,

@@ -44,6 +44,7 @@ impl App {
                 }
                 _ => Vec::new(),
             },
+            gearing: self.view.as_ref().and_then(|v| v.gearing.as_ref()),
             adjustments: self.view.as_ref().map_or_else(Vec::new, |v| {
                 v.adjustments
                     .iter()

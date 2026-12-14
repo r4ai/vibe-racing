@@ -449,6 +449,9 @@ pub struct View {
     pub tyres: Vec<vr_lab::tyres::LapTyres>,
     /// Ride heights, the floor and the dampers over the laps shown.
     pub platform: Option<vr_lab::platform::Platform>,
+    /// The changes up of the first lap compared (else the reference)
+    /// against the reference's, and where the next gear pulls harder.
+    pub gearing: Option<vr_engine::Gearing>,
 }
 
 #[derive(Debug, Clone)]
@@ -478,6 +481,8 @@ pub enum Message {
     /// Pointing on the brake plot: seconds from the brake point.
     BrakeGraph(Interaction),
     Sheet(String, Result<Box<Sheet>, String>),
+    /// The laps of a session kept as traces: where each gear pulls.
+    Traces(String, Arc<Vec<vr_engine::LapTrace>>),
     /// The column being picked for the run sheet; `None` closes the picker.
     ColumnDraft(Option<ColumnDraft>),
     /// Adds the column picked to the run sheet.
@@ -732,6 +737,9 @@ pub struct App {
     previous: Option<SessionRecord>,
     /// The run sheet of the previous run: each corner's best then.
     pub previous_sheet: Option<Box<Sheet>>,
+    /// The open session's laps as traces, once read: what the shifts
+    /// are read against.
+    traces: Option<(String, Arc<Vec<vr_engine::LapTrace>>)>,
     /// A reference lap kept across sessions of its track.
     pinned: Option<Key>,
     /// The stretches by time lost instead of round the lap.
@@ -985,6 +993,7 @@ impl App {
             colors: colors::Colors::default(),
             previous: None,
             previous_sheet: None,
+            traces: None,
             pinned: None,
             by_loss: true,
             paint: Paint::default(),
@@ -1211,6 +1220,7 @@ impl App {
                 self.view = None;
                 self.cursor = None;
                 self.sheet = None;
+                self.traces = None;
                 self.previous = None;
                 self.previous_sheet = None;
                 let mut tasks: Vec<Task<Message>> = self
@@ -1228,6 +1238,14 @@ impl App {
                         (board_of, vr_lab::board::Board::from_lines(&text))
                     }),
                     |(id, b)| Message::BoardKept(id, b),
+                ));
+                let (pool_store, pool_id) = (store.clone(), id.clone());
+                tasks.push(Task::perform(
+                    blocking(move || {
+                        let t = vr_lab::shift::pool(&pool_store, &pool_id);
+                        (pool_id, Arc::new(t))
+                    }),
+                    |(id, t)| Message::Traces(id, t),
                 ));
                 tasks.push(Task::perform(
                     blocking(move || {
@@ -1433,6 +1451,12 @@ impl App {
             Message::Pair(p) => {
                 self.pair = p;
                 self.rebuild();
+            }
+            Message::Traces(id, t) => {
+                if self.record.as_ref().is_some_and(|r| r.id == id) {
+                    self.traces = Some((id, t));
+                    self.rebuild();
+                }
             }
             Message::Sheet(id, result) => {
                 if self.record.as_ref().is_some_and(|r| r.id == id) {
@@ -2029,6 +2053,11 @@ impl App {
         let shown: Vec<&LapData> = keys.iter().map(|k| self.data[k].as_ref()).collect();
         let tyres = vr_lab::tyres::tyres(&shown);
         let platform = vr_lab::platform::platform(&shown);
+        let pool = self
+            .traces
+            .as_ref()
+            .map(|(id, t)| (id.as_str(), t.as_slice()));
+        let gearing = vr_lab::shift::gearing(&shown, usize::from(shown.len() > 1), pool);
         let named = |r: &&SegmentRow| {
             !r.segment.name.ends_with("手前") && r.segment.name != vr_server::lake::START_STRAIGHT
         };
@@ -2099,6 +2128,7 @@ impl App {
             lines,
             tyres,
             platform,
+            gearing,
         });
         if self
             .view
