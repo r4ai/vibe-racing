@@ -45,6 +45,8 @@ pub struct LapPanel {
     pub lines: Vec<vr_lab::line::CornerLine>,
     pub tyres: Vec<vr_lab::tyres::LapTyres>,
     pub platform: Option<vr_lab::platform::Platform>,
+    /// The changes up, for the shifts component; `None` for others.
+    pub gearing: Option<vr_lab::shift::Shifts>,
     /// The track coloured by what each stretch costs over the run, for the
     /// loss map; empty for others.
     pub heat: Vec<(f64, f64, iced::Color)>,
@@ -447,6 +449,7 @@ pub fn panel(
     math: &[Definition],
     session: &str,
     track: Option<&str>,
+    pool: Option<&[vr_engine::LapTrace]>,
 ) -> Result<LapPanel, String> {
     let want = channels(node);
     let need: Vec<&str> = want.iter().map(String::as_str).collect();
@@ -510,6 +513,12 @@ pub fn panel(
     } else {
         None
     };
+    let gearing = if matches!(node, Node::Shifts { .. }) {
+        let pool = pool.map(|t| (session, t));
+        vr_lab::shift::gearing(&all, usize::from(all.len() > 1), pool)
+    } else {
+        None
+    };
     let names = keys.iter().map(|k| lap_name(k, session)).collect();
     let (heat, labels) = if matches!(node, Node::LossMap { .. }) {
         (heat(&compare::losses(&rows)), corner_labels(&rows))
@@ -535,6 +544,7 @@ pub fn panel(
         lines,
         tyres,
         platform,
+        gearing,
         heat,
         labels,
     };
@@ -780,7 +790,7 @@ mod tests {
             .collect();
         let math = vr_lab::math::definitions(&["v = speed_kmh * 2".to_string()]).unwrap();
         let node = &b.surfaces[0].components["g"];
-        let mut p = panel(node, keys.clone(), &data, &math, "s", None).unwrap();
+        let mut p = panel(node, keys.clone(), &data, &math, "s", None, None).unwrap();
         assert_eq!(p.names, ["L1", "L2"]);
         assert_eq!(p.length, 300.0);
         assert_eq!(p.window, (50.0, 250.0), "its window, either way round");
@@ -822,11 +832,11 @@ mod tests {
             lap: 7,
         };
         assert_eq!(
-            panel(node, vec![missing], &data, &math, "s", None).err(),
+            panel(node, vec![missing], &data, &math, "s", None, None).err(),
             Some("L7 not loaded".into())
         );
         assert_eq!(
-            panel(node, Vec::new(), &data, &math, "s", None).err(),
+            panel(node, Vec::new(), &data, &math, "s", None, None).err(),
             Some("no laps".into())
         );
         let other = Key {
@@ -835,7 +845,16 @@ mod tests {
         };
         let mut more = data.clone();
         more.insert(other.clone(), Arc::new(lap(1, 90.0)));
-        let p = panel(node, vec![keys[0].clone(), other], &more, &math, "s", None).unwrap();
+        let p = panel(
+            node,
+            vec![keys[0].clone(), other],
+            &more,
+            &math,
+            "s",
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(p.names, ["L1", "20261211 L1"]);
     }
 
@@ -862,7 +881,7 @@ mod tests {
         let s = &b.surfaces[0];
         let at = |id: &str| {
             let node = &s.components[id];
-            let p = panel(node, keys.clone(), &data, &[], "s", None).unwrap();
+            let p = panel(node, keys.clone(), &data, &[], "s", None, None).unwrap();
             measured(node, &p)
         };
         let line = |name: &str, value: &str, against: Option<(&str, Option<f64>)>| Measured {
@@ -891,7 +910,7 @@ mod tests {
         );
         let graph = board(json!([{"id": "root", "component": "TrackMap", "laps": ["L1"]}]));
         let node = &graph.surfaces[0].components["root"];
-        let p = panel(node, keys.clone(), &data, &[], "s", None).unwrap();
+        let p = panel(node, keys.clone(), &data, &[], "s", None, None).unwrap();
         assert!(measured(node, &p).is_empty());
         // No such channel, or a window over the line: nothing to show.
         let gone = [line("L1", "--", None), line("L2", "--", None)];
@@ -900,7 +919,7 @@ mod tests {
                 json!([{"id": "root", "component": "Measure", "label": "N", "laps": ["L1", "L2"], "stat": "min", "channel": channel, "window": window}]),
             );
             let node = &none.surfaces[0].components["root"];
-            let p = panel(node, keys.clone(), &data, &[], "s", None).unwrap();
+            let p = panel(node, keys.clone(), &data, &[], "s", None, None).unwrap();
             assert_eq!(measured(node, &p), gone, "{channel} {window:?}");
         }
     }
@@ -922,7 +941,7 @@ mod tests {
         let at = |c: serde_json::Value| {
             let b = board(json!([c]));
             let node = b.surfaces[0].components["root"].clone();
-            let p = panel(&node, keys.clone(), &data, &[], "s", None).unwrap();
+            let p = panel(&node, keys.clone(), &data, &[], "s", None, None).unwrap();
             (node, p)
         };
         // A graph and a scatter read their channels; a point with a gap in
@@ -986,7 +1005,7 @@ mod tests {
         let at = |h: serde_json::Value| {
             let b = board(json!([h]));
             let node = &b.surfaces[0].components["root"];
-            let p = panel(node, keys.clone(), &data, &[], "s", None).unwrap();
+            let p = panel(node, keys.clone(), &data, &[], "s", None, None).unwrap();
             bands(node, &p)
         };
         let h = |channel: &str, bins: serde_json::Value, window: serde_json::Value| json!({"id": "root", "component": "Histogram", "laps": ["L1", "L2"], "channel": channel, "bins": bins, "window": window});

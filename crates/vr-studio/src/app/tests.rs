@@ -2370,6 +2370,7 @@ fn a_bad_columns_file_is_told_and_nothing_added() {
 
 #[test]
 fn the_setup_tab_reads_the_changes_up_of_the_laps_shown() {
+    use vr_engine::LapTrace;
     let dir = tempfile::tempdir().unwrap();
     keep(dir.path(), 3);
     let mut app = App::new(SessionStore::new(dir.path()));
@@ -2379,7 +2380,8 @@ fn the_setup_tab_reads_the_changes_up_of_the_laps_shown() {
     let _ = app.update(Message::ShowStop(vec![key(3), key(2)], None));
     settle(&mut app);
     let g = |app: &App| app.view.as_ref().unwrap().gearing.clone().unwrap();
-    let shown = g(&app);
+    assert_eq!(g(&app).laps, 2);
+    let shown = g(&app).gearing;
     // The second lap shown is the one read, against the first.
     assert_eq!(shown.shifts[0].gear, 2);
     assert_ne!(shown.shifts[0].rpm, 0.0);
@@ -2391,11 +2393,29 @@ fn the_setup_tab_reads_the_changes_up_of_the_laps_shown() {
     assert_eq!(traces(&app), None);
     let _ = app.update(Message::Traces(ID.into(), Arc::new(vec![t])));
     assert_eq!(traces(&app), Some((ID.to_string(), 1)));
+    assert_eq!(g(&app).laps, 3, "the two shown and the one kept");
     assert_eq!(
-        g(&app).shifts,
+        g(&app).gearing.shifts,
         shown.shifts,
         "the lap read is still the shown one"
     );
+    // On the dashboard too, and read again when the traces come.
+    let _ = app.add_panel(vr_lab::board::Ready::Shifts);
+    settle(&mut app);
+    let _ = app.refresh_panels();
+    let shifts = |app: &App| {
+        app.coach
+            .panels
+            .values()
+            .find(|p| matches!(p.node, vr_lab::board::Node::Shifts { .. }))
+            .and_then(|p| Some(p.gearing.as_ref()?.laps))
+    };
+    assert_eq!(shifts(&app), Some(2), "the best lap and the one kept");
+    let mut more = vr_lab::shift::trace(&app.data[&key(1)]).unwrap();
+    more.lap = 9;
+    let two = vec![more.clone(), LapTrace { lap: 10, ..more }];
+    let _ = app.update(Message::Traces(ID.into(), Arc::new(two)));
+    assert_eq!(shifts(&app), Some(3), "drawn again at once");
     // Another session opened: its own traces, read again.
     let _ = app.update(Message::Opened(Ok(open_session(&app.store, ID).unwrap())));
     assert_eq!(traces(&app), None);

@@ -960,6 +960,9 @@ impl App {
                     .spacing(8)
                     .into()
             }),
+            Node::Shifts { .. } => {
+                lap_panel(&|p: &'a LapPanel| shifts_body(p.gearing.as_ref(), &p.names))
+            }
             Node::TyreWindow { .. } => {
                 lap_panel(&|p: &'a LapPanel| tyre_body(&p.tyres, room.width >= 760.0))
             }

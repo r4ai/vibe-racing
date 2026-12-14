@@ -451,7 +451,7 @@ pub struct View {
     pub platform: Option<vr_lab::platform::Platform>,
     /// The changes up of the first lap compared (else the reference)
     /// against the reference's, and where the next gear pulls harder.
-    pub gearing: Option<vr_engine::Gearing>,
+    pub gearing: Option<vr_lab::shift::Shifts>,
 }
 
 #[derive(Debug, Clone)]
@@ -1456,6 +1456,11 @@ impl App {
                 if self.record.as_ref().is_some_and(|r| r.id == id) {
                     self.traces = Some((id, t));
                     self.rebuild();
+                    // Shifts panels read the laps again with the session's.
+                    self.coach
+                        .panels
+                        .retain(|_, p| !matches!(p.node, vr_lab::board::Node::Shifts { .. }));
+                    return self.refresh_panels();
                 }
             }
             Message::Sheet(id, result) => {

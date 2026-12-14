@@ -363,6 +363,10 @@ impl App {
                 &self.math,
                 &session,
                 track.as_deref(),
+                self.traces
+                    .as_ref()
+                    .filter(|(id, _)| *id == session)
+                    .map(|(_, t)| t.as_slice()),
             ) {
                 Ok(p) => {
                     self.coach.panels.insert(id, p);

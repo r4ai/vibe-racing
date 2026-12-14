@@ -51,7 +51,7 @@ pub struct Context<'a> {
     pub adjustments: Vec<String>,
     /// The changes up of the laps compared and where the next gear pulls
     /// harder ([`crate::shift::gearing`]).
-    pub gearing: Option<&'a vr_engine::Gearing>,
+    pub gearing: Option<&'a crate::shift::Shifts>,
     /// The view open when asked (`ランシート`): what "this" means.
     pub screen: Option<&'a str>,
     /// The dashboard's panels and where they sit ([`Board::summary`]).
@@ -486,6 +486,10 @@ mod tests {
             over_revs: 0,
             over_rev_at: vec![],
             reference_over_revs: 0,
+        };
+        let g = crate::shift::Shifts {
+            gearing: g,
+            laps: 4,
         };
         let c = Context {
             session: "s",

@@ -214,6 +214,12 @@ pub enum Node {
     Platform {
         laps: Vec<String>,
     },
+    /// The changes up of the second lap (else the first) against the
+    /// first, gear by gear, with where the next gear pulls harder and the
+    /// limiter. Worked out by the studio.
+    Shifts {
+        laps: Vec<String>,
+    },
     /// Each tyre over the laps: temperature across the tread against its
     /// window, pressure, wear, and the pressure, camber and balance changes
     /// they ask for. Worked out by the studio.
@@ -319,6 +325,7 @@ impl Node {
             | Node::CornerLine { laps, .. }
             | Node::TyreWindow { laps }
             | Node::Platform { laps }
+            | Node::Shifts { laps }
             | Node::Measure { laps, .. }
             | Node::Histogram { laps, .. }
             | Node::LossMap { laps } => laps,
@@ -653,17 +660,19 @@ pub enum Ready {
     BrakeBalance,
     Understeer,
     Platform,
+    Shifts,
     SetupDiff,
 }
 
 impl Ready {
-    pub const ALL: [Ready; 7] = [
+    pub const ALL: [Ready; 8] = [
         Ready::LossMap,
         Ready::LapTimes,
         Ready::TyreWindow,
         Ready::BrakeBalance,
         Ready::Understeer,
         Ready::Platform,
+        Ready::Shifts,
         Ready::SetupDiff,
     ];
 
@@ -675,6 +684,7 @@ impl Ready {
             Ready::BrakeBalance => "ブレーキバランス",
             Ready::Understeer => "アンダー / オーバー",
             Ready::Platform => "車高とダンパー",
+            Ready::Shifts => "シフトアップ",
             Ready::SetupDiff => "セットアップの変更",
         }
     }
@@ -688,6 +698,7 @@ impl Ready {
             Ready::BrakeBalance => "brakes",
             Ready::Understeer => "balance",
             Ready::Platform => "platform",
+            Ready::Shifts => "shifts",
             Ready::SetupDiff => "setup",
         }
     }
@@ -701,6 +712,7 @@ impl Ready {
             Ready::BrakeBalance => Node::BrakeBalance { laps: best() },
             Ready::Understeer => Node::Understeer { laps: best() },
             Ready::Platform => Node::Platform { laps: best() },
+            Ready::Shifts => Node::Shifts { laps: best() },
             Ready::SetupDiff => Node::SetupDiff { all: false },
         }
     }
@@ -1012,6 +1024,7 @@ pub fn catalog() -> Value {
         component("BrakeBalance", "which axle reaches the limit first under braking over every stop, and the brake bias step that follows with its assumptions and certainty; computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
         component("CornerExit", "the exit after a braking zone (corner, else the worst): each lap's throttle from back on, time lost per part (to back on, to full, straight), lifts, rear spin, exit speed and what to do; computed by the studio", serde_json::json!({"laps": laps, "corner": {"type": "string"}}), &["laps"]),
         component("Platform", "ride heights front and rear by speed band and the rake, metres with the floor on the road, the dampers' speeds (rebound/bump, slow/fast) over the laps, and the changes; computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
+        component("Shifts", "the changes up of the second lap (else the first) against the first, gear by gear: rpm and km/h, where the next gear begins to pull harder (from the session's laps), early or late, time on the limiter and changes down past it; computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
         component("TyreWindow", "each tyre over the laps: outer/middle/inner temperature against its window, pressure, wear, and the pressure, camber and balance changes the spread asks for; computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
         component("CornerLine", "the line through a corner (corner, else the worst): the laps' lines from above laid on the first's, where each turns in, its apex and tightest radius, metres inside or outside the first's line and what to do; computed by the studio", serde_json::json!({"laps": laps, "corner": {"type": "string"}}), &["laps"]),
         component("Understeer", "how the car turns for its steering over the laps: understeer (steering degrees per G) by part of the corner (entry, middle, power) and speed band, and the setup change its lean asks for; computed by the studio", serde_json::json!({"laps": laps}), &["laps"]),
@@ -1044,6 +1057,7 @@ CornerTable{laps}（コーナーごとの損。画面が周から計算するの
 BrakeStop{laps,corner}（1 つのブレーキの踏み方を重ね、踏み込み・保持・抜きなどの区間ごとの損と直し方を画面が計算。corner は `vr lab brake` のコーナー名）
 CornerExit{laps,corner}（そのコーナーの立ち上がり: アクセルを戻す所・全開までの時間・踏み直し・後輪の空転・立ち上がりの速度と、区間ごとの損。`vr lab exits` のコーナー名）
 Platform{laps}（速度帯ごとの前後の車高とレーキ、底づき、ダンパー速度の分布と提案。`vr lab platform` と同じ数）
+Shifts{laps}（ギアごとのシフトアップの回転数・速度、次のギアが上回る逆転点との差、リミッター。`vr lab shifts` と同じ数）
 TyreWindow{laps}（タイヤごとの外・中・内の温度と窓、空気圧、摩耗、空気圧・キャンバーの提案。`vr lab tyres` と同じ数）
 CornerLine{laps,corner}（そのコーナーのライン: 上から見た線、切り始め・頂点・最小半径、基準のラインより内か外か。`vr lab lines` のコーナー名）
 Understeer{laps}（進入・旋回・立ち上がり × 低速・中速・高速のアンダーステアの量と、そこから出るセットアップの提案。画面が計算。`vr lab balance` と同じ数）
@@ -1373,7 +1387,11 @@ mod tests {
         let c = catalog();
         assert_eq!(c["catalogId"], CATALOG_ID);
         let names: Vec<&String> = c["components"].as_object().unwrap().keys().collect();
-        assert_eq!(names.len(), 25);
+        assert_eq!(names.len(), 26);
+        assert_eq!(
+            c["components"]["Shifts"]["required"],
+            json!(["id", "component", "laps"])
+        );
         assert_eq!(
             c["components"]["BrakeStop"]["required"],
             json!(["id", "component", "laps"])
@@ -1579,7 +1597,7 @@ mod tests {
         assert_eq!(s.question, None, "nobody asked for it");
         assert!(s.check().is_ok());
         let titles: Vec<&str> = Ready::ALL.iter().map(|r| r.title()).collect();
-        assert_eq!(titles.len(), 7);
+        assert_eq!(titles.len(), 8);
         for r in Ready::ALL {
             let mut b = Board::default();
             let id = b.add(r);

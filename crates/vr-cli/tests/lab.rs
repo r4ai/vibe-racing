@@ -227,10 +227,11 @@ fn lab_commands_print_the_kept_race() {
          前: 床が路面に当たっている（6 m、車高 5 mm 以下） -> 車高を 1〜2 mm 上げるか、バネかバンプストップを硬く\n"
     );
     let shifts = out(dir, &["shifts", &lap1, &lap2]);
-    // The synthetic car pulls alike in every gear: no crossing to read.
+    // The three laps kept are read; the synthetic car pulls alike in
+    // every gear, so there is no crossing.
     assert_eq!(
         shifts,
-        "changes up: 2->3 at 8504 rpm 117 km/h (reference 8490 rpm, 117 km/h) | \
+        "laps read: 3 | changes up: 2->3 at 8504 rpm 117 km/h (reference 8490 rpm, 117 km/h) | \
          3->4 at 8514 rpm 146 km/h (reference 8508 rpm, 145 km/h) | \
          4->5 at 8572 rpm 175 km/h (reference 8185 rpm, 175 km/h) | \
          5->6 at 8562 rpm 204 km/h (reference 8564 rpm, 204 km/h) | \

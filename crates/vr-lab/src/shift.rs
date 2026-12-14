@@ -132,14 +132,25 @@ pub fn pool(store: &vr_server::SessionStore, id: &str) -> Vec<LapTrace> {
         .collect()
 }
 
+/// The changes up and how many laps the pull of each gear was read off.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Shifts {
+    #[serde(flatten)]
+    pub gearing: Gearing,
+    /// Laps read for where the next gear pulls harder.
+    pub laps: usize,
+}
+
+impl Shifts {
+    pub fn to_text(&self) -> String {
+        format!("laps read: {} | {}", self.laps, self.gearing.to_text())
+    }
+}
+
 /// The changes up of `laps[lap]` against the reference `laps[0]`, with
 /// where the next gear pulls harder read off all of them and the laps of
 /// `pool`, the traces of session `pool.0` (the laps shown counted once).
-pub fn gearing(
-    laps: &[&LapData],
-    lap: usize,
-    pool: Option<(&str, &[LapTrace])>,
-) -> Option<Gearing> {
+pub fn gearing(laps: &[&LapData], lap: usize, pool: Option<(&str, &[LapTrace])>) -> Option<Shifts> {
     let mut traces: Vec<LapTrace> = laps.iter().map(|l| trace(l)).collect::<Option<_>>()?;
     let shown = traces.len();
     if let Some((id, more)) = pool {
@@ -148,7 +159,10 @@ pub fn gearing(
     }
     let reference = traces.first()?;
     let a = traces[..shown].get(lap)?;
-    vr_engine::gearing(&traces, a, reference)
+    Some(Shifts {
+        gearing: vr_engine::gearing(&traces, a, reference)?,
+        laps: traces.len(),
+    })
 }
 
 #[cfg(test)]
@@ -274,7 +288,9 @@ mod tests {
         let a = lap(3000);
         let mut b = lap(3000);
         b.lap = 5;
-        let g = gearing(&[&a, &b], 1, None).unwrap();
+        let read = gearing(&[&a, &b], 1, None).unwrap();
+        assert_eq!(read.laps, 2);
+        let g = read.gearing;
         assert_eq!(g.shifts.len(), 1);
         let s = &g.shifts[0];
         assert_eq!(s.gear, 2);
@@ -287,7 +303,11 @@ mod tests {
         let more = [trace(&b).unwrap()];
         assert!(gearing(&[&a, &b], 2, Some(("s", &more))).is_none());
         assert_eq!(
-            gearing(&[&a], 0, Some(("s", &more))).unwrap().shifts[0].rpm,
+            gearing(&[&a], 0, Some(("s", &more)))
+                .unwrap()
+                .gearing
+                .shifts[0]
+                .rpm,
             4499.0
         );
     }

@@ -208,21 +208,30 @@ impl App {
 /// The changes up a gear at a time: the revs and speed of the lap, the
 /// reference's, and where the next gear pulls harder; then the limiter.
 fn shifts<'a>(v: &View) -> Element<'a, Message> {
-    let title = scale::title("シフトアップ");
-    let Some(g) = &v.gearing else {
-        return column![
-            title,
-            text("ギアと回転数が記録されていません")
-                .size(scale::BODY)
-                .style(muted)
-        ]
-        .spacing(8)
-        .into();
+    column![
+        scale::title("シフトアップ"),
+        shifts_body(v.gearing.as_ref(), &v.names)
+    ]
+    .spacing(8)
+    .into()
+}
+
+/// The table of the changes up, the limiter under it, how to read it last:
+/// in the setup tab and on a dashboard panel.
+pub(super) fn shifts_body<'a>(
+    read: Option<&vr_lab::shift::Shifts>,
+    names: &[String],
+) -> Element<'a, Message> {
+    let Some(vr_lab::shift::Shifts { gearing: g, laps }) = read else {
+        return text("ギアと回転数が記録されていません")
+            .size(scale::BODY)
+            .style(muted)
+            .into();
     };
-    let name = |i: usize| v.names.get(i).cloned().unwrap_or_default();
-    let lap = name(usize::from(v.names.len() > 1));
+    let name = |i: usize| names.get(i).cloned().unwrap_or_default();
+    let lap = name(usize::from(names.len() > 1));
     let reference = name(0);
-    let compared = v.names.len() > 1;
+    let compared = names.len() > 1;
     // No crossing read off the laps: no column of dashes for it.
     let crossing = g.shifts.iter().any(|s| s.best_rpm.is_some());
     let rpm = |r: f64| format!("{r:.0}");
@@ -318,9 +327,11 @@ fn shifts<'a>(v: &View) -> Element<'a, Message> {
             if compared {
                 short += &format!(" · 基準 {reference}");
             }
-            if !crossing {
-                short += " · 逆転点は読めず";
-            }
+            short += &if crossing {
+                format!(" · 逆転点は {laps} 周から")
+            } else {
+                format!(" · 逆転点は {laps} 周では読めず")
+            };
             short
         },
         format!(
@@ -328,7 +339,7 @@ fn shifts<'a>(v: &View) -> Element<'a, Message> {
             vr_lab::shift::SAME_RPM
         ),
     );
-    column![title, table, limiter, note].spacing(8).into()
+    column![table, limiter, note].spacing(8).into()
 }
 
 /// Each corner's best against the last run's: a name over its seconds,
