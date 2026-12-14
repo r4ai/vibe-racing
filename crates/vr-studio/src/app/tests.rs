@@ -2480,6 +2480,9 @@ fn revs_against_speed_are_a_series_a_gear() {
         assert_eq!(g, h);
         assert_eq!(b.len(), (a.len() * 100 / total).max(1));
         assert_eq!(b[0], a[0]);
+        // Spread over the gear, the last kept as far on as the first.
+        let k = b.len() - 1;
+        assert_eq!(b[k], a[k * a.len() / b.len()]);
     }
     assert_eq!(
         app.gear_points(total)
@@ -2488,4 +2491,16 @@ fn revs_against_speed_are_a_series_a_gear() {
             .sum::<usize>(),
         total
     );
+    // Neutral, and a row without the speed or the revs, are left out.
+    let lap = &mut app.view.as_mut().unwrap().overlay.laps[0];
+    let geared: Vec<usize> = (0..lap.channels["gear"].len())
+        .filter(|&i| lap.channels["gear"][i] >= 1.0)
+        .take(3)
+        .collect();
+    lap.channels.get_mut("gear").unwrap()[geared[0]] = 0.0;
+    lap.channels.get_mut("speed_kmh").unwrap()[geared[1]] = f64::NAN;
+    lap.channels.get_mut("rpm").unwrap()[geared[2]] = f64::NAN;
+    let left = app.gear_points(0);
+    assert_eq!(left[0].0, 1);
+    assert_eq!(left.iter().map(|(_, p)| p.len()).sum::<usize>(), total - 3);
 }
