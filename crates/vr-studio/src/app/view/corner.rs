@@ -239,6 +239,14 @@ impl App {
             .push(compared.then(|| card("次の走行で", exit_advice(e, &v.names, &v.colors))))
             .spacing(10)
         });
+        // What the driver said here, this run and the last.
+        let said = self.corner_notes(&z.corner);
+        let said = (!said.is_empty()).then(|| {
+            said.into_iter().fold(column![].spacing(2), |c, l| {
+                c.push(text(l).size(scale::NOTE).style(muted))
+            })
+        });
+        let head = column![head].push(said).spacing(4);
         let detail = column![
             head,
             section("ブレーキ"),

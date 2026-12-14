@@ -2834,6 +2834,25 @@ fn the_driver_says_what_the_car_did_where() {
         );
     }
     assert_eq!(app.place_of(699.0), None, "before every stretch");
+    // The corner tab lists what was said in its corner, the last run's
+    // after this one's.
+    let phase = |at| vr_lab::notes::phase(at, apex);
+    assert_eq!(
+        app.corner_notes("T4"),
+        [format!("L3 {} オーバー 出口でリアが出る", phase(813.0))]
+    );
+    assert!(app.corner_notes("T5").is_empty());
+    app.previous_notes = vec![Note {
+        lap: 4,
+        at_m: 701.0,
+        tag: Tag::Under,
+        text: String::new(),
+    }];
+    assert_eq!(
+        app.corner_notes("T4")[1],
+        format!("前回 L4 {} アンダー", phase(701.0))
+    );
+    app.previous_notes.clear();
     assert!(
         brief.contains(&format!("- L3 813 m（{place}）オーバー 出口でリアが出る\n")),
         "{brief}"

@@ -1086,6 +1086,42 @@ impl App {
         })
     }
 
+    /// What the driver said in a corner, this run's then the run compared
+    /// with's: `L3 進入 ブレーキ フロントが抜ける`, `前回 L4 頂点 アンダー`.
+    pub fn corner_notes(&self, corner: &str) -> Vec<String> {
+        let Some(v) = &self.view else {
+            return Vec::new();
+        };
+        let vs = self.versus();
+        let told = |who: &str, n: &vr_lab::notes::Note| {
+            let place = self.place_of(n.at_m).unwrap_or_default();
+            let phase = place.strip_prefix(corner).unwrap_or("").trim();
+            let head = [who.to_string(), format!("L{}", n.lap), phase.to_string()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let what = [n.tag.label(), n.text.as_str()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("{head} {what}")
+        };
+        let here = |n: &&vr_lab::notes::Note| stretch_at(&v.marks, n.at_m) == Some(corner);
+        self.notes
+            .iter()
+            .filter(here)
+            .map(|n| told("", n))
+            .chain(
+                self.previous_notes
+                    .iter()
+                    .filter(here)
+                    .map(|n| told(&vs, n)),
+            )
+            .collect()
+    }
+
     fn load_notes(&mut self, session: &str) -> Vec<vr_lab::notes::Note> {
         vr_lab::notes::load(self.store.dir(), session).unwrap_or_else(|e| {
             self.error = Some(e);

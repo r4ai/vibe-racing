@@ -230,6 +230,10 @@ fn main() {
     let _ = app.update(Message::NoteText("立ち上がりで踏めない".into()));
     render("notes", &app, &theme);
     let _ = app.update(Message::NoteOpen(false));
+    // The corner tab: what was said there, over its figures.
+    let _ = app.update(Message::Mode(Show::Brakes));
+    render("corner-notes", &app, &theme);
+    let _ = app.update(Message::Mode(Show::Graphs));
     while !app.notes.is_empty() {
         let _ = app.update(Message::NoteRemove(0));
     }
