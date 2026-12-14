@@ -490,6 +490,9 @@ mod tests {
         let g = crate::shift::Shifts {
             gearing: g,
             laps: 4,
+            usual: vec![],
+            after: vec![],
+            peak: None,
         };
         let c = Context {
             session: "s",

@@ -152,6 +152,10 @@ pub fn runs(grid: &[f64], rows: &[bool]) -> Vec<(f64, f64)> {
     out
 }
 
+/// Metres a kind must slide in a stretch to be named there: less is a
+/// wheel twitching over a kerb, not a lock or a spin to act on.
+pub const SLIDE_M: f64 = 5.0;
+
 /// Metres of `runs` inside `from..to`: a run across an edge counts only
 /// its part inside.
 pub fn metres_in(runs: &[Run], from: f64, to: f64) -> f64 {
@@ -160,21 +164,22 @@ pub fn metres_in(runs: &[Run], from: f64, to: f64) -> f64 {
         .sum()
 }
 
-/// `前ロック 6 m · スピン 3 m`: what slid in `from..to`, a kind a part,
-/// metres rounded; a metre or more counts, so empty where nothing did.
+/// `前輪ロック 6 m · 空転 5 m`: what slid in `from..to`, a kind a part,
+/// metres rounded; [`SLIDE_M`] or more counts, so empty where nothing did
+/// worth acting on.
 pub fn slid_in(kinds: &[(&str, Option<Vec<Run>>)], from: f64, to: f64) -> String {
     kinds
         .iter()
         .filter_map(|(name, runs)| {
             let m = metres_in(runs.as_deref()?, from, to);
-            (m >= 1.0).then(|| format!("{name} {m:.0} m"))
+            (m >= SLIDE_M).then(|| format!("{name} {m:.0} m"))
         })
         .collect::<Vec<_>>()
         .join(" · ")
 }
 
 /// The kinds of [`slides`], in their order.
-pub const SLIDES: [&str; 3] = ["前ロック", "後ロック", "スピン"];
+pub const SLIDES: [&str; 3] = ["前輪ロック", "後輪ロック", "空転"];
 
 /// Where a lap's wheels slide: the fronts or the rears locking on the
 /// brake ([`vr_lab::brake::LOCK_SLIP`]), the rears spinning on the
@@ -376,9 +381,9 @@ mod tests {
         assert_eq!(
             slides(&lap, &g),
             [
-                ("前ロック", Some(vec![(0.0, 10.0)])),
-                ("後ロック", Some(vec![(10.0, 20.0)])),
-                ("スピン", Some(vec![(30.0, 40.0)])),
+                ("前輪ロック", Some(vec![(0.0, 10.0)])),
+                ("後輪ロック", Some(vec![(10.0, 20.0)])),
+                ("空転", Some(vec![(30.0, 40.0)])),
             ]
         );
         let bare = vr_lab::Aligned {
@@ -395,12 +400,13 @@ mod tests {
         assert_eq!(metres_in(&runs, 10.0, 15.0), 0.0);
         assert_eq!(metres_in(&runs, 0.0, 100.0), 21.0);
         let kinds = [
-            ("前ロック", Some(runs.to_vec())),
-            ("後ロック", None),
-            ("スピン", Some(vec![(19.0, 20.0)])),
+            ("前輪ロック", Some(runs.to_vec())),
+            ("後輪ロック", None),
+            ("空転", Some(vec![(15.0, 20.0)])),
         ];
-        assert_eq!(slid_in(&kinds, 5.0, 20.0), "前ロック 10 m · スピン 1 m");
-        assert_eq!(slid_in(&kinds, 19.0, 19.9), "");
+        assert_eq!(slid_in(&kinds, 5.0, 20.0), "前輪ロック 10 m · 空転 5 m");
+        assert_eq!(slid_in(&kinds, 20.0, 30.0), "前輪ロック 5 m");
+        assert_eq!(slid_in(&kinds, 15.0, 19.9), "");
         assert_eq!(slid_in(&kinds, 30.0, 40.0), "");
     }
 

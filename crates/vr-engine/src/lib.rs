@@ -43,7 +43,7 @@ pub use forecast::{ForecastCar, ForecastReport};
 pub use garage::{
     Area, Change, Comparison, Experiment, Finding, SetupAnalysis, analyse, experiments, findings,
 };
-pub use gearing::{Gearing, OverRev, Shift, gearing};
+pub use gearing::{Gearing, OverRev, Shift, gearing, upshift_points};
 pub use handling::{Balance, Behaviour, HandlingLap, Phases, Tendency, Zone};
 pub use live::{
     HISTORY_DEFAULT_S, HISTORY_HZ, HISTORY_S, LIVE_KEYS, LiveHistoryParams, LiveHistoryReport,

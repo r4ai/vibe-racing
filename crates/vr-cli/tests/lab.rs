@@ -231,7 +231,12 @@ fn lab_commands_print_the_kept_race() {
     // every gear, so there is no crossing.
     assert_eq!(
         shifts,
-        "laps read: 3 | changes up: 2->3 at 8504 rpm 117 km/h (reference 8490 rpm, 117 km/h) | \
+        "laps read: 3 | usual: 2->3 median 8496 rpm (8430-8517, 6 changes), \
+         3->4 median 8499 rpm (7794-8580, 13 changes), 4->5 median 8562 rpm (7822-8592, 18 changes), \
+         5->6 median 8504 rpm (7522-8594, 18 changes) | after: 2->3 lands at 7085 rpm, \
+         3->4 lands at 7306 rpm, 4->5 lands at 7422 rpm, 5->6 lands at 7504 rpm | \
+         highest 9991 rpm in gear 6 at 870 m | \
+         changes up: 2->3 at 8504 rpm 117 km/h (reference 8490 rpm, 117 km/h) | \
          3->4 at 8514 rpm 146 km/h (reference 8508 rpm, 145 km/h) | \
          4->5 at 8572 rpm 175 km/h (reference 8185 rpm, 175 km/h) | \
          5->6 at 8562 rpm 204 km/h (reference 8564 rpm, 204 km/h) | \

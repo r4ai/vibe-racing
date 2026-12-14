@@ -49,7 +49,12 @@ impl App {
             })
             .fold(0.0, f32::max);
         let mut header = row![head("周", 44.0), head("タイム", 84.0), head("差", 64.0)]
-            .push((tag_w > 0.0).then(|| Space::new().width(tag_w)))
+            .push((tag_w > 0.0).then(|| {
+                text("除外")
+                    .size(scale::NOTE)
+                    .style(muted)
+                    .width(tag_w)
+            }))
             .push(fuel.then(|| {
                 // Put back to the fuel of the last lap counted.
                 let last = corrected.last().map_or(0, |(l, _)| *l);
@@ -254,16 +259,28 @@ impl App {
                     })
                     .width(84)
                     .align_x(iced::alignment::Horizontal::Right),
-                text(r.gap_s.filter(|_| r.clean).map_or(String::new(), |g| {
-                    if g.abs() < 0.0005 {
-                        "最速".into()
-                    } else {
-                        signed(g)
-                    }
-                }))
+                // A lap left out shows its gap too, fainter: a quicker one
+                // is not mistaken for the best.
+                text(if r.clean {
+                    r.gap_s.map_or(String::new(), |g| {
+                        if g.abs() < 0.0005 {
+                            "最速".into()
+                        } else {
+                            signed(g)
+                        }
+                    })
+                } else {
+                    r.time_s
+                        .zip(s.best_s)
+                        .map_or(String::new(), |(t, b)| signed(t - b))
+                })
                 .size(scale::BODY)
                 .font(font::mono())
-                .style(muted)
+                .color(if r.clean {
+                    crate::palette::EVEN
+                } else {
+                    paint_fade(crate::palette::EVEN, 0.5)
+                })
                 .width(64)
                 .align_x(iced::alignment::Horizontal::Right),
             ]
@@ -874,6 +891,17 @@ pub(super) fn figure_legend<'a>(plot: Plot, label: &'a str) -> Element<'a, Messa
                     dashed_swatch(c, w.1)
                 })
             })
+            // What a wheel's point is: read in the corners, as the tyres
+            // tab reads them.
+            .push(
+                text(if plot == Plot::Tyres {
+                    "トレッド中央、コーナーの平均"
+                } else {
+                    "コーナーの平均"
+                })
+                .size(scale::NOTE)
+                .style(muted),
+            )
             .push(plot.window().map(|(lo, hi)| {
                 text(format!("帯: 目安 {lo:.0}〜{hi:.0} {}", plot.unit()))
                     .size(scale::NOTE)

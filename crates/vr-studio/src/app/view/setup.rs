@@ -222,12 +222,13 @@ pub(super) fn shifts_body<'a>(
     read: Option<&vr_lab::shift::Shifts>,
     names: &[String],
 ) -> Element<'a, Message> {
-    let Some(vr_lab::shift::Shifts { gearing: g, laps }) = read else {
+    let Some(read) = read else {
         return text("ギアと回転数が記録されていません")
             .size(scale::BODY)
             .style(muted)
             .into();
     };
+    let g = &read.gearing;
     let name = |i: usize| names.get(i).cloned().unwrap_or_default();
     let lap = name(usize::from(names.len() > 1));
     let reference = name(0);
@@ -240,40 +241,72 @@ pub(super) fn shifts_body<'a>(
             .width(w)
             .align_x(iced::alignment::Horizontal::Right)
     };
-    let head = |s: &'static str, w: f32| {
+    let head = |s: String, w: f32| {
         container(text(s).size(scale::NOTE).style(muted))
             .width(w)
             .align_x(iced::alignment::Horizontal::Right)
     };
     let mut table = column![
         row![
-            container(text("ギア").size(scale::NOTE).style(muted)).width(56),
-            head("rpm", 72.0),
-            head("km/h", 56.0),
+            container(text("ギア").size(scale::NOTE).style(muted)).width(48),
+            head(format!("{lap} rpm"), 76.0),
+            head("いつも".into(), 120.0),
+            head("シフト後".into(), 72.0),
         ]
-        .push(compared.then(|| head("基準 rpm", 88.0)))
-        .push(crossing.then(|| head("逆転点 rpm", 96.0)))
+        .push(compared.then(|| head(format!("{reference} rpm"), 76.0)))
+        .push(crossing.then(|| head("逆転点".into(), 64.0)))
         .spacing(10)
     ]
     .spacing(2);
     for s in &g.shifts {
-        let early = vr_lab::shift::early_rpm(s);
-        let verdict = match early {
-            Some(d) if d > 0.0 => format!("{d:.0} 早い"),
-            Some(d) => format!("{:.0} 遅い", -d),
+        let usual = read.usual(s.gear);
+        // Against where the next gear pulls harder when known, else
+        // against how the gear is usually changed.
+        let (off, against) = match vr_lab::shift::early_rpm(s) {
+            Some(d) => (Some(-d), ""),
+            None if s.best_rpm.is_some() => (None, ""),
+            None => (
+                usual.and_then(|u| vr_lab::shift::off_usual(s.rpm, u)),
+                "いつもより ",
+            ),
+        };
+        let verdict = match off {
+            Some(d) if d < 0.0 => format!("{against}{:.0} 早い", -d),
+            Some(d) => format!("{against}{d:.0} 遅い"),
             None if s.best_rpm.is_some() => "ちょうど".to_string(),
             None => String::new(),
         };
         let verdict = text(verdict).size(scale::BODY);
+        let spread = usual.map_or("--".into(), |u| {
+            if u.count > 1 {
+                format!("{:.0}–{:.0}", u.min_rpm, u.max_rpm)
+            } else {
+                rpm(u.median_rpm)
+            }
+        });
         table = table.push(
             row![
-                container(text(format!("{}→{}", s.gear, s.gear + 1)).size(scale::BODY)).width(56),
-                cell(rpm(s.rpm), 72.0),
-                cell(format!("{:.0}", s.kmh), 56.0),
+                container(text(format!("{}→{}", s.gear, s.gear + 1)).size(scale::BODY)).width(48),
+                cell(rpm(s.rpm), 76.0),
+                tooltip(
+                    container(
+                        text(spread)
+                            .size(scale::NOTE)
+                            .font(font::mono())
+                            .style(muted)
+                    )
+                    .width(120)
+                    .align_x(iced::alignment::Horizontal::Right),
+                    usual.map_or(String::new(), |u| format!(
+                        "{} 回のシフトの幅。中央値 {:.0} rpm",
+                        u.count, u.median_rpm
+                    )),
+                ),
+                cell(read.after(s.gear).map_or("--".into(), rpm), 72.0),
             ]
-            .push(compared.then(|| cell(s.reference_rpm.map_or("--".into(), rpm), 88.0)))
-            .push(crossing.then(|| cell(s.best_rpm.map_or("--".into(), rpm), 96.0)))
-            .push(if early.is_some() {
+            .push(compared.then(|| cell(s.reference_rpm.map_or("--".into(), rpm), 76.0)))
+            .push(crossing.then(|| cell(s.best_rpm.map_or("--".into(), rpm), 64.0)))
+            .push(if off.is_some() {
                 verdict.color(crate::palette::MARK)
             } else {
                 verdict.style(muted)
@@ -296,47 +329,54 @@ pub(super) fn shifts_body<'a>(
             mine
         }
     };
-    let mut limiter = vec![match g.limiter_rpm {
+    let limiter = match g.limiter_rpm {
         Some(l) => format!(
-            "リミッター 約 {l:.0} rpm、当たった時間 {}",
+            "リミッター 約 {l:.0} rpm・当たった時間 {}",
             against(
                 format!("{:.1} s", g.limiter_s),
                 format!("{:.1} s", g.reference_limiter_s)
             )
         ),
-        None => format!("リミッターに当たらず（最高 {:.0} rpm）", g.max_rpm),
-    }];
-    if g.over_revs + g.reference_over_revs > 0 {
-        limiter.push(format!(
-            "シフトダウンで回し過ぎ {}",
+        None => "リミッター 当たらず".to_string(),
+    };
+    let peak = read
+        .peak
+        .map(|p| format!("最高 {:.0} rpm（{} 速・{:.0} m）", p.rpm, p.gear, p.at_m));
+    let over = if g.over_revs + g.reference_over_revs == 0 {
+        "シフトダウンの過回転 なし".to_string()
+    } else {
+        format!(
+            "シフトダウンの過回転 {}",
             against(
                 format!("{} 回", g.over_revs),
                 format!("{} 回", g.reference_over_revs)
             )
-        ));
-    }
-    let limiter = limiter.into_iter().fold(column![].spacing(2), |c, l| {
-        c.push(text(l).size(scale::BODY))
-    });
+        )
+    };
+    let lines = column![
+        text(match peak {
+            Some(p) => format!("{limiter}　{p}"),
+            None => limiter,
+        })
+        .size(scale::BODY),
+        text(over).size(scale::BODY),
+    ]
+    .spacing(2);
     let note = read_as(
-        {
-            let mut short = format!("{lap} の中央値");
-            if compared {
-                short += &format!(" · 基準 {reference}");
-            }
-            short += &if crossing {
-                format!(" · 逆転点は {laps} 周から")
-            } else {
-                format!(" · 逆転点は {laps} 周では読めず")
-            };
-            short
+        if crossing {
+            format!("ギアごとの中央値 · いつも・逆転点は {} 周から", read.laps)
+        } else {
+            format!(
+                "ギアごとの中央値 · いつもは {} 周から · 逆転点は出ず",
+                read.laps
+            )
         },
         format!(
-            "シフトアップは全開で変えた時の回転数と速度の中央値。逆転点はこのセッションの周（ピットを除く）と表示中の周の全開・直線の加速をギアと速度ごとに比べ、次のギアの方が強く加速し始める回転数。シフトにかかる時間は含まない目安で、{:.0} rpm 以上離れたら早い・遅いと出す",
+            "rpm は全開でシフトアップした直前の回転数、シフト後は次のギアに入った直後の回転数（どちらもその周の中央値）。いつもはこのセッションの周（ピットを除く）と表示中の周の全シフトの幅。逆転点は同じ周の全開・直線の加速をギアと速度ごとに比べ、次のギアの方が強く加速し始める回転数で、シフトにかかる時間は含まない目安。加速の差が周ごとのばらつきより小さいと出ない。{:.0} rpm 以上離れたら早い・遅いと出す",
             vr_lab::shift::SAME_RPM
         ),
     );
-    column![table, limiter, note].spacing(8).into()
+    column![table, lines, note].spacing(8).into()
 }
 
 /// Each corner's best against the last run's: a name over its seconds,

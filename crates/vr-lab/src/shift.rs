@@ -139,12 +139,170 @@ pub struct Shifts {
     pub gearing: Gearing,
     /// Laps read for where the next gear pulls harder.
     pub laps: usize,
+    /// Each gear's changes up over those laps: how they usually go.
+    pub usual: Vec<Usual>,
+    /// The lap's revs just after each change up, by the gear changed from:
+    /// where in the next gear it lands.
+    pub after: Vec<(i8, f64)>,
+    /// The lap's highest revs: where and in which gear.
+    pub peak: Option<Peak>,
 }
 
+/// The changes up from one gear over the laps read.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct Usual {
+    pub gear: i8,
+    pub count: usize,
+    pub median_rpm: f64,
+    pub min_rpm: f64,
+    pub max_rpm: f64,
+}
+
+/// The highest revs of a lap.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct Peak {
+    pub rpm: f64,
+    pub gear: i8,
+    /// Metres from the line.
+    pub at_m: f64,
+}
+
+/// Changes up a gear needs over the laps for its usual to be told.
+pub const USUAL_COUNT: usize = 3;
+/// Points after a change up in which the revs land in the next gear.
+const AFTER_POINTS: usize = 3;
+
 impl Shifts {
-    pub fn to_text(&self) -> String {
-        format!("laps read: {} | {}", self.laps, self.gearing.to_text())
+    pub fn usual(&self, gear: i8) -> Option<&Usual> {
+        self.usual.iter().find(|u| u.gear == gear)
     }
+
+    pub fn after(&self, gear: i8) -> Option<f64> {
+        self.after.iter().find(|a| a.0 == gear).map(|a| a.1)
+    }
+
+    pub fn to_text(&self) -> String {
+        let usual: Vec<String> = self
+            .usual
+            .iter()
+            .map(|u| {
+                format!(
+                    "{}->{} median {:.0} rpm ({:.0}-{:.0}, {} changes)",
+                    u.gear,
+                    u.gear + 1,
+                    u.median_rpm,
+                    u.min_rpm,
+                    u.max_rpm,
+                    u.count
+                )
+            })
+            .collect();
+        let after: Vec<String> = self
+            .after
+            .iter()
+            .map(|(g, r)| format!("{}->{} lands at {r:.0} rpm", g, g + 1))
+            .collect();
+        let peak = self.peak.map_or(String::new(), |p| {
+            format!(
+                " | highest {:.0} rpm in gear {} at {:.0} m",
+                p.rpm, p.gear, p.at_m
+            )
+        });
+        format!(
+            "laps read: {} | usual: {} | after: {}{peak} | {}",
+            self.laps,
+            usual.join(", "),
+            after.join(", "),
+            self.gearing.to_text()
+        )
+    }
+}
+
+/// How far from its usual a change up came, rpm: below zero earlier;
+/// `None` within [`SAME_RPM`] or while too few changes tell the usual.
+pub fn off_usual(rpm: f64, u: &Usual) -> Option<f64> {
+    let d = rpm - u.median_rpm;
+    (u.count >= USUAL_COUNT && d.abs() >= SAME_RPM).then_some(d)
+}
+
+fn median(v: &mut [f64]) -> Option<f64> {
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    Some(if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    })
+}
+
+/// Each change up of `t`: the gear changed from, the revs before and the
+/// lowest just after in the next gear.
+fn changes(t: &LapTrace) -> Vec<(i8, f64, Option<f64>)> {
+    vr_engine::upshift_points(t)
+        .into_iter()
+        .map(|k| {
+            let g = t.gear[k];
+            let landed = (k + 1..=k + AFTER_POINTS)
+                .filter(|&i| t.gear.get(i) == Some(&(g + 1)))
+                .map(|i| f64::from(t.rpm[i]))
+                .reduce(f64::min);
+            (g, f64::from(t.rpm[k]), landed)
+        })
+        .collect()
+}
+
+fn usual(traces: &[LapTrace]) -> Vec<Usual> {
+    let all: Vec<(i8, f64)> = traces
+        .iter()
+        .flat_map(changes)
+        .map(|(g, r, _)| (g, r))
+        .collect();
+    let mut gears: Vec<i8> = all.iter().map(|c| c.0).collect();
+    gears.sort_unstable();
+    gears.dedup();
+    gears
+        .into_iter()
+        .filter_map(|gear| {
+            let mut rpm: Vec<f64> = all.iter().filter(|c| c.0 == gear).map(|c| c.1).collect();
+            Some(Usual {
+                gear,
+                count: rpm.len(),
+                min_rpm: rpm.iter().copied().fold(f64::INFINITY, f64::min),
+                max_rpm: rpm.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                median_rpm: median(&mut rpm)?,
+            })
+        })
+        .collect()
+}
+
+fn after(t: &LapTrace) -> Vec<(i8, f64)> {
+    let all = changes(t);
+    let mut gears: Vec<i8> = all.iter().map(|c| c.0).collect();
+    gears.sort_unstable();
+    gears.dedup();
+    gears
+        .into_iter()
+        .filter_map(|g| {
+            let mut v: Vec<f64> = all
+                .iter()
+                .filter(|c| c.0 == g)
+                .filter_map(|c| c.2)
+                .collect();
+            Some((g, median(&mut v)?))
+        })
+        .collect()
+}
+
+fn peak(t: &LapTrace) -> Option<Peak> {
+    let k = (0..t.rpm.len()).max_by_key(|&k| t.rpm[k])?;
+    Some(Peak {
+        rpm: f64::from(t.rpm[k]),
+        gear: *t.gear.get(k)?,
+        at_m: k as f64 * t.length_m / POINTS as f64,
+    })
 }
 
 /// The changes up of `laps[lap]` against the reference `laps[0]`, with
@@ -162,6 +320,9 @@ pub fn gearing(laps: &[&LapData], lap: usize, pool: Option<(&str, &[LapTrace])>)
     Some(Shifts {
         gearing: vr_engine::gearing(&traces, a, reference)?,
         laps: traces.len(),
+        usual: usual(&traces),
+        after: after(a),
+        peak: peak(a),
     })
 }
 
@@ -229,6 +390,81 @@ mod tests {
     }
 
     #[test]
+    fn a_change_up_is_off_its_usual_past_the_margin_and_enough_changes() {
+        let u = Usual {
+            gear: 3,
+            count: USUAL_COUNT,
+            median_rpm: 8000.0,
+            min_rpm: 7900.0,
+            max_rpm: 8100.0,
+        };
+        assert_eq!(off_usual(7850.0, &u), Some(-150.0));
+        assert_eq!(off_usual(7851.0, &u), None);
+        assert_eq!(off_usual(8150.0, &u), Some(150.0));
+        assert_eq!(off_usual(8149.0, &u), None);
+        let few = Usual {
+            count: USUAL_COUNT - 1,
+            ..u
+        };
+        assert_eq!(off_usual(7000.0, &few), None);
+    }
+
+    #[test]
+    fn the_revs_after_a_change_are_the_lowest_in_the_next_gear() {
+        let mut t = trace(&lap(3000)).unwrap();
+        // The revs dip a point after the change, and a change back to
+        // 2nd at once is not 3rd.
+        t.rpm[501] = 4100;
+        assert_eq!(changes(&t), vec![(2, 4499.0, Some(4100.0))]);
+        t.gear[501] = 2;
+        t.gear[502] = 2;
+        t.gear[503] = 2;
+        assert_eq!(changes(&t)[0], (2, 4499.0, Some(4500.0)));
+        let mut skip = trace(&lap(3000)).unwrap();
+        skip.gear[500..].fill(4);
+        assert!(
+            changes(&skip).is_empty(),
+            "2nd to 4th is no change up a gear"
+        );
+        // Points past the end are none.
+        let mut end = trace(&lap(3000)).unwrap();
+        end.gear = vec![2; POINTS];
+        end.gear[POINTS - 1] = 3;
+        assert_eq!(
+            changes(&end),
+            vec![(2, end.rpm[POINTS - 2].into(), Some(4999.0))]
+        );
+        assert!(after(&end).iter().all(|a| a.0 == 2));
+    }
+
+    #[test]
+    fn the_usual_of_a_gear_is_over_every_change_of_the_laps() {
+        let mut a = trace(&lap(3000)).unwrap();
+        let mut b = a.clone();
+        b.rpm = b.rpm.iter().map(|r| r + 100).collect();
+        let c = {
+            let mut c = a.clone();
+            c.rpm = c.rpm.iter().map(|r| r + 300).collect();
+            c
+        };
+        a.lap = 1;
+        b.lap = 2;
+        let u = usual(&[a, b, c]);
+        assert_eq!(
+            u,
+            vec![Usual {
+                gear: 2,
+                count: 3,
+                median_rpm: 4599.0,
+                min_rpm: 4499.0,
+                max_rpm: 4799.0,
+            }]
+        );
+        assert_eq!(median(&mut [1.0, 4.0, 2.0, 3.0]), Some(2.5));
+        assert_eq!(median(&mut []), None);
+    }
+
+    #[test]
     fn a_change_up_is_early_or_late_past_the_margin() {
         assert_eq!(early_rpm(&shift(7000.0, Some(7150.0))), Some(150.0));
         assert_eq!(early_rpm(&shift(7000.0, Some(7149.0))), None);
@@ -290,6 +526,34 @@ mod tests {
         b.lap = 5;
         let read = gearing(&[&a, &b], 1, None).unwrap();
         assert_eq!(read.laps, 2);
+        assert_eq!(
+            read.usual,
+            vec![Usual {
+                gear: 2,
+                count: 2,
+                median_rpm: 4499.0,
+                min_rpm: 4499.0,
+                max_rpm: 4499.0,
+            }]
+        );
+        // The revs just after, in 3rd: the lowest of the next points.
+        assert_eq!(read.after, vec![(2, 4500.0)]);
+        assert_eq!(read.after(2), Some(4500.0));
+        assert_eq!(read.after(3), None);
+        assert_eq!(read.usual(2).map(|u| u.count), Some(2));
+        assert!(read.usual(3).is_none());
+        assert_eq!(
+            read.peak,
+            Some(Peak {
+                rpm: 4999.0,
+                gear: 3,
+                at_m: 999.0
+            })
+        );
+        assert!(read.to_text().starts_with(
+            "laps read: 2 | usual: 2->3 median 4499 rpm (4499-4499, 2 changes) | \
+             after: 2->3 lands at 4500 rpm | highest 4999 rpm in gear 3 at 999 m | changes up:"
+        ));
         let g = read.gearing;
         assert_eq!(g.shifts.len(), 1);
         let s = &g.shifts[0];

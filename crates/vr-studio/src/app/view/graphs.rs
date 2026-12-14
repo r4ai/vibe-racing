@@ -606,6 +606,9 @@ impl App {
                         .iter()
                         .enumerate()
                         .fold(row![].spacing(6), |f, (k, m)| {
+                            // Each lap's figure after its name: no row of
+                            // bare "なし なし".
+                            let f = f.push(text(v.names[k].clone()).size(scale::NOTE).style(muted));
                             // Nothing slides: said so, not "-0 m".
                             let t = match m[j] {
                                 Some(m) if m > 0.0 => format!("{m:.0} m"),
