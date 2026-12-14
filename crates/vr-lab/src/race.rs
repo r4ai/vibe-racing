@@ -110,6 +110,9 @@ pub struct RivalLap {
     pub lap: i32,
     pub mine_s: Option<f64>,
     pub theirs_s: Option<f64>,
+    /// Behind them at the line, seconds (− ahead): when each crossed it
+    /// at the end of the lap.
+    pub gap_s: f64,
     /// Both laps are pace: the player's by [`crate::sheet::counts`], the
     /// other's not the first, not in or out of the pits, no flag, valid.
     pub counted: bool,
@@ -146,6 +149,7 @@ pub fn rival(r: &SessionRecord, number: &str) -> Option<Rival> {
                 lap: l.lap,
                 mine_s: l.time_s,
                 theirs_s: car.laps[k].time_s,
+                gap_s: l.session_time_s - car.laps[k].session_time_s,
                 counted: theirs(k) && m,
             })
         })
@@ -175,14 +179,14 @@ pub fn rival(r: &SessionRecord, number: &str) -> Option<Rival> {
 }
 
 impl Rival {
-    /// As told: `#7 Rossi とのペース: +0.214 s/周（両方数えた 12 周）· ベスト差 +0.100 s`.
+    /// As told: `#7 Rossi とのペース: +0.214 s/周（比較 12 周）· 比較周のベスト差 +0.100 s`.
     pub fn told(&self) -> String {
         let pace = self.pace_s.map_or("--".into(), |p| format!("{p:+.3} s/周"));
         let best = self
             .best_s
-            .map_or(String::new(), |b| format!("· ベスト差 {b:+.3} s"));
+            .map_or(String::new(), |b| format!("· 比較周のベスト差 {b:+.3} s"));
         format!(
-            "#{} {} とのペース: {pace}（両方数えた {} 周、+ は自分が遅い）{best}",
+            "#{} {} とのペース: {pace}（比較 {} 周、+ は自分が遅い）{best}",
             self.number, self.driver, self.counted
         )
     }
@@ -883,13 +887,19 @@ pub(crate) mod tests {
             (v.laps[1].mine_s, v.laps[1].theirs_s),
             (Some(90.5), Some(90.0))
         );
+        r.laps[1].session_time_s = 181.5;
+        assert_eq!(
+            rival(&r, "7").unwrap().laps[1].gap_s,
+            1.5,
+            "behind at the line"
+        );
         assert_eq!(
             (v.pace_s, v.counted, v.best_s),
             (Some(0.125), 2, Some(0.25))
         );
         assert_eq!(
             v.told(),
-            "#7 Rossi とのペース: +0.125 s/周（両方数えた 2 周、+ は自分が遅い）· ベスト差 +0.250 s"
+            "#7 Rossi とのペース: +0.125 s/周（比較 2 周、+ は自分が遅い）· 比較周のベスト差 +0.250 s"
         );
         // Their stop: in and out laps are not pace.
         r.others[0].laps[1].pit = true;
@@ -897,7 +907,7 @@ pub(crate) mod tests {
         assert_eq!((v.pace_s, v.counted, v.best_s), (None, 0, None));
         assert_eq!(
             v.told(),
-            "#7 Rossi とのペース: --（両方数えた 0 周、+ は自分が遅い）"
+            "#7 Rossi とのペース: --（比較 0 周、+ は自分が遅い）"
         );
         // A lap without their time is not pace.
         r.others[0].laps[1].pit = false;

@@ -43,7 +43,8 @@ impl App {
             Some(n) => format!("セットアップ「{n}」"),
             None => "セットアップ".to_string(),
         };
-        let vs = self.versus();
+        let vs_name = self.versus();
+        let vs = vs_name.as_str();
         let mut items = column![scale::title(title)].spacing(2);
         if let Some(runs) = self.runs_block() {
             items = items.push(runs).push(Space::new().height(8));
@@ -51,7 +52,9 @@ impl App {
         if let Some(p) = &self.previous {
             let changed = rows.iter().filter(|r| r.before.is_some()).count();
             let best = |r: &SessionRecord| vr_lab::race::best_lap(r);
+            // The table of the runs says the bests already: once is enough.
             let result = match (best(p), best(r)) {
+                _ if !self.outing_lines().is_empty() => String::new(),
                 (Some(a), Some(b)) if (b - a).abs() < 0.0005 => {
                     format!("ベスト {}（{vs}と同じ）", fmt_lap(b))
                 }
@@ -232,7 +235,8 @@ impl App {
         .spacing(10)
         .align_y(Center);
         let lines = self.outing_lines();
-        let vs = self.versus();
+        let vs_name = self.versus();
+        let vs = vs_name.as_str();
         let table = (!lines.is_empty()).then(|| {
             let cell = |t: String, w: f32| {
                 text(t)
@@ -243,7 +247,7 @@ impl App {
             };
             let header = row![
                 Space::new().width(150),
-                text(vs)
+                text(vs.to_string())
                     .size(scale::NOTE)
                     .style(muted)
                     .width(88)
@@ -262,7 +266,13 @@ impl App {
             .spacing(8);
             lines.iter().fold(column![header].spacing(2), |c, l| {
                 let p = l.places;
-                let show = |v: Option<f64>| v.map_or("--".into(), |v| format!("{v:.p$}"));
+                // Lap times as the timing screens write them.
+                let lap = l.unit == "s" && l.values.iter().flatten().any(|v| *v >= 60.0);
+                let show = |v: Option<f64>| {
+                    v.map_or("--".into(), |v| {
+                        if lap { fmt_lap(v) } else { format!("{v:.p$}") }
+                    })
+                };
                 let (a, b) = (l.values[0], l.values[1]);
                 let diff = a.zip(b).map(|(a, b)| b - a);
                 let d = cell(
@@ -286,7 +296,7 @@ impl App {
                     }
                     _ => d.style(muted),
                 };
-                let unit = if l.unit.is_empty() {
+                let unit = if l.unit.is_empty() || lap {
                     String::new()
                 } else {
                     format!(" {}", l.unit)

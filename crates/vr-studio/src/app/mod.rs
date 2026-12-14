@@ -1122,12 +1122,28 @@ impl App {
         vr_lab::race::rival(self.record.as_ref()?, self.rival.as_deref()?)
     }
 
-    /// What the run compared with is called: the last before, or one
-    /// picked.
-    pub fn versus(&self) -> &'static str {
+    /// The laps shown as the screen names them; this run's as 今回 L3
+    /// when a lap of another run is beside them.
+    pub fn lap_names(&self, keys: &[Key]) -> Vec<String> {
+        let mine = |k: &Key| self.record.as_ref().is_some_and(|r| r.id == k.session);
+        let mixed = keys.iter().any(|k| !mine(k));
+        keys.iter()
+            .map(|k| {
+                if mixed && mine(k) {
+                    format!("今回 L{}", k.lap)
+                } else {
+                    self.lap_label(k)
+                }
+            })
+            .collect()
+    }
+
+    /// What the run compared with is called: 前回 for the last before,
+    /// else when it began (`12/10 14:40`).
+    pub fn versus(&self) -> String {
         match (&self.previous, &self.default_previous) {
-            (Some(p), Some(d)) if p.id != *d => "比べた走行",
-            _ => "前回",
+            (Some(p), Some(d)) if p.id != *d => view::short_time(p.started_ms),
+            _ => "前回".into(),
         }
     }
 
@@ -2641,7 +2657,7 @@ impl App {
                 Some((r.segment.from_m, r.segment.to_m, Color { a: strength, ..c }))
             })
             .collect();
-        let names = keys.iter().map(|k| self.lap_label(k)).collect();
+        let names = self.lap_names(&keys);
         let adjustments = match &self.record {
             Some(r) => keys
                 .iter()

@@ -106,7 +106,7 @@ fn lab_commands_print_the_kept_race() {
     // The laps against another car of the race.
     assert_eq!(
         out(dir, &["rival", ID, "2"]),
-        "#2 A. Senna とのペース: -0.350 s/周（両方数えた 1 周、+ は自分が遅い）· ベスト差 -0.350 s\n\
+        "#2 A. Senna とのペース: -0.350 s/周（比較 1 周、+ は自分が遅い）· 比較周のベスト差 -0.350 s\n\
          L1 1:29.383 1:30.167 -0.783 ·\n\
          L2 1:29.567 1:30.150 -0.583 ·\n\
          L3 1:29.750 1:30.100 -0.350\n"
@@ -143,7 +143,7 @@ fn lab_commands_print_the_kept_race() {
     assert_eq!(
         out(dir, &["targets", ID]),
         format!(
-            "no targets\nset after {OLD}:\n- T1 を奥へ → T1 19.249 → 19.249 s（0.000）差はばらつきの内\n- ブレーキ → コーナーの名前なし\n"
+            "no targets\nset after {OLD}:\n- T1 を奥へ → T1 19.249 → 19.249 s（0.000）ばらつきの範囲内\n- ブレーキ → コーナーの名前なし\n"
         )
     );
     let json = out(dir, &["--format", "json", "targets", ID]);

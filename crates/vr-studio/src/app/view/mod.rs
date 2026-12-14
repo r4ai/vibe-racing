@@ -171,7 +171,7 @@ pub(super) fn read_as<'a>(
 }
 
 /// A legend's entry: a short line in the series' color, then its name.
-pub(super) fn swatch<'a>(color: Color, name: &'a str) -> Element<'a, Message> {
+pub(super) fn swatch<'a>(color: Color, name: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     key(color, name, (12.0, 2.0, 0.0))
 }
 
@@ -197,7 +197,11 @@ pub(super) fn dot<'a>(color: Color, name: &'a str) -> Element<'a, Message> {
     key(color, name, (6.0, 6.0, 3.0))
 }
 
-fn key<'a>(color: Color, name: &'a str, (w, h, round): (f32, f32, f32)) -> Element<'a, Message> {
+fn key<'a>(
+    color: Color,
+    name: impl text::IntoFragment<'a>,
+    (w, h, round): (f32, f32, f32),
+) -> Element<'a, Message> {
     row![
         container(Space::new().width(w).height(h)).style(move |_: &Theme| container::Style {
             background: Some(color.into()),

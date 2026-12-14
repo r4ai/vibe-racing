@@ -1535,7 +1535,11 @@ fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
     assert_eq!(app.previous.as_ref().unwrap().id, "earlier");
     assert!(app.previous_sheet.is_none(), "read again");
     assert!(app.outing_lines().is_empty());
-    assert_eq!(app.versus(), "比べた走行", "not the last before");
+    assert_eq!(
+        app.versus(),
+        super::view::short_time(app.previous.as_ref().unwrap().started_ms),
+        "not the last before: when it began"
+    );
     app.default_previous = Some("earlier".into());
     assert_eq!(app.versus(), "前回");
 
@@ -2893,7 +2897,7 @@ fn what_to_try_next_run_is_read_against_it() {
     assert_eq!(v, [Some(Verdict::Faster), Some(Verdict::Same)]);
     assert!(
         app.brief("?").contains(
-            "前回決めた課題と結果（コーナーの平均、ばらつきの内なら差なし）:\n- T1 を奥へ → T1 10.500 → 10.000 s（-0.500）速くなった\n"
+            "前回決めた課題と結果（コーナーの平均、ばらつきの範囲内なら差なし）:\n- T1 を奥へ → T1 10.500 → 10.000 s（-0.500）速くなった\n"
         ),
         "{}",
         app.brief("?")
@@ -2940,6 +2944,9 @@ fn the_best_of_another_run_is_the_reference() {
     let v = app.view.clone().unwrap();
     let when = format!("{} L{lap}", super::view::short_time(older.started_ms));
     assert_eq!(v.names[0], when);
+    assert_eq!(v.names[1], format!("今回 L{}", mine[0].lap));
+    let alone: Vec<String> = mine.iter().map(|k| format!("L{}", k.lap)).collect();
+    assert_eq!(app.lap_names(&mine), alone, "this run alone");
     app.default_previous = Some(ID.into());
     assert_eq!(app.lap_label(&reference), format!("前回 L{lap}"));
     app.runs_like.clear();

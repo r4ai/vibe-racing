@@ -103,24 +103,55 @@ impl App {
         let label = |t: &str| text(t.to_string()).size(scale::NOTE).style(muted).width(72);
         // A line a kind, the items side by side: two lines at most.
         let mut lines = column![].spacing(2);
+        // A press on a target: the graphs on its corner, on the lap
+        // fastest there.
+        let names = self.sheet.as_ref().map_or(&[][..], |s| &s.corner_names[..]);
+        let to_corner = |k: Option<usize>| -> Option<Message> {
+            let s = self.sheet.as_ref()?;
+            let k = k?;
+            let lap = s
+                .rows
+                .iter()
+                .filter(|r| r.clean)
+                .filter_map(|r| Some((r.lap, r.corners.get(k).copied().flatten()?)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))?
+                .0;
+            self.corner_stretch(s, lap, k, false)
+        };
+        let target = |t: &str| -> Element<'a, Message> {
+            let shown = text(t.to_string()).size(scale::BODY);
+            match to_corner(vr_lab::targets::corner_in(t, names)) {
+                Some(m) => tooltip(
+                    iced::widget::mouse_area(shown)
+                        .interaction(iced::mouse::Interaction::Pointer)
+                        .on_press(m),
+                    "押すとそのコーナーをグラフで",
+                )
+                .into(),
+                None => shown.into(),
+            }
+        };
         let mut before = row![].spacing(24).align_y(Center);
         for f in &follow {
-            let mut r = row![text(f.target.clone()).size(scale::BODY)]
-                .spacing(6)
-                .align_y(Center);
+            let mut r = row![target(&f.target)].spacing(6).align_y(Center);
             r = match (&f.corner, f.before_s.zip(f.now_s), f.verdict) {
+                // Within the spread the change says nothing: no figure.
+                (Some(c), _, Some(vr_lab::targets::Verdict::Same)) => r.push(
+                    text(format!("{c} {}", vr_lab::targets::Verdict::Same.label()))
+                        .size(scale::BODY)
+                        .style(muted),
+                ),
                 (Some(c), Some((b, n)), Some(v)) => {
                     let d = n - b;
-                    let shown = text(format!(
-                        "{c} {} s {}",
-                        vr_lab::targets::signed(d),
-                        v.label()
-                    ))
-                    .size(scale::BODY);
-                    r.push(match v {
-                        vr_lab::targets::Verdict::Same => shown.style(muted),
-                        _ => shown.color(crate::palette::gain(d)),
-                    })
+                    r.push(
+                        text(format!(
+                            "{c} {} s {}",
+                            vr_lab::targets::signed(d),
+                            v.label()
+                        ))
+                        .size(scale::BODY)
+                        .color(crate::palette::gain(d)),
+                    )
                 }
                 (Some(c), ..) => r.push(
                     text(format!("{c} の時間なし"))
@@ -143,7 +174,7 @@ impl App {
         for (k, t) in self.targets.iter().enumerate() {
             next = next.push(
                 row![
-                    text(t.clone()).size(scale::BODY),
+                    target(t),
                     tooltip(
                         icon_button(lucide::X)
                             .variant(Variant::Ghost)

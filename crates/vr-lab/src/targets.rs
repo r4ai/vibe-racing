@@ -99,7 +99,7 @@ impl Verdict {
     pub fn label(self) -> &'static str {
         match self {
             Verdict::Faster => "速くなった",
-            Verdict::Same => "差はばらつきの内",
+            Verdict::Same => "ばらつきの範囲内",
             Verdict::Slower => "遅くなった",
         }
     }
@@ -272,7 +272,7 @@ mod tests {
         );
         assert_eq!(
             f[2].told(),
-            "T10 で踏む → T10 20.000 → 19.750 s（-0.250）差はばらつきの内"
+            "T10 で踏む → T10 20.000 → 19.750 s（-0.250）ばらつきの範囲内"
         );
         assert_eq!(f[3].told(), "ブレーキ → コーナーの名前なし");
         // Exactly the spread: within it. No spread known: any change counts.
@@ -294,14 +294,14 @@ mod tests {
         assert_eq!(f[0].verdict, Some(Verdict::Same));
         assert_eq!(
             f[0].told(),
-            "T1 を奥へ → T1 0.000 → 0.001 s（+0.001）差はばらつきの内"
+            "T1 を奥へ → T1 0.000 → 0.001 s（+0.001）ばらつきの範囲内"
         );
         let f = follow(&t[..1], &names(), &zero, &run(vec![Some(TIMED_S)]), &[]);
         assert_eq!(f[0].verdict, Some(Verdict::Slower));
         let f = follow(&t[..1], &names(), &zero, &run(vec![Some(-0.0004)]), &[]);
         assert_eq!(
             f[0].told(),
-            "T1 を奥へ → T1 0.000 → -0.000 s（0.000）差はばらつきの内"
+            "T1 を奥へ → T1 0.000 → -0.000 s（0.000）ばらつきの範囲内"
         );
         // The corner without a time now.
         let f = follow(&t[..1], &names(), &before, &run(vec![None]), &[]);
@@ -314,6 +314,6 @@ mod tests {
         let labels: Vec<&str> = [Verdict::Faster, Verdict::Same, Verdict::Slower]
             .map(Verdict::label)
             .to_vec();
-        assert_eq!(labels, ["速くなった", "差はばらつきの内", "遅くなった"]);
+        assert_eq!(labels, ["速くなった", "ばらつきの範囲内", "遅くなった"]);
     }
 }

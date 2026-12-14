@@ -3,6 +3,9 @@
 use super::*;
 use iced::widget::column;
 
+/// The car compared with, on the gaps chart.
+const RIVAL: Color = crate::palette::FINE;
+
 impl App {
     pub(super) fn race_view(&self) -> Element<'_, Message> {
         let Some(r) = &self.record else {
@@ -158,10 +161,12 @@ impl App {
             .align_y(Center);
             let line = container(line).padding([2, 6]).style(move |theme: &Theme| {
                 let p = shadcn_iced::tokens(theme).palette;
+                // The player filled; the car compared with outlined.
                 container::Style {
-                    background: (s.is_player || picked)
-                        .then(|| if picked { p.secondary } else { p.accent }.into()),
-                    border: iced::border::rounded(4),
+                    background: s.is_player.then(|| p.accent.into()),
+                    border: iced::border::rounded(4)
+                        .width(if picked { 1.0 } else { 0.0 })
+                        .color(p.foreground),
                     ..Default::default()
                 }
             });
@@ -183,19 +188,23 @@ impl App {
         // As on the run sheet: the laps as tall as they are, the chart
         // the rest; a long race scrolls its laps.
         let many = log.len() > 14;
+        let rival_name = rival
+            .as_ref()
+            .map(|v| format!("#{} との差（+ は後ろ）", v.number));
         let points = ahead.iter().chain(&behind).map(Vec::len).sum::<usize>();
         let gaps = (points > 2).then(|| {
             // A line a run, broken where the car ahead or behind changes:
             // up to RUNS each, the ones past it joined to the last.
             const RUNS: usize = 12;
             const COLORS: [Color; 2] = [crate::palette::MARK, crate::palette::LAPS[2]];
-            const EACH: [Color; 2 * RUNS] = {
-                let mut c = [COLORS[0]; 2 * RUNS];
+            const EACH: [Color; 2 * RUNS + 1] = {
+                let mut c = [COLORS[0]; 2 * RUNS + 1];
                 let mut i = RUNS;
                 while i < 2 * RUNS {
                     c[i] = COLORS[1];
                     i += 1;
                 }
+                c[2 * RUNS] = RIVAL;
                 c
             };
             let fit = |mut runs: Vec<Vec<(f64, f64)>>| {
@@ -210,11 +219,16 @@ impl App {
             };
             let mut series = fit(ahead);
             series.extend(fit(behind));
+            // The car compared with: behind it (+) or ahead (−) at each line.
+            series.push(rival.as_ref().map_or_else(Vec::new, |v| {
+                v.laps.iter().map(|l| (f64::from(l.lap), l.gap_s)).collect()
+            }));
             column![
                 row![
                     scale::title("差の推移"),
                     swatch(COLORS[0], "前の車"),
                     swatch(COLORS[1], "後ろの車"),
+                    rival_name.clone().map(|n| swatch(RIVAL, n)),
                 ]
                 .spacing(16)
                 .align_y(Center),
@@ -224,7 +238,7 @@ impl App {
                     x: ("周".into(), ""),
                     y: ("差".into(), "s"),
                     same_scale: false,
-                    joined: 2 * RUNS,
+                    joined: 2 * RUNS + 1,
                     from_zero: true,
                     band: None,
                     span: None,
@@ -269,12 +283,12 @@ impl App {
                                 .font(font::semibold()),
                             text("ペース差").size(scale::NOTE).style(muted),
                             text(pace).size(scale::BODY).font(font::mono()),
-                            text("ベスト差").size(scale::NOTE).style(muted),
+                            text("比較周のベスト差").size(scale::NOTE).style(muted),
                             text(best).size(scale::BODY).font(font::mono()),
-                            text(format!("両方数えた {} 周", v.counted))
+                            text(format!("比較 {} 周", v.counted))
                                 .size(scale::NOTE)
                                 .style(muted),
-                            button("やめる")
+                            button("外す")
                                 .variant(Variant::Ghost)
                                 .size(button::Size::Sm)
                                 .on_press(Message::Rival(None)),
@@ -293,7 +307,7 @@ impl App {
                 column![
                     row![
                         scale::title("最終順位"),
-                        read_as("車を押して比べる", "押した車の周ごとのタイムと差を左の表に並べます。もう一度押すとやめます"),
+                        read_as("車を押して比べる", "押した車の周ごとのタイムと差を左の表に並べます。もう一度押すと外します"),
                     ]
                     .spacing(12)
                     .align_y(Center),
