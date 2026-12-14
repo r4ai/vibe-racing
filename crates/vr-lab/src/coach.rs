@@ -213,6 +213,22 @@ fn sheet(out: &mut String, s: &Sheet) {
             p.spread_s
         ));
     }
+    // Where the counted laps leave time on average, the most first: what
+    // the run sheet's corner table shows.
+    let mut losses: Vec<(&String, f64)> = s
+        .corner_names
+        .iter()
+        .zip(crate::sheet::corner_losses(s))
+        .filter_map(|(n, l)| Some((n, l?)))
+        .collect();
+    losses.sort_by(|a, b| b.1.total_cmp(&a.1));
+    if !losses.is_empty() {
+        let each: Vec<String> = losses.iter().map(|(n, l)| format!("{n} {l:.3}")).collect();
+        out.push_str(&format!(
+            "コーナーごとの平均との差（数えた周の平均 − 最速、秒、大きい順。区間は前のコーナーの出口から）: {}\n",
+            each.join("、")
+        ));
+    }
     let skip = s.rows.len().saturating_sub(SHEET_LAPS);
     for r in s.rows.iter().skip(skip) {
         let sectors: Vec<String> = r
@@ -444,5 +460,56 @@ mod tests {
              \n\
              質問: ?\n"
         );
+    }
+
+    #[test]
+    fn the_brief_names_where_the_laps_leave_time() {
+        let corners = |l: i32, a: f64, b: f64| SheetRow {
+            lap: l,
+            time_s: Some(90.0),
+            gap_s: None,
+            sectors: vec![],
+            corners: vec![Some(a), Some(b)],
+            top_kmh: None,
+            min_kmh: None,
+            full_throttle: None,
+            braking: None,
+            coasting: None,
+            fuel_l: None,
+            tyres_c: None,
+            pressures_kpa: None,
+            pit: false,
+            invalid: false,
+            caution: false,
+            incident: false,
+            first: false,
+            clean: true,
+        };
+        let mut sheet = crate::sheet::of(
+            "s",
+            vec![
+                corners(1, 1.0, 1.0),
+                corners(2, 10.0, 20.5),
+                corners(3, 10.25, 20.0),
+            ],
+        );
+        sheet.corner_names = vec!["T1".into(), "T2".into()];
+        let c = Context {
+            session: "s",
+            sheet: Some(&sheet),
+            ..Default::default()
+        };
+        let b = brief(&c, "?");
+        assert!(
+            b.contains("（数えた周の平均 − 最速、秒、大きい順。区間は前のコーナーの出口から）: T2 0.250、T1 0.125\n"),
+            "{b}"
+        );
+        sheet.corner_names.clear();
+        let c = Context {
+            session: "s",
+            sheet: Some(&sheet),
+            ..Default::default()
+        };
+        assert!(!brief(&c, "?").contains("平均との差"));
     }
 }
