@@ -55,7 +55,17 @@ impl App {
                     } else {
                         format!(" {}", l.unit)
                     };
-                    format!("{}{unit}: {} → {}", l.label, v(l.values[0]), v(l.values[1]))
+                    // A time's change said, or that it is inside the spread.
+                    let verdict = l
+                        .verdict(0, 1)
+                        .filter(|_| l.diff(0, 1).is_some_and(|d| d != 0.0))
+                        .map_or(String::new(), |v| format!("（{}）", v.label()));
+                    format!(
+                        "{}{unit}: {} → {}{verdict}",
+                        l.label,
+                        v(l.values[0]),
+                        v(l.values[1])
+                    )
                 })
                 .collect(),
             gearing: self.view.as_ref().and_then(|v| v.gearing.as_ref()),

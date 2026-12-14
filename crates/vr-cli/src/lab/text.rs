@@ -96,9 +96,9 @@ pub(super) fn sheet_text(s: &vr_lab::Sheet) -> String {
     out
 }
 
-/// Columns added to the sheet, a line each: `T1 速度 最小 (km/h): 2 81 · 3 80`.
 /// Runs side by side: the sessions, then a line a figure, each run's
-/// value in order.
+/// value in order. Two runs: a time's change from the second (the older)
+/// to the first is told, or said to be inside the laps' spread.
 pub(super) fn outings_text(ids: &[String], lines: &[vr_lab::outing::Line]) -> String {
     let mut out = format!("runs {}\n", ids.join(" | "));
     for l in lines {
@@ -108,7 +108,18 @@ pub(super) fn outings_text(ids: &[String], lines: &[vr_lab::outing::Line]) -> St
         } else {
             format!(" {}", l.unit)
         };
-        out.push_str(&format!("{}{unit}: {}\n", l.label, values.join(" | ")));
+        let verdict = match l.values.len() {
+            2 => l
+                .verdict(1, 0)
+                .filter(|_| l.diff(0, 1).is_some_and(|d| d != 0.0))
+                .map_or(String::new(), |v| format!("（{}）", v.label())),
+            _ => String::new(),
+        };
+        out.push_str(&format!(
+            "{}{unit}: {}{verdict}\n",
+            l.label,
+            values.join(" | ")
+        ));
     }
     out
 }

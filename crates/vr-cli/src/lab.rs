@@ -1286,6 +1286,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn two_runs_tell_a_change_of_time_or_that_it_is_inside_the_spread() {
+        let line = |label: &str, values: [f64; 2], lower_better, noise| vr_lab::outing::Line {
+            label: label.into(),
+            unit: "s",
+            values: values.map(Some).to_vec(),
+            places: 3,
+            lower_better,
+            noise,
+        };
+        let lines = [
+            line("ベスト", [89.5, 90.0], true, Some(0.2)),
+            line("T1", [10.0, 10.1], true, Some(0.2)),
+            line("T2", [10.0, 10.0], true, None),
+            line("気温", [21.0, 22.0], false, None),
+        ];
+        let ids = ["now".to_string(), "then".to_string()];
+        assert_eq!(
+            outings_text(&ids, &lines),
+            "runs now | then\n\
+             ベスト s: 89.500 | 90.000（速くなった）\n\
+             T1 s: 10.000 | 10.100（ばらつきの範囲内）\n\
+             T2 s: 10.000 | 10.000\n\
+             気温 s: 21.000 | 22.000\n"
+        );
+        // More than two runs: figures only.
+        let mut three = lines[0].clone();
+        three.values.push(Some(91.0));
+        assert_eq!(
+            outings_text(&ids, &[three]),
+            "runs now | then\nベスト s: 89.500 | 90.000 | 91.000\n"
+        );
+    }
+
+    #[test]
     fn laps_are_compared_over_two_metres_at_least() {
         let lap = |end: f64| lap::LapData {
             session: "s".into(),

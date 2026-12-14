@@ -431,6 +431,7 @@ mod tests {
             fade_s: None,
             spread_s: None,
             corners_s: corners,
+            corner_spread_s: Vec::new(),
             tyres_c: None,
             pressures_kpa: None,
             air_c: None,

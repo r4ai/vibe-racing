@@ -2,6 +2,7 @@
 
 use super::*;
 use iced::widget::column;
+use vr_lab::targets::Verdict;
 
 impl App {
     pub(super) fn setup_view(&self) -> Element<'_, Message> {
@@ -235,11 +236,6 @@ impl App {
         .spacing(10)
         .align_y(Center);
         let lines = self.outing_lines();
-        let spread = self.corner_spread();
-        let names = self
-            .sheet
-            .as_ref()
-            .map_or_else(Vec::new, |s| s.corner_names.clone());
         let vs_name = self.versus();
         let vs = vs_name.as_str();
         let table = (!lines.is_empty()).then(|| {
@@ -279,7 +275,7 @@ impl App {
                     })
                 };
                 let (a, b) = (l.values[0], l.values[1]);
-                let diff = a.zip(b).map(|(a, b)| b - a);
+                let diff = l.diff(0, 1);
                 let d = cell(
                     diff.map_or(String::new(), |d| {
                         let t = format!("{d:+.p$}");
@@ -294,24 +290,23 @@ impl App {
                     }),
                     72.0,
                 );
-                // Times: faster green, slower red; other figures plain.
-                // A corner's change inside its spread this run is not read
-                // as one: grey, as on the corner row below.
-                let noise = names
-                    .iter()
-                    .position(|n| *n == l.label)
-                    .and_then(|k| spread.get(k).copied().flatten())
-                    .unwrap_or(0.0);
-                let d = match diff {
-                    Some(x)
-                        if l.lower_better
-                            && x.abs() >= 0.5 * 10f64.powi(-(p as i32))
-                            && x.abs() > noise =>
-                    {
+                // Times: faster green, slower red; other figures plain. A
+                // change inside how far the laps stray is not read as one:
+                // grey, and said so.
+                let verdict = l.verdict(0, 1);
+                let d = match (verdict, diff) {
+                    (Some(Verdict::Faster | Verdict::Slower), Some(x)) => {
                         d.color(crate::palette::gain(x))
                     }
                     _ => d.style(muted),
                 };
+                let within = (verdict == Some(Verdict::Same) && diff.is_some_and(|x| x != 0.0))
+                    .then(|| {
+                        tooltip(
+                            text("範囲内").size(scale::NOTE).style(muted),
+                            "ばらつきの範囲内: 周ごとの差より小さく、変化とは言えない",
+                        )
+                    });
                 let unit = if l.unit.is_empty() || lap {
                     String::new()
                 } else {
@@ -327,7 +322,9 @@ impl App {
                         cell(show(b), 88.0),
                         d,
                     ]
-                    .spacing(8),
+                    .push(within)
+                    .spacing(8)
+                    .align_y(Center),
                 )
             })
         });

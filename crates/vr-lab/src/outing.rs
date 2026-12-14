@@ -5,6 +5,7 @@
 use serde::Serialize;
 
 use crate::sheet::{Sheet, SheetRow};
+use crate::targets::Verdict;
 
 /// How many of a run's best counted laps its usual pace is read from.
 pub const BEST_OF: usize = 3;
@@ -28,6 +29,11 @@ pub struct Outing {
     /// corner columns; empty on a track without named corners.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub corners_s: Vec<Option<f64>>,
+    /// How far each corner's time strays lap to lap
+    /// ([`crate::pace::corner_spread`]); empty under
+    /// [`crate::pace::SPREAD_LAPS`] laps.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub corner_spread_s: Vec<Option<f64>>,
     /// Mean tyre temperatures (left front, right front, left rear, right
     /// rear) and pressures over the counted laps.
     pub tyres_c: Option<[f64; 4]>,
@@ -81,6 +87,7 @@ pub fn outing(s: &Sheet) -> Outing {
         fade_s: pace.as_ref().and_then(|p| p.fade_s),
         spread_s: pace.as_ref().map(|p| p.spread_s),
         corners_s,
+        corner_spread_s: crate::pace::corner_spread(&s.rows),
         tyres_c: wheels(&counted, |r| r.tyres_c),
         pressures_kpa: wheels(&counted, |r| r.pressures_kpa),
         air_c: s.air_c,
@@ -99,6 +106,46 @@ pub struct Line {
     pub places: usize,
     /// Lower is better (times): the best of the line is marked.
     pub lower_better: bool,
+    /// How far the figure strays lap to lap in the runs, the most of
+    /// them: a difference inside it is not read as one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub noise: Option<f64>,
+}
+
+impl Line {
+    /// Run `to` less run `from`, as the figures are written: two values
+    /// that read the same differ by nothing.
+    pub fn diff(&self, from: usize, to: usize) -> Option<f64> {
+        let scale = 10f64.powi(self.places as i32);
+        let at = |k: usize| {
+            self.values
+                .get(k)
+                .copied()
+                .flatten()
+                .map(|v| (v * scale).round())
+        };
+        Some((at(to)? - at(from)?) / scale)
+    }
+
+    /// What the change from run `from` to run `to` says, for a time:
+    /// inside the noise, or too small to write, [`Verdict::Same`].
+    pub fn verdict(&self, from: usize, to: usize) -> Option<Verdict> {
+        if !self.lower_better {
+            return None;
+        }
+        let d = self.diff(from, to)?;
+        Some(if d == 0.0 || d.abs() <= self.noise.unwrap_or(0.0) {
+            Verdict::Same
+        } else if d < 0.0 {
+            Verdict::Faster
+        } else {
+            Verdict::Slower
+        })
+    }
+}
+
+fn most(v: impl Iterator<Item = Option<f64>>) -> Option<f64> {
+    v.flatten().max_by(f64::total_cmp)
 }
 
 /// The runs side by side, a line a figure: the pace first, the
@@ -111,11 +158,19 @@ pub fn lines(runs: &[Outing], corners: &[String]) -> Vec<Line> {
         values: runs.iter().map(f).collect(),
         places,
         lower_better,
+        noise: None,
     };
+    let lap_noise = most(runs.iter().map(|o| o.spread_s));
     let mut out = vec![
         line("数えた周", "", 0, false, &|o| Some(o.laps as f64)),
-        line("ベスト", "s", 3, true, &|o| o.best_s),
-        line("上位3周の平均", "s", 3, true, &|o| o.best_of_s),
+        Line {
+            noise: lap_noise,
+            ..line("ベスト", "s", 3, true, &|o| o.best_s)
+        },
+        Line {
+            noise: lap_noise,
+            ..line("上位3周の平均", "s", 3, true, &|o| o.best_of_s)
+        },
         line("タイヤのたれ", "s/周", 2, true, &|o| o.fade_s),
         line("ばらつき", "s", 2, true, &|o| o.spread_s),
         line("気温", "°C", 0, false, &|o| o.air_c),
@@ -123,9 +178,15 @@ pub fn lines(runs: &[Outing], corners: &[String]) -> Vec<Line> {
         line("燃料（平均）", "L", 1, false, &|o| o.fuel_l),
     ];
     for (k, name) in corners.iter().enumerate() {
-        out.push(line(name, "s", 3, true, &|o| {
-            o.corners_s.get(k).copied().flatten()
-        }));
+        out.push(Line {
+            noise: most(
+                runs.iter()
+                    .map(|o| o.corner_spread_s.get(k).copied().flatten()),
+            ),
+            ..line(name, "s", 3, true, &|o| {
+                o.corners_s.get(k).copied().flatten()
+            })
+        });
     }
     let wheel_names = ["左前", "右前", "左後", "右後"];
     for (k, w) in wheel_names.iter().enumerate() {
@@ -238,6 +299,55 @@ mod tests {
         let none = outing(&sheet(vec![row(1, Some(80.0), false)]));
         assert_eq!((none.laps, none.best_s, none.tyres_c), (0, None, None));
         assert_eq!(none.corners_s, [None, None]);
+    }
+
+    #[test]
+    fn a_change_inside_the_spread_is_not_read_as_one() {
+        let a = outing(&sheet(vec![
+            row(2, Some(93.0), true),
+            row(3, Some(90.0), true),
+            row(4, Some(91.0), true),
+        ]));
+        let mut b = a.clone();
+        (b.best_s, b.best_of_s) = (Some(89.5), Some(91.5));
+        (b.spread_s, b.corner_spread_s) = (Some(0.25), vec![Some(0.5), None]);
+        b.corners_s = vec![Some(29.4), None];
+        let mut a2 = a.clone();
+        (a2.spread_s, a2.corner_spread_s) = (Some(0.5), vec![Some(0.25), None]);
+        a2.corners_s = vec![Some(30.0), None];
+        let l = lines(&[a2, b], &["T1".into(), "T2".into()]);
+        let get = |name: &str| l.iter().find(|l| l.label == name).unwrap();
+        // The most of the two runs' spreads.
+        assert_eq!(get("ベスト").noise, Some(0.5));
+        assert_eq!(get("T1").noise, Some(0.5));
+        assert_eq!(get("数えた周").noise, None);
+        // Half a second faster: at the spread, inside it.
+        assert_eq!(get("ベスト").verdict(0, 1), Some(Verdict::Same));
+        assert_eq!(get("ベスト").verdict(1, 0), Some(Verdict::Same));
+        // 0.6 s past a spread of 0.5: read, either way.
+        assert_eq!(get("T1").verdict(0, 1), Some(Verdict::Faster));
+        assert_eq!(get("T1").verdict(1, 0), Some(Verdict::Slower));
+        // Not a time: no verdict; a run without the figure, none.
+        assert_eq!(get("数えた周").verdict(0, 1), None);
+        assert_eq!(get("ベスト").verdict(0, 2), None);
+        let mut gone = get("ベスト").clone();
+        gone.values[0] = None;
+        assert_eq!(gone.verdict(0, 1), None);
+        // No noise: what reads the same is the same, a thousandth a change.
+        let mut fine = get("ベスト").clone();
+        fine.noise = None;
+        fine.values = vec![Some(90.0), Some(90.0004)];
+        assert_eq!(fine.verdict(0, 1), Some(Verdict::Same));
+        assert_eq!(fine.diff(0, 1), Some(0.0));
+        fine.values = vec![Some(90.0), Some(90.002)];
+        assert_eq!(fine.verdict(0, 1), Some(Verdict::Slower));
+        assert_eq!(fine.diff(0, 1), Some(0.002));
+        assert_eq!(fine.diff(1, 0), Some(-0.002));
+        // 3.0805 and 3.0814 both read 3.081.
+        fine.values = vec![Some(3.0806), Some(3.0814)];
+        assert_eq!(fine.diff(0, 1), Some(0.0));
+        fine.noise = Some(0.002);
+        assert_eq!(fine.verdict(0, 1), Some(Verdict::Same));
     }
 
     #[test]
