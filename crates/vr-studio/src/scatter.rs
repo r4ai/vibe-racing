@@ -425,6 +425,9 @@ mod tests {
     fn a_range_is_at_least_its_span() {
         assert_eq!(at_least((1021.0, 1022.0), Some(5.0)), (1019.0, 1024.0));
         assert_eq!(at_least((0.0, 5.0), Some(5.0)), (0.0, 5.0), "as wide");
+        // As wide, and left exactly as it is: widening it about its middle
+        // would move its ends by a rounding.
+        assert_eq!(at_least((0.1, 5.1), Some(5.0)), (0.1, 5.1));
         assert_eq!(at_least((0.0, 6.0), Some(5.0)), (0.0, 6.0));
         // Wider than the span by its difference, though not by its ratio.
         assert_eq!(at_least((10.0, 20.0), Some(5.0)), (10.0, 20.0));
