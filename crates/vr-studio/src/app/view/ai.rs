@@ -685,6 +685,7 @@ impl App {
                     marks: &[],
                     events: &[],
                     focus: None,
+                    notes: Vec::new(),
                     cache: &p.cache,
                     on: Box::new(move |i| Message::BoardGraph(pid.clone(), i)),
                     time: None,

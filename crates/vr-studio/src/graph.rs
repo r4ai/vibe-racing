@@ -73,6 +73,8 @@ pub struct Graph<'a, Message> {
     /// The place stepped to (a slide, a change up): shaded, or a line
     /// when it has no length, with where it stands among its kind.
     pub focus: Option<(f64, f64, &'a str)>,
+    /// What the driver said and where ([`vr_lab::notes`]).
+    pub notes: Vec<(f64, String)>,
     pub cache: &'a Cache,
     pub on: Box<dyn Fn(Interaction) -> Message + 'a>,
     /// The reference lap's time at each distance of the grid: drawn
@@ -701,6 +703,29 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         what.clone(),
                         Point::new(x + 3.0, first.y + 14.0),
                         amber,
+                        crate::scale::TICK,
+                    ));
+                }
+            }
+            for (at, what) in &self.notes {
+                if *at < self.window.0 || *at > self.window.1 {
+                    continue;
+                }
+                let x = axis.x(*at);
+                if let (Some(first), Some(last)) = (rects.first(), rects.last()) {
+                    let color = crate::palette::COLD;
+                    frame.stroke(
+                        &Path::line(Point::new(x, first.y), Point::new(x, last.y + last.height)),
+                        paint::dashed(
+                            Stroke::default()
+                                .with_color(paint::fade(color, 0.8))
+                                .with_width(1.0),
+                        ),
+                    );
+                    frame.fill_text(paint::text(
+                        what.clone(),
+                        Point::new(x + 3.0, first.y + 38.0),
+                        color,
                         crate::scale::TICK,
                     ));
                 }
@@ -1376,6 +1401,7 @@ mod tests {
             marks: &[],
             events: &[],
             focus: None,
+            notes: Vec::new(),
             cache: &cache,
             on: Box::new(Got::I),
             time: None,
@@ -1431,6 +1457,7 @@ mod tests {
             marks: &[],
             events: &[],
             focus: None,
+            notes: Vec::new(),
             cache: &cache,
             on: Box::new(Got::I),
             time: None,

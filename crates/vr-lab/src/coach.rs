@@ -49,6 +49,9 @@ pub struct Context<'a> {
     /// What the driver changed in the car on the laps compared:
     /// `L2 1234 m BB 56.5 → 56.0`.
     pub adjustments: Vec<String>,
+    /// What the driver said, with the corner where it was said:
+    /// `L3 1234 m（T3）アンダー 入口で逃げる` ([`crate::notes`]).
+    pub notes: Vec<String>,
     /// The changes up of the laps compared and where the next gear pulls
     /// harder ([`crate::shift::gearing`]).
     pub gearing: Option<&'a crate::shift::Shifts>,
@@ -156,6 +159,12 @@ pub fn brief(c: &Context, question: &str) -> String {
     if !c.adjustments.is_empty() {
         out.push_str("\n走行中の調整:\n");
         for l in &c.adjustments {
+            out.push_str(&format!("- {l}\n"));
+        }
+    }
+    if !c.notes.is_empty() {
+        out.push_str("\nドライバーのコメント（データと照らして答える）:\n");
+        for l in &c.notes {
             out.push_str(&format!("- {l}\n"));
         }
     }
@@ -416,6 +425,7 @@ mod tests {
                 "L5 1234 m BB 56.5 → 56.0".into(),
                 "L5 2000 m TC 3 → 4".into(),
             ],
+            notes: vec!["L3 1234 m（T3）アンダー 入口で逃げる".into()],
             screen: Some("グラフ"),
             dashboard: Some("a「T1」 · 並び a".into()),
         };
@@ -443,6 +453,9 @@ mod tests {
             走行中の調整:\n\
             - L5 1234 m BB 56.5 → 56.0\n\
             - L5 2000 m TC 3 → 4\n\
+            \n\
+            ドライバーのコメント（データと照らして答える）:\n\
+            - L3 1234 m（T3）アンダー 入口で逃げる\n\
             \n\
             ランシート（クリーンな周から）: ベスト 1:30.100 · 理論ベスト コーナー -- / セクター 1:29.900\n\
             ペース（ランシートと同じ数字を使う）: 燃料補正で 1 周 +0.16 秒（そのままなら +0.10 秒）· ばらつき 0.00 秒\n\

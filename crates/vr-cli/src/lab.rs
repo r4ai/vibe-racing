@@ -191,6 +191,19 @@ pub enum LabCmd {
         #[arg(long)]
         remove: Vec<String>,
     },
+    /// What the driver said about a session, at a place on a lap: kept a
+    /// note a line, the same notes the studio marks on its graphs.
+    Notes {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest).
+        session: String,
+        /// Keeps a note: `LAP METRES TAG TEXT`, the tag one of under,
+        /// over, traction, brake, other (`3 1234 under 入口で逃げる`).
+        #[arg(long)]
+        add: Vec<String>,
+        /// Forgets the note of this number (1 is the first listed).
+        #[arg(long)]
+        remove: Vec<usize>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -1013,6 +1026,35 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                         println!("{t}");
                     }
                 }
+            }
+        }
+        LabCmd::Notes {
+            session,
+            add,
+            remove,
+        } => {
+            let id = store.find(&session)?.id;
+            let mut notes = vr_lab::notes::load(store.dir(), &id).map_err(anyhow::Error::msg)?;
+            if !add.is_empty() || !remove.is_empty() {
+                for k in &remove {
+                    if *k == 0 || *k > notes.len() {
+                        bail!("no note {k}: there are {}", notes.len());
+                    }
+                }
+                let mut k = 0;
+                notes.retain(|_| {
+                    k += 1;
+                    !remove.contains(&k)
+                });
+                for a in &add {
+                    notes.push(vr_lab::notes::Note::parse(a).map_err(anyhow::Error::msg)?);
+                }
+                vr_lab::notes::save(store.dir(), &id, &notes)?;
+                vr_lab::notes::sort(&mut notes);
+            }
+            match fmt {
+                Format::Json => crate::out::json(&notes)?,
+                Format::Text => print!("{}", notes_text(&notes)),
             }
         }
     }

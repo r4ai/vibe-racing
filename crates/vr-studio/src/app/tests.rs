@@ -2654,3 +2654,129 @@ fn revs_against_speed_are_a_series_a_gear() {
     assert_eq!(left[0].0, 1);
     assert_eq!(left.iter().map(|(_, p)| p.len()).sum::<usize>(), total - 3);
 }
+
+#[test]
+fn the_driver_says_what_the_car_did_where() {
+    use vr_lab::notes::{Note, Tag};
+    let dir = tempfile::tempdir().unwrap();
+    keep(dir.path(), 3);
+    // A note kept before, read when the session opens.
+    vr_lab::notes::save(
+        dir.path(),
+        ID,
+        &[Note {
+            lap: 2,
+            at_m: 300.0,
+            tag: Tag::Brake,
+            text: "ロックしそう".into(),
+        }],
+    )
+    .unwrap();
+    let mut app = App::new(SessionStore::new(dir.path()));
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    let _ = app.update(Message::Opened(Ok(open_session(&app.store, ID).unwrap())));
+    settle(&mut app);
+    assert_eq!(app.notes.len(), 1);
+    let _ = app.update(Message::ShowStop(vec![key(3), key(2)], None));
+    settle(&mut app);
+    let _ = app.update(Message::Mode(Mode::Graphs));
+    // Nothing written: nothing kept.
+    let _ = app.update(Message::NoteAdd);
+    assert_eq!(app.notes.len(), 1);
+    // Written at the cursor, on the first lap shown.
+    let _ = app.update(Message::NoteOpen(true));
+    assert_eq!(app.note_draft.as_ref().map(|d| d.tag), Some(Tag::Under));
+    let _ = app.update(Message::NoteTag(Tag::Over));
+    let _ = app.update(Message::NoteText("  出口でリアが出る ".into()));
+    app.cursor = Some(812.6);
+    let _ = app.update(Message::NoteAdd);
+    assert_eq!(app.note_draft, None);
+    let want = Note {
+        lap: 3,
+        at_m: 813.0,
+        tag: Tag::Over,
+        text: "出口でリアが出る".into(),
+    };
+    assert_eq!(app.notes[1], want);
+    assert_eq!(
+        vr_lab::notes::load(dir.path(), ID).unwrap()[1],
+        want,
+        "kept"
+    );
+    // No cursor: the middle of the window. In lap order.
+    app.cursor = None;
+    app.window = (100.0, 300.0);
+    let _ = app.update(Message::NoteOpen(true));
+    let _ = app.update(Message::NoteAdd);
+    let laps: Vec<(i32, f64)> = app.notes.iter().map(|n| (n.lap, n.at_m)).collect();
+    assert_eq!(laps, [(2, 300.0), (3, 200.0), (3, 813.0)]);
+    assert_eq!(app.notes[1].tag, Tag::Under);
+    // Marked on the graphs: the laps shown only.
+    let marks = app.note_marks();
+    assert_eq!(marks.len(), 3);
+    assert_eq!(
+        marks[2],
+        (813.0, "L3 オーバー 出口でリアが出る".to_string())
+    );
+    assert_eq!(marks[1], (200.0, "L3 アンダー".to_string()));
+    // In the brief, with the stretch said in.
+    let brief = app.brief("どう？");
+    let v = app.view.as_ref().unwrap();
+    let at = match super::stretch_at(&v.marks, 813.0) {
+        Some(c) => format!("813 m（{c}）"),
+        None => "813 m ".into(),
+    };
+    assert!(
+        brief.contains(&format!("- L3 {at}オーバー 出口でリアが出る\n")),
+        "{brief}"
+    );
+    // Said in a stretch of the graphs: named.
+    app.view.as_mut().unwrap().marks = vec![("T4".into(), 700.0)];
+    let brief = app.brief("どう？");
+    assert!(
+        brief.contains("- L3 813 m（T4）オーバー 出口でリアが出る\n"),
+        "{brief}"
+    );
+    // A press on one: the graphs on it, the cursor where it was said.
+    let _ = app.update(Message::ShowNote(2));
+    assert_eq!(app.window, (713.0, 913.0));
+    assert_eq!(app.cursor, Some(813.0));
+    // One of the other lap shown: there, the laps kept.
+    let _ = app.update(Message::ShowNote(0));
+    assert_eq!(app.window, (200.0, 400.0));
+    assert_eq!(app.picked, vec![key(3), key(2)]);
+    // One of a lap not shown: that lap shown.
+    let _ = app.update(Message::ShowStop(vec![key(3)], None));
+    settle(&mut app);
+    let _ = app.update(Message::ShowNote(0));
+    assert_eq!(app.mode, Mode::Graphs);
+    assert_eq!(app.picked, vec![key(2)]);
+    assert_eq!(app.cursor, Some(300.0));
+    settle(&mut app);
+    assert_eq!(app.note_marks().len(), 1);
+    let _ = app.update(Message::ShowNote(9));
+    assert_eq!(app.cursor, Some(300.0), "no such note");
+    // Forgotten, one at a time; none left, the file goes.
+    let _ = app.update(Message::NoteRemove(9));
+    assert_eq!(app.notes.len(), 3);
+    for _ in 0..3 {
+        let _ = app.update(Message::NoteRemove(0));
+    }
+    assert!(app.notes.is_empty());
+    assert_eq!(vr_lab::notes::load(dir.path(), ID), Ok(Vec::new()));
+    assert!(!dir.path().join("notes").read_dir().unwrap().any(|_| true));
+    // Put away without keeping.
+    let _ = app.update(Message::NoteOpen(true));
+    let _ = app.update(Message::NoteOpen(false));
+    assert_eq!(app.note_draft, None);
+}
+
+#[test]
+fn a_place_is_in_the_last_stretch_begun() {
+    let marks = vec![("T1".to_string(), 0.0), ("T2".to_string(), 100.0)];
+    assert_eq!(super::stretch_at(&marks, 0.0), Some("T1"));
+    assert_eq!(super::stretch_at(&marks, 99.0), Some("T1"));
+    assert_eq!(super::stretch_at(&marks, 100.0), Some("T2"));
+    assert_eq!(super::stretch_at(&marks, -1.0), None);
+    assert_eq!(super::stretch_at(&[], 5.0), None);
+}

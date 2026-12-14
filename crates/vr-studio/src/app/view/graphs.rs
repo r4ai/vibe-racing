@@ -297,12 +297,31 @@ impl App {
                         .size(button::Size::Sm)
                         .on_press(Message::AskAbout(q))
                 }))
+                .push(
+                    // What the driver said, kept at the cursor.
+                    tooltip(
+                        button("コメント")
+                            .icon(lucide::MESSAGE_SQUARE_TEXT)
+                            .variant(if self.note_draft.is_some() {
+                                Variant::Secondary
+                            } else {
+                                Variant::Outline
+                            })
+                            .size(button::Size::Sm)
+                            .on_press(Message::NoteOpen(self.note_draft.is_none())),
+                        "ドライバーのコメントをカーソルの位置に残す",
+                    ),
+                )
                 .push(formula)
                 .push(picker)
                 .spacing(8)
                 .align_y(Center),
         )
         .padding([6, 10]);
+        let bar: Element<'_, Message> = match (&self.note_draft, self.note_place()) {
+            (Some(d), Some(place)) => column![bar, self.note_row(d, place)].into(),
+            _ => bar.into(),
+        };
 
         let Some(v) = &self.view else {
             let note = if self.loading.is_empty() {
@@ -323,6 +342,7 @@ impl App {
             marks: &v.marks,
             events: &v.adjustments,
             focus: self.focus_shown(),
+            notes: self.note_marks(),
             cache: &self.graph_cache,
             on: Box::new(Message::Graph),
             time: self
@@ -339,6 +359,109 @@ impl App {
 
     /// The panels about the laps compared: the stretches and their totals
     /// (under the lap list), and the map with the zoomed window (right).
+    /// Where a note written now goes: the lap, the metres and the
+    /// stretch, as the row says it.
+    fn note_place(&self) -> Option<String> {
+        let (v, r) = (self.view.as_ref()?, self.record.as_ref()?);
+        let lap = v.keys.iter().find(|k| k.session == r.id)?.lap;
+        let at = self.cursor.unwrap_or((self.window.0 + self.window.1) / 2.0);
+        Some(match crate::app::stretch_at(&v.marks, at) {
+            Some(n) => format!("L{lap} {at:.0} m（{n}）"),
+            None => format!("L{lap} {at:.0} m"),
+        })
+    }
+
+    /// The note being written: what it is about, the words, where.
+    fn note_row<'a>(&'a self, d: &'a NoteDraft, place: String) -> Element<'a, Message> {
+        let tags = vr_lab::notes::Tag::ALL
+            .into_iter()
+            .fold(row![].spacing(4), |r, t| {
+                r.push(
+                    button(t.label())
+                        .variant(if t == d.tag {
+                            Variant::Secondary
+                        } else {
+                            Variant::Ghost
+                        })
+                        .size(button::Size::Sm)
+                        .on_press(Message::NoteTag(t)),
+                )
+            });
+        container(
+            row![
+                text(place).size(scale::NOTE).style(muted),
+                tags,
+                container(
+                    input("例: 入口でリアが落ち着かない", &d.text)
+                        .on_input(Message::NoteText)
+                        .on_submit(Message::NoteAdd),
+                )
+                .width(Fill),
+                button("残す")
+                    .size(button::Size::Sm)
+                    .on_press(Message::NoteAdd),
+                button("やめる")
+                    .variant(Variant::Ghost)
+                    .size(button::Size::Sm)
+                    .on_press(Message::NoteOpen(false)),
+            ]
+            .spacing(8)
+            .align_y(Center),
+        )
+        .padding([0, 10])
+        .into()
+    }
+
+    /// What the driver said in this session, a line each: a press shows
+    /// it on the graphs, × forgets it.
+    fn notes_list(&self, v: &View) -> Option<Element<'_, Message>> {
+        if self.notes.is_empty() {
+            return None;
+        }
+        let list = self
+            .notes
+            .iter()
+            .enumerate()
+            .fold(column![].spacing(2), |c, (k, n)| {
+                let at = crate::app::stretch_at(&v.marks, n.at_m)
+                    .map_or_else(|| format!("{:.0} m", n.at_m), str::to_string);
+                // Where and what about on a line, the words under it.
+                let head = row![
+                    text(format!("L{} {at}", n.lap))
+                        .size(scale::NOTE)
+                        .style(muted),
+                    text(n.tag.label()).size(scale::NOTE).color(palette::COLD),
+                ]
+                .spacing(6);
+                let line = column![head]
+                    .push((!n.text.is_empty()).then(|| text(n.text.clone()).size(scale::NOTE)))
+                    .spacing(2)
+                    .width(Fill);
+                c.push(
+                    row![
+                        tooltip(
+                            iced::widget::mouse_area(line)
+                                .interaction(iced::mouse::Interaction::Pointer)
+                                .on_press(Message::ShowNote(k)),
+                            "押すとグラフでこの場所を見る",
+                        ),
+                        button("")
+                            .icon(lucide::X)
+                            .variant(Variant::Ghost)
+                            .size(button::Size::Sm)
+                            .on_press(Message::NoteRemove(k)),
+                    ]
+                    .spacing(4)
+                    .align_y(Center),
+                )
+            });
+        Some(
+            column![text("ドライバーのコメント").size(scale::BODY), list]
+                .spacing(4)
+                .into(),
+        )
+    }
+
     pub(super) fn side(&self) -> (Element<'_, Message>, Element<'_, Message>) {
         let Some(v) = &self.view else {
             return (Space::new().into(), Space::new().into());
@@ -581,6 +704,7 @@ impl App {
                 .style(muted)
             }));
         }
+        let summary = summary.push(self.notes_list(v));
         // The whole lap, or the stretch zoomed on.
         let window: Element<'_, Message> = scroll_area(container(self.window_panel(v)).padding(12))
             .height(Fill)

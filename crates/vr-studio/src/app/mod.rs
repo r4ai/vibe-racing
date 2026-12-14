@@ -422,6 +422,26 @@ impl Pair {
     }
 }
 
+/// A note being written: what it is about, and the words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoteDraft {
+    pub tag: vr_lab::notes::Tag,
+    pub text: String,
+}
+
+/// Metres either side of a note shown on the graphs.
+const NOTE_AROUND: f64 = 100.0;
+
+/// The stretch of the lap a place is in: the last whose start is not
+/// past it.
+pub fn stretch_at(marks: &[(String, f64)], at: f64) -> Option<&str> {
+    marks
+        .iter()
+        .take_while(|(_, from)| *from <= at)
+        .last()
+        .map(|(n, _)| n.as_str())
+}
+
 /// A place stepped to on the graphs: a slide or a change up of the laps
 /// shown then, with where it stands among its kind.
 #[derive(Debug, Clone, PartialEq)]
@@ -552,6 +572,15 @@ pub enum Message {
     ShowStretch(Vec<Key>, (f64, f64)),
     /// A lap's slides on the graphs and the map, zoomed on a stretch.
     ShowSlides(Vec<Key>, (f64, f64)),
+    /// A note opened to write, or put away.
+    NoteOpen(bool),
+    NoteTag(vr_lab::notes::Tag),
+    NoteText(String),
+    /// Keeps the note written, on the reference lap at the cursor.
+    NoteAdd,
+    NoteRemove(usize),
+    /// The graphs on where a note was said.
+    ShowNote(usize),
     /// Shows the next place the reference lap slides this way (a kind of
     /// [`crate::map::SLIDES`]), round to the first after the last.
     NextSlide(usize),
@@ -786,6 +815,10 @@ pub struct App {
     pub column_values: Vec<vr_lab::report::Values>,
     /// The column being picked; `None` when the picker is closed.
     pub column_draft: Option<ColumnDraft>,
+    /// What the driver said about the open session ([`vr_lab::notes`]).
+    pub notes: Vec<vr_lab::notes::Note>,
+    /// A note being written, at the cursor of the graphs.
+    pub note_draft: Option<NoteDraft>,
     pub time_axis: bool,
     /// Where the AI is shown.
     pub ai: Ai,
@@ -951,6 +984,55 @@ impl App {
         Some(Message::ShowStretch(keys, (from * length, to * length)))
     }
 
+    /// The note written, kept on the first lap shown of this session, at
+    /// the cursor or else the middle of the window.
+    fn add_note(&mut self) {
+        let (Some(d), Some(v), Some(r)) = (&self.note_draft, &self.view, &self.record) else {
+            return;
+        };
+        let Some(lap) = v.keys.iter().find(|k| k.session == r.id).map(|k| k.lap) else {
+            return;
+        };
+        let at_m = self.cursor.unwrap_or((self.window.0 + self.window.1) / 2.0);
+        self.notes.push(vr_lab::notes::Note {
+            lap,
+            at_m: at_m.round(),
+            tag: d.tag,
+            text: d.text.trim().to_string(),
+        });
+        vr_lab::notes::sort(&mut self.notes);
+        self.note_draft = None;
+        self.keep_notes();
+    }
+
+    fn keep_notes(&mut self) {
+        let Some(r) = &self.record else { return };
+        if let Err(e) = vr_lab::notes::save(self.store.dir(), &r.id, &self.notes) {
+            self.error = Some(format!("メモを保存できません: {e}"));
+        }
+    }
+
+    /// The notes of the laps shown, where they were said: their marks on
+    /// the graphs.
+    pub fn note_marks(&self) -> Vec<(f64, String)> {
+        let (Some(v), Some(r)) = (&self.view, &self.record) else {
+            return Vec::new();
+        };
+        self.notes
+            .iter()
+            .filter(|n| v.keys.iter().any(|k| k.session == r.id && k.lap == n.lap))
+            .map(|n| {
+                let head = format!("L{} {}", n.lap, n.tag.label());
+                let words = if n.text.is_empty() {
+                    head
+                } else {
+                    format!("{head} {}", n.text)
+                };
+                (n.at_m, words)
+            })
+            .collect()
+    }
+
     /// A press on a lap's slides on the sheet: that lap alone, its slides
     /// painted, on the corner it slid most in.
     pub(super) fn slide_stretch(&self, s: &Sheet, lap: i32) -> Option<Message> {
@@ -1064,6 +1146,8 @@ impl App {
             columns,
             column_values: Vec::new(),
             column_draft: None,
+            notes: Vec::new(),
+            note_draft: None,
             time_axis: false,
             ai: Ai::Closed,
             dash: None,
@@ -1270,6 +1354,11 @@ impl App {
                     self.picked.insert(0, p.clone());
                 }
                 let id = r.id.clone();
+                self.notes = vr_lab::notes::load(self.store.dir(), &id).unwrap_or_else(|e| {
+                    self.error = Some(e);
+                    Vec::new()
+                });
+                self.note_draft = None;
                 self.record = Some(*r);
                 self.gaps_cache.clear();
                 // Each session has its own board.
@@ -1486,6 +1575,48 @@ impl App {
             Message::ShowStretch(keys, (a, b)) => {
                 let pad = margin(b - a);
                 return self.show_in_graphs(keys, (a - pad, b + pad));
+            }
+            Message::NoteOpen(on) => {
+                self.note_draft = on.then(|| NoteDraft {
+                    tag: vr_lab::notes::Tag::Under,
+                    text: String::new(),
+                });
+            }
+            Message::NoteTag(tag) => {
+                if let Some(d) = &mut self.note_draft {
+                    d.tag = tag;
+                }
+            }
+            Message::NoteText(t) => {
+                if let Some(d) = &mut self.note_draft {
+                    d.text = t;
+                }
+            }
+            Message::NoteAdd => self.add_note(),
+            Message::NoteRemove(k) => {
+                if k < self.notes.len() {
+                    self.notes.remove(k);
+                    self.keep_notes();
+                }
+            }
+            Message::ShowNote(k) => {
+                let (Some(n), Some(r)) = (self.notes.get(k), &self.record) else {
+                    return Task::none();
+                };
+                let key = Key {
+                    session: r.id.clone(),
+                    lap: n.lap,
+                };
+                let (at, around) = (n.at_m, (n.at_m - NOTE_AROUND, n.at_m + NOTE_AROUND));
+                let shown = self.view.as_ref().is_some_and(|v| v.keys.contains(&key));
+                let task = if shown && self.mode == Mode::Graphs {
+                    self.set_window(around.0, around.1);
+                    Task::none()
+                } else {
+                    self.show_in_graphs(vec![key], around)
+                };
+                self.cursor = Some(at);
+                return task;
             }
             Message::ShowSlides(keys, at) => {
                 self.paint = Paint::Slip;

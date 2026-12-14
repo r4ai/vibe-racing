@@ -45,6 +45,17 @@ impl App {
                 _ => Vec::new(),
             },
             gearing: self.view.as_ref().and_then(|v| v.gearing.as_ref()),
+            notes: self
+                .notes
+                .iter()
+                .map(|n| {
+                    let corner = self
+                        .view
+                        .as_ref()
+                        .and_then(|v| super::stretch_at(&v.marks, n.at_m));
+                    n.told_in(corner)
+                })
+                .collect(),
             adjustments: self.view.as_ref().map_or_else(Vec::new, |v| {
                 v.adjustments
                     .iter()

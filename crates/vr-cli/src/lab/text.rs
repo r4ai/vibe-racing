@@ -97,6 +97,18 @@ pub(super) fn sheet_text(s: &vr_lab::Sheet) -> String {
 }
 
 /// Columns added to the sheet, a line each: `T1 速度 最小 (km/h): 2 81 · 3 80`.
+/// The notes numbered as `--remove` takes them, a line each.
+pub(super) fn notes_text(notes: &[vr_lab::notes::Note]) -> String {
+    if notes.is_empty() {
+        return "no notes\n".into();
+    }
+    notes
+        .iter()
+        .enumerate()
+        .map(|(k, n)| format!("{} {}\n", k + 1, n.told()))
+        .collect()
+}
+
 pub(super) fn columns_text(columns: &[vr_lab::report::Values]) -> String {
     columns
         .iter()

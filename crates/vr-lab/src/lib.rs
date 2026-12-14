@@ -17,6 +17,7 @@ pub mod layout;
 pub mod library;
 pub mod line;
 pub mod math;
+pub mod notes;
 pub mod pace;
 pub mod platform;
 pub mod race;

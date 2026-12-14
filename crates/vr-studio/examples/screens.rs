@@ -213,6 +213,28 @@ fn main() {
     let _ = app.update(Message::Graph(Interaction::Hover(Some(905.0))));
     render("corner", &app, &theme);
 
+    // What the driver said, kept where it was said; a third being written.
+    use vr_lab::notes::Tag;
+    for (tag, words) in [
+        (Tag::Brake, "T1 の進入でフロントが抜ける"),
+        (Tag::Under, ""),
+    ] {
+        let _ = app.update(Message::NoteOpen(true));
+        let _ = app.update(Message::NoteTag(tag));
+        let _ = app.update(Message::NoteText(words.into()));
+        let _ = app.update(Message::NoteAdd);
+        let _ = app.update(Message::Graph(Interaction::Hover(Some(1010.0))));
+    }
+    let _ = app.update(Message::NoteOpen(true));
+    let _ = app.update(Message::NoteTag(Tag::Traction));
+    let _ = app.update(Message::NoteText("立ち上がりで踏めない".into()));
+    render("notes", &app, &theme);
+    let _ = app.update(Message::NoteOpen(false));
+    while !app.notes.is_empty() {
+        let _ = app.update(Message::NoteRemove(0));
+    }
+    let _ = app.update(Message::Graph(Interaction::Hover(Some(905.0))));
+
     // The graphs alone, the panels put away.
     let _ = app.update(Message::Panel(Panel::Laps));
     let _ = app.update(Message::Panel(Panel::Side));

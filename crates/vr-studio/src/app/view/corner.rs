@@ -501,6 +501,7 @@ pub(super) fn stop_graph<'a>(
         marks: &[],
         events: &[],
         focus: None,
+        notes: Vec::new(),
         cache,
         on,
         time: Some(&plot.grid),
