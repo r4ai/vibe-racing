@@ -426,6 +426,8 @@ mod tests {
         assert_eq!(at_least((1021.0, 1022.0), Some(5.0)), (1019.0, 1024.0));
         assert_eq!(at_least((0.0, 5.0), Some(5.0)), (0.0, 5.0), "as wide");
         assert_eq!(at_least((0.0, 6.0), Some(5.0)), (0.0, 6.0));
+        // Wider than the span by its difference, though not by its ratio.
+        assert_eq!(at_least((10.0, 20.0), Some(5.0)), (10.0, 20.0));
         assert_eq!(at_least((1.0, 1.0), None), (1.0, 1.0));
         assert_eq!(
             ["m", "kPa", "km/h", "°C", "%", "L", "s", ""].map(least_span),
