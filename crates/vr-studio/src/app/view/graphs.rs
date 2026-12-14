@@ -45,9 +45,8 @@ impl App {
                 container(
                     row![
                         text(format!(
-                            "固定した基準: {} L{} {}",
-                            &p.session[..8.min(p.session.len())],
-                            p.lap,
+                            "固定した基準: {} {}",
+                            self.lap_label(p),
                             time.map_or("--".into(), fmt_lap)
                         ))
                         .size(scale::NOTE)
@@ -61,6 +60,61 @@ impl App {
                 )
                 .padding([4, 6]),
             );
+        }
+        // The best of another run of the car on the track as the
+        // reference: what changed since then, on the same graphs.
+        if !self.runs_like.is_empty() {
+            let shown = self
+                .picked
+                .first()
+                .filter(|k| k.session != session)
+                .map(|k| k.session.clone());
+            let picker = self.runs_like.iter().fold(
+                select(shown, Message::ReferenceFrom).placeholder("他の走行のベストを基準に"),
+                |s, r| {
+                    let best = vr_lab::race::best_lap(r).map_or("--".into(), fmt_lap);
+                    s.option(
+                        r.id.clone(),
+                        format!("{} · ベスト {best}", local_time(r.started_ms)),
+                    )
+                },
+            );
+            list = list.push(container(picker).padding([2, 4]));
+            // The lap of the other run, named, and how to let it go.
+            if let Some(k) = self
+                .picked
+                .first()
+                .filter(|k| k.session != session && self.pinned() != Some(k))
+            {
+                let time = self.data.get(k).and_then(|d| d.time_s);
+                let swatch = colors.first().copied().unwrap_or(Color::WHITE);
+                list = list.push(
+                    row![
+                        container(Space::new().width(10).height(10)).style(move |_: &Theme| {
+                            container::Style {
+                                background: Some(swatch.into()),
+                                border: iced::border::rounded(2),
+                                ..Default::default()
+                            }
+                        }),
+                        text(format!(
+                            "{} {}",
+                            self.lap_label(k),
+                            time.map_or("--".into(), fmt_lap)
+                        ))
+                        .size(scale::BODY)
+                        .width(Fill),
+                        text("基準").size(scale::NOTE).style(muted),
+                        button("外す")
+                            .variant(Variant::Ghost)
+                            .size(button::Size::Sm)
+                            .on_press(Message::Pin(false)),
+                    ]
+                    .spacing(8)
+                    .align_y(Center)
+                    .padding([0, 8]),
+                );
+            }
         }
         for (i, l) in self.laps.iter().enumerate() {
             let key = Key {
@@ -976,7 +1030,7 @@ impl App {
             }
             return panel.into();
         }
-        panel = panel.push(read_as("平均 / 最小〜最大", how));
+        panel = panel.push(read_as("平均 / 最小–最大", how));
         for (key, stats) in self.window_stats() {
             let label = self.stat_label(&key);
             // A gear is a step, not a level: its mean says nothing.
@@ -988,7 +1042,12 @@ impl App {
                     Some(s) if step => (format!("{:.0}–{:.0}", s.min, s.max), String::new()),
                     Some(s) => (
                         graph::short(s.mean),
-                        format!("{}〜{}", short0(s.min), short0(s.max)),
+                        // Thousands in k: the range fits under its mean.
+                        if s.max.abs().max(s.min.abs()) >= 1000.0 {
+                            format!("{:.1}–{:.1}k", s.min / 1000.0, s.max / 1000.0)
+                        } else {
+                            format!("{}–{}", short0(s.min), short0(s.max))
+                        },
                     ),
                     None => ("--".into(), String::new()),
                 };

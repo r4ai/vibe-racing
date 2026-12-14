@@ -2903,3 +2903,55 @@ fn what_to_try_next_run_is_read_against_it() {
     app.sheet = Some(now);
     assert!(app.follow_ups().is_empty());
 }
+
+#[test]
+fn the_best_of_another_run_is_the_reference() {
+    const NEXT: &str = "20261211-090000-race-demo-raceway";
+    let dir = tempfile::tempdir().unwrap();
+    keep(dir.path(), 3);
+    keep_as(dir.path(), NEXT, 3, 1_797_086_400_000);
+    let mut app = App::new(SessionStore::new(dir.path()));
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    let _ = app.update(Message::Opened(open_session(&app.store, NEXT)));
+    settle(&mut app);
+    let older = app.store.find(ID).unwrap();
+    let mine = app.picked.clone();
+    assert!(mine.iter().all(|k| k.session == NEXT));
+    // Not a run like it: nothing changes.
+    let _ = app.update(Message::ReferenceFrom("nope".into()));
+    assert_eq!(app.picked, mine);
+    app.tracks.remove(ID);
+    let _ = app.update(Message::RunsLike("nope".into(), vec![older.clone()]));
+    assert!(app.runs_like.is_empty(), "another session's");
+    let _ = app.update(Message::RunsLike(NEXT.into(), vec![older.clone()]));
+    assert_eq!(app.tracks.get(ID), Some(&older.track), "its track known");
+    let _ = app.update(Message::ReferenceFrom(ID.into()));
+    settle(&mut app);
+    let (lap, _) = vr_lab::race::best_counted(&older).unwrap();
+    let reference = Key {
+        session: ID.into(),
+        lap,
+    };
+    let mut want = vec![reference.clone()];
+    want.extend(mine.iter().cloned());
+    assert_eq!(app.picked, want, "this run's laps stay");
+    assert_eq!(app.mode, Mode::Graphs);
+    // Named by when the run began; the last run as 前回.
+    let v = app.view.clone().unwrap();
+    let when = format!("{} L{lap}", super::view::short_time(older.started_ms));
+    assert_eq!(v.names[0], when);
+    app.default_previous = Some(ID.into());
+    assert_eq!(app.lap_label(&reference), format!("前回 L{lap}"));
+    app.runs_like.clear();
+    app.default_previous = None;
+    assert_eq!(app.lap_label(&reference), format!("{} L{lap}", &ID[..8]));
+    assert_eq!(app.lap_label(&mine[0]), format!("L{}", mine[0].lap));
+    // Another run picked while one is the reference: it takes its place;
+    // none of this run shown, this run's best beside it.
+    app.runs_like = vec![older];
+    app.picked = vec![reference.clone()];
+    let _ = app.update(Message::ReferenceFrom(ID.into()));
+    assert_eq!(app.picked.len(), 2);
+    assert_eq!(app.picked[0], reference);
+    assert_eq!(app.picked[1].session, NEXT);
+}

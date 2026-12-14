@@ -81,12 +81,17 @@ pub fn finish_gap(r: &SessionRecord, s: &StandingRow) -> Option<f64> {
 
 /// The best of a session's laps that count for pace ([`crate::sheet::counts`]).
 pub fn best_lap(r: &SessionRecord) -> Option<f64> {
+    best_counted(r).map(|(_, t)| t)
+}
+
+/// The lap of [`best_lap`] and its time.
+pub fn best_counted(r: &SessionRecord) -> Option<(i32, f64)> {
     r.laps
         .iter()
         .zip(crate::sheet::counts(r))
         .filter(|(_, counts)| *counts)
-        .filter_map(|(l, _)| l.time_s)
-        .min_by(f64::total_cmp)
+        .filter_map(|(l, _)| Some((l.lap, l.time_s?)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 /// The lap the dashboard's `best` names: the fastest outside the pits and
@@ -1146,6 +1151,7 @@ pub(crate) mod tests {
         four.laps.push(lap(4, 370.0));
         four.laps[3].time_s = Some(97.0);
         assert_eq!(best_lap(&four), Some(97.0));
+        assert_eq!(best_counted(&four), Some((4, 97.0)));
         assert_eq!(best_clean(&r), Some(1));
         // A lap in the pits does not count either.
         r.laps[0].pit = true;
@@ -1222,5 +1228,7 @@ pub(crate) mod tests {
         assert_eq!(id(last_run(&store, &gt2)), Some("20260110-000000-j".into()));
         let early = run("20260109-000000-x", 9, Some("GT2"), "Spa", true);
         assert_eq!(last_run(&store, &early), None, "only one after it");
+        let twin = run("20260110-000000-z", 10, Some("GT2"), "Spa", true);
+        assert_eq!(last_run(&store, &twin), None, "begun with it, not before");
     }
 }

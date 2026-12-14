@@ -543,6 +543,9 @@ pub enum Message {
     /// Keeps the reference lap when another session of the track opens,
     /// or lets it go.
     Pin(bool),
+    /// The best counted lap of another run of the car on the track as
+    /// the reference, beside the laps of this run shown.
+    ReferenceFrom(String),
     /// Lists the stretches by time lost, or round the lap.
     ByLoss(bool),
     /// What the map of the graphs is colored by.
@@ -1092,6 +1095,21 @@ impl App {
             &vr_lab::outing::outing(now),
             &self.corner_spread(),
         )
+    }
+
+    /// A lap as the screen names it: `L5` in this run; in another, the
+    /// run by when it began (`前回` for the last), `12/11 14:40 L3`.
+    pub fn lap_label(&self, k: &Key) -> String {
+        if self.record.as_ref().is_some_and(|r| r.id == k.session) {
+            return format!("L{}", k.lap);
+        }
+        if self.default_previous.as_deref() == Some(k.session.as_str()) {
+            return format!("前回 L{}", k.lap);
+        }
+        match self.runs_like.iter().find(|o| o.id == k.session) {
+            Some(o) => format!("{} L{}", view::short_time(o.started_ms), k.lap),
+            None => format!("{} L{}", &k.session[..8.min(k.session.len())], k.lap),
+        }
     }
 
     /// What the run compared with is called: the last before, or one
@@ -1915,8 +1933,37 @@ impl App {
                     self.rebuild();
                 }
             }
+            Message::ReferenceFrom(other) => {
+                let (Some(r), Some(o)) = (
+                    self.record.as_ref(),
+                    self.runs_like.iter().find(|o| o.id == other),
+                ) else {
+                    return Task::none();
+                };
+                let Some((lap, _)) = vr_lab::race::best_counted(o) else {
+                    return Task::none();
+                };
+                let id = r.id.clone();
+                // This run's laps shown stay; none, its best.
+                let mut keys = vec![Key {
+                    session: other,
+                    lap,
+                }];
+                keys.extend(self.picked.iter().filter(|k| k.session == id).cloned());
+                if keys.len() == 1 {
+                    let best =
+                        vr_lab::board::best(self.laps.iter().map(|l| (l.lap, l.time_s, l.clean)));
+                    keys.extend(best.map(|lap| Key { session: id, lap }));
+                }
+                let window = self.window;
+                return self.show_in_graphs(keys, window);
+            }
             Message::RunsLike(id, runs) => {
                 if self.record.as_ref().is_some_and(|r| r.id == id) {
+                    // Their track known, a lap of one names its corners.
+                    for o in &runs {
+                        self.tracks.entry(o.id.clone()).or_insert(o.track.clone());
+                    }
                     self.runs_like = runs;
                 }
             }
@@ -2581,17 +2628,7 @@ impl App {
                 Some((r.segment.from_m, r.segment.to_m, Color { a: strength, ..c }))
             })
             .collect();
-        let names = keys
-            .iter()
-            .map(|k| {
-                let mine = self.record.as_ref().is_some_and(|r| r.id == k.session);
-                if mine {
-                    format!("L{}", k.lap)
-                } else {
-                    format!("{} L{}", &k.session[..8.min(k.session.len())], k.lap)
-                }
-            })
-            .collect();
+        let names = keys.iter().map(|k| self.lap_label(k)).collect();
         let adjustments = match &self.record {
             Some(r) => keys
                 .iter()

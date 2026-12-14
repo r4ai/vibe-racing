@@ -335,6 +335,12 @@ fn main() {
         s.items[4].value = "6 deg".into();
         s.items[6].value = "56.5%".into();
     }
+    // Kept with its laps, the traces of this one: a reference to pick.
+    store.save(before.clone()).unwrap();
+    copy_dir(
+        &store.dir().join(format!("{id}.lake")),
+        &store.dir().join(format!("{}.lake", before.id)),
+    );
     // The runs of the car on the track it can be compared with.
     let mut older = before.clone();
     older.id = format!("{id}-older");
@@ -376,6 +382,10 @@ fn main() {
     let _ = app.update(Message::KeepTarget("T6 の立ち上がりでラインを広く".into()));
     let _ = app.update(Message::Mode(Show::Board));
     render("dashboard", &app, &theme);
+    // The best of the run before as the reference on the graphs.
+    let _ = app.update(Message::ReferenceFrom(format!("{id}-before")));
+    settle(&mut app, &store);
+    render("reference-run", &app, &theme);
     // The AI beside the setup: questions about the setup to start from.
     let _ = app.update(Message::Graph(Interaction::Reset));
     let _ = app.update(Message::Mode(Show::Setup));
@@ -505,4 +515,17 @@ fn main() {
     let _ = app.update(Message::AddPanel(vr_lab::board::Ready::Shifts));
     settle(&mut app, &store);
     render("board-shifts", &app, &theme);
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let to = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), to).unwrap();
+        }
+    }
 }
