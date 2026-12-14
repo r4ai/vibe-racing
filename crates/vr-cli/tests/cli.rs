@@ -895,6 +895,9 @@ fn sessions_can_be_managed() {
     assert_eq!(o.status.code(), Some(1));
     assert!(stderr(&o).contains("columns.txt:1: "), "{}", stderr(&o));
     std::fs::remove_file(dir.join("columns.txt")).unwrap();
+    // No column asked or kept: the sheet as it always is.
+    let v = json(&run(&disc, &["lab", "sheet", "last", "-f", "json"]));
+    assert_eq!(v.get("columns"), None, "{v}");
     let o = run(&disc, &["lab", "stats", "last:1", "--math", "bad"]);
     assert_eq!(o.status.code(), Some(1));
     assert!(
