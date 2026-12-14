@@ -2817,26 +2817,34 @@ fn the_driver_says_what_the_car_did_where() {
     assert!(place.starts_with("T4 "), "{place}");
     // The part of the corner against the reference lap's lowest speed in
     // it, up to the next stretch.
-    app.view.as_mut().unwrap().marks = vec![("T4".into(), 700.0), ("T5".into(), 1000.0)];
+    app.view.as_mut().unwrap().marks = vec![("T4".into(), 700.0), ("T5".into(), 1150.0)];
     let lap = &app.data[&app.view.as_ref().unwrap().keys[0]];
     let len = lap.length_m;
     let apex = vr_lab::report::figure(
         lap,
         "speed_kmh",
         vr_lab::report::Stat::MinAt,
-        (700.0 / len, 1000.0 / len),
+        (700.0 / len, 1150.0 / len),
     )
     .unwrap();
-    for at in [701.0, 813.0, 999.0] {
+    let on = vr_lab::report::figure(
+        lap,
+        "throttle_pct",
+        vr_lab::report::Stat::OnAt,
+        (apex / len, 1150.0 / len),
+    );
+    assert!(on.is_some_and(|on| on > apex), "{on:?} after {apex}");
+    assert_eq!(vr_lab::notes::phase(1149.0, apex, on), "立ち上がり");
+    for at in [701.0, 813.0, 999.0, 1149.0] {
         assert_eq!(
             app.place_of(at),
-            Some(format!("T4 {}", vr_lab::notes::phase(at, apex)))
+            Some(format!("T4 {}", vr_lab::notes::phase(at, apex, on)))
         );
     }
     assert_eq!(app.place_of(699.0), None, "before every stretch");
     // The corner tab lists what was said in its corner, the last run's
     // after this one's.
-    let phase = |at| vr_lab::notes::phase(at, apex);
+    let phase = |at| vr_lab::notes::phase(at, apex, on);
     assert_eq!(
         app.corner_notes("T4"),
         [format!("L3 {} オーバー 出口でリアが出る", phase(813.0))]

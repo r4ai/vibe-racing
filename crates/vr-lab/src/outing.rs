@@ -172,7 +172,7 @@ pub fn lines(runs: &[Outing], corners: &[String]) -> Vec<Line> {
             ..line("上位3周の平均", "s", 3, true, &|o| o.best_of_s)
         },
         line("タイヤのたれ", "s/周", 2, true, &|o| o.fade_s),
-        line("ばらつき", "s", 2, true, &|o| o.spread_s),
+        line("ばらつき σ", "s", 2, true, &|o| o.spread_s),
         line("気温", "°C", 0, false, &|o| o.air_c),
         line("路面温度", "°C", 0, false, &|o| o.track_c),
         line("燃料（平均）", "L", 1, false, &|o| o.fuel_l),
@@ -371,7 +371,7 @@ mod tests {
                 "ベスト",
                 "上位3周の平均",
                 "タイヤのたれ",
-                "ばらつき",
+                "ばらつき σ",
                 "気温",
                 "燃料（平均）",
                 "T1",

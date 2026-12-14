@@ -200,11 +200,15 @@ pub fn sort(notes: &mut [Note]) {
 pub const APEX_M: f64 = 25.0;
 
 /// Where in a corner a place is, against its apex (the lowest speed):
-/// 進入, 頂点 or 立ち上がり, as drivers tell balance.
-pub fn phase(at: f64, apex: f64) -> &'static str {
+/// 進入, 頂点 or 立ち上がり, as drivers tell balance. The way out starts
+/// where the throttle goes on past the apex (`throttle_on`), as a driver
+/// feels it, however long the slow part; [`APEX_M`] past the apex where
+/// the throttle is not known.
+pub fn phase(at: f64, apex: f64, throttle_on: Option<f64>) -> &'static str {
+    let out = throttle_on.filter(|on| *on > apex).unwrap_or(apex + APEX_M);
     if at < apex - APEX_M {
         "進入"
-    } else if at > apex + APEX_M {
+    } else if at > out {
         "立ち上がり"
     } else {
         "頂点"
@@ -292,10 +296,19 @@ mod tests {
 
     #[test]
     fn a_place_in_a_corner_is_told_against_its_apex() {
-        assert_eq!(phase(74.0, 100.0), "進入");
-        assert_eq!(phase(75.0, 100.0), "頂点");
-        assert_eq!(phase(125.0, 100.0), "頂点");
-        assert_eq!(phase(126.0, 100.0), "立ち上がり");
+        assert_eq!(phase(74.0, 100.0, None), "進入");
+        assert_eq!(phase(75.0, 100.0, None), "頂点");
+        assert_eq!(phase(125.0, 100.0, None), "頂点");
+        assert_eq!(phase(126.0, 100.0, None), "立ち上がり");
+        // A long slow part: the apex until the throttle goes on.
+        assert_eq!(phase(160.0, 100.0, Some(160.0)), "頂点");
+        assert_eq!(phase(161.0, 100.0, Some(160.0)), "立ち上がり");
+        assert_eq!(phase(74.0, 100.0, Some(160.0)), "進入");
+        // On early: from there.
+        assert_eq!(phase(111.0, 100.0, Some(110.0)), "立ち上がり");
+        // On before the apex (never off): the apex's own span.
+        assert_eq!(phase(125.0, 100.0, Some(100.0)), "頂点");
+        assert_eq!(phase(126.0, 100.0, Some(90.0)), "立ち上がり");
     }
 
     #[test]

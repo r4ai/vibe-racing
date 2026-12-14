@@ -1081,7 +1081,16 @@ impl App {
         let range = (from / lap.length_m, to / lap.length_m);
         let apex = vr_lab::report::figure(lap, "speed_kmh", vr_lab::report::Stat::MinAt, range);
         Some(match apex {
-            Some(a) => format!("{corner} {}", vr_lab::notes::phase(at, a)),
+            Some(a) => {
+                // The throttle going on past the apex: the way out.
+                let on = vr_lab::report::figure(
+                    lap,
+                    "throttle_pct",
+                    vr_lab::report::Stat::OnAt,
+                    (a / lap.length_m, range.1),
+                );
+                format!("{corner} {}", vr_lab::notes::phase(at, a, on))
+            }
             None => corner.to_string(),
         })
     }

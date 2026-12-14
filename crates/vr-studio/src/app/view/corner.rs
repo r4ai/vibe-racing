@@ -243,7 +243,7 @@ impl App {
         let said = self.corner_notes(&z.corner);
         let said = (!said.is_empty()).then(|| {
             said.into_iter().fold(column![].spacing(2), |c, l| {
-                c.push(text(l).size(scale::NOTE).style(muted))
+                c.push(text(l).size(scale::BODY))
             })
         });
         let head = column![head].push(said).spacing(4);

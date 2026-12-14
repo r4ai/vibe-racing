@@ -437,7 +437,8 @@ impl App {
         let (v, r) = (self.view.as_ref()?, self.record.as_ref()?);
         let lap = v.keys.iter().find(|k| k.session == r.id)?.lap;
         let at = self.cursor.unwrap_or((self.window.0 + self.window.1) / 2.0);
-        Some(match crate::app::stretch_at(&v.marks, at) {
+        // The corner and its part, as the note will be told.
+        Some(match self.place_of(at) {
             Some(n) => format!("L{lap} {at:.0} m（{n}）"),
             None => format!("L{lap} {at:.0} m"),
         })
@@ -788,7 +789,12 @@ impl App {
         }
         // The totals need a lap against the reference: alone, the list of
         // stretches starts the panel.
+        // What the driver said first: the first thing a debrief checks.
         let mut summary = column![]
+            .push(
+                self.notes_list()
+                    .map(|n| column![n, separator()].spacing(6)),
+            )
             .push((v.names.len() > 1).then(|| column![total, separator()].spacing(6)))
             .push(table)
             .spacing(6)
@@ -814,7 +820,6 @@ impl App {
                 .style(muted)
             }));
         }
-        let summary = summary.push(self.notes_list());
         // The whole lap, or the stretch zoomed on.
         let window: Element<'_, Message> = scroll_area(container(self.window_panel(v)).padding(12))
             .height(Fill)

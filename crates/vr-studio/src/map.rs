@@ -406,12 +406,12 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
         }
         for (x, y) in self.notes.iter().filter_map(|m| l.at(*m)) {
             let p = fit.point(x, y);
-            over.fill(&Path::circle(p, 5.0), t.background);
+            over.fill(&Path::circle(p, 7.5), t.background);
             over.stroke(
-                &Path::circle(p, 4.0),
+                &Path::circle(p, 6.0),
                 Stroke::default()
                     .with_color(crate::palette::COLD)
-                    .with_width(2.0),
+                    .with_width(2.5),
             );
         }
         if let Some((x, y)) = self.cursor.and_then(|m| l.at(m)) {
