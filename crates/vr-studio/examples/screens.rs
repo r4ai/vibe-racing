@@ -400,7 +400,22 @@ fn main() {
     let _ = app.update(Message::KeepTarget("T6 の立ち上がりでラインを広く".into()));
     let _ = app.update(Message::Mode(Show::Board));
     render("dashboard", &app, &theme);
-    // The best of the run before as the reference on the graphs.
+    // The best of the run before as the reference on the graphs, with
+    // what the driver said in that run.
+    app.previous_notes = vec![
+        vr_lab::notes::Note {
+            lap: 4,
+            at_m: 1080.0,
+            tag: Tag::Traction,
+            text: "T1 の出口で踏むと滑る".into(),
+        },
+        vr_lab::notes::Note {
+            lap: 5,
+            at_m: 1500.0,
+            tag: Tag::Under,
+            text: String::new(),
+        },
+    ];
     let _ = app.update(Message::ReferenceFrom(format!("{id}-before")));
     settle(&mut app, &store);
     render("reference-run", &app, &theme);

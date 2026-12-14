@@ -1474,8 +1474,24 @@ fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
         Some(Box::new(before.clone())),
     ));
     assert!(app.previous.is_none(), "for another session");
+    // What the driver said in that run comes with it.
+    let said = vr_lab::notes::Note {
+        lap: 2,
+        at_m: 300.0,
+        tag: vr_lab::notes::Tag::Brake,
+        text: "ロックしそう".into(),
+    };
+    vr_lab::notes::save(app.store.dir(), ID, std::slice::from_ref(&said)).unwrap();
     let _ = app.update(Message::Previous(ID.into(), Some(Box::new(before))));
     assert_eq!(app.setup_rows()[0].before.as_deref(), Some("old"));
+    assert_eq!(app.previous_notes, [said]);
+    let b = app.brief("x");
+    assert!(
+        b.contains(
+            "前回のドライバーのコメント（今回も同じか照らす）:\n- L2 300 m ブレーキ ロックしそう\n"
+        ),
+        "{b}"
+    );
     // The previous run's sheet is for this session only.
     let mut then = load_sheet(&app.store, ID).unwrap();
     then.corner_names = vec!["T1".into()];
@@ -1534,6 +1550,7 @@ fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
     );
     assert_eq!(app.previous.as_ref().unwrap().id, "earlier");
     assert!(app.previous_sheet.is_none(), "read again");
+    assert!(app.previous_notes.is_empty(), "that run's, none");
     assert!(app.outing_lines().is_empty());
     assert_eq!(
         app.versus(),

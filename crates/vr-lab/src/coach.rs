@@ -55,6 +55,9 @@ pub struct Context<'a> {
     /// What the driver said, with the corner where it was said:
     /// `L3 1234 m（T3）アンダー 入口で逃げる` ([`crate::notes`]).
     pub notes: Vec<String>,
+    /// What the driver said in the run compared with, the same way: what
+    /// to check is gone, or still there.
+    pub previous_notes: Vec<String>,
     /// What was set to try after the run compared with, and how it went
     /// this run ([`crate::targets::FollowUp::told`]).
     pub follow_ups: Vec<String>,
@@ -182,6 +185,12 @@ pub fn brief(c: &Context, question: &str) -> String {
     if !c.notes.is_empty() {
         out.push_str("\nドライバーのコメント（データと照らして答える）:\n");
         for l in &c.notes {
+            out.push_str(&format!("- {l}\n"));
+        }
+    }
+    if !c.previous_notes.is_empty() {
+        out.push_str("\n前回のドライバーのコメント（今回も同じか照らす）:\n");
+        for l in &c.previous_notes {
             out.push_str(&format!("- {l}\n"));
         }
     }
@@ -461,6 +470,7 @@ mod tests {
                 "L5 2000 m TC 3 → 4".into(),
             ],
             notes: vec!["L3 1234 m（T3）アンダー 入口で逃げる".into()],
+            previous_notes: vec!["L4 1230 m（T3）アンダー".into()],
             follow_ups: vec!["T1 を奥へ → T1 10.000 → 9.900 s（-0.100）速くなった".into()],
             targets: vec!["T2 を早めに".into()],
             rival: Some("#7 Rossi とのペース: +0.125 s/周".into()),
@@ -496,6 +506,9 @@ mod tests {
             \n\
             ドライバーのコメント（データと照らして答える）:\n\
             - L3 1234 m（T3）アンダー 入口で逃げる\n\
+            \n\
+            前回のドライバーのコメント（今回も同じか照らす）:\n\
+            - L4 1230 m（T3）アンダー\n\
             \n\
             前回決めた課題と結果（コーナーの平均、ばらつきの範囲内なら差なし）:\n\
             - T1 を奥へ → T1 10.000 → 9.900 s（-0.100）速くなった\n\

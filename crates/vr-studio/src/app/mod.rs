@@ -849,6 +849,8 @@ pub struct App {
     pub targets: Vec<String>,
     /// What was set after the run compared with: read against this one.
     pub previous_targets: Vec<String>,
+    /// What the driver said in the run compared with.
+    pub previous_notes: Vec<vr_lab::notes::Note>,
     /// The car of the race the laps are compared with, by number.
     pub rival: Option<String>,
     /// The follow-ups measured against a run ([`Message::Moves`]).
@@ -1081,6 +1083,13 @@ impl App {
         Some(match apex {
             Some(a) => format!("{corner} {}", vr_lab::notes::phase(at, a)),
             None => corner.to_string(),
+        })
+    }
+
+    fn load_notes(&mut self, session: &str) -> Vec<vr_lab::notes::Note> {
+        vr_lab::notes::load(self.store.dir(), session).unwrap_or_else(|e| {
+            self.error = Some(e);
+            Vec::new()
         })
     }
 
@@ -1340,6 +1349,7 @@ impl App {
             note_draft: None,
             targets: Vec::new(),
             previous_targets: Vec::new(),
+            previous_notes: Vec::new(),
             rival: None,
             moves: None,
             time_axis: false,
@@ -1548,13 +1558,11 @@ impl App {
                     self.picked.insert(0, p.clone());
                 }
                 let id = r.id.clone();
-                self.notes = vr_lab::notes::load(self.store.dir(), &id).unwrap_or_else(|e| {
-                    self.error = Some(e);
-                    Vec::new()
-                });
+                self.notes = self.load_notes(&id);
                 self.note_draft = None;
                 self.targets = self.load_targets(&id);
                 self.previous_targets.clear();
+                self.previous_notes.clear();
                 self.rival = None;
                 self.moves = None;
                 self.record = Some(*r);
@@ -2080,6 +2088,7 @@ impl App {
                 self.previous = Some(p.clone());
                 self.previous_sheet = None;
                 self.previous_targets = self.load_targets(&other);
+                self.previous_notes = self.load_notes(&other);
                 let store = self.store.clone();
                 return Task::perform(
                     blocking(move || load_sheet(&store, &other).ok()),
@@ -2090,9 +2099,12 @@ impl App {
                 if self.record.as_ref().is_some_and(|r| r.id == id) {
                     self.previous = p.map(|b| *b);
                     self.default_previous = self.previous.as_ref().map(|p| p.id.clone());
-                    self.previous_targets = match &self.default_previous {
-                        Some(p) => self.load_targets(&p.clone()),
-                        None => Vec::new(),
+                    (self.previous_targets, self.previous_notes) = match &self.default_previous {
+                        Some(p) => {
+                            let p = p.clone();
+                            (self.load_targets(&p), self.load_notes(&p))
+                        }
+                        None => (Vec::new(), Vec::new()),
                     };
                     if let Some(before) = self.previous.as_ref().map(|p| p.id.clone()) {
                         let store = self.store.clone();

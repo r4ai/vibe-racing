@@ -64,6 +64,11 @@ impl App {
                 .iter()
                 .map(|n| n.told_in(self.place_of(n.at_m).as_deref()))
                 .collect(),
+            previous_notes: self
+                .previous_notes
+                .iter()
+                .map(|n| n.told_in(self.place_of(n.at_m).as_deref()))
+                .collect(),
             follow_ups: self.follow_ups().iter().map(|f| f.told()).collect(),
             targets: self.targets.clone(),
             rival: self.rival_pace().map(|r| r.told()),

@@ -487,7 +487,7 @@ impl App {
     /// What the driver said in this session, a line each: a press shows
     /// it on the graphs, × forgets it.
     fn notes_list(&self) -> Option<Element<'_, Message>> {
-        if self.notes.is_empty() {
+        if self.notes.is_empty() && self.previous_notes.is_empty() {
             return None;
         }
         let list = self
@@ -529,8 +529,41 @@ impl App {
                     .align_y(Center),
                 )
             });
+        // The run compared with: what the driver said then, to check
+        // whether it is still there. Read only.
+        let before = (!self.previous_notes.is_empty()).then(|| {
+            self.previous_notes.iter().fold(
+                column![
+                    text(format!("{}のコメント", self.versus()))
+                        .size(scale::NOTE)
+                        .style(muted)
+                ]
+                .spacing(2),
+                |c, n| {
+                    let at = self
+                        .place_of(n.at_m)
+                        .unwrap_or_else(|| format!("{:.0} m", n.at_m));
+                    let head = row![
+                        text(format!("L{} {at}", n.lap))
+                            .size(scale::NOTE)
+                            .style(muted),
+                        text(n.tag.label()).size(scale::NOTE).style(muted),
+                    ]
+                    .spacing(6);
+                    c.push(
+                        column![head]
+                            .push(
+                                (!n.text.is_empty())
+                                    .then(|| text(n.text.clone()).size(scale::NOTE).style(muted)),
+                            )
+                            .spacing(2),
+                    )
+                },
+            )
+        });
         Some(
             column![text("ドライバーのコメント").size(scale::BODY), list]
+                .push(before)
                 .spacing(4)
                 .into(),
         )
