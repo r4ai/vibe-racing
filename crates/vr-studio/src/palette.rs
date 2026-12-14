@@ -45,6 +45,18 @@ pub const WHEELS: [Color; 4] = [
     Color::from_rgb8(0xfc, 0xd3, 0x4d),
 ];
 
+/// The gears from 1st, a hue each round the wheel: neighbours apart.
+pub const GEARS: [Color; 8] = [
+    Color::from_rgb8(0xf8, 0x71, 0x71),
+    Color::from_rgb8(0xfb, 0x92, 0x3c),
+    Color::from_rgb8(0xfa, 0xcc, 0x15),
+    Color::from_rgb8(0x4a, 0xde, 0x80),
+    Color::from_rgb8(0x22, 0xd3, 0xee),
+    Color::from_rgb8(0x60, 0xa5, 0xfa),
+    Color::from_rgb8(0xa7, 0x8b, 0xfa),
+    Color::from_rgb8(0xf4, 0x72, 0xb6),
+];
+
 /// The `i`th lap's color of `colors`; past them, the palette's.
 pub fn lap(colors: &[Color], i: usize) -> Color {
     colors.get(i).copied().unwrap_or(LAPS[i % LAPS.len()])

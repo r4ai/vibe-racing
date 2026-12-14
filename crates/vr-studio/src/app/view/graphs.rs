@@ -170,7 +170,26 @@ impl App {
         };
         let (kx, ky) = self.pair.keys();
         let (ix, iy) = (vr_lab::channels::info(kx), vr_lab::channels::info(ky));
-        let points = self.scatter_points(6000);
+        // Revs against speed: a series a gear from 1st, in the gear's color.
+        let gears = self.pair == Pair::Gearing;
+        let points = if gears {
+            let by = self.gear_points(6000);
+            let top = by
+                .iter()
+                .map(|(g, _)| *g as usize)
+                .max()
+                .unwrap_or(0)
+                .min(palette::GEARS.len());
+            (1..=top)
+                .map(|g| {
+                    by.iter()
+                        .find(|(k, _)| *k as usize == g)
+                        .map_or_else(Vec::new, |(_, p)| p.clone())
+                })
+                .collect()
+        } else {
+            self.scatter_points(6000)
+        };
         if points.iter().all(Vec::is_empty) {
             return column![
                 bar,
@@ -179,9 +198,12 @@ impl App {
             ]
             .into();
         }
+        let shown: Vec<usize> = (0..points.len())
+            .filter(|&k| !points[k].is_empty())
+            .collect();
         let scatter = Scatter {
             series: points,
-            colors: &v.colors,
+            colors: if gears { &palette::GEARS } else { &v.colors },
             x: (ix.label, ix.unit),
             y: (iy.label, iy.unit),
             same_scale: self.pair.same_scale(),
@@ -193,12 +215,23 @@ impl App {
             cache: &self.scatter_cache,
         };
         let mut legend = row![].spacing(12);
-        for (i, name) in v.names.iter().enumerate() {
-            legend = legend.push(
-                text(name.clone())
-                    .size(scale::NOTE)
-                    .color(palette::lap(&v.colors, i)),
-            );
+        if gears {
+            for k in shown {
+                legend = legend.push(
+                    text(format!("{} 速", k + 1))
+                        .size(scale::NOTE)
+                        .color(palette::GEARS[k]),
+                );
+            }
+            legend = legend.push(text(v.names.join("・")).size(scale::NOTE).style(muted));
+        } else {
+            for (i, name) in v.names.iter().enumerate() {
+                legend = legend.push(
+                    text(name.clone())
+                        .size(scale::NOTE)
+                        .color(palette::lap(&v.colors, i)),
+                );
+            }
         }
         column![
             bar,

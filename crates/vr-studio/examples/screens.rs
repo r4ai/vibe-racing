@@ -225,6 +225,8 @@ fn main() {
     render("grip", &app, &theme);
     let _ = app.update(Message::Pair(Pair::Braking));
     render("braking", &app, &theme);
+    let _ = app.update(Message::Pair(Pair::Gearing));
+    render("gearing", &app, &theme);
 
     // How each lap brakes: the stop that cost the most, the pointer on
     // its shape.

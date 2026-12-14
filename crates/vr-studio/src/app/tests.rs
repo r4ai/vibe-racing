@@ -2443,3 +2443,49 @@ fn the_setup_tab_reads_the_changes_up_of_the_laps_shown() {
     let _ = app.update(Message::Opened(Ok(open_session(&app.store, ID).unwrap())));
     assert_eq!(traces(&app), None);
 }
+
+#[test]
+fn revs_against_speed_are_a_series_a_gear() {
+    let dir = tempfile::tempdir().unwrap();
+    keep(dir.path(), 3);
+    let mut app = App::new(SessionStore::new(dir.path()));
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    let _ = app.update(Message::Opened(Ok(open_session(&app.store, ID).unwrap())));
+    settle(&mut app);
+    let _ = app.update(Message::ShowStop(vec![key(3), key(2)], None));
+    settle(&mut app);
+    assert!(
+        app.gear_points(0).is_empty(),
+        "the gear is read only for the pair"
+    );
+    let _ = app.update(Message::Pair(Pair::Gearing));
+    assert_eq!(Pair::Gearing.keys(), ("speed_kmh", "rpm"));
+    assert_eq!(Pair::ALL.map(Pair::label)[3], "速度と回転数");
+    let all = app.gear_points(0);
+    let gears: Vec<i8> = all.iter().map(|(g, _)| *g).collect();
+    assert_eq!(gears, vec![1, 2, 3, 4, 5, 6]);
+    // Every row of both laps with a gear in, the whole lap shown.
+    let v = app.view.as_ref().unwrap();
+    let rows: usize = v
+        .overlay
+        .laps
+        .iter()
+        .map(|l| l.channels["gear"].iter().filter(|g| **g >= 1.0).count())
+        .sum();
+    let total: usize = all.iter().map(|(_, p)| p.len()).sum();
+    assert_eq!(total, rows);
+    // Thinned, each gear alike: its share of the points kept, one at least.
+    let thin = app.gear_points(100);
+    for ((g, a), (h, b)) in all.iter().zip(&thin) {
+        assert_eq!(g, h);
+        assert_eq!(b.len(), (a.len() * 100 / total).max(1));
+        assert_eq!(b[0], a[0]);
+    }
+    assert_eq!(
+        app.gear_points(total)
+            .iter()
+            .map(|(_, p)| p.len())
+            .sum::<usize>(),
+        total
+    );
+}

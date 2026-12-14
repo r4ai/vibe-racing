@@ -378,16 +378,20 @@ pub enum Pair {
     /// Deceleration against brake pressure, braking only: how much of the
     /// pedal turns into slowing down, and where the tyres stop giving more.
     Braking,
+    /// Revs against speed, a color a gear: each gear a line of its ratio,
+    /// its top where the driver changes up and its foot where it lands.
+    Gearing,
 }
 
 impl Pair {
-    pub const ALL: [Pair; 3] = [Pair::Grip, Pair::Steering, Pair::Braking];
+    pub const ALL: [Pair; 4] = [Pair::Grip, Pair::Steering, Pair::Braking, Pair::Gearing];
 
     pub fn label(self) -> &'static str {
         match self {
             Pair::Grip => "G-G",
             Pair::Steering => "速度と舵角",
             Pair::Braking => "ブレーキと減速G",
+            Pair::Gearing => "速度と回転数",
         }
     }
 
@@ -397,6 +401,7 @@ impl Pair {
             Pair::Grip => ("lat_g", "long_g"),
             Pair::Steering => ("speed_kmh", "steer_deg"),
             Pair::Braking => ("brake_pct", "long_g"),
+            Pair::Gearing => ("speed_kmh", "rpm"),
         }
     }
 
@@ -1984,6 +1989,48 @@ impl App {
             .collect()
     }
 
+    /// The points of every lap shown in the window, a series a gear from
+    /// 1st, for the revs against speed: at most `max` all told.
+    pub fn gear_points(&self, max: usize) -> Vec<(i8, Vec<(f64, f64)>)> {
+        let Some(v) = &self.view else {
+            return Vec::new();
+        };
+        let rows = self.window_rows(v);
+        let (kx, ky) = Pair::Gearing.keys();
+        let mut by: std::collections::BTreeMap<i8, Vec<(f64, f64)>> = Default::default();
+        for l in &v.overlay.laps {
+            let (Some(xs), Some(ys), Some(gs)) = (
+                l.channels.get(kx),
+                l.channels.get(ky),
+                l.channels.get("gear"),
+            ) else {
+                continue;
+            };
+            for i in rows.clone() {
+                let (Some(x), Some(y), Some(g)) = (xs.get(i), ys.get(i), gs.get(i)) else {
+                    continue;
+                };
+                if x.is_finite() && y.is_finite() && *g >= 1.0 {
+                    by.entry(g.round() as i8).or_default().push((*x, *y));
+                }
+            }
+        }
+        let total: usize = by.values().map(Vec::len).sum();
+        by.into_iter()
+            .map(|(g, all)| {
+                // Each gear thinned alike, so a gear held long does not
+                // crowd out the rest.
+                let keep = if max == 0 {
+                    all.len()
+                } else {
+                    (all.len() * max / total).clamp(1, all.len())
+                };
+                let pts = (0..keep).map(|i| all[i * all.len() / keep]).collect();
+                (g, pts)
+            })
+            .collect()
+    }
+
     /// The stop shown in the brake tab: the one picked, else the one the
     /// first lap compared loses most in (the reference's first alone).
     pub fn stop(&self) -> Option<usize> {
@@ -2015,6 +2062,9 @@ impl App {
         let mut need: Vec<&str> = self.channels.iter().map(String::as_str).collect();
         let (px, py) = self.pair.keys();
         need.extend(["speed_kmh", "brake_pct", "throttle_pct", px, py]);
+        if self.pair == Pair::Gearing {
+            need.push("gear");
+        }
         need.extend(self.paint.needs());
         let math = vr_lab::math::reached(&need, &self.math);
         let raw = vr_lab::math::needs(&need, &math);
