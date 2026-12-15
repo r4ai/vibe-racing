@@ -1191,8 +1191,13 @@ pub(super) fn lap_strips<'a>(
         if series.iter().all(|s| s.is_empty()) {
             continue;
         }
+        // The strip's name has a narrow margin: `左前 温度 中`, the rest
+        // of the name in the channel list.
+        let label = ["外", "中", "内"].iter().fold(info.label, |l, z| {
+            l.replace(&format!("タイヤ温度（{z}）"), &format!("温度 {z}"))
+        });
         strips.push(Strip {
-            label: info.label,
+            label,
             unit: info.unit,
             series,
             range: matches!(key.as_str(), "throttle_pct" | "brake_pct" | "clutch_pct")
