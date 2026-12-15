@@ -508,6 +508,11 @@ mod tests {
         assert_eq!(change_revs(&grid, &early, 25.0), Some((8400.0, 6900.0)));
         assert_eq!(change_revs(&grid, &rpm, 60.0), None);
         assert_eq!(change_revs(&grid, &rpm[..2], 20.0), None);
+        // Points 30 m apart: none within 20 m before, the point before the
+        // change read; after, only the change's own point.
+        let sparse = [10.0, 30.0, 60.0, 90.0, 120.0];
+        let fall = [9000.0, 8000.0, 7000.0, 6500.0, 5000.0];
+        assert_eq!(change_revs(&sparse, &fall, 60.0), Some((8000.0, 7000.0)));
     }
 
     #[test]
