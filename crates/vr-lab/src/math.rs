@@ -25,6 +25,9 @@ pub enum Func {
     Sqrt,
     Min,
     Max,
+    /// The angle of the vector `(x, y)` from the x axis, degrees:
+    /// `angle(vel_y_mps, vel_x_mps)` is the car's slip angle.
+    Angle,
     /// Change per second.
     D,
     /// The mean over a window of so many seconds around each row: takes
@@ -39,6 +42,7 @@ impl Func {
             "sqrt" => (Func::Sqrt, 1),
             "min" => (Func::Min, 2),
             "max" => (Func::Max, 2),
+            "angle" => (Func::Angle, 2),
             "d" => (Func::D, 1),
             "smooth" => (Func::Smooth, 2),
             _ => return None,
@@ -324,6 +328,13 @@ impl Expr {
                             })
                             .collect()
                     }
+                    Func::Angle => {
+                        let b = args[1].eval(lap)?;
+                        a.iter()
+                            .zip(&b)
+                            .map(|(y, x)| y.atan2(*x).to_degrees())
+                            .collect()
+                    }
                     Func::D => per_second(&a, &lap.time),
                     Func::Smooth => {
                         let window = args[1].eval(lap)?.first().copied().unwrap_or(0.0);
@@ -527,6 +538,22 @@ mod tests {
         assert_eq!(parse("min(1)").unwrap_err(), "min takes 2, not 1");
         assert_eq!(parse("abs(1, 2)").unwrap_err(), "abs takes 1, not 2");
         assert_eq!(parse("cos(1)").unwrap_err(), "no function cos");
+    }
+
+    #[test]
+    fn an_angle_is_in_degrees_from_the_second_to_the_first() {
+        let mut l = lap();
+        l.channels
+            .insert("vel_y_mps".into(), vec![0.0, 1.0, -1.0, f64::NAN]);
+        l.channels
+            .insert("vel_x_mps".into(), vec![10.0, 1.0, 1.0, 1.0]);
+        let v = parse("angle(vel_y_mps, vel_x_mps)")
+            .unwrap()
+            .eval(&l)
+            .unwrap();
+        assert_eq!(&v[..3], &[0.0, 45.0, -45.0]);
+        assert!(v[3].is_nan());
+        assert!(parse("angle(vel_y_mps)").is_err());
     }
 
     #[test]

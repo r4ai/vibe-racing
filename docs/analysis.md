@@ -98,6 +98,7 @@
 | 数・四則   | `speed_kmh / 3.6`、`(a + b) * 2`、`-x`                                                            |
 | チャンネル | lake の列名、`time`（秒）、`distance`（m）                                                        |
 | 関数       | `abs` `sqrt` `min(a, b)` `max(a, b)`                                                              |
+| 角度       | `angle(y, x)`: ベクトルの x 軸からの角度（度）。`angle(vel_y_mps, vel_x_mps)` が車体スリップ角    |
 | 変化率     | `d(x)`: 1 秒あたりの変化（前後の行の傾き）                                                        |
 | 平滑化     | `smooth(x, 秒)`: 前後 秒/2 の平均。`d(smooth(speed_kmh, 0.2))` のようにノイズを除いてから微分する |
 
