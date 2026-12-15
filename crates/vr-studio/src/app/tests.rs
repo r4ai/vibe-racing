@@ -113,6 +113,8 @@ fn sessions_list_by_track_with_the_fastest_first() {
         tags: Vec::new(),
         has_lake: false,
         bytes: 0,
+        air_c: None,
+        track_c: None,
     };
     app.library = Some(vec![
         e("new", "spa", None),

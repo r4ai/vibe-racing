@@ -114,6 +114,12 @@ fn demo_laps_are_read_from_the_lake_and_compared_corner_by_corner() {
     assert_eq!(entries.len(), 1);
     assert!(entries[0].has_lake && entries[0].bytes > 10_000);
     assert_eq!(entries[0].track.as_deref(), Some("Demo Raceway - GP"));
+    let w = store.find(&entries[0].id).unwrap().weather.unwrap();
+    assert!(w.air_temp_c.is_some() && w.track_temp_c.is_some(), "{w:?}");
+    assert_eq!(
+        (entries[0].air_c, entries[0].track_c),
+        (w.air_temp_c, w.track_temp_c)
+    );
 }
 
 #[test]

@@ -60,7 +60,7 @@ impl App {
             ]
             .into();
         }
-        const W: [f32; 7] = [150.0, 200.0, 60.0, 44.0, 84.0, 84.0, 70.0];
+        const W: [f32; 8] = [150.0, 200.0, 60.0, 44.0, 84.0, 84.0, 70.0, 72.0];
         let cell = |t: String, w: f32| text(t).size(scale::BODY).width(w);
         let num = |t: String, w: f32| {
             text(t)
@@ -76,6 +76,10 @@ impl App {
             head("車", W[1]),
             head("種類", W[2]),
             head("周", W[3]).align_x(iced::alignment::Horizontal::Right),
+            tooltip(
+                head("気温/路面", W[7]).align_x(iced::alignment::Horizontal::Right),
+                "走行の終わりの気温と路面温度（°C）",
+            ),
             tooltip(
                 head("ベスト", W[4]).align_x(iced::alignment::Horizontal::Right),
                 "有効周の最速（1 周目・ピット・旗・インシデント・無効の周を除く）",
@@ -138,6 +142,7 @@ impl App {
                 cell(e.car.clone().unwrap_or_else(|| "--".into()), W[1]).style(muted),
                 cell(vr_lab::library::kind_label(e.kind).into(), W[2]).style(muted),
                 num(e.laps.to_string(), W[3]),
+                num(vr_lab::library::temps(e), W[7]).style(muted),
                 num(e.best_lap_s.map_or("--".into(), fmt_lap), W[4])
                     .color_maybe(bests.contains(&e.id.as_str()).then_some(purple)),
                 num(e.clean_lap_s.map_or("--".into(), fmt_lap), W[5]).style(muted),
