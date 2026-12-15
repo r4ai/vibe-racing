@@ -60,7 +60,7 @@ impl App {
             ]
             .into();
         }
-        const W: [f32; 8] = [150.0, 200.0, 60.0, 44.0, 84.0, 84.0, 70.0, 72.0];
+        const W: [f32; 8] = [150.0, 200.0, 60.0, 44.0, 84.0, 84.0, 70.0, 92.0];
         let cell = |t: String, w: f32| text(t).size(scale::BODY).width(w);
         let num = |t: String, w: f32| {
             text(t)
@@ -77,7 +77,7 @@ impl App {
             head("種類", W[2]),
             head("周", W[3]).align_x(iced::alignment::Horizontal::Right),
             tooltip(
-                head("気温/路面", W[7]).align_x(iced::alignment::Horizontal::Right),
+                head("気温/路面 °C", W[7]).align_x(iced::alignment::Horizontal::Right),
                 "走行の終わりの気温と路面温度（°C）",
             ),
             tooltip(

@@ -803,7 +803,7 @@ fn stint_head<'a>(
     if let Some(l) = st.fuel_per_lap_l {
         parts.push(format!("{l:.2} L/周"));
     }
-    container(
+    let head = container(
         row![
             text(format!("スティント {}", k + 1))
                 .size(scale::NOTE)
@@ -813,35 +813,43 @@ fn stint_head<'a>(
                 .font(font::mono())
                 .style(muted),
         ]
-        .push(stop.and_then(|s| stop_said(s, st.fuel_per_lap_l)).map(|t| {
-            text(t)
-                .size(scale::NOTE)
-                .font(font::mono())
-                .color(crate::palette::COLD)
-        }))
         .spacing(8)
         .align_y(Center),
-    )
-    .padding(iced::Padding {
-        top: if k == 0 { 2.0 } else { 10.0 },
-        bottom: 2.0,
-        left: 6.0,
-        right: 6.0,
-    })
-    .into()
+    );
+    // The stop on a line of its own between the stints it splits.
+    let said = stop.and_then(|s| stop_said(s, st.fuel_per_lap_l));
+    let head = column![]
+        .push(said.map(|t| {
+            container(
+                text(t)
+                    .size(scale::NOTE)
+                    .font(font::mono())
+                    .color(crate::palette::COLD),
+            )
+            .padding(iced::Padding {
+                top: 10.0,
+                bottom: 0.0,
+                left: 6.0,
+                right: 6.0,
+            })
+        }))
+        .push(head.padding(iced::Padding {
+            top: if k == 0 || stop.is_some() { 2.0 } else { 10.0 },
+            bottom: 2.0,
+            left: 6.0,
+            right: 6.0,
+        }));
+    head.into()
 }
 
 /// The width of the run sheet's comment column: a tag and a count.
 const NOTE_W: f32 = 84.0;
 
-/// What a stop took: `ピット L9 · ロス 24.3 s · レーン 41.2 s · 停車 25.1 s ·
-/// 給油 +36.0 L（14 周分）`, the laps the fuel lasts at `per_lap_l` (the
+/// What a stop took: `ピット L9 · レーン 41.2 s · 停車 25.1 s ·
+/// 給油 +36.0 L（追加分で 14 周） · ピットロス 24.3 s`, the laps the fuel lasts at `per_lap_l` (the
 /// stint after it); `None` when nothing is known of it but its lap.
 pub(super) fn stop_said(s: &vr_lab::race::Stop, per_lap_l: Option<f64>) -> Option<String> {
     let mut parts = vec![format!("ピット L{}", s.in_lap)];
-    if let Some(t) = s.lost_s {
-        parts.push(format!("ロス {t:.1} s"));
-    }
     if let Some(t) = s.lane_s {
         parts.push(format!("レーン {t:.1} s"));
     }
@@ -850,9 +858,13 @@ pub(super) fn stop_said(s: &vr_lab::race::Stop, per_lap_l: Option<f64>) -> Optio
     }
     if let Some(f) = s.fuel_l {
         let laps = per_lap_l.filter(|l| *l > 0.0).map_or(String::new(), |l| {
-            format!("（{:.0} 周分）", (f / l).floor())
+            format!("（追加分で {:.0} 周）", (f / l).floor())
         });
         parts.push(format!("給油 +{f:.1} L{laps}"));
+    }
+    // Last, what it all came to against a lap at pace.
+    if let Some(t) = s.lost_s {
+        parts.push(format!("ピットロス {t:.1} s"));
     }
     (parts.len() > 1).then(|| parts.join(" · "))
 }
@@ -1277,23 +1289,23 @@ mod tests {
         s.lost_s = Some(24.25);
         assert_eq!(
             super::stop_said(&s, None).unwrap(),
-            "ピット L9 · ロス 24.2 s · レーン 41.2 s · 停車 25.0 s · 給油 +36.0 L"
+            "ピット L9 · レーン 41.2 s · 停車 25.0 s · 給油 +36.0 L · ピットロス 24.2 s"
         );
         // The laps the fuel lasts: whole laps, 36 / 2.5 = 14.4.
         assert!(
             super::stop_said(&s, Some(2.5))
                 .unwrap()
-                .ends_with("給油 +36.0 L（14 周分）")
+                .contains("給油 +36.0 L（追加分で 14 周） · ")
         );
         assert!(
             super::stop_said(&s, Some(2.4))
                 .unwrap()
-                .ends_with("（15 周分）")
+                .contains("（追加分で 15 周）")
         );
         assert!(
             super::stop_said(&s, Some(0.0))
                 .unwrap()
-                .ends_with("+36.0 L")
+                .contains("+36.0 L · ピットロス")
         );
     }
 

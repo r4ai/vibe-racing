@@ -524,7 +524,7 @@ pub(super) fn bias_body<'a>(
 /// two laps.
 pub(super) fn spread_body<'a>(c: &vr_lab::report::CornerSpread) -> Option<Element<'a, Message>> {
     let rows = [
-        ("ブレーキ開始", c.brake_on_m, 0, " m"),
+        ("ブレーキ踏み始め", c.brake_on_m, 0, " m"),
         ("最低速度", c.min_kmh, 1, " km/h"),
         ("アクセル踏み始め", c.pickup_m, 0, " m"),
         ("区間タイム", c.time_s, 3, " s"),
@@ -546,7 +546,9 @@ pub(super) fn spread_body<'a>(c: &vr_lab::report::CornerSpread) -> Option<Elemen
             .width(Fill)
             .align_x(iced::alignment::Horizontal::Right)
     };
-    let best = c.best_lap.map_or("最速".into(), |l| format!("最速 L{l}"));
+    let best = c
+        .best_lap
+        .map_or("区間最速".into(), |l| format!("区間最速 L{l}"));
     let table = rows.into_iter().fold(
         column![row![
             Space::new().width(120),
@@ -562,8 +564,11 @@ pub(super) fn spread_body<'a>(c: &vr_lab::report::CornerSpread) -> Option<Elemen
             t.push(row![
                 text(name).size(scale::BODY).width(120),
                 cell(format!("{:.digits$}{unit}", s.mean)),
-                cell(format!("{:.digits$}", s.sd)),
-                cell(s.best.map_or("--".into(), |b| format!("{b:.digits$}"))),
+                cell(format!("{:.digits$}{unit}", s.sd)),
+                cell(
+                    s.best
+                        .map_or("--".into(), |b| format!("{b:.digits$}{unit}"))
+                ),
             ])
         },
     );
