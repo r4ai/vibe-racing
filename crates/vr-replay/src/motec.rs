@@ -573,6 +573,21 @@ impl MotecSource {
         };
         let wheels = WHEELS.map(|w| WheelChannels::of(ld, w));
         let has_wheels = wheels.iter().any(WheelChannels::any);
+        // A log of the brake pressure and not the pedal: the front
+        // circuit's pressure over its highest is the pedal.
+        let circuit = wheels[0].brake.or(wheels[1].brake);
+        let peak = circuit.map_or(0.0, |c| {
+            c.values
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .fold(0.0, f64::max)
+        });
+        let pressed = |t: f64| {
+            at(circuit, t)
+                .filter(|_| peak > 0.0)
+                .map(|p| (p / peak).clamp(0.0, 1.0))
+        };
         let mut frames = VecDeque::with_capacity(n);
         let mut last_heading: Option<f64> = None;
         for (i, &t) in times.iter().enumerate() {
@@ -654,7 +669,7 @@ impl MotecSource {
                     rpm: at(c(RPM), t),
                     gear: at(c(GEAR), t).map(|g| g.round() as i32),
                     throttle: pedal(THROTTLE),
-                    brake: pedal(BRAKE),
+                    brake: pedal(BRAKE).or_else(|| pressed(t)),
                     fuel_l: at(c(FUEL), t),
                     current_lap_s: Some(t - start),
                     car: CarTelemetry {
@@ -1261,6 +1276,44 @@ mod tests {
         assert!(ld.channel(&["ground speed"]).is_some());
         assert!(ld.channel(&["nothing"]).is_none());
         assert_eq!(ld.used(), 2);
+    }
+
+    #[test]
+    fn without_a_pedal_the_front_brake_pressure_is_the_pedal() {
+        let log = |front: &str, rear: Vec<f64>| Ld {
+            channels: vec![
+                channel("Ground Speed", "km/h", 1.0, vec![36.0; 4]),
+                channel(front, "bar", 1.0, vec![0.0, 20.0, 80.0, -5.0]),
+                channel("P_R_BRAKE", "bar", 1.0, rear),
+            ],
+            ..Ld::default()
+        };
+        let pedal = |ld: &Ld| -> Vec<Option<f64>> {
+            drain(MotecSource::of(ld, &[], 1.0, 0))
+                .iter()
+                .take(4)
+                .map(|f| f.player.as_ref().unwrap().brake)
+                .collect()
+        };
+        assert_eq!(
+            pedal(&log("P_F_BRAKE", vec![50.0; 4])),
+            [Some(0.0), Some(0.25), Some(1.0), Some(0.0)]
+        );
+        assert_eq!(
+            pedal(&log("Brake Pressure FR", vec![50.0; 4])),
+            [Some(0.0), Some(0.25), Some(1.0), Some(0.0)],
+            "either front wheel"
+        );
+        // The rear circuit is not the pedal; nor a pressure never above 0.
+        assert_eq!(pedal(&log("Oil Pressure", vec![50.0; 4])), [None; 4]);
+        let mut flat = log("P_F_BRAKE", vec![50.0; 4]);
+        flat.channels[1].values = vec![0.0; 4];
+        assert_eq!(pedal(&flat), [None; 4]);
+        // A pedal logged is the pedal.
+        let mut both = log("P_F_BRAKE", vec![50.0; 4]);
+        both.channels
+            .push(channel("Brake Pos", "%", 1.0, vec![10.0; 4]));
+        assert_eq!(pedal(&both), [Some(0.1); 4]);
     }
 
     #[test]
