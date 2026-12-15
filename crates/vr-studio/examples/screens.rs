@@ -350,6 +350,10 @@ fn main() {
         s.items[4].value = "6 deg".into();
         s.items[6].value = "56.5%".into();
     }
+    // Its laps 0.18 s slower, as its sheet below says.
+    for l in &mut before.laps {
+        l.time_s = l.time_s.map(|t| t + 0.18);
+    }
     // Kept with its laps, the traces of this one: a reference to pick.
     store.save(before.clone()).unwrap();
     copy_dir(
