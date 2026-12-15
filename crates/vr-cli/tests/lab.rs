@@ -482,7 +482,11 @@ fn corners_read_off_a_track_are_named_joined_and_read_again() {
     let mut r = store.find(ID).unwrap();
     r.track = Some("Nowhere Park".into());
     store.save(r).unwrap();
-    let at = |s: String| s.replace(&dir.path().display().to_string(), "<dir>");
+    // The folder as <dir>, with `/` on every system.
+    let at = |s: String| {
+        s.replace(&dir.path().display().to_string(), "<dir>")
+            .replace("<dir>\\tracks\\", "<dir>/tracks/")
+    };
     let first = at(out(dir.path(), &["corners", ID]));
     assert_eq!(
         first,
