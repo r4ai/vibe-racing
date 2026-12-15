@@ -3223,3 +3223,47 @@ fn the_laps_are_read_against_a_car_of_the_race() {
     let _ = app.update(Message::Opened(open_session(&app.store, ID)));
     assert_eq!(app.rival, None);
 }
+
+#[test]
+fn a_motec_log_dropped_on_the_window_comes_in_as_sessions() {
+    let from = tempfile::tempdir().unwrap();
+    keep(from.path(), 3);
+    let store = SessionStore::new(from.path());
+    let log = vr_lab::ld::session(&store, ID, vr_lab::ld::HZ).unwrap();
+    let ld = from.path().join("run.ld");
+    std::fs::write(&ld, vr_lab::ld::write(&log)).unwrap();
+    std::fs::write(from.path().join("run.ldx"), vr_lab::ld::ldx(&log)).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(SessionStore::new(dir.path()));
+    // A file let go over the window is taken in off the screen's thread.
+    let drop = iced::window::Event::FileDropped(ld.clone());
+    let m = dropped((iced::window::Id::unique(), drop)).unwrap();
+    assert!(matches!(&m, Message::Import(p) if *p == ld));
+    assert!(dropped((iced::window::Id::unique(), iced::window::Event::Focused)).is_none());
+    assert_eq!(app.update(m).units(), 1);
+
+    let into = SessionStore::new(dir.path());
+    let ids = import(&into, &ld).unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(into.list().len(), 1);
+    assert_eq!(into.list()[0].laps_completed, 3);
+    // Once kept, the list is read again and the newest opened.
+    app.error = Some("old".into());
+    let _ = app.update(Message::Imported(Ok(ids.clone())));
+    assert_eq!(app.error, None);
+    assert_eq!(app.opening.as_deref(), Some(ids[0].as_str()));
+    let _ = app.update(Message::Imported(Err("bad".into())));
+    assert_eq!(app.error.as_deref(), Some("bad"));
+
+    // Only MoTeC logs are taken.
+    let csv = from.path().join("run.csv");
+    std::fs::write(&csv, "a,b").unwrap();
+    assert_eq!(
+        import(&into, &csv).unwrap_err(),
+        "run.csv: 取り込めるのは MoTeC の .ld です"
+    );
+    let broken = from.path().join("bad.ld");
+    std::fs::write(&broken, b"not a log").unwrap();
+    assert!(import(&into, &broken).unwrap_err().starts_with("bad.ld: "));
+}

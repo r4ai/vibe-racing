@@ -609,6 +609,10 @@ pub enum Message {
     /// The whole session as a MoTeC log, for i2.
     ExportLd,
     ExportedLd(Result<std::path::PathBuf, String>),
+    /// A file dropped on the window, to keep as sessions.
+    Import(std::path::PathBuf),
+    /// The sessions kept from it.
+    Imported(Result<Vec<String>, String>),
     /// A note opened to write, or put away.
     NoteOpen(bool),
     NoteTag(vr_lab::notes::Tag),
@@ -2362,6 +2366,19 @@ impl App {
                 Ok(path) => self.saved = Some(path),
                 Err(e) => self.error = Some(e),
             },
+            Message::Import(path) => {
+                let store = self.store.clone();
+                return Task::perform(blocking(move || import(&store, &path)), Message::Imported);
+            }
+            Message::Imported(Ok(ids)) => {
+                self.error = None;
+                let open = ids.into_iter().next().map(Message::Open);
+                return Task::batch([
+                    self.refresh(),
+                    open.map_or(Task::none(), |m| self.update(m)),
+                ]);
+            }
+            Message::Imported(Err(e)) => self.error = Some(e),
             Message::Report => {
                 if self.record.is_none() || self.report.is_some() {
                     return Task::none();
@@ -2979,7 +2996,10 @@ impl App {
 
     /// The keys pressed outside the text boxes, as moves.
     pub fn subscription(&self) -> iced::Subscription<Message> {
-        iced::keyboard::listen().filter_map(key_pressed)
+        iced::Subscription::batch([
+            iced::keyboard::listen().filter_map(key_pressed),
+            iced::window::events().filter_map(dropped),
+        ])
     }
 
     pub fn title(&self) -> String {
@@ -2992,6 +3012,29 @@ impl App {
         }
     }
 }
+
+/// A file let go over the window.
+fn dropped((_, event): (iced::window::Id, iced::window::Event)) -> Option<Message> {
+    match event {
+        iced::window::Event::FileDropped(path) => Some(Message::Import(path)),
+        _ => None,
+    }
+}
+
+/// Keeps the sessions of a MoTeC log (with the .ldx beside it).
+fn import(store: &SessionStore, path: &std::path::Path) -> Result<Vec<String>, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("ld"))
+    {
+        return Err(format!("{name}: 取り込めるのは MoTeC の .ld です"));
+    }
+    vr_server::import_motec(store, path, IMPORT_HZ).map_err(|e| format!("{name}: {e}"))
+}
+
+/// Samples a second read from an imported log, as `vr sessions import`.
+const IMPORT_HZ: f64 = 60.0;
 
 /// Channels of the four wheels drawn on one scale, to be compared.
 fn share(key: &str) -> Option<&'static str> {

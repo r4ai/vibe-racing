@@ -198,10 +198,13 @@ pub fn sample(laps: &[LapData], hz: u16) -> (Vec<Channel>, Vec<(i32, f64)>) {
 /// A kept session's laps as a log.
 pub fn session(store: &SessionStore, id: &str, hz: u16) -> Result<Log> {
     let record = store.find(id)?;
+    // A lap the lake has a moment of (the line just crossed as the
+    // session ended) but no stretch of is left out.
     let mut laps: Vec<LapData> = lap::laps(store, &record.id)?
         .into_iter()
-        .map(|n| lap::load(store, &record.id, n, &Want::default()))
-        .collect::<Result<_>>()?;
+        .filter_map(|n| lap::load(store, &record.id, n, &Want::default()).ok())
+        .collect();
+    anyhow::ensure!(!laps.is_empty(), "{} has no lap to write", record.id);
     laps.iter_mut().for_each(with_position);
     let (channels, laps) = sample(&laps, hz);
     let head = Head {

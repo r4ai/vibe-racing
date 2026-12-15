@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Subcommand;
-use vr_engine::{CornersReport, LapRecord, RaceState, SessionRecord, SourceKind, render};
-use vr_server::{FindError, SessionStore, read_sessions, sessions_dir};
+use vr_engine::{CornersReport, LapRecord, SessionRecord, render};
+use vr_server::{FindError, SessionStore, sessions_dir};
 
 use crate::{EXIT_NOT_FOUND, Format};
 
@@ -79,7 +79,8 @@ pub enum SessionsCmd {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Add sessions from iRacing telemetry files (.ibt).
+    /// Add sessions from iRacing telemetry files (.ibt) or MoTeC logs (.ld,
+    /// with the lap beacons of the .ldx beside it).
     Import {
         #[arg(required = true)]
         files: Vec<PathBuf>,
@@ -290,19 +291,13 @@ pub fn import(
     file: &std::path::Path,
     hz: f64,
 ) -> anyhow::Result<Vec<String>> {
-    let mut src = vr_iracing::IbtSource::open(file, hz)?;
-    let caps = vr_core::TelemetrySource::capabilities(&src);
-    let mut state = RaceState::new("iracing", SourceKind::Replay, caps);
-    read_sessions(&mut src, &mut state)?
-        .into_iter()
-        .map(|(r, laps)| {
-            let id = store.save(r)?;
-            for lap in &laps {
-                store.save_trace(&id, lap)?;
-            }
-            Ok(id)
-        })
-        .collect()
+    if file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("ld"))
+    {
+        return vr_server::import_motec(store, file, hz);
+    }
+    vr_server::import_from(store, &mut vr_iracing::IbtSource::open(file, hz)?)
 }
 
 /// Laps that tell what is usual.

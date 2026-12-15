@@ -4,13 +4,16 @@
 //!   so any game recorded once can be replayed without the game.
 //! * [`SynthSource`]: a deterministic generated race (pit stops, a yellow,
 //!   an incident) for demos and tests.
+//! * [`MotecSource`]: a MoTeC i2 log (`.ld` + `.ldx`) played as a session.
 
 pub mod circuit;
 mod control;
+pub mod motec;
 mod replay;
 mod synth;
 
 pub use control::SynthController;
+pub use motec::MotecSource;
 pub use replay::*;
 pub use synth::*;
 

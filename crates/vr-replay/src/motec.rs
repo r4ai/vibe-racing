@@ -1,0 +1,1028 @@
+//! MoTeC i2 logs (`.ld`, with the lap beacons of the `.ldx` beside it) as a
+//! finite telemetry source: the laps another tool or game logged, kept and
+//! analysed as any session.
+//!
+//! The `.ld` layout is the one i2 reads: a header with the driver, vehicle
+//! and venue, then a chain of channel headers, each pointing at its samples
+//! (16 or 32-bit integers or 32-bit floats, scaled). Channels are found by
+//! their usual i2 names and the names games export (`Ground Speed`,
+//! `SPEED`); what is not there stays empty.
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::time::Duration;
+
+use vr_core::{
+    Capabilities, CarState, CarTelemetry, Flag, Frame, PlayerTelemetry, Poll, SessionKind,
+    SessionPhase, SessionState, SourceError, TelemetrySource, TrackInfo, TrackSurface,
+};
+
+/// The id the sessions read from a log carry.
+pub const GAME: &str = "motec";
+/// Bytes of a channel header.
+const META: usize = 124;
+/// Channel headers followed at most: a damaged chain must not run forever.
+const MAX_CHANNELS: usize = 4096;
+const G: f64 = 9.806_65;
+/// A first lap this share of a lap of the track long or more is a whole
+/// one: the log began on the line.
+const FULL_SHARE: f64 = 0.97;
+/// The furthest into a lap a place is put: at 1 it would be the line.
+const LAST_SHARE: f64 = 0.999_99;
+
+/// A channel of a log: its samples in its own units, `hz` a second.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LdChannel {
+    pub name: String,
+    pub short: String,
+    pub unit: String,
+    pub hz: f64,
+    pub values: Vec<f64>,
+}
+
+/// What a `.ld` file holds.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Ld {
+    pub driver: String,
+    pub vehicle: String,
+    pub venue: String,
+    /// `dd/mm/yyyy` and `hh:mm:ss`, as i2 writes them.
+    pub date: String,
+    pub time: String,
+    pub channels: Vec<LdChannel>,
+}
+
+impl Ld {
+    /// The first channel of any of `names` (case and spaces ignored).
+    pub fn channel(&self, names: &[&str]) -> Option<&LdChannel> {
+        let key = |s: &str| s.trim().to_ascii_lowercase();
+        names.iter().find_map(|n| {
+            self.channels
+                .iter()
+                .find(|c| key(&c.name) == key(n) && !c.values.is_empty() && c.hz > 0.0)
+        })
+    }
+
+    /// Seconds the log runs: its longest channel.
+    pub fn duration_s(&self) -> f64 {
+        self.channels
+            .iter()
+            .filter(|c| c.hz > 0.0)
+            .map(|c| c.values.len() as f64 / c.hz)
+            .fold(0.0, f64::max)
+    }
+
+    /// When the log began (unix ms, UTC), from its date and time.
+    pub fn started_ms(&self) -> Option<i64> {
+        let d: Vec<i64> = self
+            .date
+            .split(['/', '-', '.'])
+            .map(|p| p.trim().parse().ok())
+            .collect::<Option<_>>()?;
+        let t: Vec<i64> = self
+            .time
+            .split(':')
+            .map(|p| p.trim().parse().ok())
+            .collect::<Option<_>>()?;
+        let ([day, month, year], [h, m, s]) = (d.as_slice(), t.as_slice()) else {
+            return None;
+        };
+        let (day, month, year) = (*day, *month, *year);
+        if !(1..=31).contains(&day) || !(1..=12).contains(&month) || year < 1970 {
+            return None;
+        }
+        Some(((days_from_civil(year, month, day) * 24 + h) * 60 + m) * 60_000 + s * 1000)
+    }
+}
+
+/// Days since 1970-01-01 of a date of the proleptic Gregorian calendar.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn format(what: &str) -> SourceError {
+    SourceError::Format(format!("not a MoTeC log: {what}"))
+}
+
+fn u16_at(b: &[u8], at: usize) -> Result<u16, SourceError> {
+    b.get(at..at + 2)
+        .map(|s| u16::from_le_bytes([s[0], s[1]]))
+        .ok_or_else(|| format("cut short"))
+}
+
+fn i16_at(b: &[u8], at: usize) -> Result<i16, SourceError> {
+    u16_at(b, at).map(|v| v as i16)
+}
+
+fn u32_at(b: &[u8], at: usize) -> Result<u32, SourceError> {
+    b.get(at..at + 4)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+        .ok_or_else(|| format("cut short"))
+}
+
+/// A fixed-width text field: up to its first NUL, trimmed.
+fn text_at(b: &[u8], at: usize, len: usize) -> String {
+    let field = b.get(at..(at + len).min(b.len())).unwrap_or_default();
+    let end = field.iter().position(|&c| c == 0).unwrap_or(field.len());
+    String::from_utf8_lossy(&field[..end]).trim().to_string()
+}
+
+/// Reads a `.ld` file's bytes.
+pub fn read_ld(b: &[u8]) -> Result<Ld, SourceError> {
+    if u32_at(b, 0)? != 0x40 {
+        return Err(format("no header marker"));
+    }
+    let mut ld = Ld {
+        date: text_at(b, 94, 16),
+        time: text_at(b, 126, 16),
+        driver: text_at(b, 158, 64),
+        vehicle: text_at(b, 222, 64),
+        venue: text_at(b, 350, 64),
+        channels: Vec::new(),
+    };
+    let mut at = u32_at(b, 8)? as usize;
+    while at != 0 {
+        if ld.channels.len() >= MAX_CHANNELS || at + META > b.len() {
+            return Err(format("damaged channel list"));
+        }
+        let next = u32_at(b, at + 4)? as usize;
+        let data = u32_at(b, at + 8)? as usize;
+        let n = u32_at(b, at + 12)? as usize;
+        let (kind, size, hz) = (
+            u16_at(b, at + 18)?,
+            u16_at(b, at + 20)?,
+            u16_at(b, at + 22)?,
+        );
+        let (shift, mul, scale, dec) = (
+            f64::from(i16_at(b, at + 24)?),
+            f64::from(i16_at(b, at + 26)?),
+            f64::from(i16_at(b, at + 28)?),
+            i32::from(i16_at(b, at + 30)?),
+        );
+        let raw = |i: usize| -> Option<f64> {
+            let p = data + i * usize::from(size);
+            let s = b.get(p..p + usize::from(size))?;
+            Some(match (kind, size) {
+                (0x07, 4) => f64::from(f32::from_le_bytes([s[0], s[1], s[2], s[3]])),
+                (0x00 | 0x03 | 0x05, 2) => f64::from(i16::from_le_bytes([s[0], s[1]])),
+                (0x00 | 0x03 | 0x05, 4) => f64::from(i32::from_le_bytes([s[0], s[1], s[2], s[3]])),
+                _ => return None,
+            })
+        };
+        let scale = if scale == 0.0 { 1.0 } else { scale };
+        let mul = if mul == 0.0 { 1.0 } else { mul };
+        let factor = 10f64.powi(-dec);
+        // A kind it cannot read is left empty, not a failure of the log.
+        let values = (0..n)
+            .map_while(raw)
+            .map(|v| (v / scale * factor + shift) * mul)
+            .collect();
+        ld.channels.push(LdChannel {
+            name: text_at(b, at + 32, 32),
+            short: text_at(b, at + 64, 8),
+            unit: text_at(b, at + 72, 12),
+            hz: f64::from(hz),
+            values,
+        });
+        if next == at {
+            break;
+        }
+        at = next;
+    }
+    Ok(ld)
+}
+
+/// The lap beacons of an `.ldx` file: seconds from the start of the log.
+pub fn read_beacons(ldx: &str) -> Vec<f64> {
+    let mut out: Vec<f64> = ldx
+        .split('<')
+        .filter(|tag| tag.starts_with("Marker") && tag.contains("ClassName=\"BCN\""))
+        .filter_map(|tag| {
+            let at = tag.find("Time=\"")? + 6;
+            let end = tag[at..].find('"')? + at;
+            tag[at..end].trim().parse::<f64>().ok()
+        })
+        .map(|us| us / 1e6)
+        .collect();
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    out
+}
+
+/// A channel read at `t` seconds: the nearest sample at or before it.
+fn at(c: Option<&LdChannel>, t: f64) -> Option<f64> {
+    let c = c?;
+    let i = ((t * c.hz).floor() as usize).min(c.values.len().checked_sub(1)?);
+    Some(c.values[i]).filter(|v| v.is_finite())
+}
+
+/// Metres a second from a speed in `unit`.
+fn mps(v: f64, unit: &str) -> f64 {
+    match unit.to_ascii_lowercase().as_str() {
+        "m/s" => v,
+        "mph" => v * 0.447_04,
+        _ => v / 3.6,
+    }
+}
+
+/// 0 to 1 from a pedal in % or already a share.
+fn share(v: f64, c: &LdChannel) -> f64 {
+    let full = c
+        .values
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(0.0, f64::max);
+    if c.unit.contains('%') || full > 1.5 {
+        v / 100.0
+    } else {
+        v
+    }
+    .clamp(0.0, 1.0)
+}
+
+/// Metres a second squared from an acceleration in G or m/s².
+fn accel(v: f64, unit: &str) -> f64 {
+    if unit.to_ascii_lowercase().starts_with('g') {
+        v * G
+    } else {
+        v
+    }
+}
+
+/// Radians from an angle in degrees, unless it says radians.
+fn radians(v: f64, unit: &str) -> f64 {
+    if unit.to_ascii_lowercase().starts_with("rad") {
+        v
+    } else {
+        v.to_radians()
+    }
+}
+
+const SPEED: &[&str] = &["Ground Speed", "Speed", "Vehicle Speed", "Corr Speed"];
+const THROTTLE: &[&str] = &["Throttle Pos", "Throttle", "TPS"];
+const BRAKE: &[&str] = &["Brake Pos", "Brake"];
+const CLUTCH: &[&str] = &["Clutch Pos", "Clutch"];
+const GEAR: &[&str] = &["Gear"];
+const RPM: &[&str] = &["Engine RPM", "RPMS", "RPM"];
+const STEER: &[&str] = &["Steered Angle", "SteerAngle", "Steering Angle"];
+const LAT: &[&str] = &["G Force Lat", "G_LAT", "Lateral Acceleration"];
+const LONG: &[&str] = &["G Force Long", "G_LON", "Longitudinal Acceleration"];
+const YAW: &[&str] = &["Yaw Rate", "Gyro Yaw Velocity", "ROTY"];
+const FUEL: &[&str] = &["Fuel Level", "Fuel"];
+const LAP_DIST: &[&str] = &["Lap Distance", "Lap Dist", "LAP_DISTANCE"];
+const LAP_NO: &[&str] = &["Lap Number", "LAP_NUMBER"];
+
+/// Where each lap of a log ends (seconds): its beacons, else where its lap
+/// number goes up; the end of the log closes the last.
+fn lap_ends(ld: &Ld, beacons: &[f64]) -> Vec<f64> {
+    let end = ld.duration_s();
+    let mut ends: Vec<f64> = if beacons.is_empty() {
+        ld.channel(LAP_NO).map_or_else(Vec::new, |c| {
+            c.values
+                .windows(2)
+                .enumerate()
+                .filter(|(_, w)| w[1] > w[0])
+                .map(|(i, _)| (i + 1) as f64 / c.hz)
+                .collect()
+        })
+    } else {
+        beacons.to_vec()
+    };
+    ends.retain(|t| *t > 0.0 && *t <= end);
+    ends
+}
+
+/// A MoTeC log played as a session: one car, its laps closed at the
+/// beacons.
+pub struct MotecSource {
+    frames: VecDeque<Frame>,
+}
+
+impl MotecSource {
+    /// Opens `path` (`.ld`) and the `.ldx` beside it, read `hz` times a
+    /// second (at most as often as the log's quickest channel).
+    pub fn open(path: &Path, hz: f64) -> Result<Self, SourceError> {
+        let ld = read_ld(&std::fs::read(path)?)?;
+        let beacons = std::fs::read_to_string(path.with_extension("ldx"))
+            .map(|x| read_beacons(&x))
+            .unwrap_or_default();
+        let started = ld.started_ms().or_else(|| {
+            let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+            let ms = modified
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_millis();
+            i64::try_from(ms).ok()
+        });
+        Ok(Self::of(&ld, &beacons, hz, started.unwrap_or(0)))
+    }
+
+    /// The frames of `ld`, its laps ended at `beacons`.
+    pub fn of(ld: &Ld, beacons: &[f64], hz: f64, started_ms: i64) -> Self {
+        let fastest = ld.channels.iter().map(|c| c.hz).fold(0.0, f64::max);
+        let hz = hz.min(fastest).max(1.0);
+        let duration = ld.duration_s();
+        let ends = lap_ends(ld, beacons);
+        let c = |names: &'static [&'static str]| ld.channel(names);
+        let (speed, dist) = (c(SPEED), c(LAP_DIST));
+        let (gps_lat, gps_long) = (c(&["GPS Latitude"]), c(&["GPS Longitude"]));
+        // One sample past the end, so a lap ended by the last beacon is
+        // closed too.
+        let last = ends.last().copied().unwrap_or(0.0).max(duration);
+        let n = (last * hz).ceil() as usize + 2;
+        let times: Vec<f64> = (0..n).map(|i| i as f64 / hz).collect();
+        // The lap each sample is in, and the metres into it: the log's own
+        // lap distance, else the speed added up from the lap's start.
+        let lap_of = |t: f64| ends.iter().filter(|e| **e <= t).count();
+        let mut along: Vec<f64> = (0..n).map(|i| at(dist, times[i]).unwrap_or(0.0)).collect();
+        let mut run = 0.0;
+        for i in 1..n {
+            // The way covered since the sample before, at its speed; from
+            // nothing again on the line.
+            let v = speed.and_then(|s| at(Some(s), times[i - 1]).map(|v| mps(v, &s.unit)));
+            run += v.unwrap_or(0.0) / hz;
+            if lap_of(times[i]) != lap_of(times[i - 1]) {
+                run = 0.0;
+            }
+            // Past the end of the log its distance only holds: the speed
+            // carries the samples that close the last lap.
+            along[i] = at(dist, times[i])
+                .filter(|_| times[i] < duration)
+                .unwrap_or(run);
+        }
+        // How far each lap ran; a lap of the track is the middle of those
+        // closed at both ends, else the longest stretch driven.
+        let laps = ends.len() + 1;
+        let mut ran = vec![0.0_f64; laps];
+        for (i, &t) in times.iter().enumerate() {
+            let k = lap_of(t);
+            ran[k] = ran[k].max(along[i]);
+        }
+        let mut closed: Vec<f64> = ran[1..ends.len().max(1)].to_vec();
+        if closed.is_empty() {
+            closed = vec![ran.iter().copied().fold(0.0, f64::max)];
+        }
+        closed.sort_by(f64::total_cmp);
+        let length = closed[closed.len() / 2].max(1.0);
+        // The log began on the line when its first lap is a whole one: a
+        // lap closed by a beacon as long as the others.
+        let first_full = !ends.is_empty() && ran[0] >= length * FULL_SHARE;
+        // Each whole lap over its own length, so every lap is lined up from
+        // line to line; the rest over a lap of the track.
+        let whole = |k: usize| k < ends.len() && (k > 0 || first_full);
+        let share_of = |k: usize, m: f64| {
+            let of = if whole(k) { ran[k].max(1.0) } else { length };
+            (m / of).clamp(0.0, LAST_SHARE)
+        };
+        // Heading off the GPS where there is no yaw rate: the line driven.
+        let heading = |t: f64| -> Option<f64> {
+            let (la, lo) = (gps_lat?, gps_long?);
+            let dt = 1.0 / hz;
+            let (y0, x0) = (at(Some(la), t)?, at(Some(lo), t)?);
+            let (y1, x1) = (at(Some(la), t + dt)?, at(Some(lo), t + dt)?);
+            let (dx, dy) = ((x1 - x0) * y0.to_radians().cos(), y1 - y0);
+            (dx.abs() + dy.abs() > 0.0).then(|| dy.atan2(dx))
+        };
+        let mut frames = VecDeque::with_capacity(n);
+        let mut last_heading: Option<f64> = None;
+        for (i, &t) in times.iter().enumerate() {
+            let done = lap_of(t);
+            let start = if done == 0 { 0.0 } else { ends[done - 1] };
+            let last_lap_s =
+                (done > 0).then(|| ends[done - 1] - if done > 1 { ends[done - 2] } else { 0.0 });
+            let v = speed.and_then(|s| at(Some(s), t).map(|v| mps(v, &s.unit)));
+            let yaw = c(YAW)
+                .and_then(|y| at(Some(y), t).map(|r| radians(r, &y.unit)))
+                .or_else(|| {
+                    let h = heading(t)?;
+                    let was = last_heading.replace(h)?;
+                    let turn = (h - was + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+                        - std::f64::consts::PI;
+                    Some(turn * hz)
+                });
+            let pedal = |names: &'static [&'static str]| {
+                c(names).and_then(|p| at(Some(p), t).map(|v| share(v, p)))
+            };
+            let car = CarState {
+                idx: 0,
+                number: String::new(),
+                driver: ld.driver.clone(),
+                team: None,
+                car_name: Some(ld.vehicle.clone()).filter(|s| !s.is_empty()),
+                class_name: None,
+                class_id: None,
+                rating: None,
+                is_player: true,
+                position: Some(1),
+                class_position: Some(1),
+                lap: Some(done as i32 + 1),
+                laps_completed: Some(done as i32),
+                lap_dist_pct: Some(share_of(done, along[i])),
+                on_pit_road: false,
+                surface: TrackSurface::OnTrack,
+                last_lap_s,
+                best_lap_s: None,
+                gap_to_leader_s: Some(0.0),
+                est_lap_s: None,
+                extra: Default::default(),
+            };
+            frames.push_back(Frame {
+                game: GAME.into(),
+                tick: i as u64,
+                timestamp_ms: started_ms + (t * 1000.0) as i64,
+                session: SessionState {
+                    session_num: 0,
+                    kind: SessionKind::Practice,
+                    phase: SessionPhase::Racing,
+                    time_s: t,
+                    time_remaining_s: None,
+                    laps_remaining: None,
+                    laps_total: None,
+                    flags: vec![Flag::Green],
+                    track: Some(TrackInfo {
+                        name: if ld.venue.is_empty() {
+                            "MoTeC".into()
+                        } else {
+                            ld.venue.clone()
+                        },
+                        config: None,
+                        length_m: Some(length),
+                        sectors: Vec::new(),
+                    }),
+                    uid: None,
+                    time_total_s: None,
+                    time_of_day_s: None,
+                    pace_mode: None,
+                    incident_limit: None,
+                    cautions: None,
+                    caution_laps: None,
+                },
+                player_car_idx: Some(0),
+                player: Some(PlayerTelemetry {
+                    on_track: true,
+                    speed_mps: v,
+                    rpm: at(c(RPM), t),
+                    gear: at(c(GEAR), t).map(|g| g.round() as i32),
+                    throttle: pedal(THROTTLE),
+                    brake: pedal(BRAKE),
+                    fuel_l: at(c(FUEL), t),
+                    current_lap_s: Some(t - start),
+                    car: CarTelemetry {
+                        clutch: pedal(CLUTCH),
+                        steering_rad: c(STEER)
+                            .and_then(|s| at(Some(s), t).map(|a| radians(a, &s.unit))),
+                        lat_accel_mps2: c(LAT)
+                            .and_then(|a| at(Some(a), t).map(|g| accel(g, &a.unit))),
+                        long_accel_mps2: c(LONG)
+                            .and_then(|a| at(Some(a), t).map(|g| accel(g, &a.unit))),
+                        yaw_rate_rps: yaw,
+                        velocity_x_mps: v,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                cars: vec![car],
+                weather: None,
+            });
+        }
+        // On the line a moment before the log, so the first lap is kept
+        // as the others are, from the line.
+        if let Some(first) = frames.front().filter(|_| first_full) {
+            let mut lead = first.clone();
+            lead.session.time_s -= 1.0 / hz;
+            lead.timestamp_ms -= (1000.0 / hz) as i64;
+            if let Some(car) = lead.cars.first_mut() {
+                car.lap_dist_pct = Some(LAST_SHARE);
+            }
+            frames.push_front(lead);
+        }
+        Self { frames }
+    }
+}
+
+impl TelemetrySource for MotecSource {
+    fn game(&self) -> &str {
+        GAME
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            multi_car: false,
+            gaps: false,
+            fuel: true,
+            incidents: false,
+            weather: false,
+            flags: false,
+        }
+    }
+
+    fn poll(&mut self, _timeout: Duration) -> Result<Poll, SourceError> {
+        Ok(self
+            .frames
+            .pop_front()
+            .map_or(Poll::Disconnected, |f| Poll::Frame(Box::new(f))))
+    }
+
+    fn reconnectable(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A channel header: where its data is, its kind and scaling, names.
+    struct Spec<'a> {
+        name: &'a str,
+        unit: &'a str,
+        hz: u16,
+        kind: u16,
+        size: u16,
+        /// shift, mul, scale, dec
+        scaling: [i16; 4],
+        raw: Vec<u8>,
+        n: u32,
+    }
+
+    /// A small `.ld`: the header fields read, then the chained channels.
+    fn ld_bytes(specs: &[Spec]) -> Vec<u8> {
+        let head = 1762;
+        let meta = head;
+        let mut b = vec![0u8; meta + META * specs.len()];
+        let put = |b: &mut Vec<u8>, at: usize, bytes: &[u8]| {
+            b[at..at + bytes.len()].copy_from_slice(bytes)
+        };
+        put(&mut b, 0, &0x40u32.to_le_bytes());
+        put(&mut b, 8, &(meta as u32).to_le_bytes());
+        put(&mut b, 94, b"22/11/2026");
+        put(&mut b, 126, b"08:07:40");
+        put(&mut b, 158, b"Driver");
+        put(&mut b, 222, b"Car");
+        put(&mut b, 350, b"Track");
+        let mut data = b.len();
+        let mut tail = Vec::new();
+        for (i, s) in specs.iter().enumerate() {
+            let at = meta + META * i;
+            let next = if i + 1 == specs.len() { 0 } else { at + META };
+            put(&mut b, at + 4, &(next as u32).to_le_bytes());
+            put(&mut b, at + 8, &(data as u32).to_le_bytes());
+            put(&mut b, at + 12, &s.n.to_le_bytes());
+            put(&mut b, at + 18, &s.kind.to_le_bytes());
+            put(&mut b, at + 20, &s.size.to_le_bytes());
+            put(&mut b, at + 22, &s.hz.to_le_bytes());
+            for (k, v) in s.scaling.iter().enumerate() {
+                put(&mut b, at + 24 + 2 * k, &v.to_le_bytes());
+            }
+            put(&mut b, at + 32, s.name.as_bytes());
+            put(&mut b, at + 64, b"x");
+            put(&mut b, at + 72, s.unit.as_bytes());
+            data += s.raw.len();
+            tail.extend_from_slice(&s.raw);
+        }
+        b.extend(tail);
+        b
+    }
+
+    fn floats(name: &'static str, unit: &'static str, hz: u16, v: &[f32]) -> Spec<'static> {
+        Spec {
+            name,
+            unit,
+            hz,
+            kind: 0x07,
+            size: 4,
+            scaling: [0, 1, 1, 0],
+            raw: v.iter().flat_map(|x| x.to_le_bytes()).collect(),
+            n: v.len() as u32,
+        }
+    }
+
+    #[test]
+    fn channels_read_back_scaled() {
+        let shorts = Spec {
+            name: "Brake Temp",
+            unit: "C",
+            hz: 10,
+            kind: 0x03,
+            size: 2,
+            // (raw / 2 × 10^-1 + 5) × 3
+            scaling: [5, 3, 2, 1],
+            raw: [100i16, -20].iter().flat_map(|x| x.to_le_bytes()).collect(),
+            n: 2,
+        };
+        let longs = Spec {
+            name: "Odometer",
+            unit: "m",
+            hz: 1,
+            kind: 0x05,
+            size: 4,
+            // Zero scale and mul read as one.
+            scaling: [0, 0, 0, 0],
+            raw: 70_000i32.to_le_bytes().to_vec(),
+            n: 1,
+        };
+        let odd = Spec {
+            name: "Half",
+            unit: "",
+            hz: 1,
+            kind: 0x07,
+            size: 2,
+            scaling: [0, 1, 1, 0],
+            raw: vec![0, 0],
+            n: 1,
+        };
+        let b = ld_bytes(&[
+            floats("Ground Speed", "km/h", 50, &[1.5, 3.0]),
+            shorts,
+            longs,
+            odd,
+        ]);
+        let ld = read_ld(&b).unwrap();
+        assert_eq!(
+            (ld.driver.as_str(), ld.vehicle.as_str(), ld.venue.as_str()),
+            ("Driver", "Car", "Track")
+        );
+        assert_eq!(
+            (ld.date.as_str(), ld.time.as_str()),
+            ("22/11/2026", "08:07:40")
+        );
+        let c = &ld.channels;
+        assert_eq!(c.len(), 4);
+        assert_eq!(
+            (c[0].name.as_str(), c[0].short.as_str(), c[0].unit.as_str()),
+            ("Ground Speed", "x", "km/h")
+        );
+        assert_eq!((c[0].hz, c[0].values.clone()), (50.0, vec![1.5, 3.0]));
+        assert_eq!(
+            c[1].values,
+            [
+                (100.0 / 2.0 * 0.1 + 5.0) * 3.0,
+                (-20.0 / 2.0 * 0.1 + 5.0) * 3.0
+            ]
+        );
+        assert_eq!(c[2].values, [70_000.0]);
+        assert!(c[3].values.is_empty(), "a kind it cannot read is empty");
+        assert_eq!(ld.duration_s(), 1.0, "the longest: one at 1 Hz");
+        assert_eq!(ld.channel(&["ground speed"]).map(|c| c.hz), Some(50.0));
+        assert_eq!(
+            ld.channel(&["Half", "Odometer"]).map(|c| c.name.as_str()),
+            Some("Odometer")
+        );
+        assert!(ld.channel(&["Gear"]).is_none());
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_log_is_refused() {
+        assert!(read_ld(&[0u8; 8]).is_err());
+        assert!(read_ld(&[]).is_err());
+        let mut b = ld_bytes(&[floats("Speed", "km/h", 1, &[1.0])]);
+        b.truncate(1762 + 50);
+        assert!(read_ld(&b).is_err(), "a channel header cut short");
+        // A chain pointing back at itself ends.
+        let mut b = ld_bytes(&[floats("Speed", "km/h", 1, &[1.0])]);
+        b[1762 + 4..1762 + 8].copy_from_slice(&1762u32.to_le_bytes());
+        assert_eq!(read_ld(&b).unwrap().channels.len(), 1);
+    }
+
+    #[test]
+    fn the_start_is_read_off_the_date_and_time() {
+        let ld = |date: &str, time: &str| Ld {
+            date: date.into(),
+            time: time.into(),
+            ..Ld::default()
+        };
+        // 2026-11-22 08:07:40 UTC.
+        assert_eq!(
+            ld("22/11/2026", "08:07:40").started_ms(),
+            Some(1_795_334_860_000)
+        );
+        assert_eq!(ld("01/01/1970", "00:00:01").started_ms(), Some(1000));
+        assert_eq!(
+            ld("29/02/2024", "00:00:00").started_ms(),
+            Some(1_709_164_800_000)
+        );
+        assert_eq!(
+            ld("31/12/2025", "23:59:59").started_ms(),
+            Some(1_767_225_599_000)
+        );
+        assert_eq!(ld("1-3-2000", "0:0:0").started_ms(), Some(951_868_800_000));
+        for (d, t) in [
+            ("", "08:07:40"),
+            ("22/11", "08:07:40"),
+            ("32/11/2026", "0:0:0"),
+            ("0/11/2026", "0:0:0"),
+            ("1/13/2026", "0:0:0"),
+            ("1/0/2026", "0:0:0"),
+            ("1/1/1969", "0:0:0"),
+            ("1/1/2026", "8:07"),
+        ] {
+            assert_eq!(ld(d, t).started_ms(), None, "{d} {t}");
+        }
+    }
+
+    #[test]
+    fn beacons_are_the_bcn_markers_in_seconds() {
+        let x = r#"<?xml version="1.0"?><LDXFile><Layers><Layer><MarkerBlock><MarkerGroup Name="Beacons" Index="3">
+<Marker Version="100" ClassName="BCN" Name="Manual.2" Flags="77" Time="180500000.00"/>
+<Marker Version="100" ClassName="BCN" Name="Manual.1" Flags="77" Time="90250000.00"/>
+<Marker Version="100" ClassName="BCN" Name="Manual.1" Flags="77" Time="90250000.00"/>
+<Marker Version="100" ClassName="SPLT" Name="S1" Time="30000000"/>
+<Marker Version="100" ClassName="BCN" Name="Bad" Time="x"/>
+</MarkerGroup></MarkerBlock></Layer></Layers></LDXFile>"#;
+        assert_eq!(read_beacons(x), [90.25, 180.5]);
+        assert!(read_beacons("").is_empty());
+    }
+
+    #[test]
+    fn units_are_turned_into_the_frames_own() {
+        assert_eq!(mps(36.0, "km/h"), 10.0);
+        assert_eq!(mps(36.0, "kph"), 10.0);
+        assert_eq!(mps(10.0, "M/S"), 10.0);
+        assert_eq!(mps(10.0, "mph"), 4.4704);
+        assert_eq!(accel(2.0, "G"), 2.0 * G);
+        assert_eq!(accel(2.0, "m/s/s"), 2.0);
+        assert_eq!(radians(180.0, "deg"), std::f64::consts::PI);
+        assert_eq!(radians(1.5, "rad"), 1.5);
+        let pct = floats("Throttle Pos", "%", 1, &[0.0, 100.0]);
+        let c = LdChannel {
+            name: pct.name.into(),
+            short: String::new(),
+            unit: "%".into(),
+            hz: 1.0,
+            values: vec![0.0, 100.0],
+        };
+        assert_eq!(share(50.0, &c), 0.5);
+        assert_eq!(share(150.0, &c), 1.0);
+        let unitless = LdChannel {
+            unit: String::new(),
+            ..c.clone()
+        };
+        assert_eq!(share(50.0, &unitless), 0.5, "over 1.5 at most: percent");
+        let one = LdChannel {
+            unit: String::new(),
+            values: vec![0.0, 1.0, f64::NAN],
+            ..c
+        };
+        assert_eq!(share(0.25, &one), 0.25, "1 at most: already a share");
+        assert_eq!(share(-0.5, &one), 0.0);
+    }
+
+    fn channel(name: &str, unit: &str, hz: f64, values: Vec<f64>) -> LdChannel {
+        LdChannel {
+            name: name.into(),
+            short: String::new(),
+            unit: unit.into(),
+            hz,
+            values,
+        }
+    }
+
+    #[test]
+    fn a_sample_is_the_one_at_or_before() {
+        let c = channel("x", "", 2.0, vec![1.0, 2.0, f64::NAN]);
+        assert_eq!(at(Some(&c), 0.0), Some(1.0));
+        assert_eq!(at(Some(&c), 0.49), Some(1.0));
+        assert_eq!(at(Some(&c), 0.5), Some(2.0));
+        assert_eq!(at(Some(&c), 1.0), None, "not a number");
+        assert_eq!(at(Some(&c), 9.0), None, "held at the last");
+        let short = channel("x", "", 2.0, vec![1.0, 2.0]);
+        assert_eq!(at(Some(&short), 9.0), Some(2.0));
+        assert_eq!(at(Some(&channel("x", "", 2.0, vec![])), 0.0), None);
+        assert_eq!(at(None, 0.0), None);
+    }
+
+    /// A log of `laps` laps of 10 s at 100 m/s (1 km each) at 10 Hz, after
+    /// `lead` seconds of out lap.
+    fn laps_log(laps: usize, lead: f64) -> (Ld, Vec<f64>) {
+        let n = ((laps as f64 * 10.0 + lead) * 10.0) as usize;
+        let ld = Ld {
+            vehicle: "GT3".into(),
+            venue: "Ring".into(),
+            date: "01/01/1970".into(),
+            time: "00:00:00".into(),
+            channels: vec![
+                channel("Ground Speed", "km/h", 10.0, vec![360.0; n]),
+                channel("Throttle Pos", "%", 10.0, vec![80.0; n]),
+                channel("Gear", "", 10.0, vec![3.9; n]),
+                channel("G Force Lat", "G", 10.0, vec![1.0; n]),
+                channel("Steered Angle", "deg", 10.0, vec![90.0; n]),
+                channel("Yaw Rate", "deg/s", 10.0, vec![18.0; n]),
+                channel("Engine RPM", "rpm", 10.0, vec![7000.0; n]),
+                channel("Fuel Level", "l", 10.0, vec![40.0; n]),
+                channel("Clutch Pos", "%", 10.0, vec![0.0; n]),
+                channel("G Force Long", "m/s/s", 10.0, vec![-3.0; n]),
+            ],
+            ..Ld::default()
+        };
+        let beacons = (0..=laps)
+            .map(|k| lead + k as f64 * 10.0)
+            .filter(|t| *t > 0.0)
+            .collect();
+        (ld, beacons)
+    }
+
+    fn drain(mut s: MotecSource) -> Vec<Frame> {
+        let mut out = Vec::new();
+        while let Ok(Poll::Frame(f)) = s.poll(Duration::ZERO) {
+            out.push(*f);
+        }
+        out
+    }
+
+    #[test]
+    fn laps_close_at_the_beacons() {
+        let (ld, beacons) = laps_log(2, 0.0);
+        let f = drain(MotecSource::of(&ld, &beacons, 100.0, 5_000));
+        // 10 Hz at most; a sample on the line before the log and two past
+        // the last beacon.
+        assert_eq!(f.len(), 1 + 202);
+        let car = |i: usize| &f[i].cars[0];
+        assert_eq!(f[0].session.time_s, -0.1, "the line, before the log");
+        assert_eq!(f[0].timestamp_ms, 4_900);
+        assert_eq!(car(0).lap_dist_pct, Some(LAST_SHARE));
+        assert_eq!(f[1].session.time_s, 0.0);
+        assert_eq!(f[1].timestamp_ms, 5_000);
+        assert_eq!(
+            (car(1).lap, car(1).laps_completed, car(1).last_lap_s),
+            (Some(1), Some(0), None)
+        );
+        assert_eq!(car(1).lap_dist_pct, Some(0.0));
+        // Half way: 50 of 100 samples, each 10 m on.
+        let mid = &f[51];
+        assert_eq!(mid.session.time_s, 5.0);
+        assert!(
+            (mid.cars[0].lap_dist_pct.unwrap() - 0.5).abs() < 0.011,
+            "{:?}",
+            mid.cars[0].lap_dist_pct
+        );
+        // Over the line at 10 s.
+        let over = &f[101];
+        assert_eq!(over.session.time_s, 10.0);
+        assert_eq!(
+            (
+                over.cars[0].lap,
+                over.cars[0].laps_completed,
+                over.cars[0].last_lap_s
+            ),
+            (Some(2), Some(1), Some(10.0))
+        );
+        assert_eq!(over.cars[0].lap_dist_pct, Some(0.0));
+        let end = f.last().unwrap();
+        assert_eq!(
+            (end.cars[0].laps_completed, end.cars[0].last_lap_s),
+            (Some(2), Some(10.0))
+        );
+        let p = mid.player.as_ref().unwrap();
+        assert_eq!(p.speed_mps, Some(100.0));
+        assert_eq!(p.throttle, Some(0.8));
+        assert_eq!(p.gear, Some(4));
+        assert_eq!(p.current_lap_s, Some(5.0));
+        assert_eq!(over.player.as_ref().unwrap().current_lap_s, Some(0.0));
+        assert_eq!(p.car.lat_accel_mps2, Some(G));
+        assert_eq!(p.car.steering_rad, Some(std::f64::consts::FRAC_PI_2));
+        assert_eq!(p.car.yaw_rate_rps, Some(18f64.to_radians()));
+        assert_eq!(p.car.velocity_x_mps, Some(100.0));
+        assert_eq!(p.brake, None, "not logged");
+        assert_eq!(
+            (p.rpm, p.fuel_l, p.car.clutch),
+            (Some(7000.0), Some(40.0), Some(0.0))
+        );
+        assert_eq!(p.car.long_accel_mps2, Some(-3.0));
+        let s = &mid.session;
+        assert_eq!(
+            s.track.as_ref().map(|t| (t.name.as_str(), t.length_m)),
+            Some(("Ring", Some(990.0)))
+        );
+        assert_eq!(mid.cars[0].car_name.as_deref(), Some("GT3"));
+        assert_eq!(f[0].game, GAME);
+    }
+
+    #[test]
+    fn a_log_begun_off_the_line_starts_with_an_out_lap() {
+        let (ld, beacons) = laps_log(2, 4.0);
+        let f = drain(MotecSource::of(&ld, &beacons, 10.0, 0));
+        assert_eq!(f[0].session.time_s, 0.0, "no sample put on the line");
+        assert_eq!(f[0].cars[0].laps_completed, Some(0));
+        // The out lap over a lap of the track: 400 m of 990.
+        let before = &f[39].cars[0];
+        assert!(
+            (before.lap_dist_pct.unwrap() - 390.0 / 990.0).abs() < 1e-9,
+            "{:?}",
+            before.lap_dist_pct
+        );
+        assert_eq!(f[40].cars[0].laps_completed, Some(1));
+        assert_eq!(f[40].cars[0].last_lap_s, Some(4.0));
+        assert_eq!(f[140].cars[0].last_lap_s, Some(10.0));
+    }
+
+    #[test]
+    fn without_beacons_the_lap_number_closes_the_laps() {
+        let (mut ld, _) = laps_log(2, 0.0);
+        let mut lap = vec![1.0; 100];
+        lap.extend(vec![2.0; 100]);
+        ld.channels.push(channel("Lap Number", "", 10.0, lap));
+        assert_eq!(lap_ends(&ld, &[]), [10.0]);
+        assert_eq!(
+            lap_ends(&ld, &[0.0, 5.0, 25.0]),
+            [5.0],
+            "inside the log only"
+        );
+        ld.channels.pop();
+        assert!(lap_ends(&ld, &[]).is_empty());
+        let f = drain(MotecSource::of(&ld, &[], 10.0, 0));
+        assert_eq!(
+            f.last().unwrap().cars[0].laps_completed,
+            Some(0),
+            "one lap, never closed"
+        );
+    }
+
+    #[test]
+    fn the_log_s_own_lap_distance_lines_the_laps_up() {
+        let (mut ld, beacons) = laps_log(2, 0.0);
+        // A lap of 1000 m read 0 to 999.
+        let d: Vec<f64> = (0..200).map(|i| f64::from(i % 100) * 10.0).collect();
+        ld.channels.push(channel("Lap Distance", "m", 10.0, d));
+        let f = drain(MotecSource::of(&ld, &beacons, 10.0, 0));
+        assert_eq!(f[51].cars[0].lap_dist_pct, Some(500.0 / 990.0));
+        // Past the log the distance is the speed's again: the last lap closes.
+        assert_eq!(f.last().unwrap().cars[0].lap_dist_pct, Some(10.0 / 990.0));
+    }
+
+    #[test]
+    fn the_gps_turns_into_a_yaw_rate() {
+        // Due east, then due north: a quarter turn in a sample.
+        let ld = Ld {
+            channels: vec![
+                channel("Ground Speed", "m/s", 1.0, vec![10.0; 4]),
+                channel("GPS Latitude", "deg", 1.0, vec![0.0, 0.0, 0.0, 1e-4]),
+                channel("GPS Longitude", "deg", 1.0, vec![0.0, 1e-4, 2e-4, 2e-4]),
+            ],
+            ..Ld::default()
+        };
+        let f = drain(MotecSource::of(&ld, &[], 1.0, 0));
+        let yaw: Vec<Option<f64>> = f
+            .iter()
+            .map(|f| f.player.as_ref().unwrap().car.yaw_rate_rps)
+            .collect();
+        // Each heading is to the next fix: east, east, north, then none.
+        assert_eq!(yaw[0], None, "a heading, nothing to turn from yet");
+        assert_eq!(yaw[1], Some(0.0));
+        assert_eq!(yaw[2], Some(std::f64::consts::FRAC_PI_2));
+        assert_eq!(yaw[3], None, "no fix after the last");
+        assert_eq!(f[0].player.as_ref().unwrap().speed_mps, Some(10.0));
+    }
+
+    #[test]
+    fn the_source_ends_and_does_not_reopen() {
+        let (ld, beacons) = laps_log(1, 0.0);
+        let mut s = MotecSource::of(&ld, &beacons, 10.0, 0);
+        assert_eq!(s.game(), GAME);
+        assert!(!s.reconnectable());
+        assert!(!s.capabilities().multi_car && s.capabilities().fuel);
+        while let Ok(Poll::Frame(_)) = s.poll(Duration::ZERO) {}
+        assert!(matches!(s.poll(Duration::ZERO), Ok(Poll::Disconnected)));
+    }
+
+    #[test]
+    fn a_log_is_opened_with_the_beacons_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let speed: Vec<f32> = vec![360.0; 200];
+        let b = ld_bytes(&[floats("Ground Speed", "km/h", 10, &speed)]);
+        let path = dir.path().join("run.ld");
+        std::fs::write(&path, &b).unwrap();
+        let beacon = |us: u64| format!(r#"<Marker ClassName="BCN" Time="{us}"/>"#);
+        std::fs::write(
+            dir.path().join("run.ldx"),
+            format!("{}{}", beacon(10_000_000), beacon(20_000_000)),
+        )
+        .unwrap();
+        let f = drain(MotecSource::open(&path, 10.0).unwrap());
+        // From the line: two laps of 10 s, read off the head's date.
+        let last = f.last().unwrap();
+        assert_eq!(last.cars[0].laps_completed, Some(2));
+        assert_eq!(f[1].timestamp_ms, 1_795_334_860_000);
+        // Without its date the file's own time is the start; without the
+        // .ldx there are no laps.
+        let mut b = b;
+        b[94..110].fill(0);
+        std::fs::write(&path, &b).unwrap();
+        std::fs::remove_file(dir.path().join("run.ldx")).unwrap();
+        let f = drain(MotecSource::open(&path, 10.0).unwrap());
+        assert_eq!(f.last().unwrap().cars[0].laps_completed, Some(0));
+        let made = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let ms = made
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        assert_eq!(f[0].timestamp_ms, ms);
+        assert!(MotecSource::open(&dir.path().join("none.ld"), 10.0).is_err());
+    }
+}

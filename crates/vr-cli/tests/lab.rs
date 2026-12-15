@@ -225,6 +225,29 @@ fn lab_commands_print_the_kept_race() {
     assert_eq!(&bytes[74..77], b"ADL");
     let ldx = std::fs::read_to_string(dir.join("run.ldx")).unwrap();
     assert!(ldx.contains("ClassName=\"BCN\" Name=\"Manual.1\""), "{ldx}");
+    // And back: the log kept as a session of its own, a lap a beacon.
+    let back = dir.join("back");
+    let imported = Command::new(VR)
+        .env("VR_SESSIONS", &back)
+        .env("VR_LOG", "warn")
+        .args(["sessions", "import", ld.to_str().unwrap()])
+        .output()
+        .expect("run vr");
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let id = String::from_utf8_lossy(&imported.stdout).trim().to_string();
+    let laps = out(&back, &["laps", &id]);
+    // Every lap written comes back, its time to the log's 10 Hz.
+    assert!(
+        laps.starts_with(&format!(
+            "{id} | Demo Raceway - GP\nlap 1 1:29.400 (trace)\nlap 2 1:29.600 (trace)\n"
+        )),
+        "{laps}"
+    );
+    assert_eq!(laps.lines().count(), 5, "{laps}");
 
     // By name or by key; only the groups that have one.
     assert_eq!(

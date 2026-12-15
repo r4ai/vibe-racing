@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use vr_core::{Poll, SourceError, TelemetrySource};
-use vr_engine::{LapTrace, RaceState, SessionRecord};
+use vr_engine::{LapTrace, RaceState, SessionRecord, SourceKind};
 
 /// The directory sessions are kept in: `$VR_SESSIONS`, or next to the
 /// discovery file.
@@ -324,6 +324,31 @@ pub fn is_session_file(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.ends_with(".json") || n.ends_with(".json.zst"))
+}
+
+/// Reads a finite source (a recorded file) to its end and keeps its
+/// sessions with their lap traces. Returns the kept ids.
+pub fn import_from(
+    store: &SessionStore,
+    source: &mut dyn TelemetrySource,
+) -> anyhow::Result<Vec<String>> {
+    let mut state = RaceState::new(source.game(), SourceKind::Replay, source.capabilities());
+    read_sessions(source, &mut state)?
+        .into_iter()
+        .map(|(r, laps)| {
+            let id = store.save(r)?;
+            for lap in &laps {
+                store.save_trace(&id, lap)?;
+            }
+            Ok(id)
+        })
+        .collect()
+}
+
+/// Keeps the sessions of a MoTeC log (`.ld`, with the lap beacons of the
+/// `.ldx` beside it), read `hz` times a second.
+pub fn import_motec(store: &SessionStore, path: &Path, hz: f64) -> anyhow::Result<Vec<String>> {
+    import_from(store, &mut vr_replay::MotecSource::open(path, hz)?)
 }
 
 /// Runs a finite source to its end and returns the sessions in it.

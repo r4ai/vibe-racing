@@ -263,13 +263,20 @@ fn laps_are_kept_next_to_their_session() {
         },
         0.0,
     );
-    let mut st = RaceState::new("synthetic", SourceKind::Replay, Capabilities::ALL);
-    let (r, laps) = read_sessions(&mut src, &mut st).unwrap().remove(0);
-    let id = store.save(r).unwrap();
-    assert!(store.traces(&id).is_empty());
-    for lap in &laps {
-        store.save_trace(&id, lap).unwrap();
-    }
+    // A file that is not a MoTeC log keeps nothing.
+    let bad = dir.path().join("x.ld");
+    std::fs::write(&bad, b"not a log").unwrap();
+    assert!(import_motec(&store, &bad, 60.0).is_err());
+    assert!(import_motec(&store, &dir.path().join("none.ld"), 60.0).is_err());
+    assert!(store.list().is_empty());
+    std::fs::remove_file(bad).unwrap();
+    // A recorded file comes in with its laps.
+    let ids = import_from(&store, &mut src).unwrap();
+    assert_eq!(ids.len(), 1);
+    let id = ids[0].clone();
+    assert_eq!(store.list()[0].id, id);
+    assert_eq!(store.list()[0].game, "synthetic");
+    let laps: Vec<LapTrace> = (1..=2).map(|l| store.trace(&id, l).unwrap()).collect();
     // Again, with another time: it replaces the first.
     let again = LapTrace {
         time_s: 91.2345,
