@@ -60,7 +60,7 @@ impl App {
                 let last = corrected.last().map_or(0, |(l, _)| *l);
                 tooltip(
                     head("燃料補正", 84.0),
-                    format!("L{last} の燃料の重さにそろえたタイム。燃料が減って速くなる分を除き、タイヤのたれだけを見るため"),
+                    format!("数えた周だけ、L{last} の燃料の重さにそろえたタイム（L{last} は補正なしと同じ）。燃料が減って速くなる分を除き、タイヤのたれだけを見るため"),
                 )
             }))
             .spacing(8);

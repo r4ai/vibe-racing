@@ -92,8 +92,8 @@ impl App {
                     }
                 }),
                 cell(l.position.map_or("--".into(), |p| format!("P{p}")), 48.0),
-                cell(l.ahead_s.map_or("--".into(), |g| format!("{g:.3}")), 64.0),
-                cell(l.behind_s.map_or("--".into(), |g| format!("{g:.3}")), 64.0),
+                gap_cell(l.ahead_s, l.ahead.as_deref()),
+                gap_cell(l.behind_s, l.behind.as_deref()),
                 cell(
                     l.fuel_used_l.map_or("--".into(), |f| format!("{f:.2}")),
                     56.0
@@ -328,5 +328,18 @@ impl App {
             page = page.push(separator()).push(g);
         }
         page.into()
+    }
+}
+
+/// A gap to the car next on the road, who it was on hover.
+fn gap_cell<'a>(gap_s: Option<f64>, car: Option<&str>) -> Element<'a, Message> {
+    let t = text(gap_s.map_or("--".into(), |g| format!("{g:.3}")))
+        .size(scale::BODY)
+        .font(font::mono())
+        .width(64)
+        .align_x(iced::alignment::Horizontal::Right);
+    match car {
+        Some(c) => tooltip(t, c.to_string()).into(),
+        None => t.into(),
     }
 }

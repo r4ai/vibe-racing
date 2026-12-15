@@ -26,6 +26,11 @@ pub struct LapLog {
     /// grew. From when each crossed the line on the same lap.
     pub ahead_s: Option<f64>,
     pub behind_s: Option<f64>,
+    /// Who those cars were: `#2 A. Senna`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behind: Option<String>,
     /// The player had an incident or went off on the lap.
     pub incident: bool,
     pub events: Vec<String>,
@@ -257,14 +262,18 @@ pub fn say(e: &Event) -> Option<String> {
 
 /// Seconds between the player and the car `by` places away (-1 ahead, 1
 /// behind) at the end of `lap`, positive either way.
-fn gap(r: &SessionRecord, lap: &vr_engine::LapRecord, by: i64) -> Option<f64> {
+fn gap(r: &SessionRecord, lap: &vr_engine::LapRecord, by: i64) -> Option<(f64, String)> {
     let place = i64::from(lap.position?) + by;
-    let other = r
-        .others
-        .iter()
-        .flat_map(|c| &c.laps)
-        .find(|o| o.lap == lap.lap && o.position.map(i64::from) == Some(place))?;
-    Some((lap.session_time_s - other.session_time_s).abs())
+    let (car, other) = r.others.iter().find_map(|c| {
+        c.laps
+            .iter()
+            .find(|o| o.lap == lap.lap && o.position.map(i64::from) == Some(place))
+            .map(|o| (&c.car, o))
+    })?;
+    Some((
+        (lap.session_time_s - other.session_time_s).abs(),
+        format!("#{} {}", car.number, car.driver),
+    ))
 }
 
 /// The player's laps with the events of each: an event belongs to the lap
@@ -274,18 +283,24 @@ pub fn log(r: &SessionRecord) -> Vec<LapLog> {
     let mut laps: Vec<LapLog> = r
         .laps
         .iter()
-        .map(|l| LapLog {
-            lap: l.lap,
-            time_s: l.time_s,
-            position: l.position,
-            pit: l.pit,
-            invalid: l.invalid,
-            caution: l.caution,
-            fuel_used_l: l.fuel_used_l,
-            ahead_s: gap(r, l, -1),
-            behind_s: gap(r, l, 1),
-            incident: false,
-            events: Vec::new(),
+        .map(|l| {
+            let (ahead_s, ahead) = gap(r, l, -1).unzip();
+            let (behind_s, behind) = gap(r, l, 1).unzip();
+            LapLog {
+                lap: l.lap,
+                time_s: l.time_s,
+                position: l.position,
+                pit: l.pit,
+                invalid: l.invalid,
+                caution: l.caution,
+                fuel_used_l: l.fuel_used_l,
+                ahead_s,
+                behind_s,
+                ahead,
+                behind,
+                incident: false,
+                events: Vec::new(),
+            }
         })
         .collect();
     let ends: Vec<f64> = r.laps.iter().map(|l| l.session_time_s).collect();
@@ -355,6 +370,8 @@ pub fn log(r: &SessionRecord) -> Vec<LapLog> {
             fuel_used_l: None,
             ahead_s: None,
             behind_s: None,
+            ahead: None,
+            behind: None,
             incident: false,
             events: running,
         });
@@ -1001,6 +1018,10 @@ pub(crate) mod tests {
         assert_eq!((l[0].ahead_s, l[0].behind_s), (None, Some(1.0)));
         // Lap 2 in P2: 1.5 s behind P1, 2.25 s ahead of P3.
         assert_eq!((l[1].ahead_s, l[1].behind_s), (Some(1.5), Some(2.25)));
+        assert_eq!(
+            (l[1].ahead.as_deref(), l[1].behind.as_deref()),
+            (Some("#a a"), Some("#b b"))
+        );
         // The result: each car against when the leader crossed the line on
         // that car's last lap, not the game's gap as the cars stopped.
         let row = |car: &vr_engine::CarRef, me: bool, live: Option<f64>| StandingRow {
@@ -1134,6 +1155,8 @@ pub(crate) mod tests {
                 fuel_used_l: None,
                 ahead_s: None,
                 behind_s: None,
+                ahead: None,
+                behind: None,
                 incident: false,
                 events: vec!["コースアウト".into(), "チェッカー".into(), "P3 → P2".into()],
             }
@@ -1159,6 +1182,8 @@ pub(crate) mod tests {
             fuel_used_l: None,
             ahead_s: ahead,
             behind_s: behind,
+            ahead: None,
+            behind: None,
             incident: false,
             events: Vec::new(),
         };
