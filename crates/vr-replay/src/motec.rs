@@ -291,7 +291,13 @@ fn radians(v: f64, unit: &str) -> f64 {
     }
 }
 
-const SPEED: &[&str] = &["Ground Speed", "Speed", "Vehicle Speed", "Corr Speed"];
+const SPEED: &[&str] = &[
+    "Ground Speed",
+    "Speed",
+    "Vehicle Speed",
+    "Corr Speed",
+    "Wheel Speed AVG",
+];
 const THROTTLE: &[&str] = &["Throttle Pos", "Driver Throttle Pos", "Throttle", "TPS"];
 const BRAKE: &[&str] = &["Brake Pos", "Brake"];
 const CLUTCH: &[&str] = &["Clutch Pos", "Clutch"];
@@ -301,12 +307,15 @@ const STEER: &[&str] = &["Steered Angle", "SteerAngle", "Steering Angle"];
 const LAT: &[&str] = &[
     "G Force Lat",
     "G_LAT",
+    "GLAT",
     "CG Accel Lateral",
     "Lateral Acceleration",
 ];
 const LONG: &[&str] = &[
     "G Force Long",
     "G_LON",
+    "G_LONG",
+    "GLONG",
     "CG Accel Longitudinal",
     "Longitudinal Acceleration",
 ];
@@ -407,6 +416,8 @@ impl<'a> WheelChannels<'a> {
                 format!("Brake Pressure {i2}"),
                 format!("Brake Pres {i2}"),
                 format!("{own}_brake_bar"),
+                // A circuit's pressure, front or rear, for both its wheels.
+                format!("P_{}_BRAKE", &i2[..1]),
             ]),
         }
     }
@@ -1277,6 +1288,7 @@ mod tests {
                 channel("Damper Vel FL", "mm/s", 1.0, vec![-20.0; 3]),
                 channel("Brake Pressure FL", "bar", 1.0, vec![40.0; 3]),
                 channel("rr_brake_bar", "bar", 1.0, vec![20.0; 3]),
+                channel("P_R_BRAKE", "bar", 1.0, vec![15.0; 3]),
                 // As `vr lab motec` writes them.
                 channel("rr_speed_kmh", "km/h", 1.0, vec![72.0; 3]),
                 channel("rr_pressure_kpa", "kPa", 1.0, vec![190.0; 3]),
@@ -1302,6 +1314,7 @@ mod tests {
         assert_eq!(w.lf.ride_height_m, Some(0.05));
         assert_eq!(w.lf.shock_mps, Some(-0.02));
         assert_eq!((w.lf.brake_bar, w.rr.brake_bar), (Some(40.0), Some(20.0)));
+        assert_eq!(w.lr.brake_bar, Some(15.0), "the rear circuit's");
         assert_eq!(w.rr.speed_mps, Some(20.0));
         assert_eq!(w.rr.pressure_kpa, Some(190.0));
         assert_eq!(w.rr.surface_c, [None, Some(88.0), None]);
