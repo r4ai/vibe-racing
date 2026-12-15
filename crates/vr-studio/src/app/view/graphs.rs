@@ -892,12 +892,12 @@ impl App {
                 row![
                     key(palette::LOSS, format!("{lap} が遅い")),
                     key(palette::GAIN, "速い".into()),
-                    text(format!(
-                        "{} と比べて。濃いほど大きい（{LOSS_FULL_S} s 以上で最も濃い）",
-                        v.names[0]
-                    ))
-                    .size(scale::NOTE)
-                    .style(muted),
+                    tooltip(
+                        text(format!("{} 比・濃いほど差が大きい", v.names[0]))
+                            .size(scale::NOTE)
+                            .style(muted),
+                        format!("区間ごとのタイム差。{LOSS_FULL_S} s 以上で最も濃い"),
+                    ),
                 ]
                 .spacing(12)
                 .align_y(Center)
