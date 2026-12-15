@@ -87,6 +87,14 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        let page = self.page();
+        match self.drop {
+            None => page,
+            Some(d) => iced::widget::stack![page, drop_view(d)].into(),
+        }
+    }
+
+    fn page(&self) -> Element<'_, Message> {
         match (&self.library, &self.record, self.screen) {
             (None, _, _) => container(text("読み込み中…").style(muted))
                 .center(Fill)
@@ -112,6 +120,31 @@ impl App {
             Mode::Setup => self.setup_view(),
         }
     }
+}
+
+/// Over everything while a file is held over the window or read: what
+/// letting go does.
+fn drop_view<'a>(d: super::Dropping) -> Element<'a, Message> {
+    let line: Element<'a, Message> = match d {
+        super::Dropping::Over => row![
+            lucide::FILE_DOWN.sized(20),
+            text("離すと MoTeC のログ（.ld）を取り込みます").size(scale::TITLE),
+        ]
+        .spacing(8)
+        .align_y(Center)
+        .into(),
+        super::Dropping::Taking => row![spinner(), text("取り込んでいます…").size(scale::TITLE)]
+            .spacing(8)
+            .align_y(Center)
+            .into(),
+    };
+    container(line)
+        .center(Fill)
+        .style(|_: &Theme| container::Style {
+            background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.6).into()),
+            ..Default::default()
+        })
+        .into()
 }
 
 /// A number in as few characters as tell it: `273`, `89`, `-0.1`.

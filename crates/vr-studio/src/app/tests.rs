@@ -3249,7 +3249,16 @@ fn a_motec_log_dropped_on_the_window_comes_in_as_sessions() {
     let m = dropped((iced::window::Id::unique(), drop)).unwrap();
     assert!(matches!(&m, Message::Import(p) if *p == ld));
     assert!(dropped((iced::window::Id::unique(), iced::window::Event::Focused)).is_none());
+    // Held over the window, it says what letting go does.
+    let over = iced::window::Event::FileHovered(ld.clone());
+    let m_over = dropped((iced::window::Id::unique(), over)).unwrap();
+    let _ = app.update(m_over);
+    assert_eq!(app.drop, Some(Dropping::Over));
+    let away = iced::window::Event::FilesHoveredLeft;
+    let _ = app.update(dropped((iced::window::Id::unique(), away)).unwrap());
+    assert_eq!(app.drop, None);
     assert_eq!(app.update(m).units(), 1);
+    assert_eq!(app.drop, Some(Dropping::Taking));
 
     let into = SessionStore::new(dir.path());
     let ids = import(&into, &ld).unwrap();
@@ -3259,10 +3268,11 @@ fn a_motec_log_dropped_on_the_window_comes_in_as_sessions() {
     // Once kept, the list is read again and the newest opened.
     app.error = Some("old".into());
     let _ = app.update(Message::Imported(Ok(ids.clone())));
-    assert_eq!(app.error, None);
+    assert_eq!((app.error.as_deref(), app.drop), (None, None));
     assert_eq!(app.opening.as_deref(), Some(ids[0].as_str()));
+    app.drop = Some(Dropping::Taking);
     let _ = app.update(Message::Imported(Err("bad".into())));
-    assert_eq!(app.error.as_deref(), Some("bad"));
+    assert_eq!((app.error.as_deref(), app.drop), (Some("bad"), None));
 
     // Only MoTeC logs are taken.
     let csv = from.path().join("run.csv");

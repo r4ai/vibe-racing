@@ -249,6 +249,10 @@ fn main() {
     // The sessions kept, on their own screen.
     let _ = app.update(Message::Screen(Screen::Library));
     render("library", &app, &theme);
+    // A MoTeC log held over the window.
+    let _ = app.update(Message::Hover(true));
+    render("drop", &app, &theme);
+    let _ = app.update(Message::Hover(false));
     let _ = app.update(Message::Screen(Screen::Analysis));
 
     // The grip used through T1, and the brake against the speed.

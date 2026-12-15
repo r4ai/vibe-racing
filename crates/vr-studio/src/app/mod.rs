@@ -609,6 +609,8 @@ pub enum Message {
     /// The whole session as a MoTeC log, for i2.
     ExportLd,
     ExportedLd(Result<std::path::PathBuf, String>),
+    /// A file held over the window, or taken away again.
+    Hover(bool),
     /// A file dropped on the window, to keep as sessions.
     Import(std::path::PathBuf),
     /// The sessions kept from it.
@@ -896,6 +898,8 @@ pub struct App {
     pub find: Option<String>,
     /// The last picture of the screen saved, to say where it went.
     saved: Option<std::path::PathBuf>,
+    /// A file held over the window, or one being taken in.
+    drop: Option<Dropping>,
     /// The report being taken: the tab to come back to, the tabs left
     /// and the pages so far.
     pub report: Option<Report>,
@@ -1481,6 +1485,7 @@ impl App {
             dash: None,
             find: None,
             saved: None,
+            drop: None,
             report: None,
             screen: Screen::Library,
             order: Order::Newest,
@@ -2361,19 +2366,25 @@ impl App {
                 Ok(path) => self.saved = Some(path),
                 Err(e) => self.error = Some(e),
             },
+            Message::Hover(over) => self.drop = over.then_some(Dropping::Over),
             Message::Import(path) => {
+                self.drop = Some(Dropping::Taking);
                 let store = self.store.clone();
                 return Task::perform(blocking(move || import(&store, &path)), Message::Imported);
             }
             Message::Imported(Ok(ids)) => {
                 self.error = None;
+                self.drop = None;
                 let open = ids.into_iter().next().map(Message::Open);
                 return Task::batch([
                     self.refresh(),
                     open.map_or(Task::none(), |m| self.update(m)),
                 ]);
             }
-            Message::Imported(Err(e)) => self.error = Some(e),
+            Message::Imported(Err(e)) => {
+                self.drop = None;
+                self.error = Some(e);
+            }
             Message::Report => {
                 if self.record.is_none() || self.report.is_some() {
                     return Task::none();
@@ -3008,9 +3019,20 @@ impl App {
     }
 }
 
-/// A file let go over the window.
+/// Where a file brought to the window is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dropping {
+    /// Held over it: let go, it is taken in.
+    Over,
+    /// Let go, and being read.
+    Taking,
+}
+
+/// A file brought over the window, let go or taken away.
 fn dropped((_, event): (iced::window::Id, iced::window::Event)) -> Option<Message> {
     match event {
+        iced::window::Event::FileHovered(_) => Some(Message::Hover(true)),
+        iced::window::Event::FilesHoveredLeft => Some(Message::Hover(false)),
         iced::window::Event::FileDropped(path) => Some(Message::Import(path)),
         _ => None,
     }
