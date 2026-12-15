@@ -629,6 +629,8 @@ mod tests {
         let spread = |sd: f64| crate::report::Spread {
             mean: 0.0,
             sd,
+            min: 0.0,
+            max: 0.0,
             best: None,
         };
         let spreads = [

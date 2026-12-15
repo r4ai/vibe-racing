@@ -282,6 +282,9 @@ pub fn pickup(lap: &LapData, range: (f64, f64)) -> Option<f64> {
 pub struct Spread {
     pub mean: f64,
     pub sd: f64,
+    /// The lowest and highest lap: with few laps a range says more than σ.
+    pub min: f64,
+    pub max: f64,
     /// On the lap with the corner's best time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub best: Option<f64>,
@@ -300,6 +303,8 @@ pub fn spread(values: &[Option<f64>], best: Option<usize>) -> Option<Spread> {
     Some(Spread {
         mean,
         sd,
+        min: v.iter().copied().fold(f64::INFINITY, f64::min),
+        max: v.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         best: best.and_then(|k| values.get(k).copied().flatten()),
     })
 }
@@ -606,6 +611,8 @@ mod tests {
         let s = spread(&[Some(1.0), None, Some(3.0)], Some(2)).unwrap();
         assert_eq!((s.mean, s.best), (2.0, Some(3.0)));
         assert!((s.sd - 2.0_f64.sqrt()).abs() < 1e-12);
+        let r = spread(&[Some(2.0), Some(-1.0), None, Some(5.0)], None).unwrap();
+        assert_eq!((r.min, r.max), (-1.0, 5.0));
         assert_eq!(spread(&[Some(1.0), Some(3.0)], Some(5)).unwrap().best, None);
         assert_eq!(spread(&[Some(1.0), None], None), None);
     }

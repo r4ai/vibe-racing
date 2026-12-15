@@ -524,52 +524,58 @@ pub(super) fn bias_body<'a>(
 /// two laps.
 pub(super) fn spread_body<'a>(c: &vr_lab::report::CornerSpread) -> Option<Element<'a, Message>> {
     let rows = [
-        ("ブレーキ踏み始め", c.brake_on_m, 0, " m"),
-        ("最低速度", c.min_kmh, 1, " km/h"),
-        ("アクセル踏み始め", c.pickup_m, 0, " m"),
-        ("区間タイム", c.time_s, 3, " s"),
+        ("ブレーキ踏み始め m", c.brake_on_m, 0),
+        ("最低速度 km/h", c.min_kmh, 1),
+        ("アクセル踏み始め m", c.pickup_m, 0),
+        ("区間タイム s", c.time_s, 3),
     ];
     if rows.iter().all(|r| r.1.is_none()) {
         return None;
     }
-    let cell = |t: String| {
+    // Shares of the width: a range and the best lap's header are the widest.
+    let cell = |t: String, share: u16| {
         text(t)
             .size(scale::BODY)
             .font(font::mono())
-            .width(Fill)
+            .width(iced::Length::FillPortion(share))
             .align_x(iced::alignment::Horizontal::Right)
     };
-    let head = |t: String| {
+    let head = |t: String, share: u16| {
         text(t)
             .size(scale::NOTE)
             .style(muted)
-            .width(Fill)
+            .width(iced::Length::FillPortion(share))
             .align_x(iced::alignment::Horizontal::Right)
     };
     let best = c
         .best_lap
         .map_or("区間最速".into(), |l| format!("区間最速 L{l}"));
     let table = rows.into_iter().fold(
-        column![row![
-            Space::new().width(120),
-            head("平均".into()),
-            head("σ".into()),
-            head(best)
-        ]]
+        column![
+            row![
+                Space::new().width(136),
+                head("平均".into(), 3),
+                head("σ".into(), 2),
+                tooltip(head("幅".into(), 2), "全周の最大と最小の差"),
+                head(best, 3)
+            ]
+            .spacing(6)
+        ]
         .spacing(2),
-        |t, (name, s, digits, unit)| {
+        |t, (name, s, digits)| {
             let Some(s) = s else {
                 return t;
             };
-            t.push(row![
-                text(name).size(scale::BODY).width(120),
-                cell(format!("{:.digits$}{unit}", s.mean)),
-                cell(format!("{:.digits$}{unit}", s.sd)),
-                cell(
-                    s.best
-                        .map_or("--".into(), |b| format!("{b:.digits$}{unit}"))
-                ),
-            ])
+            t.push(
+                row![
+                    text(name).size(scale::BODY).width(136),
+                    cell(format!("{:.digits$}", s.mean), 3),
+                    cell(format!("{:.digits$}", s.sd), 2),
+                    cell(format!("{:.digits$}", s.max - s.min), 2),
+                    cell(s.best.map_or("--".into(), |b| format!("{b:.digits$}")), 3),
+                ]
+                .spacing(6),
+            )
         },
     );
     Some(
