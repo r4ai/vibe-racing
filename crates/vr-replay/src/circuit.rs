@@ -356,9 +356,10 @@ impl Circuit {
         let full = c.power_w / (c.mass_kg * v.max(1.0)) - c.drag * v * v / c.mass_kg;
         let resist = c.drag * v * v / c.mass_kg;
         let max_brake = c.mu * (G + c.downforce * v * v / c.mass_kg) + resist;
-        let (throttle, brake) = if a >= 0.0 {
-            // What it takes to hold the speed, and the rest to gain it.
-            let need = (a + resist) / (full + resist).max(0.1);
+        // What it takes to hold the speed, and the rest to gain it: some
+        // throttle as long as the car slows less than the drag alone would.
+        let need = (a + resist) / (full + resist).max(0.1);
+        let (throttle, brake) = if need > 0.0 {
             // Flat out once nearly all of it is needed.
             (if need > 0.97 { 1.0 } else { need.max(0.08) }, 0.0)
         } else if -a > resist + 0.5 {

@@ -2911,12 +2911,13 @@ fn the_driver_says_what_the_car_did_where() {
         vr_lab::report::Stat::OnAt,
         (apex / len, 1150.0 / len),
     );
-    assert!(on.is_some_and(|on| on > apex), "{on:?} after {apex}");
+    // The demo car keeps a little throttle through the apex: the way out
+    // then starts the apex's 25 m past it.
+    assert_eq!(on, Some(apex), "on at the apex");
     assert_eq!(vr_lab::notes::phase(1149.0, apex, on), "立ち上がり");
-    // On the throttle within the apex's 25 m: the way out from there.
-    let early = on.unwrap() + 1.0;
-    assert!(early < apex + vr_lab::notes::APEX_M, "{on:?} {apex}");
-    assert_eq!(app.place_of(early).as_deref(), Some("T4 立ち上がり"));
+    let out = apex + vr_lab::notes::APEX_M;
+    assert_eq!(app.place_of(out).as_deref(), Some("T4 頂点"));
+    assert_eq!(app.place_of(out + 1.0).as_deref(), Some("T4 立ち上がり"));
     for at in [701.0, 813.0, 999.0, 1149.0] {
         assert_eq!(
             app.place_of(at),

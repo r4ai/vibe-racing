@@ -314,12 +314,12 @@ fn lab_commands_print_the_kept_race() {
          T5 2554-2780 m: 6.249s min 78 | +0.040s min 78 brake -4m\n\
          T6 手前 2780-3079 m: 6.400s min 98 | +0.006s min 98\n\
          T6 3079-3350 m: 4.958s min 173 | -0.000s min 174 brake -1m throttle -2m\n\
-         T7 3350-3507 m: 3.290s min 166 | +0.027s min 165 brake -3m throttle -2m\n\
+         T7 3350-3507 m: 3.290s min 166 | +0.027s min 165 brake -3m throttle -1m\n\
          T8 3507-3640 m: 2.646s min 174 | +0.001s min 172 brake +2m\n\
          T9 手前 3640-3741 m: 1.818s min 188 | -0.003s min 189\n\
          T9 3741-3981 m: 5.369s min 120 | +0.033s min 119 brake -3m throttle -2m\n\
          T10 手前 3981-4381 m: 7.466s min 131 | +0.014s min 131\n\
-         T10 4381-4602 m: 4.223s min 141 | +0.015s min 140 brake -2m throttle -2m\n\
+         T10 4381-4602 m: 4.223s min 141 | +0.015s min 140 brake -2m throttle -1m\n\
          total: +0.183s\n\
          ideal (best of each part): 1:29.354\n"
     );
@@ -399,15 +399,15 @@ fn lab_commands_print_the_kept_race() {
     );
     assert_eq!(
         lines(&exits, 4),
-        "T1 exit (1029-1324 m): on 1056 m, full 1073 m in 0.64s\n  lap 2 -0.020s\n\
-         T2 exit (1478-1568 m): on 1518 m, full 1537 m in 0.33s\n  lap 2 +0.014s"
+        "T1 exit (1029-1324 m): on 1057 m, full 1073 m in 0.60s\n  lap 2 -0.020s\n\
+         T2 exit (1478-1568 m): on 1448 m, full 1530 m in 1.42s\n  lap 2 +0.014s"
     );
     assert_eq!(
         lines(&balance, 5),
         "steering gain 37.8, understeer gradient 6.9 deg/G\n\
          lap 1 (deg/G)    低速    中速    高速\n  \
          進入        2.1    2.1    2.4\n  \
-         旋回        6.9   10.0   13.5\n  \
+         旋回        6.9    9.9   13.5\n  \
          立ち上がり    12.5   12.5   12.5"
     );
     assert!(
@@ -422,8 +422,8 @@ fn lab_commands_print_the_kept_race() {
     assert!(
         line.starts_with(
             "T1 (871-1424 m, left): turn-in 996 m, apex 1041 m, radius 45 m\n  \
-             lap 2 turn-in +0, apex -2, radius 45 m, inside -0.0 / +1.1 / +2.5 m: \
-             頂点が基準より 1.1 m 内。基準に合わせるなら 1.1 m 外へ\n\
+             lap 2 turn-in +0, apex -2, radius 45 m, inside -0.1 / +1.0 / +2.4 m: \
+             頂点が基準より 1.0 m 内。基準に合わせるなら 1.0 m 外へ\n\
              T2 (1424-1668 m, right): turn-in --, apex 1479 m, radius 180 m\n  \
              lap 2 turn-in --, apex +2, radius 180 m, inside -- / +0.0 / -0.1 m\n"
         ),
@@ -432,7 +432,7 @@ fn lab_commands_print_the_kept_race() {
     assert!(
         line.ends_with(
             "T10 (4462-4602 m, left): turn-in 4524 m, apex 4566 m, radius 100 m\n  \
-             lap 2 turn-in -2, apex -2, radius 100 m, inside +0.0 / +0.6 / -- m\n"
+             lap 2 turn-in -2, apex -2, radius 100 m, inside +0.0 / +0.4 / -- m\n"
         ),
         "{line}"
     );

@@ -765,7 +765,11 @@ impl SynthSource {
         car_t.long_accel_mps2 = Some(long_g * 9.806_65 + jitter(4, 0.15));
         car_t.yaw_rate_rps = Some(v * k);
         car_t.velocity_x_mps = Some(v);
-        car_t.velocity_y_mps = Some(0.0);
+        // The body slides a little across the corner: about a degree a G,
+        // more on the power, a bit different each lap.
+        let power = if d.throttle >= 0.5 { 1.6 } else { 1.0 };
+        let slip_deg = turn * lat_g.abs() * power * (1.0 + 0.2 * noise(d.lap_no as u64 + 1200, 5));
+        car_t.velocity_y_mps = Some(v * slip_deg.to_radians().tan());
         car_t.abs_active = Some(s.brake > 0.97);
         car_t.wheels = Some(vr_core::Wheels {
             lf: wheel(0),
