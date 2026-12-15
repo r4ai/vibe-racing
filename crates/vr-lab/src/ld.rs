@@ -100,9 +100,9 @@ fn at(time: &[f64], values: &[f64], t: f64, steps: bool) -> f64 {
     let after = values.get(i).copied();
     match (before, after) {
         (Some(a), Some(b)) if !steps && a.is_finite() && b.is_finite() => {
+            // `t0 <= t < t1`: the row before is at or before `t`.
             let (t0, t1) = (time[i - 1], time[i]);
-            let w = if t1 > t0 { (t - t0) / (t1 - t0) } else { 0.0 };
-            a + (b - a) * w
+            a + (b - a) * (t - t0) / (t1 - t0)
         }
         (Some(a), _) if a.is_finite() => a,
         (_, Some(b)) => b,
@@ -230,8 +230,7 @@ pub fn write(log: &Log) -> Vec<u8> {
     let h = &log.head;
     let meta = HEAD + EVENT;
     let data = meta + META * log.channels.len();
-    let total: usize = log.channels.iter().map(|c| c.values.len() * 4).sum();
-    let mut out = Vec::with_capacity(data + total);
+    let mut out = Vec::new();
     let (y, mo, d, hh, mi, ss) = vr_engine::civil(h.started_ms);
     u32le(&mut out, 0x40);
     zeros(&mut out, 4);
@@ -365,7 +364,21 @@ mod tests {
 
     #[test]
     fn names_and_units_are_the_ones_i2_knows() {
-        assert_eq!(name("speed_kmh"), "Ground Speed");
+        let known = [
+            ("speed_kmh", "Ground Speed"),
+            ("throttle_pct", "Throttle Pos"),
+            ("brake_pct", "Brake Pos"),
+            ("clutch_pct", "Clutch Pos"),
+            ("gear", "Gear"),
+            ("rpm", "Engine RPM"),
+            ("steer_deg", "Steered Angle"),
+            ("lat_g", "G Force Lat"),
+            ("long_g", "G Force Long"),
+            ("fuel_l", "Fuel Level"),
+        ];
+        for (key, i2) in known {
+            assert_eq!(name(key), i2);
+        }
         assert_eq!(name("lf_temp_m_c"), "lf_temp_m_c");
         assert_eq!(name(&"x".repeat(40)).len(), 32);
         assert_eq!(unit("steer_deg"), "deg");
@@ -391,7 +404,9 @@ mod tests {
     #[test]
     fn laps_follow_each_other_at_the_rate() {
         let a = lap(1, vec![0.0, 1.0], vec![0.0, 100.0], vec![1.0, 2.0]);
-        let b = lap(2, vec![0.0, 0.5], vec![f64::NAN, 50.0], vec![3.0, 3.0]);
+        let mut b = lap(2, vec![0.0, 0.5], vec![f64::NAN, 50.0], vec![3.0, 3.0]);
+        // A channel lap 2 does not have holds lap 1's last value.
+        b.channels.remove("gear");
         let (ch, ends) = sample(&[a, b], 4);
         let names: Vec<&str> = ch.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(
@@ -405,7 +420,7 @@ mod tests {
             ]
         );
         assert_eq!(ends, vec![(1, 1.0), (2, 1.5)]);
-        assert_eq!(ch[0].values, vec![1.0, 1.0, 1.0, 1.0, 3.0, 3.0]);
+        assert_eq!(ch[0].values, vec![1.0; 6]);
         assert_eq!(ch[1].values, vec![0.0, 25.0, 50.0, 75.0, 50.0, 50.0]);
         assert_eq!(ch[2].values, vec![0.0, 2.5, 5.0, 7.5, 0.0, 2.5]);
         assert_eq!(ch[3].values, vec![1.0, 1.0, 1.0, 1.0, 2.0, 2.0]);
