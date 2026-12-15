@@ -82,7 +82,7 @@ static LEARNED: std::sync::RwLock<Learned> = std::sync::RwLock::new(Vec::new());
 
 /// Metres two lengths of one track may differ by: the length is read off
 /// the laps.
-const SAME_LENGTH_M: f64 = 20.0;
+pub const SAME_LENGTH_M: f64 = 20.0;
 
 /// Keeps the corners of a track read off its laps for [`bends`] to give
 /// from now on in this process. The first ones kept for a track stay.
@@ -92,16 +92,65 @@ pub fn learn(track: &str, length_m: f64, bends: &[Bend]) -> &'static [Bend] {
     }
     let mut all = LEARNED.write().unwrap_or_else(|e| e.into_inner());
     let kept: &'static [Bend] = Box::leak(bends.to_vec().into_boxed_slice());
-    all.push((track.to_lowercase(), length_m, kept));
+    all.push((slug(track), length_m, kept));
     kept
 }
 
 fn learned(track: &str, length_m: f64) -> Option<&'static [Bend]> {
-    let t = track.to_lowercase();
+    let t = slug(track);
     let all = LEARNED.read().unwrap_or_else(|e| e.into_inner());
     all.iter()
         .find(|(name, m, _)| *name == t && (m - length_m).abs() < SAME_LENGTH_M)
         .map(|(_, _, b)| *b)
+}
+
+/// A track's name as kept: lower case, a `-` for anything not a letter or
+/// a digit, runs of them one. "Lime Rock Park - Classic" as a session keeps
+/// it and "Lime Rock Park Classic" as the game tells it live are one.
+pub fn slug(track: &str) -> String {
+    let mut out = String::new();
+    for c in track.to_lowercase().chars() {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+/// The file the corners read off a track are kept in, in a folder of them.
+pub fn file_name(track: &str, length_m: f64) -> String {
+    format!("{}-{}.tsv", slug(track), length_m.round() as i64)
+}
+
+/// The track and length a [`file_name`] is for: `None` for another file.
+pub fn of_file(name: &str) -> Option<(&str, f64)> {
+    let (slug, length) = name.strip_suffix(".tsv")?.rsplit_once('-')?;
+    Some((slug, length.parse().ok()?))
+}
+
+/// The corners as kept: a line each, name, start and end as shares of the
+/// lap.
+pub fn to_lines(bends: &[Bend]) -> String {
+    bends
+        .iter()
+        .map(|b| format!("{}\t{:.4}\t{:.4}\n", b.name, b.from, b.to))
+        .collect()
+}
+
+/// The corners of [`to_lines`]; a line that does not read is left out.
+pub fn from_lines(text: &str) -> Vec<Bend> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let name = f.next()?;
+            let name = *NUMBERED.iter().find(|n| **n == name)?;
+            let from = f.next()?.parse().ok()?;
+            let to = f.next()?.parse().ok()?;
+            Some(Bend { name, from, to })
+        })
+        .collect()
 }
 
 pub fn bends(track: &str, length_m: f64) -> Option<&'static [Bend]> {
@@ -237,6 +286,36 @@ mod tests {
         assert!(!read_off("Learned Test Nowhere", 3000.0));
         assert_eq!(NUMBERED[0], "T1");
         assert_eq!(NUMBERED[39], "T40");
+    }
+
+    #[test]
+    fn corners_read_off_are_kept_as_lines_in_a_file_a_track() {
+        let b = [bend("T1", 0.1, 0.2), bend("T2", 0.55, 0.625)];
+        let text = to_lines(&b);
+        assert_eq!(text, "T1\t0.1000\t0.2000\nT2\t0.5500\t0.6250\n");
+        assert_eq!(from_lines(&text), b);
+        assert_eq!(
+            from_lines("X\t0.1\t0.2\nT3\tx\t0.2\nT4\t0.1\nT5\t0.3\t0.4"),
+            [bend("T5", 0.3, 0.4)]
+        );
+        assert_eq!(slug("Lime Rock Park - Classic"), "lime-rock-park-classic");
+        assert_eq!(slug("  Lime Rock Park Classic! "), "lime-rock-park-classic");
+        assert_eq!(slug("Nürburgring"), "nürburgring");
+        assert_eq!(
+            file_name("Lime Rock Park - Classic", 2459.6),
+            "lime-rock-park-classic-2460.tsv"
+        );
+        assert_eq!(
+            of_file("lime-rock-park-classic-2460.tsv"),
+            Some(("lime-rock-park-classic", 2460.0))
+        );
+        assert_eq!(of_file("lime-2460.txt"), None);
+        assert_eq!(of_file("lime-x.tsv"), None);
+        assert_eq!(of_file("lime.tsv"), None);
+        // Kept under one spelling, found under the other.
+        let read = [bend("T1", 0.2, 0.3)];
+        learn("Slug Park - Full", 2000.0, &read);
+        assert_eq!(bends("Slug Park Full", 2000.0), Some(&read[..]));
     }
 
     #[test]

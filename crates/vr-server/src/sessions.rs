@@ -69,6 +69,40 @@ impl SessionStore {
         &self.dir
     }
 
+    /// The folder the corners read off tracks are kept in
+    /// ([`vr_engine::tracks::file_name`]).
+    pub fn tracks_dir(&self) -> PathBuf {
+        self.dir.join("tracks")
+    }
+
+    /// Teaches [`vr_engine::tracks::learn`] the corners kept for a track
+    /// with none written, matched by name and length (within
+    /// [`vr_engine::tracks::SAME_LENGTH_M`]), so that they are named live
+    /// too. Whether any were.
+    pub fn learn_corners(&self, track: &str, length_m: f64) -> bool {
+        use vr_engine::tracks;
+        if tracks::bends(track, length_m).is_some() {
+            return false;
+        }
+        let want = tracks::slug(track);
+        let Ok(files) = std::fs::read_dir(self.tracks_dir()) else {
+            return false;
+        };
+        let read = files.flatten().find_map(|f| {
+            let name = f.file_name().to_string_lossy().into_owned();
+            let (s, m) = tracks::of_file(&name)?;
+            if s != want || (m - length_m).abs() >= tracks::SAME_LENGTH_M {
+                return None;
+            }
+            let read = tracks::from_lines(&std::fs::read_to_string(f.path()).ok()?);
+            (!read.is_empty()).then_some(read)
+        });
+        read.is_some_and(|r| {
+            tracks::learn(track, length_m, &r);
+            true
+        })
+    }
+
     /// Ids come from file names, and go back into them.
     fn stem(&self, id: &str) -> PathBuf {
         let safe: String = id

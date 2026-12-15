@@ -36,11 +36,18 @@ pub fn detect(lap: &LapData) -> Vec<Bend> {
     };
     let length = lap.length_m;
     let mut from = 0;
+    let throttle = lap.channel("throttle_pct");
+    let mut full = Vec::new();
     let (v, k): (Vec<f64>, Vec<f64>) = (0..(length / STEP_M) as usize)
         .map(|i| {
             let d = i as f64 * STEP_M;
             let s = crate::compare::at(&lap.distance, speed, d, false, &mut from) / 3.6;
             let y = crate::compare::at(&lap.distance, yaw, d, false, &mut from).to_radians();
+            // Without the throttle, a corner ends where the turning does.
+            full.push(throttle.is_none_or(|t| {
+                crate::compare::at(&lap.distance, t, d, false, &mut from)
+                    >= crate::stats::FULL_THROTTLE_PCT
+            }));
             (s, y / s.max(SLOWEST_MPS))
         })
         .unzip();
@@ -48,7 +55,7 @@ pub fn detect(lap: &LapData) -> Vec<Bend> {
         .into_iter()
         .filter(|r| (r.1 - r.0) as f64 * STEP_M >= SHORT_M)
         .collect();
-    named(&parts, &v, length)
+    named(&parts, &v, &full, length)
 }
 
 /// Speed (m/s) a turn must gain and then lose again for the peak between
@@ -98,25 +105,34 @@ fn runs(k: &[f64]) -> Vec<(usize, usize)> {
     runs.into_iter().map(|r| (r.0, r.1)).collect()
 }
 
-/// The runs as corners, each from the braking before it (while the point
-/// before is faster by [`STILL_BRAKING_MPS`], back to the corner before),
-/// as shares of the lap to four places.
-fn named(runs: &[(usize, usize)], v: &[f64], length: f64) -> Vec<Bend> {
+/// Points a corner starts before the braking of the lap read: other laps
+/// brake earlier (30 m).
+const EARLIER: usize = 6;
+
+/// The runs as corners, each from [`EARLIER`] before the braking for it
+/// (while the point before is faster by [`STILL_BRAKING_MPS`]) to where
+/// the throttle is full again (`full`, a point each), never into the corner
+/// before or after; as shares of the lap to four places.
+fn named(runs: &[(usize, usize)], v: &[f64], full: &[bool], length: f64) -> Vec<Bend> {
     let share = |p: usize| ((p as f64 * STEP_M / length).min(1.0) * 1e4).round() / 1e4;
     let mut before = 0;
     runs.iter()
+        .enumerate()
         .zip(NUMBERED)
-        .map(|(&(start, end), name)| {
-            let first = (before..start)
+        .map(|((i, &(start, end)), name)| {
+            let braking = (before..start)
                 .rev()
                 .take_while(|&j| v[j] > v[j + 1] + STILL_BRAKING_MPS)
                 .last()
                 .unwrap_or(start);
-            before = end;
+            let first = braking.saturating_sub(EARLIER).max(before);
+            let next = runs.get(i + 1).map_or(v.len() - 1, |r| r.0);
+            let last = (end..next).find(|&j| full[j]).unwrap_or(next);
+            before = last;
             Bend {
                 name,
                 from: share(first),
-                to: share(end),
+                to: share(last),
             }
         })
         .collect()
@@ -134,13 +150,7 @@ fn smooth(k: &[f64]) -> Vec<f64> {
 
 /// Where the corners read off a track are kept.
 pub fn path(dir: &Path, track: &str, length_m: f64) -> PathBuf {
-    let slug: String = track
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '-' })
-        .collect();
-    dir.join("tracks")
-        .join(format!("{slug}-{}.tsv", length_m.round() as i64))
+    dir.join("tracks").join(tracks::file_name(track, length_m))
 }
 
 /// Whether the best lap of the track kept at `file` is to be read for its
@@ -155,28 +165,7 @@ fn first_time(file: &Path) -> bool {
     true
 }
 
-/// The corners as kept: a line each, name, start and end as shares of the
-/// lap.
-pub fn to_lines(bends: &[Bend]) -> String {
-    bends
-        .iter()
-        .map(|b| format!("{}\t{:.4}\t{:.4}\n", b.name, b.from, b.to))
-        .collect()
-}
-
-/// The corners of [`to_lines`]; a line that does not read is left out.
-pub fn from_lines(text: &str) -> Vec<Bend> {
-    text.lines()
-        .filter_map(|l| {
-            let mut f = l.split('\t');
-            let name = f.next()?;
-            let name = *NUMBERED.iter().find(|n| **n == name)?;
-            let from = f.next()?.parse().ok()?;
-            let to = f.next()?.parse().ok()?;
-            Some(Bend { name, from, to })
-        })
-        .collect()
-}
+pub use vr_engine::tracks::{from_lines, to_lines};
 
 /// Teaches the corners of the session's track when none are written down:
 /// the kept ones, else those of `lap` when it is the run's best, else those
@@ -189,14 +178,10 @@ pub fn learn(store: &SessionStore, record: &SessionRecord, lap: &LapData) {
     if tracks::bends(track, length).is_some() {
         return;
     }
-    let file = path(store.dir(), track, length);
-    let kept = std::fs::read_to_string(&file)
-        .map(|t| from_lines(&t))
-        .unwrap_or_default();
-    if !kept.is_empty() {
-        tracks::learn(track, length, &kept);
+    if store.learn_corners(track, length) {
         return;
     }
+    let file = path(store.dir(), track, length);
     let Some((best, _)) = crate::race::best_counted(record) else {
         return;
     };
@@ -204,7 +189,7 @@ pub fn learn(store: &SessionStore, record: &SessionRecord, lap: &LapData) {
         // Reading the best lap teaches it: once a process, as a lap that
         // tells nothing would be read again for every other.
         if first_time(&file) {
-            let want = crate::lap::Want::only(&["speed_kmh", "yaw_dps"]);
+            let want = crate::lap::Want::only(&["speed_kmh", "yaw_dps", "throttle_pct"]);
             let _ = crate::lap::load(store, &record.id, best, &want);
         }
         return;
@@ -225,33 +210,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kept_corners_read_back_and_bad_lines_are_left_out() {
-        let b = [
-            Bend {
-                name: "T1",
-                from: 0.1,
-                to: 0.2,
-            },
-            Bend {
-                name: "T2",
-                from: 0.55,
-                to: 0.625,
-            },
-        ];
-        let text = to_lines(&b);
-        assert_eq!(text, "T1\t0.1000\t0.2000\nT2\t0.5500\t0.6250\n");
-        assert_eq!(from_lines(&text), b);
-        assert_eq!(
-            from_lines("X\t0.1\t0.2\nT3\tx\t0.2\nT4\t0.1\nT5\t0.3\t0.4"),
-            [Bend {
-                name: "T5",
-                from: 0.3,
-                to: 0.4
-            }]
-        );
+    fn kept_corners_are_in_the_tracks_folder() {
         assert_eq!(
             path(Path::new("/s"), "Lime Rock Park / Classic", 2459.6),
-            Path::new("/s/tracks/lime-rock-park---classic-2460.tsv")
+            Path::new("/s/tracks/lime-rock-park-classic-2460.tsv")
         );
     }
 
@@ -308,43 +270,52 @@ mod tests {
     }
 
     #[test]
-    fn a_corner_starts_where_the_braking_for_it_does() {
-        // 20 m/s steady, braking 1 m/s a point into a turn at 8-9, then a
-        // point a little faster than the next (by less than the margin),
-        // then braking again into 14-15.
-        let mut v = vec![20.0; 20];
-        for (i, s) in [19.0, 18.0, 17.0, 16.5].iter().enumerate() {
-            v[4 + i] = *s;
+    fn a_corner_runs_from_before_its_braking_to_full_throttle() {
+        // 20 m/s steady, braking into a turn at 12-13, then a point a
+        // little faster than the next (by exactly the margin), braking
+        // again into 18-19.
+        let mut v = vec![20.0; 30];
+        for (i, s) in [19.0, 18.0, 17.0, 16.5, 16.0].iter().enumerate() {
+            v[8 + i] = *s;
         }
-        v[8] = 16.0;
-        v[9] = 16.0;
-        v[10] = 16.0 + STILL_BRAKING_MPS;
-        v[11] = 16.0;
-        v[12] = 15.0;
-        v[13] = 14.0;
-        v[14] = 13.0;
-        let b = named(&[(8, 9), (14, 15)], &v, 100.0);
+        v[13] = 16.0;
+        v[14] = 16.0 + STILL_BRAKING_MPS;
+        v[15] = 16.0;
+        v[16] = 15.0;
+        v[17] = 14.0;
+        v[18] = 13.0;
+        // Full throttle from 15 on; never after the second turn.
+        let mut full = vec![false; 30];
+        full[15..19].fill(true);
+        let b = named(&[(12, 13), (18, 19)], &v, &full, 100.0);
         assert_eq!(
             b,
             [
+                // Braking from 7, 30 m before it: 1; full again at 15.
                 Bend {
                     name: "T1",
-                    from: 0.15,
-                    to: 0.45
+                    from: 0.05,
+                    to: 0.75
                 },
+                // Braking from 15, but not before the corner before ended.
                 Bend {
                     name: "T2",
-                    from: 0.55,
-                    to: 0.75
+                    from: 0.75,
+                    to: 1.0
                 }
             ]
         );
-        // Past the end of the lap, the line.
-        assert_eq!(named(&[(1, 30)], &[1.0; 31], 100.0)[0].to, 1.0);
-        // 1/3 of the lap to four places.
-        assert_eq!(named(&[(2, 4)], &[1.0; 5], 30.0)[0].from, 0.3333);
-        // A corner from the very first point.
-        assert_eq!(named(&[(0, 2)], &[5.0, 4.0, 3.0], 100.0)[0].from, 0.0);
+        // Full at once: the corner ends where it stops turning; the second
+        // runs to the last point.
+        let b = named(&[(12, 13), (18, 19)], &v, &[true; 30], 100.0);
+        assert_eq!((b[0].to, b[1].to), (0.65, 0.95));
+        // 1/3 of the lap to four places; a corner from the very first point.
+        assert_eq!(named(&[(2, 4)], &[1.0; 5], &[true; 5], 30.0)[0].to, 0.6667);
+        assert_eq!(named(&[(9, 9)], &[1.0; 10], &[true; 10], 30.0)[0].from, 0.5);
+        assert_eq!(
+            named(&[(0, 2)], &[5.0, 4.0, 3.0], &[true; 3], 100.0)[0].from,
+            0.0
+        );
     }
 
     #[test]
