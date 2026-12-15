@@ -1202,17 +1202,6 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             join,
             again,
         } => {
-            let r = store.find(&session)?;
-            let Some(track) = r.track.clone() else {
-                bail!("{} has no track named", r.id);
-            };
-            let Some((best, _)) = vr_lab::race::best_counted(&r) else {
-                bail!("{} has no lap that counts to read the track off", r.id);
-            };
-            let want = lap::Want::only(&["speed_kmh", "yaw_dps", "throttle_pct"]);
-            let best = lap::load(store, &r.id, best, &want)?;
-            let length = best.length_m;
-            let mut file = store.corners_file(&track, length);
             use vr_lab::track::Edit;
             let mut edits = Vec::new();
             for s in &name {
@@ -1227,30 +1216,31 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                     .context("--join takes FIRST+NEXT: T3+T4")?;
                 edits.push(Edit::Merge(a.trim().into(), b.trim().into()));
             }
-            let written = file.is_none() && vr_engine::tracks::bends(&track, length).is_some();
-            if written && (again || !edits.is_empty()) {
-                bail!(
-                    "the corners of {track} are written in the program: they are not changed here"
-                );
-            }
-            let mut bends = match &file {
-                Some(f) => vr_lab::track::from_lines(&std::fs::read_to_string(f)?),
-                None => vr_engine::tracks::bends(&track, length)
-                    .map(<[_]>::to_vec)
-                    .unwrap_or_default(),
+            let r = store.find(&session)?;
+            let Some(track) = r.track.clone() else {
+                bail!("{} has no track named", r.id);
             };
+            let Some((best, _)) = vr_lab::race::best_counted(&r) else {
+                bail!("{} has no lap that counts to read the track off", r.id);
+            };
+            // Reading the best lap teaches the corners, read off it the
+            // first time.
+            let want = lap::Want::only(&["speed_kmh", "yaw_dps", "throttle_pct"]);
+            let length = lap::load(store, &r.id, best, &want)?.length_m;
             if again {
-                let (f, read) = vr_lab::track::read_again(store, &track, &best, file.as_deref())?;
-                file = Some(f);
-                bends = read;
+                vr_lab::track::again(store, &r).map_err(anyhow::Error::msg)?;
             }
-            for e in &edits {
-                bends = vr_lab::track::edit(&bends, e).map_err(anyhow::Error::msg)?;
+            if !edits.is_empty() {
+                vr_lab::track::change(store, &track, length, &edits).map_err(anyhow::Error::msg)?;
             }
-            if let (Some(f), false) = (&file, edits.is_empty()) {
-                vr_lab::track::keep(f, &bends)?;
-            }
-            let c = vr_lab::track::Corners::new(&track, length, !written, file, &bends);
+            let bends = vr_engine::tracks::bends(&track, length).unwrap_or_default();
+            let c = vr_lab::track::Corners::new(
+                &track,
+                length,
+                vr_engine::tracks::read_off(&track, length),
+                store.corners_file(&track, length),
+                bends,
+            );
             match fmt {
                 Format::Json => crate::out::json(&c)?,
                 Format::Text => print!("{}", corners_text(&c)),

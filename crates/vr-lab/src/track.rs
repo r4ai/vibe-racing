@@ -185,9 +185,10 @@ pub fn learn(store: &SessionStore, record: &SessionRecord, lap: &LapData) {
     let Some((best, _)) = crate::race::best_counted(record) else {
         return;
     };
-    if lap.lap != best {
-        // Reading the best lap teaches it: once a process, as a lap that
-        // tells nothing would be read again for every other.
+    if lap.lap != best || lap.channel("yaw_dps").is_none() {
+        // Reading the best lap (with what the corners are read off) teaches
+        // it: once a process, as a lap that tells nothing would be read
+        // again for every other.
         if first_time(&file) {
             let want = crate::lap::Want::only(&["speed_kmh", "yaw_dps", "throttle_pct"]);
             let _ = crate::lap::load(store, &record.id, best, &want);
@@ -295,9 +296,53 @@ impl Corners {
     }
 }
 
+/// Makes `edits` to the corners kept for a track and teaches them: the
+/// corners as they now are. Only corners read off the laps (kept in
+/// `tracks/`) change.
+pub fn change(
+    store: &SessionStore,
+    track: &str,
+    length_m: f64,
+    edits: &[Edit],
+) -> Result<Vec<Bend>, String> {
+    let file = store.corners_file(track, length_m).ok_or_else(|| {
+        format!("the corners of {track} are written in the program: they are not changed here")
+    })?;
+    let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+    let mut bends = from_lines(&text);
+    for e in edits {
+        bends = edit(&bends, e)?;
+    }
+    keep(&file, &bends).map_err(|e| e.to_string())?;
+    tracks::relearn(track, length_m, &bends);
+    Ok(bends)
+}
+
+/// Reads the corners of the session's track off its best lap again, in
+/// place of those kept (and their names), and teaches them.
+pub fn again(store: &SessionStore, record: &SessionRecord) -> Result<Vec<Bend>, String> {
+    let track = record
+        .track
+        .as_deref()
+        .ok_or("the session has no track named")?;
+    let (best, _) =
+        crate::race::best_counted(record).ok_or("no lap that counts to read the track off")?;
+    let want = crate::lap::Want::only(&["speed_kmh", "yaw_dps", "throttle_pct"]);
+    let lap = crate::lap::load(store, &record.id, best, &want).map_err(|e| e.to_string())?;
+    let file = store.corners_file(track, lap.length_m);
+    if file.is_none() && tracks::bends(track, lap.length_m).is_some() {
+        return Err(format!(
+            "the corners of {track} are written in the program: they are not changed here"
+        ));
+    }
+    let (_, read) = read_again(store, track, &lap, file.as_deref()).map_err(|e| e.to_string())?;
+    tracks::relearn(track, lap.length_m, &read);
+    Ok(read)
+}
+
 /// Reads the corners of a track off `lap` again, in place of those kept
 /// (`kept`, the file they were in): written to the file for `lap`'s length.
-pub fn read_again(
+fn read_again(
     store: &SessionStore,
     track: &str,
     lap: &LapData,

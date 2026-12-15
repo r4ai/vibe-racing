@@ -145,6 +145,20 @@ fn a_track_with_no_corners_written_gets_them_off_its_best_lap() {
 }
 
 #[test]
+fn the_best_lap_read_without_the_yaw_is_read_again_for_the_corners() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = keep(dir.path());
+    let mut r = store.find(&id).unwrap();
+    r.track = Some("Bare Park".into());
+    store.save(r.clone()).unwrap();
+    let (best, _) = vr_lab::race::best_counted(&r).unwrap();
+    let a = lap::load(&store, &id, best, &lap::Want::only(&["speed_kmh"])).unwrap();
+    let read = vr_engine::tracks::bends("Bare Park", a.length_m).expect("learned");
+    let full = lap::load(&store, &id, best, &lap::Want::default()).unwrap();
+    assert_eq!(read, vr_lab::track::detect(&full));
+}
+
+#[test]
 fn the_engine_names_the_turns_where_the_demo_circuit_has_them() {
     let c = vr_replay::circuit::Circuit::demo();
     let named = vr_engine::tracks::bends("Demo Raceway", c.length_m).expect("known");

@@ -3,6 +3,9 @@
 use super::*;
 use iced::widget::column;
 
+/// The width of a small icon button (shadcn's `IconSm`).
+const JOIN_W: f32 = 28.0;
+
 impl App {
     pub(super) fn lap_list(&self) -> Element<'_, Message> {
         let colors = self.colors.of(&self.picked);
@@ -474,6 +477,87 @@ impl App {
     }
 
     /// The note being written: what it is about, the words, where.
+    /// Where the corners of a track no one wrote down come from, and the
+    /// driver's own names for them: each named in a box, joined to the next
+    /// (a chicane), or all read again off the best lap.
+    fn corners_read_off(&self, length: f64) -> Element<'_, Message> {
+        let said = text("コーナーは最速周の旋回とブレーキから自動で区切った")
+            .size(scale::NOTE)
+            .style(muted);
+        let (Some(draft), Some(bends)) = (&self.corner_draft, self.read_corners()) else {
+            return row![
+                said,
+                button("名前を変える")
+                    .variant(Variant::Ghost)
+                    .size(button::Size::Sm)
+                    .on_press(Message::CornersOpen(true)),
+            ]
+            .spacing(8)
+            .align_y(Center)
+            .into();
+        };
+        let list =
+            bends
+                .iter()
+                .zip(draft)
+                .enumerate()
+                .fold(column![].spacing(2), |c, (k, (b, name))| {
+                    // Joined to the next: a chicane read as two.
+                    let join: Element<'_, Message> = if k + 1 < bends.len() {
+                        tooltip(
+                            icon_button(lucide::FOLD_VERTICAL)
+                                .variant(Variant::Ghost)
+                                .size(button::Size::IconSm)
+                                .on_press(Message::CornerJoin(k)),
+                            "次のコーナーとまとめる",
+                        )
+                        .into()
+                    } else {
+                        // The last joins nothing: its box as wide as the rest.
+                        Space::new().width(JOIN_W).into()
+                    };
+                    c.push(
+                        row![
+                            container(
+                                input(b.name, name)
+                                    .on_input(move |t| Message::CornerName(k, t))
+                                    .on_submit(Message::CornersName),
+                            )
+                            .width(Fill),
+                            // One width for every line: the boxes line up.
+                            text(format!("{:.0}〜{:.0} m", b.from * length, b.to * length))
+                                .size(scale::NOTE)
+                                .style(muted)
+                                .width(96)
+                                .align_x(iced::alignment::Horizontal::Right),
+                        ]
+                        .push(join)
+                        .spacing(8)
+                        .align_y(Center),
+                    )
+                });
+        column![
+            said,
+            list,
+            row![
+                button("残す")
+                    .size(button::Size::Sm)
+                    .on_press(Message::CornersName),
+                button("読み直す")
+                    .variant(Variant::Outline)
+                    .size(button::Size::Sm)
+                    .on_press(Message::CornersAgain),
+                button("やめる")
+                    .variant(Variant::Ghost)
+                    .size(button::Size::Sm)
+                    .on_press(Message::CornersOpen(false)),
+            ]
+            .spacing(8),
+        ]
+        .spacing(8)
+        .into()
+    }
+
     fn note_row<'a>(&'a self, d: &'a NoteDraft, place: String) -> Element<'a, Message> {
         let tags = vr_lab::notes::Tag::ALL
             .into_iter()
@@ -846,16 +930,17 @@ impl App {
             .as_ref()
             .and_then(|r| r.track.as_deref())
             .is_some_and(|t| vr_engine::tracks::read_off(t, v.length));
-        summary = summary.push(read_off.then(|| {
-            text("コーナーは最速周の旋回とブレーキから自動で区切った")
-                .size(scale::NOTE)
-                .style(muted)
-        }));
+        summary = summary.push(read_off.then(|| self.corners_read_off(v.length)));
         // The whole lap, or the stretch zoomed on.
         let window: Element<'_, Message> = scroll_area(container(self.window_panel(v)).padding(12))
             .height(Fill)
             .into();
         let col = col.push(separator()).push(window);
+        // Naming the corners takes the place of the stretches they cut.
+        if read_off && self.corner_draft.is_some() {
+            let edit = container(self.corners_read_off(v.length)).padding(8);
+            return (scroll_area(edit).height(Fill).into(), col.into());
+        }
         (scroll_area(summary).height(Fill).into(), col.into())
     }
 

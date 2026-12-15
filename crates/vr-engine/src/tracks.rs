@@ -96,6 +96,17 @@ pub fn learn(track: &str, length_m: f64, bends: &[Bend]) -> &'static [Bend] {
     kept
 }
 
+/// Keeps the corners of a track in place of those learnt before: the
+/// driver named or joined them, or had them read again.
+pub fn relearn(track: &str, length_m: f64, bends: &[Bend]) -> &'static [Bend] {
+    let t = slug(track);
+    let mut all = LEARNED.write().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(name, m, _)| !(*name == t && (m - length_m).abs() < SAME_LENGTH_M));
+    let kept: &'static [Bend] = Box::leak(bends.to_vec().into_boxed_slice());
+    all.push((t, length_m, kept));
+    kept
+}
+
 fn learned(track: &str, length_m: f64) -> Option<&'static [Bend]> {
     let t = slug(track);
     let all = LEARNED.read().unwrap_or_else(|e| e.into_inner());
@@ -340,6 +351,14 @@ mod tests {
         let read = [bend("T1", 0.2, 0.3)];
         learn("Slug Park - Full", 2000.0, &read);
         assert_eq!(bends("Slug Park Full", 2000.0), Some(&read[..]));
+        // Named again: the new ones from then on, the length within reach.
+        let named = [bend("Hairpin", 0.2, 0.3)];
+        relearn("Slug Park Full", 2010.0, &named);
+        assert_eq!(bends("Slug Park - Full", 2000.0), Some(&named[..]));
+        // Another length of the track is another layout, kept apart.
+        relearn("Slug Park Full", 2500.0, &read);
+        assert_eq!(bends("Slug Park - Full", 2000.0), Some(&named[..]));
+        assert_eq!(bends("Slug Park - Full", 2490.0), Some(&read[..]));
     }
 
     #[test]

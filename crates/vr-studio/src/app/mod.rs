@@ -635,6 +635,18 @@ pub enum Message {
     Imported(std::path::PathBuf, Result<Taken, String>),
     /// What was said of a file taken in, put away.
     Notice(Option<String>),
+    /// The corners read off the track opened to name, or put away.
+    CornersOpen(bool),
+    /// A corner's name as it is being written.
+    CornerName(usize, String),
+    /// Keeps the names written for the corners read off the track.
+    CornersName,
+    /// Joins a corner read off the track with the one after it.
+    CornerJoin(usize),
+    /// Reads the corners off the run's best lap again.
+    CornersAgain,
+    /// The corners as they now are, or why they did not change.
+    CornersChanged(Result<(), String>),
     /// A note opened to write, or put away.
     NoteOpen(bool),
     NoteTag(vr_lab::notes::Tag),
@@ -899,6 +911,8 @@ pub struct App {
     pub notes: Vec<vr_lab::notes::Note>,
     /// A note being written, at the cursor of the graphs.
     pub note_draft: Option<NoteDraft>,
+    /// The names of the corners read off the track, as being written.
+    pub corner_draft: Option<Vec<String>>,
     /// What is set to try after the open session ([`vr_lab::targets`]).
     pub targets: Vec<String>,
     /// What was set after the run compared with: read against this one.
@@ -1087,6 +1101,25 @@ impl App {
 
     /// The note written, kept on the first lap shown of this session, at
     /// the cursor or else the middle of the window.
+    /// The corners of the open run's track when they were read off its
+    /// laps (none written in the program): the ones the driver may name.
+    pub fn read_corners(&self) -> Option<&'static [vr_engine::tracks::Bend]> {
+        let track = self.record.as_ref()?.track.as_deref()?;
+        let length = self.view.as_ref()?.length;
+        vr_engine::tracks::read_off(track, length)
+            .then(|| vr_engine::tracks::bends(track, length))
+            .flatten()
+    }
+
+    /// Makes `edits` to the corners read off the open run's track.
+    fn change_corners(&self, edits: &[vr_lab::track::Edit]) -> Result<(), String> {
+        let track = self.record.as_ref().and_then(|r| r.track.as_deref());
+        let (Some(track), Some(v)) = (track, &self.view) else {
+            return Ok(());
+        };
+        vr_lab::track::change(&self.store, track, v.length, edits).map(|_| ())
+    }
+
     fn add_note(&mut self) {
         let (Some(d), Some(v), Some(r)) = (&self.note_draft, &self.view, &self.record) else {
             return;
@@ -1503,6 +1536,7 @@ impl App {
             column_draft: None,
             notes: Vec::new(),
             note_draft: None,
+            corner_draft: None,
             targets: Vec::new(),
             previous_targets: Vec::new(),
             previous_notes: Vec::new(),
@@ -1978,6 +2012,76 @@ impl App {
             Message::ShowStretch(keys, (a, b)) => {
                 let pad = margin(b - a);
                 return self.show_in_graphs(keys, (a - pad, b + pad));
+            }
+            Message::CornersOpen(on) => {
+                self.corner_draft = on
+                    .then(|| self.read_corners())
+                    .flatten()
+                    .map(|b| b.iter().map(|b| b.name.to_string()).collect());
+            }
+            Message::CornerName(k, name) => {
+                if let Some(n) = self.corner_draft.as_mut().and_then(|d| d.get_mut(k)) {
+                    *n = name;
+                }
+            }
+            Message::CornersName => {
+                let (Some(draft), Some(bends)) = (&self.corner_draft, self.read_corners()) else {
+                    return Task::none();
+                };
+                let edits: Vec<vr_lab::track::Edit> = bends
+                    .iter()
+                    .zip(draft)
+                    .filter(|(b, n)| b.name != n.trim())
+                    .map(|(b, n)| vr_lab::track::Edit::Name(b.name.into(), n.trim().into()))
+                    .collect();
+                let done = self.change_corners(&edits);
+                if done.is_ok() {
+                    self.corner_draft = None;
+                }
+                return self.update(Message::CornersChanged(done));
+            }
+            Message::CornerJoin(k) => {
+                let Some(bends) = self.read_corners() else {
+                    return Task::none();
+                };
+                let (Some(a), Some(b)) = (bends.get(k), bends.get(k + 1)) else {
+                    return Task::none();
+                };
+                let edit = vr_lab::track::Edit::Merge(a.name.into(), b.name.into());
+                let done = self.change_corners(&[edit]);
+                if let (Ok(()), Some(d)) = (&done, &mut self.corner_draft) {
+                    // The names being written stay; the joined one goes.
+                    d.remove(k + 1);
+                }
+                return self.update(Message::CornersChanged(done));
+            }
+            Message::CornersAgain => {
+                let Some(r) = self.record.clone() else {
+                    return Task::none();
+                };
+                self.corner_draft = None;
+                let store = self.store.clone();
+                return Task::perform(
+                    blocking(move || vr_lab::track::again(&store, &r).map(|_| ())),
+                    Message::CornersChanged,
+                );
+            }
+            Message::CornersChanged(Err(e)) => self.error = Some(e),
+            Message::CornersChanged(Ok(())) => {
+                // Every stretch and the sheet's corners are cut anew.
+                self.gaps_cache.clear();
+                self.rebuild();
+                let Some(id) = self.record.as_ref().map(|r| r.id.clone()) else {
+                    return Task::none();
+                };
+                let store = self.store.clone();
+                return Task::perform(
+                    blocking(move || {
+                        let s = load_sheet(&store, &id);
+                        (id, s)
+                    }),
+                    |(id, s)| Message::Sheet(id, s),
+                );
             }
             Message::NoteOpen(on) => {
                 self.note_draft = on.then(|| NoteDraft {

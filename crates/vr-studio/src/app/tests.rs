@@ -3478,3 +3478,67 @@ fn the_lap_list_is_scrolled_once_a_run_is_open() {
     }];
     assert_eq!(app.reveal_laps().units(), 0);
 }
+
+#[test]
+fn the_driver_names_the_corners_read_off_the_track() {
+    let dir = tempfile::tempdir().unwrap();
+    keep(dir.path(), 3);
+    let store = SessionStore::new(dir.path());
+    // A track written in the program: nothing to name.
+    let mut app = App::new(store.clone());
+    let _ = app.update(Message::Opened(open_session(&store, ID)));
+    settle(&mut app);
+    assert!(app.read_corners().is_none());
+    let _ = app.update(Message::CornersOpen(true));
+    assert_eq!(app.corner_draft, None);
+    // Under a name with none written, its corners are read off.
+    let mut r = store.find(ID).unwrap();
+    r.track = Some("Studio Corner Park".into());
+    store.save(r).unwrap();
+    let mut app = App::new(store.clone());
+    let _ = app.update(Message::Opened(open_session(&store, ID)));
+    settle(&mut app);
+    let read = app.read_corners().expect("read off").to_vec();
+    let n = read.len();
+    assert!(n > 3, "{read:?}");
+    let _ = app.update(Message::CornersOpen(true));
+    let names: Vec<String> = read.iter().map(|b| b.name.to_string()).collect();
+    assert_eq!(app.corner_draft.as_ref(), Some(&names));
+    let _ = app.update(Message::CornerName(0, " Paddock ".into()));
+    let _ = app.update(Message::CornerName(n + 5, "nowhere".into()));
+    let _ = app.update(Message::CornerJoin(1));
+    // Joined at once; the name being written stays.
+    assert_eq!(app.read_corners().unwrap().len(), n - 1);
+    let draft = app.corner_draft.clone().unwrap();
+    assert_eq!((draft[0].as_str(), draft.len()), (" Paddock ", n - 1));
+    let _ = app.update(Message::CornersName);
+    assert_eq!(app.corner_draft, None, "kept and put away");
+    let now = app.read_corners().unwrap();
+    assert_eq!(
+        (now[0].name, now[1].from, now[1].to),
+        ("Paddock", read[1].from, read[2].to)
+    );
+    let v = app.view.as_ref().unwrap();
+    assert!(
+        v.rows.iter().any(|r| r.segment.name == "Paddock"),
+        "cut anew"
+    );
+    // A name another corner has is refused, and said.
+    let _ = app.update(Message::CornersOpen(true));
+    let _ = app.update(Message::CornerName(0, now[1].name.into()));
+    let _ = app.update(Message::CornersName);
+    assert!(
+        app.error
+            .as_deref()
+            .is_some_and(|e| e.contains("another corner"))
+    );
+    assert!(app.corner_draft.is_some(), "left open to put right");
+    // Read again off the best lap: the numbers back.
+    let _ = app.update(Message::CornersAgain);
+    assert_eq!(app.corner_draft, None);
+    let again = vr_lab::track::again(&store, &store.find(ID).unwrap()).map(|_| ());
+    let _ = app.update(Message::CornersChanged(again));
+    assert_eq!(app.read_corners().unwrap(), &read[..]);
+    let _ = app.update(Message::CornersOpen(false));
+    assert_eq!(app.corner_draft, None);
+}
