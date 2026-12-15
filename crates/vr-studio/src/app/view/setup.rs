@@ -881,6 +881,8 @@ pub(super) fn tyre_body<'a>(laps: &[vr_lab::tyres::LapTyres], wide: bool) -> Ele
         .map(|l| format!("L{}", l.lap))
         .collect::<Vec<_>>();
     names.dedup();
+    let few = names.len() < vr_lab::tyres::SURE_LAPS;
+    let shown = names.len();
     let names = names.join("・");
     let note = read_as(
         format!("{names} · コーナーの平均 °C"),
@@ -901,6 +903,17 @@ pub(super) fn tyre_body<'a>(laps: &[vr_lab::tyres::LapTyres], wide: bool) -> Ele
             text("温度の分布に偏りはありません")
                 .size(scale::BODY)
                 .style(muted),
+        );
+    }
+    // One or two laps may be a cool-down or a push: the changes are hints.
+    if few && !changes.is_empty() {
+        out = out.push(
+            text(format!(
+                "{shown} 周だけの読みです。{} 周以上を比べると確かになります",
+                vr_lab::tyres::SURE_LAPS
+            ))
+            .size(scale::NOTE)
+            .style(muted),
         );
     }
     for c in changes {

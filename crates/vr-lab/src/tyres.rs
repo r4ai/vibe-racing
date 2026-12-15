@@ -32,6 +32,9 @@ pub const CAMBER_SPREAD_C: [(f64, f64); 2] = [(4.0, 10.0), (0.0, 8.0)];
 pub const CORNER_G: f64 = 0.8;
 /// One end of the car hotter than the other by this works harder.
 pub const AXLE_C: f64 = 8.0;
+/// Laps it takes before a change read off the temperatures is more than
+/// a hint: one or two laps may be a cool-down or a push.
+pub const SURE_LAPS: usize = 3;
 
 /// One tyre over a lap: time-weighted means on track.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
