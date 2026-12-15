@@ -1134,7 +1134,7 @@ impl App {
     }
 
     /// What the driver said in a corner, this run's then the run compared
-    /// with's: where (`L3 進入`, `前回 L4 頂点`), the tag and the words.
+    /// with's: where (`L3 進入`, `前回 L4 旋回中`), the tag and the words.
     pub fn corner_notes(&self, corner: &str) -> Vec<(String, &'static str, String)> {
         let Some(v) = &self.view else {
             return Vec::new();

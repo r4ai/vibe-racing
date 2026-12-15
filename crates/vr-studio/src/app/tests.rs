@@ -2916,7 +2916,7 @@ fn the_driver_says_what_the_car_did_where() {
     assert_eq!(on, Some(apex), "on at the apex");
     assert_eq!(vr_lab::notes::phase(1149.0, apex, on), "立ち上がり");
     let out = apex + vr_lab::notes::APEX_M;
-    assert_eq!(app.place_of(out).as_deref(), Some("T4 頂点"));
+    assert_eq!(app.place_of(out).as_deref(), Some("T4 旋回中"));
     assert_eq!(app.place_of(out + 1.0).as_deref(), Some("T4 立ち上がり"));
     for at in [701.0, 813.0, 999.0, 1149.0] {
         assert_eq!(

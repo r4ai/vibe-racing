@@ -820,7 +820,11 @@ pub(super) fn tyres<'a>(t: Option<[f64; 4]>) -> Element<'a, Message> {
         row![
             one(t[0]),
             one(t[1]),
-            text("|").size(scale::NOTE).style(muted),
+            text("|")
+                .size(scale::NOTE)
+                .style(muted)
+                .width(12)
+                .align_x(iced::alignment::Horizontal::Center),
             one(t[2]),
             one(t[3])
         ]
