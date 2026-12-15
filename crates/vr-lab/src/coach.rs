@@ -272,6 +272,21 @@ fn sheet(out: &mut String, s: &Sheet) {
             p.spread_s
         ));
     }
+    // Each stop: what the stint after it started from.
+    for st in &s.stops {
+        let mut parts = vec![format!("ピット（L{} で入る）", st.in_lap)];
+        if let Some(t) = st.lane_s {
+            parts.push(format!("レーン {t:.1} 秒"));
+        }
+        if let Some(t) = st.still_s {
+            parts.push(format!("停車 {t:.1} 秒"));
+        }
+        if let Some(f) = st.fuel_l {
+            parts.push(format!("給油 {f:.1} L"));
+        }
+        out.push_str(&parts.join(" · "));
+        out.push('\n');
+    }
     // Where the counted laps leave time on average, the most first: what
     // the run sheet's corner table shows.
     let mut losses: Vec<(&String, f64)> = s
@@ -536,11 +551,39 @@ mod tests {
         let b = brief(
             &Context {
                 sheet: Some(&named),
-                ..c
+                ..c.clone()
             },
             "  T1 は？ ",
         );
         assert!(b.contains(" 空転 12 m（最多 T6 9 m） ピット"), "{b}");
+        // A stop: what it took, what it knows of it.
+        named.stops = vec![
+            crate::race::Stop {
+                in_lap: 22,
+                out_lap: None,
+                lane_s: Some(41.25),
+                still_s: Some(25.04),
+                fuel_l: Some(36.0),
+            },
+            crate::race::Stop {
+                in_lap: 9,
+                out_lap: Some(10),
+                lane_s: None,
+                still_s: None,
+                fuel_l: None,
+            },
+        ];
+        let b = brief(
+            &Context {
+                sheet: Some(&named),
+                ..c.clone()
+            },
+            "x",
+        );
+        assert!(
+            b.contains("\nピット（L22 で入る） · レーン 41.2 秒 · 停車 25.0 秒 · 給油 36.0 L\nピット（L9 で入る）\n"),
+            "{b}"
+        );
         // The reason shows when the lap drove it differently.
         let rows = [row("T1", 0.0, 0.1, 110.0)];
         let one = Context {
