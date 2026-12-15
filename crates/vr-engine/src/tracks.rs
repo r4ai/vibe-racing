@@ -168,9 +168,11 @@ pub fn named(name: &str) -> &'static str {
     kept
 }
 
-/// The corners of [`to_lines`]; a line that does not read is left out.
+/// The corners of [`to_lines`]; a line that does not read is left out, and
+/// a line from `#` is a note (where they were read off).
 pub fn from_lines(text: &str) -> Vec<Bend> {
     text.lines()
+        .filter(|l| !l.starts_with('#'))
         .filter_map(|l| {
             let mut f = l.split('\t');
             let name = f.next().map(str::trim).filter(|n| !n.is_empty())?;
@@ -325,6 +327,11 @@ mod tests {
         assert_eq!(from_lines(&text), b);
         assert_eq!(
             from_lines("\t0.1\t0.2\nT3\tx\t0.2\nT4\t0.1\nT5\t0.3\t0.4\nT6\t0.5\tx"),
+            [bend("T5", 0.3, 0.4)]
+        );
+        // A note is no corner, nor a name kept.
+        assert_eq!(
+            from_lines("# T7\t0.1\t0.2\nT5\t0.3\t0.4"),
             [bend("T5", 0.3, 0.4)]
         );
         // A name the driver gave, kept once.

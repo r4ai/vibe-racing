@@ -3550,7 +3550,8 @@ fn the_driver_names_the_corners_read_off_the_track() {
     assert!(app.corners_asked && app.corner_draft.is_some());
     let _ = app.update(Message::CornersAgain(true));
     assert_eq!((app.corner_draft.clone(), app.corners_asked), (None, false));
-    let again = vr_lab::track::again(&store, &store.find(ID).unwrap()).map(|_| ());
+    let again =
+        vr_lab::track::again(&store, &store.find(ID).unwrap(), app.corners_lap()).map(|_| ());
     let _ = app.update(Message::CornersChanged(again));
     assert_eq!(app.read_corners().unwrap(), &read[..]);
     let _ = app.update(Message::CornersOpen(true));

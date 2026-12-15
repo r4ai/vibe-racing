@@ -265,10 +265,13 @@ pub enum LabCmd {
         /// Not a corner (a lift on a straight): `T7`.
         #[arg(long)]
         drop: Vec<String>,
-        /// Reads the corners off this session's best lap again, in place of
-        /// those kept (names given are lost).
+        /// Reads the corners off this session's best lap again (or `--lap`),
+        /// in place of those kept (names given are lost).
         #[arg(long)]
         again: bool,
+        /// The lap `--again` reads the corners off.
+        #[arg(long, requires = "again")]
+        lap: Option<i32>,
     },
     /// What to try next run, kept with a session a line each; and how
     /// what was set after the run before it went (its corner's mean time
@@ -1205,6 +1208,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             join,
             drop,
             again,
+            lap: from,
         } => {
             use vr_lab::track::Edit;
             let mut edits = Vec::new();
@@ -1233,19 +1237,20 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             let want = lap::Want::only(&["speed_kmh", "yaw_dps", "throttle_pct"]);
             let length = lap::load(store, &r.id, best, &want)?.length_m;
             if again {
-                vr_lab::track::again(store, &r).map_err(anyhow::Error::msg)?;
+                vr_lab::track::again(store, &r, from).map_err(anyhow::Error::msg)?;
             }
             if !edits.is_empty() {
                 vr_lab::track::change(store, &track, length, &edits).map_err(anyhow::Error::msg)?;
             }
             let bends = vr_engine::tracks::bends(&track, length).unwrap_or_default();
-            let c = vr_lab::track::Corners::new(
+            let mut c = vr_lab::track::Corners::new(
                 &track,
                 length,
                 vr_engine::tracks::read_off(&track, length),
                 store.corners_file(&track, length),
                 bends,
             );
+            c.read_from = vr_lab::track::kept_from(store, &track, length);
             match fmt {
                 Format::Json => crate::out::json(&c)?,
                 Format::Text => print!("{}", corners_text(&c)),

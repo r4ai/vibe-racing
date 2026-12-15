@@ -490,7 +490,7 @@ fn corners_read_off_a_track_are_named_joined_and_read_again() {
     let first = at(out(dir.path(), &["corners", ID]));
     assert_eq!(
         first,
-        "Nowhere Park (4602 m): 10 corners, read off the laps, kept in <dir>/tracks/nowhere-park-4602.tsv
+        "Nowhere Park (4602 m): 10 corners, read off L3 of 20260101-000000-race-demo-raceway, kept in <dir>/tracks/nowhere-park-4602.tsv
 T1\t835–1090 m
 T2\t1390–1530 m
 T3\t1630–1875 m
@@ -532,6 +532,20 @@ T10\t4425–4595 m
     assert_eq!(at(out(dir.path(), &["corners", ID])), edited);
     assert!(out(dir.path(), &["sheet", ID]).contains("Paddock"));
     // Read again: the names given are gone.
+    assert_eq!(at(out(dir.path(), &["corners", ID, "--again"])), first);
+    // Read off another lap of the run, which says so.
+    let off_two = at(out(dir.path(), &["corners", ID, "--again", "--lap", "2"]));
+    assert!(
+        off_two.starts_with("Nowhere Park (4602 m): ")
+            && off_two.contains(", read off L2 of 20260101-000000-race-demo-raceway, kept in "),
+        "{off_two}"
+    );
+    assert!(
+        !lab(dir.path(), &["corners", ID, "--lap", "2"])
+            .status
+            .success(),
+        "only with --again"
+    );
     assert_eq!(at(out(dir.path(), &["corners", ID, "--again"])), first);
     // A track written in the program is told, never changed.
     let written = out(dir.path(), &["corners", OLD]);

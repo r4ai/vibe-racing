@@ -919,6 +919,8 @@ pub struct App {
     /// Whether reading the corners again was pressed once: the next press
     /// does it.
     pub corners_asked: bool,
+    /// The lap the corners read off the open run's track came from.
+    pub corners_from: Option<vr_lab::track::ReadOff>,
     /// What is set to try after the open session ([`vr_lab::targets`]).
     pub targets: Vec<String>,
     /// What was set after the run compared with: read against this one.
@@ -1115,6 +1117,17 @@ impl App {
         vr_engine::tracks::read_off(track, length)
             .then(|| vr_engine::tracks::bends(track, length))
             .flatten()
+    }
+
+    /// The lap of the open run the corners are read again off: the
+    /// reference of the graphs when it is one of the run's, else none (its
+    /// best).
+    pub fn corners_lap(&self) -> Option<i32> {
+        let id = &self.record.as_ref()?.id;
+        self.picked
+            .first()
+            .filter(|k| k.session == *id)
+            .map(|k| k.lap)
     }
 
     /// Makes `edits` to the corners read off the open run's track.
@@ -1544,6 +1557,7 @@ impl App {
             note_draft: None,
             corner_draft: None,
             corners_asked: false,
+            corners_from: None,
             targets: Vec::new(),
             previous_targets: Vec::new(),
             previous_notes: Vec::new(),
@@ -2076,8 +2090,9 @@ impl App {
                 self.corner_draft = None;
                 self.corners_asked = false;
                 let store = self.store.clone();
+                let lap = self.corners_lap();
                 return Task::perform(
-                    blocking(move || vr_lab::track::again(&store, &r).map(|_| ())),
+                    blocking(move || vr_lab::track::again(&store, &r, lap).map(|_| ())),
                     Message::CornersChanged,
                 );
             }
@@ -3220,6 +3235,12 @@ impl App {
         if !same {
             self.window = (0.0, length);
         }
+        // Which lap the corners read off the track came from (its file is
+        // written as the laps load).
+        let track = self.record.as_ref().and_then(|r| r.track.clone());
+        self.corners_from = track
+            .filter(|_| self.read_corners().is_some())
+            .and_then(|t| vr_lab::track::kept_from(&self.store, &t, length));
     }
 
     /// The keys pressed outside the text boxes, as moves.

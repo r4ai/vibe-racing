@@ -199,7 +199,11 @@ pub fn learn(store: &SessionStore, record: &SessionRecord, lap: &LapData) {
     if read.is_empty() {
         return;
     }
-    let _ = keep(&file, &read);
+    let from = ReadOff {
+        session: record.id.clone(),
+        lap: best,
+    };
+    let _ = keep(&file, &read, Some(&from));
     tracks::learn(track, length, &read);
 }
 
@@ -278,6 +282,9 @@ pub struct Corners {
     pub read_off: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<PathBuf>,
+    /// The lap they were read off, when the file tells.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_from: Option<ReadOff>,
     pub corners: Vec<Corner>,
 }
 
@@ -305,6 +312,7 @@ impl Corners {
             length_m,
             read_off,
             file,
+            read_from: None,
             corners: bends
                 .iter()
                 .map(|b| Corner {
@@ -336,22 +344,33 @@ pub fn change(
     for e in edits {
         bends = edit(&bends, e)?;
     }
-    keep(&file, &bends).map_err(|e| e.to_string())?;
+    keep(&file, &bends, read_from(&text).as_ref()).map_err(|e| e.to_string())?;
     tracks::relearn(track, length_m, &bends);
     Ok(bends)
 }
 
-/// Reads the corners of the session's track off its best lap again, in
-/// place of those kept (and their names), and teaches them.
-pub fn again(store: &SessionStore, record: &SessionRecord) -> Result<Vec<Bend>, String> {
+/// Reads the corners of the session's track off one of its laps again
+/// (`lap`, else its best), in place of those kept (and their names), and
+/// teaches them.
+pub fn again(
+    store: &SessionStore,
+    record: &SessionRecord,
+    lap: Option<i32>,
+) -> Result<Vec<Bend>, String> {
     let track = record
         .track
         .as_deref()
         .ok_or("the session has no track named")?;
-    let (best, _) =
-        crate::race::best_counted(record).ok_or("no lap that counts to read the track off")?;
+    let n = match lap {
+        Some(n) => n,
+        None => {
+            crate::race::best_counted(record)
+                .ok_or("no lap that counts to read the track off")?
+                .0
+        }
+    };
     let want = crate::lap::Want::only(&["speed_kmh", "yaw_dps", "throttle_pct"]);
-    let lap = crate::lap::load(store, &record.id, best, &want).map_err(|e| e.to_string())?;
+    let lap = crate::lap::load(store, &record.id, n, &want).map_err(|e| e.to_string())?;
     let file = store.corners_file(track, lap.length_m);
     if file.is_none() && tracks::bends(track, lap.length_m).is_some() {
         return Err(format!(
@@ -376,16 +395,47 @@ fn read_again(
     if let Some(old) = kept.filter(|k| *k != file) {
         std::fs::remove_file(old)?;
     }
-    keep(&file, &read)?;
+    let from = ReadOff {
+        session: lap.session.clone(),
+        lap: lap.lap,
+    };
+    keep(&file, &read, Some(&from))?;
     Ok((file, read))
 }
 
-/// Writes the corners to `file`, its folder made when there is none.
-pub fn keep(file: &Path, bends: &[Bend]) -> std::io::Result<()> {
+/// The lap the corners of a track were read off.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReadOff {
+    pub session: String,
+    pub lap: i32,
+}
+
+/// The lap a kept file's corners were read off, from its first line
+/// (`# read off <session> L<lap>`); `None` for a file without one.
+pub fn read_from(text: &str) -> Option<ReadOff> {
+    let rest = text.lines().next()?.strip_prefix("# read off ")?;
+    let (session, lap) = rest.rsplit_once(" L")?;
+    Some(ReadOff {
+        session: session.to_string(),
+        lap: lap.trim().parse().ok()?,
+    })
+}
+
+/// The lap the corners kept for a track were read off.
+pub fn kept_from(store: &SessionStore, track: &str, length_m: f64) -> Option<ReadOff> {
+    read_from(&std::fs::read_to_string(store.corners_file(track, length_m)?).ok()?)
+}
+
+/// Writes the corners to `file`, the lap they were read off first, its
+/// folder made when there is none.
+pub fn keep(file: &Path, bends: &[Bend], from: Option<&ReadOff>) -> std::io::Result<()> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(file, to_lines(bends))
+    let head = from.map_or(String::new(), |f| {
+        format!("# read off {} L{}\n", f.session, f.lap)
+    });
+    std::fs::write(file, head + &to_lines(bends))
 }
 
 #[cfg(test)]
@@ -454,6 +504,35 @@ mod tests {
             ),
             (100.0, 200.0, "T1")
         );
+    }
+
+    #[test]
+    fn a_kept_file_says_the_lap_it_was_read_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("t/x.tsv");
+        let b = [Bend {
+            name: "T1",
+            from: 0.1,
+            to: 0.2,
+        }];
+        let from = ReadOff {
+            session: "20261215-120000-race x".into(),
+            lap: 12,
+        };
+        keep(&file, &b, Some(&from)).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            text,
+            "# read off 20261215-120000-race x L12\nT1\t0.1000\t0.2000\n"
+        );
+        assert_eq!(read_from(&text), Some(from));
+        assert_eq!(from_lines(&text), b);
+        keep(&file, &b, None).unwrap();
+        assert_eq!(read_from(&std::fs::read_to_string(&file).unwrap()), None);
+        assert_eq!(read_from("# read off s Lx\n"), None);
+        assert_eq!(read_from("# read off s\n"), None);
+        assert_eq!(read_from("# other s L3\n"), None);
+        assert_eq!(read_from(""), None);
     }
 
     #[test]

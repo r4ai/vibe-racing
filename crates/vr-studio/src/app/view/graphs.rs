@@ -3,6 +3,24 @@
 use super::*;
 use iced::widget::column;
 
+/// A session's day from its id (`20261215-…` → `12/15`).
+fn day_of(id: &str) -> String {
+    match (id.get(4..6), id.get(6..8)) {
+        (Some(m), Some(d))
+            if id
+                .get(..8)
+                .is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            format!(
+                "{}/{}",
+                m.trim_start_matches('0'),
+                d.trim_start_matches('0')
+            )
+        }
+        _ => id.to_string(),
+    }
+}
+
 /// The width of a small icon button (shadcn's `IconSm`).
 const JOIN_W: f32 = 28.0;
 
@@ -481,14 +499,16 @@ impl App {
     /// driver's own names for them: each named in a box, joined to the next
     /// (a chicane), or all read again off the best lap.
     fn corners_read_off(&self, length: f64) -> Element<'_, Message> {
-        // The lap they were read off, by name.
-        let best = self
-            .record
-            .as_ref()
-            .and_then(vr_lab::race::best_counted)
-            .map_or_else(String::new, |(l, _)| format!("（L{l}）"));
+        // The lap they were read off, by name: of this run, or the run's
+        // day and the lap.
+        let here = self.record.as_ref().map(|r| r.id.as_str());
+        let from = match &self.corners_from {
+            Some(f) if Some(f.session.as_str()) == here => format!("L{} から", f.lap),
+            Some(f) => format!("{} の走行の L{} から", day_of(&f.session), f.lap),
+            None => "最速周から".into(),
+        };
         let said = text(format!(
-            "最速周{best}のブレーキと旋回からコーナーを自動で分けています"
+            "{from}、ブレーキと旋回でコーナーを自動で分けています"
         ))
         .size(scale::NOTE)
         .style(muted);
@@ -511,13 +531,24 @@ impl App {
                 .enumerate()
                 .fold(column![].spacing(2), |c, (k, (b, name))| {
                     // Joined to the next: a chicane read as two.
+                    // Running into the next without full throttle between:
+                    // the join is offered, lit.
+                    let runs_on = bends.get(k + 1).is_some_and(|n| b.to >= n.from);
                     let join: Element<'_, Message> = if k + 1 < bends.len() {
                         tooltip(
                             icon_button(lucide::FOLD_VERTICAL)
-                                .variant(Variant::Ghost)
+                                .variant(if runs_on {
+                                    Variant::Secondary
+                                } else {
+                                    Variant::Ghost
+                                })
                                 .size(button::Size::IconSm)
                                 .on_press(Message::CornerJoin(k)),
-                            "次のコーナーとつなぐ（シケインなど）",
+                            if runs_on {
+                                "全開に戻らないまま次のコーナーに入っています。つなぐ？"
+                            } else {
+                                "次のコーナーとつなぐ（シケインなど）"
+                            },
                         )
                         .into()
                     } else {
@@ -572,10 +603,13 @@ impl App {
                 .size(button::Size::Sm)
                 .on_press(Message::CornersAgain(true))
         } else {
-            button("最速周から作り直す")
-                .variant(Variant::Outline)
-                .size(button::Size::Sm)
-                .on_press(Message::CornersAgain(false))
+            button(match self.corners_lap() {
+                Some(l) => format!("L{l} から作り直す"),
+                None => "最速周から作り直す".into(),
+            })
+            .variant(Variant::Outline)
+            .size(button::Size::Sm)
+            .on_press(Message::CornersAgain(false))
         };
         column![
             said,
