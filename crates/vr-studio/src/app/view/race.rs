@@ -55,8 +55,10 @@ impl App {
             let mut marks = Vec::new();
             // The yellow once: the flag shown says which it was.
             let shown = l.events.iter().any(|e| e.starts_with("黄旗"));
+            // The pit once too: ピットイン or ピットアウト says it.
+            let pitted = l.events.iter().any(|e| e.starts_with("ピット"));
             for (on, m) in [
-                (l.pit, "ピット"),
+                (l.pit && !pitted, "ピット"),
                 (l.caution && !shown, "黄旗"),
                 (l.invalid, "無効"),
             ] {

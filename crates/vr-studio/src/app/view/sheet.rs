@@ -847,8 +847,18 @@ pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
         .align_y(Center)
     };
     // How many laps the line is drawn through: three read less than ten.
+    // Which laps: the last stint's, when the run had more than one.
+    let span = match (p.laps.first(), p.laps.last()) {
+        (Some(a), Some(b)) => format!("L{}〜L{}", a.lap, b.lap),
+        _ => String::new(),
+    };
     let mut c = column![
-        scale::head("ペース"),
+        row![
+            scale::head("ペース"),
+            Space::new().width(Fill),
+            text(span).size(scale::NOTE).style(muted)
+        ]
+        .align_y(Center),
         fact("有効周".into(), p.laps.len().to_string())
     ]
     .spacing(4);
