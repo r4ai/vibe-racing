@@ -158,15 +158,28 @@ pub fn segments(track: Option<&str>, length_m: f64) -> Vec<Segment> {
 /// line. A few metres timed alone read as noise (0.1 s at full speed).
 const MIN_STRAIGHT_M: f64 = 30.0;
 
+/// The corner a straight of [`around`] leads into: `T2` of `T1→T2` or of
+/// the first one, `T1 手前`. None for a corner.
+pub fn straight_into(name: &str) -> Option<&str> {
+    name.strip_suffix(" 手前")
+        .or_else(|| name.split_once('→').map(|(_, to)| to))
+}
+
 /// The corners `bends` and the straights before them and after the last.
 fn around(bends: &[vr_engine::tracks::Bend], length_m: f64) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
     let mut at = 0.0;
+    let mut before: Option<&str> = None;
     for b in bends {
         let (from, to) = (b.from * length_m, b.to * length_m);
         if from >= at + MIN_STRAIGHT_M {
+            // Named by both ends: it holds the exit of the corner before
+            // as much as the braking into this one.
             out.push(Segment {
-                name: format!("{} 手前", b.name),
+                name: match before {
+                    Some(p) => format!("{p}→{}", b.name),
+                    None => format!("{} 手前", b.name),
+                },
                 from_m: at,
                 to_m: from,
             });
@@ -178,6 +191,7 @@ fn around(bends: &[vr_engine::tracks::Bend], length_m: f64) -> Vec<Segment> {
             to_m: to,
         });
         at = to;
+        before = Some(b.name);
     }
     if at <= length_m - MIN_STRAIGHT_M {
         out.push(Segment {
@@ -889,6 +903,11 @@ mod tests {
         assert_eq!(s[0].name, "1コーナー 手前");
         assert_eq!(s[1].name, "1コーナー");
         assert_eq!(s.last().unwrap().name, "ホームストレート");
+        // A straight is known by the corner it leads into.
+        assert_eq!(straight_into("1コーナー 手前"), Some("1コーナー"));
+        assert_eq!(straight_into("T5→T6"), Some("T6"));
+        assert_eq!(straight_into("T6"), None);
+        assert_eq!(straight_into("ホームストレート"), None);
         assert!(s.windows(2).all(|w| (w[0].to_m - w[1].from_m).abs() < 1e-6));
     }
 
@@ -920,7 +939,7 @@ mod tests {
                 ("A 手前".to_string(), 0.0, 100.0),
                 ("A".to_string(), 100.0, 200.0),
                 ("B".to_string(), 200.0, 300.0),
-                ("C 手前".to_string(), 300.0, 330.0),
+                ("B→C".to_string(), 300.0, 330.0),
                 ("C".to_string(), 330.0, 994.0),
                 ("ホームストレート".to_string(), 994.0, 1024.0),
             ]

@@ -329,20 +329,20 @@ fn lab_commands_print_the_kept_race() {
         "reference lap 1 1:29.383 | lap 2 1:29.567\n\
          T1 手前 0-851 m: 13.432s min 151 | +0.010s min 150 throttle -1m\n\
          T1 851-1077 m: 5.783s min 89 | -0.018s min 90 brake -1m\n\
-         T2 手前 1077-1275 m: 4.492s min 108 | -0.008s min 109\n\
+         T1→T2 1077-1275 m: 4.492s min 108 | -0.008s min 109\n\
          T2 1275-1537 m: 4.494s min 197 | +0.019s min 197 brake -1m\n\
-         T3 手前 1537-1583 m: 0.768s min 212 | +0.006s min 210\n\
+         T2→T3 1537-1583 m: 0.768s min 212 | +0.006s min 210\n\
          T3 1583-1827 m: 5.097s min 132 | +0.002s min 132 throttle -1m\n\
          T4 1827-1956 m: 3.061s min 141 | +0.016s min 141 brake -1m\n\
-         T5 手前 1956-2554 m: 9.839s min 158 | +0.025s min 157\n\
+         T4→T5 1956-2554 m: 9.839s min 158 | +0.025s min 157\n\
          T5 2554-2780 m: 6.249s min 78 | +0.040s min 78 brake -4m\n\
-         T6 手前 2780-3079 m: 6.400s min 98 | +0.006s min 98\n\
+         T5→T6 2780-3079 m: 6.400s min 98 | +0.006s min 98\n\
          T6 3079-3350 m: 4.958s min 173 | -0.000s min 174 brake -1m throttle -2m\n\
          T7 3350-3507 m: 3.290s min 166 | +0.027s min 165 brake -3m throttle -1m\n\
          T8 3507-3640 m: 2.646s min 174 | +0.001s min 172 brake +2m\n\
-         T9 手前 3640-3741 m: 1.818s min 188 | -0.003s min 189\n\
+         T8→T9 3640-3741 m: 1.818s min 188 | -0.003s min 189\n\
          T9 3741-3981 m: 5.369s min 120 | +0.033s min 119 brake -3m throttle -2m\n\
-         T10 手前 3981-4381 m: 7.466s min 131 | +0.014s min 131\n\
+         T9→T10 3981-4381 m: 7.466s min 131 | +0.014s min 131\n\
          T10 4381-4602 m: 4.223s min 141 | +0.015s min 140 brake -2m throttle -1m\n\
          total: +0.183s\n\
          ideal (best of each part): 1:29.354\n"

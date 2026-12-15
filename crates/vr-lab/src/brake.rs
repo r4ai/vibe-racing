@@ -399,7 +399,11 @@ pub fn zones(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Zone> {
                 .find(|s| at >= s.from_m && at < s.to_m)
                 .map_or_else(
                     || format!("{at:.0} m"),
-                    |s| s.name.trim_end_matches(" 手前").to_string(),
+                    |s| {
+                        crate::compare::straight_into(&s.name)
+                            .unwrap_or(&s.name)
+                            .to_string()
+                    },
                 );
             let laps = o
                 .laps

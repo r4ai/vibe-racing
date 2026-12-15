@@ -496,7 +496,7 @@ fn the_studio_follows_what_the_engineer_does() {
     assert!(
         v.marks
             .iter()
-            .all(|(n, _)| !n.ends_with("手前") && n != "ホームストレート")
+            .all(|(n, _)| vr_lab::compare::straight_into(n).is_none() && n != "ホームストレート")
     );
     assert_eq!(v.marks[0].0, "T1");
     let t1 = v

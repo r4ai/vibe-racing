@@ -2979,7 +2979,8 @@ impl App {
             .map(|(id, t)| (id.as_str(), t.as_slice()));
         let gearing = vr_lab::shift::gearing(&shown, usize::from(shown.len() > 1), pool);
         let named = |r: &&SegmentRow| {
-            !r.segment.name.ends_with("手前") && r.segment.name != vr_server::lake::START_STRAIGHT
+            vr_lab::compare::straight_into(&r.segment.name).is_none()
+                && r.segment.name != vr_server::lake::START_STRAIGHT
         };
         let marks = rows
             .iter()

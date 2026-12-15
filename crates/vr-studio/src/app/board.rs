@@ -350,7 +350,8 @@ pub fn split_guess(said: &str) -> (String, Option<String>) {
 pub fn corner_labels(rows: &[SegmentRow]) -> Vec<(String, f64)> {
     rows.iter()
         .filter(|r| {
-            !r.segment.name.ends_with("手前") && r.segment.name != vr_server::lake::START_STRAIGHT
+            vr_lab::compare::straight_into(&r.segment.name).is_none()
+                && r.segment.name != vr_server::lake::START_STRAIGHT
         })
         .map(|r| {
             (
