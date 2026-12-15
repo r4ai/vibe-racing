@@ -1532,6 +1532,12 @@ fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
         "{}",
         app.brief("x")
     );
+    // No change, nothing said about it.
+    assert!(
+        !app.brief("x").contains("ばらつきの範囲内）"),
+        "{}",
+        app.brief("x")
+    );
     app.sheet.as_mut().unwrap().session = "other".into();
     assert!(app.outing_lines().is_empty(), "not this session's sheet");
     app.sheet = kept_sheet(&app);
