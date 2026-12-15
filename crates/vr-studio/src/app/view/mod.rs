@@ -172,7 +172,9 @@ fn sort_button<'a>(by_loss: bool) -> Element<'a, Message> {
                 lucide::ARROW_DOWN_NARROW_WIDE
             }
             .sized(14),
-            text(if by_loss { "ロス順" } else { "コース順" }).size(scale::NOTE),
+            text(if by_loss { "ロス順" } else { "コース順" })
+                .size(scale::NOTE)
+                .wrapping(iced::widget::text::Wrapping::None),
         ]
         .spacing(4)
         .align_y(Center),

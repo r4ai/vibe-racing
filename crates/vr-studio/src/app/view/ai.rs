@@ -193,7 +193,7 @@ impl App {
         }
         if !self.targets.is_empty() {
             lines = lines.push(
-                row![label("次の課題"), next.wrap().vertical_spacing(2)]
+                row![label("残した課題"), next.wrap().vertical_spacing(2)]
                     .spacing(8)
                     .align_y(Center),
             );
