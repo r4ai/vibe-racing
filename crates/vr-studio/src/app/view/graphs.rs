@@ -564,6 +564,12 @@ impl App {
                         "コーナーではない（直線にする）",
                     );
                     let line = row![
+                        // The number the corner has in order round the lap,
+                        // kept beside a name of the driver's own.
+                        text(format!("T{}", k + 1))
+                            .size(scale::NOTE)
+                            .style(muted)
+                            .width(24),
                         container(
                             input(b.name, name)
                                 .on_input(move |t| Message::CornerName(k, t))
