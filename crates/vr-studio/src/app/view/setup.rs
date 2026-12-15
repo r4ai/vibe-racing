@@ -383,7 +383,7 @@ pub(super) fn shifts_body<'a>(
         row![
             container(text("ギア").size(scale::NOTE).style(muted)).width(48),
             head(format!("{lap} rpm"), 76.0),
-            head("いつも".into(), 120.0),
+            head("普段の幅".into(), 120.0),
             head("シフト後".into(), 72.0),
         ]
         .push(compared.then(|| head(format!("{reference} rpm"), 76.0)))
@@ -400,7 +400,7 @@ pub(super) fn shifts_body<'a>(
             None if s.best_rpm.is_some() => (None, ""),
             None => (
                 usual.and_then(|u| vr_lab::shift::off_usual(s.rpm, u)),
-                "いつもより ",
+                "普段より ",
             ),
         };
         let verdict = match off {
@@ -511,15 +511,15 @@ pub(super) fn shifts_body<'a>(
     .spacing(2);
     let note = read_as(
         if crossing {
-            format!("ギアごとの中央値 · いつも・逆転点は {} 周から", read.laps)
+            format!("ギアごとの中央値。普段の幅と逆転点は {} 周から", read.laps)
         } else {
             format!(
-                "ギアごとの中央値 · いつもは {} 周から · 逆転点は出ず",
+                "ギアごとの中央値。普段の幅は {} 周から。逆転点は出ない",
                 read.laps
             )
         },
         format!(
-            "rpm は全開でシフトアップした直前の回転数、シフト後は次のギアに入った直後の回転数（どちらもその周の中央値）。いつもはこのセッションの周（ピットを除く）と表示中の周の全シフトの幅。逆転点は同じ周の全開・直線の加速をギアと速度ごとに比べ、次のギアの方が強く加速し始める回転数で、シフトにかかる時間は含まない目安。加速の差が周ごとのばらつきより小さいと出ない。{:.0} rpm 以上離れたら早い・遅いと出す",
+            "rpm は全開でシフトアップした直前の回転数、シフト後は次のギアに入った直後の回転数（どちらもその周の中央値）。普段の幅はこのセッションの周（ピットを除く）と表示中の周の全シフトの幅。逆転点は同じ周の全開・直線の加速をギアと速度ごとに比べ、次のギアの方が強く加速し始める回転数で、シフトにかかる時間は含まない目安。加速の差が周ごとのばらつきより小さいと出ない。{:.0} rpm 以上離れたら早い・遅いと出す",
             vr_lab::shift::SAME_RPM
         ),
     );

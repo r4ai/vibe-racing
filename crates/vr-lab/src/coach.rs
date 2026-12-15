@@ -171,7 +171,7 @@ pub fn brief(c: &Context, question: &str) -> String {
         ));
     }
     if !c.runs.is_empty() {
-        out.push_str("走行の比較（前回 → 今回、数えた周から）:\n");
+        out.push_str("走行の比較（前回 → 今回、有効周から）:\n");
         for l in &c.runs {
             out.push_str(&format!("- {l}\n"));
         }
@@ -284,7 +284,7 @@ fn sheet(out: &mut String, s: &Sheet) {
     if !losses.is_empty() {
         let each: Vec<String> = losses.iter().map(|(n, l)| format!("{n} {l:.3}")).collect();
         out.push_str(&format!(
-            "コーナーごとの平均との差（数えた周の平均 − 最速、秒、大きい順。区間は前のコーナーの出口から）: {}\n",
+            "コーナーごとの平均との差（有効周の平均 − 最速、秒、大きい順。区間は前のコーナーの出口から）: {}\n",
             each.join("、")
         ));
     }
@@ -497,7 +497,7 @@ mod tests {
             前回（同じ車・同じコース）からのセットアップ変更:\n\
             - WingAngle 6 deg → 7 deg（+1 deg）\n\
             コーナーごとの最速の差（今回 − 前回、- が速い、秒）: T1 -0.050、T2 --\n\
-            走行の比較（前回 → 今回、数えた周から）:\n\
+            走行の比較（前回 → 今回、有効周から）:\n\
             - ベスト s: 90.100 → 89.900\n\
             \n\
             走行中の調整:\n\
@@ -659,7 +659,7 @@ mod tests {
         };
         let b = brief(&c, "?");
         assert!(
-            b.contains("（数えた周の平均 − 最速、秒、大きい順。区間は前のコーナーの出口から）: T2 0.250、T1 0.125\n"),
+            b.contains("（有効周の平均 − 最速、秒、大きい順。区間は前のコーナーの出口から）: T2 0.250、T1 0.125\n"),
             "{b}"
         );
         sheet.corner_names.clear();

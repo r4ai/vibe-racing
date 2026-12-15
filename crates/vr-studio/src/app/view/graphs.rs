@@ -320,13 +320,17 @@ impl App {
         // its icon and the formula box narrower, so nothing is cut.
         let narrow = self.ai == Ai::Side;
         let picker = {
-            let mut s = select(None::<String>, Message::AddChannel).placeholder("チャンネルを追加");
+            let mut s = select(None::<String>, Message::AddChannel).placeholder(if narrow {
+                "＋ チャンネル"
+            } else {
+                "チャンネルを追加"
+            });
             for c in vr_lab::channels::all() {
                 if !self.channels.contains(&c.key) {
                     s = s.option(c.key.clone(), format!("{} · {}", c.group.label(), c.label));
                 }
             }
-            s.width(170)
+            s.width(if narrow { 130 } else { 180 })
         };
         let formula = container(
             input(

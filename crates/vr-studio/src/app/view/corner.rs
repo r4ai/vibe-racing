@@ -236,7 +236,12 @@ impl App {
                 ]
                 .spacing(12),
             ]
-            .push(compared.then(|| card("次の走行で", exit_advice(e, &v.names, &v.colors))))
+            // Only where a lap has something to change.
+            .push(
+                (1..v.names.len())
+                    .any(|i| vr_lab::exit::advice(e, i).is_some())
+                    .then(|| card("次の走行で", exit_advice(e, &v.names, &v.colors))),
+            )
             .spacing(8)
         });
         // What the driver said here, this run and the last.
@@ -262,7 +267,11 @@ impl App {
             ]
             .spacing(12),
         ]
-        .push(compared.then(|| card("次の走行で", advice)))
+        .push(
+            (1..v.names.len())
+                .any(|i| vr_lab::brake::advice(z, i).is_some())
+                .then(|| card("次の走行で", advice)),
+        )
         .push(exit)
         // How the car turns beside how it brakes: both are about the
         // setup, the figures over every corner.

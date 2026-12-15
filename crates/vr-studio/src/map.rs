@@ -218,19 +218,23 @@ pub fn change_revs(grid: &[f64], rpm: &[f64], at: f64) -> Option<(f64, f64)> {
     Some((before, after))
 }
 
-/// Where a step stands among its kind: "空転 2/3 · 25 m".
+/// Where a step stands among its kind: "空転 3 回中 2 回目・25 m".
 pub fn step_label(kind: &str, runs: &[Run], run: Run) -> String {
     let at = runs.iter().position(|r| *r == run).map_or(0, |k| k + 1);
-    format!("{kind} {at}/{} · {:.0} m", runs.len(), run.1 - run.0)
+    format!(
+        "{kind} {} 回中 {at} 回目・{:.0} m",
+        runs.len(),
+        run.1 - run.0
+    )
 }
 
 /// Where a change up stands among the lap's and the revs it went
-/// through: "2→3 1/5 · 8468→7057 rpm".
+/// through: "2→3 速 5 回中 1 回目・8468→7057 rpm".
 pub fn change_label(gear: i8, runs: &[Run], run: Run, revs: Option<(f64, f64)>) -> String {
     let at = runs.iter().position(|r| *r == run).map_or(0, |k| k + 1);
-    let head = format!("{gear}→{} {at}/{}", gear + 1, runs.len());
+    let head = format!("{gear}→{} 速 {} 回中 {at} 回目", gear + 1, runs.len());
     match revs {
-        Some((from, to)) => format!("{head} · {from:.0}→{to:.0} rpm"),
+        Some((from, to)) => format!("{head}・{from:.0}→{to:.0} rpm"),
         None => head,
     }
 }
@@ -529,12 +533,18 @@ mod tests {
     #[test]
     fn a_step_says_where_it_stands_among_its_kind() {
         let runs = [(10.0, 20.0), (50.0, 75.0), (90.0, 91.0)];
-        assert_eq!(step_label("空転", &runs, (50.0, 75.0)), "空転 2/3 · 25 m");
+        assert_eq!(
+            step_label("空転", &runs, (50.0, 75.0)),
+            "空転 3 回中 2 回目・25 m"
+        );
         assert_eq!(
             change_label(2, &runs, (90.0, 91.0), Some((8468.4, 7057.0))),
-            "2→3 3/3 · 8468→7057 rpm"
+            "2→3 速 3 回中 3 回目・8468→7057 rpm"
         );
-        assert_eq!(change_label(4, &runs, (10.0, 20.0), None), "4→5 1/3");
+        assert_eq!(
+            change_label(4, &runs, (10.0, 20.0), None),
+            "4→5 速 3 回中 1 回目"
+        );
     }
 
     #[test]

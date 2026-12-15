@@ -163,7 +163,7 @@ pub fn lines(runs: &[Outing], corners: &[String]) -> Vec<Line> {
     };
     let lap_noise = most(runs.iter().map(|o| o.spread_s));
     let mut out = vec![
-        line("数えた周", "", 0, false, &|o| Some(o.laps as f64)),
+        line("有効周", "", 0, false, &|o| Some(o.laps as f64)),
         Line {
             noise: lap_noise,
             ..line("ベスト", "s", 3, true, &|o| o.best_s)
@@ -321,7 +321,7 @@ mod tests {
         // The most of the two runs' spreads.
         assert_eq!(get("ベスト").noise, Some(0.5));
         assert_eq!(get("T1").noise, Some(0.5));
-        assert_eq!(get("数えた周").noise, None);
+        assert_eq!(get("有効周").noise, None);
         // Half a second faster: at the spread, inside it.
         assert_eq!(get("ベスト").verdict(0, 1), Some(Verdict::Same));
         assert_eq!(get("ベスト").verdict(1, 0), Some(Verdict::Same));
@@ -329,7 +329,7 @@ mod tests {
         assert_eq!(get("T1").verdict(0, 1), Some(Verdict::Faster));
         assert_eq!(get("T1").verdict(1, 0), Some(Verdict::Slower));
         // Not a time: no verdict; a run without the figure, none.
-        assert_eq!(get("数えた周").verdict(0, 1), None);
+        assert_eq!(get("有効周").verdict(0, 1), None);
         assert_eq!(get("ベスト").verdict(0, 2), None);
         let mut gone = get("ベスト").clone();
         gone.values[0] = None;
@@ -368,7 +368,7 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "数えた周",
+                "有効周",
                 "ベスト",
                 "上位3周の平均",
                 "タイヤのたれ",

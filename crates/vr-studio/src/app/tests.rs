@@ -1524,11 +1524,11 @@ fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
     // The runs side by side, once both sheets are read: the same run
     // twice, the same figures.
     let lines = app.outing_lines();
-    assert_eq!(lines[0].label, "数えた周");
+    assert_eq!(lines[0].label, "有効周");
     assert!(lines.iter().all(|l| l.values[0] == l.values[1]));
     assert!(
         app.brief("x")
-            .contains("走行の比較（前回 → 今回、数えた周から）:\n- 数えた周: "),
+            .contains("走行の比較（前回 → 今回、有効周から）:\n- 有効周: "),
         "{}",
         app.brief("x")
     );
@@ -2463,7 +2463,7 @@ fn painting_the_slides_loads_the_wheel_speeds() {
     assert_eq!(app.window, shown(runs[1]));
     // The slide shaded on the graphs, with where it stands.
     let label = crate::map::step_label(crate::map::SLIDES[k], &runs, runs[1]);
-    assert!(label.contains(&format!(" 2/{} ", runs.len())));
+    assert!(label.contains(&format!(" {} 回中 2 回目・", runs.len())));
     assert_eq!(
         app.focus_shown(),
         Some((runs[1].0, runs[1].1, label.as_str()))

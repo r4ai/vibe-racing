@@ -354,7 +354,7 @@ pub fn log(r: &SessionRecord) -> Vec<LapLog> {
             }
             // A place taken on a lap under a flag may have to be given back.
             std::cmp::Ordering::Greater if caution => {
-                into[at] = format!("P{from} → P{to}（黄旗の周・要確認）");
+                into[at] = format!("P{from} → P{to}（黄旗中）");
             }
             _ => into[at] = format!("P{from} → P{to}"),
         }
@@ -1114,7 +1114,10 @@ pub(crate) mod tests {
         assert_eq!(l.len(), 4);
         assert_eq!(l[0].events, ["緑旗", "P4 → P3"]);
         assert!(l[1].events.is_empty() && l[1].pit && !l[1].caution);
-        assert_eq!(l[2].events, ["P3 → P2（黄旗の周・要確認）", "コースアウト"]);
+        assert_eq!(
+            l[2].events,
+            ["P3 → P2（黄旗中）", "コースアウト"]
+        );
         assert!(l[2].invalid && l[2].caution && l[2].incident);
         assert!(!l[0].incident && !l[0].compromised());
         assert!(l[1].compromised() && !l[1].incident);

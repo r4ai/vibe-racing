@@ -60,7 +60,7 @@ impl App {
                 let last = corrected.last().map_or(0, |(l, _)| *l);
                 tooltip(
                     head("燃料補正", 84.0),
-                    format!("数えた周だけ、L{last} の燃料の重さにそろえたタイム（L{last} は補正なしと同じ）。燃料が減って速くなる分を除き、タイヤのたれだけを見るため"),
+                    format!("有効周だけ、L{last} の燃料の重さにそろえたタイム（L{last} は補正なしと同じ）。燃料が減って速くなる分を除き、タイヤのたれだけを見るため"),
                 )
             }))
             .spacing(8);
@@ -524,7 +524,7 @@ impl App {
         });
         let how = if by_corner {
             format!(
-                "数えた周から。コーナーは前のコーナーの出口からそのコーナーの出口まで（手前のブレーキングを含む）。紫は最速。平均との差は数えた周の平均 − 最速で、一番大きいコーナーを白で。ばらつき（周ごとの傾きを除いた標準偏差）は {SPREAD_LAPS} 周から。下の「つなぐと」は各コーナーの最速の和。上の帯の理論はコーナーと手前の直線を分けた細かい区切りでつなぐので、それより速い"
+                "有効周から。コーナーは前のコーナーの出口からそのコーナーの出口まで（手前のブレーキングを含む）。紫は最速。平均との差は有効周の平均 − 最速で、一番大きいコーナーを白で。ばらつき（周ごとの傾きを除いた標準偏差）は {SPREAD_LAPS} 周から。下の「つなぐと」は各コーナーの最速の和。上の帯の理論はコーナーと手前の直線を分けた細かい区切りでつなぐので、それより速い"
             )
         } else {
             how
@@ -845,7 +845,7 @@ pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
     // How many laps the line is drawn through: three read less than ten.
     let mut c = column![
         scale::head("ペース"),
-        fact("数えた周".into(), p.laps.len().to_string())
+        fact("有効周".into(), p.laps.len().to_string())
     ]
     .spacing(4);
     if let Some(f) = p.fade_s {
