@@ -1223,6 +1223,12 @@ pub(super) fn lap_strips<'a>(
 
 /// The laps of a panel in their colors, the reference marked.
 pub(super) fn lap_legend<'a>(names: &'a [String], colors: &[Color]) -> Element<'a, Message> {
+    // One lap has nothing to be read against: say where the others are.
+    let alone = (names.len() == 1).then(|| {
+        text("左の周の表で周を足すと差が出ます")
+            .size(scale::NOTE)
+            .style(muted)
+    });
     names
         .iter()
         .enumerate()
@@ -1238,5 +1244,6 @@ pub(super) fn lap_legend<'a>(names: &'a [String], colors: &[Color]) -> Element<'
                 .color(palette::lap(colors, i)),
             )
         })
+        .push(alone)
         .into()
 }
