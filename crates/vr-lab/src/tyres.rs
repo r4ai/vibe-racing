@@ -193,14 +193,24 @@ fn rules(t: &Tyre, rear: bool) -> Vec<(&'static str, String, String)> {
         let p = p.round();
         let range = format!("温間 {p:.0} kPa");
         let target = format!("目安 {lo:.0}〜{hi:.0} kPa");
-        let tail = if (p > hi && high) || (p < lo && !high) {
-            let side = if high { "高く" } else { "低く" };
-            format!("{range} も{target} より{side}、空気圧が{way}")
-        } else if p > hi || p < lo {
-            let side = if p > hi { "高い" } else { "低い" };
-            format!("{range} は{target} より{side}が、温度の分布からは空気圧が{way}")
+        // Above the target (true), below it (false) or inside.
+        let out = if p > hi {
+            Some(true)
+        } else if p < lo {
+            Some(false)
         } else {
-            format!("{range} は{target} の内でも、温度の分布からは空気圧が{way}")
+            None
+        };
+        let tail = match out {
+            Some(above) if above == high => {
+                let side = if high { "高く" } else { "低く" };
+                format!("{range} も{target} より{side}、空気圧が{way}")
+            }
+            Some(above) => {
+                let side = if above { "高い" } else { "低い" };
+                format!("{range} は{target} より{side}が、温度の分布からは空気圧が{way}")
+            }
+            None => format!("{range} は{target} の内でも、温度の分布からは空気圧が{way}"),
         };
         format!("中央が端より {c:.1}°C {hot}い。{tail}")
     };

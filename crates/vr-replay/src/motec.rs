@@ -800,6 +800,11 @@ mod tests {
             Some("Odometer")
         );
         assert!(ld.channel(&["Gear"]).is_none());
+        // A channel with no rate is never read, nor timed.
+        let mut ld = ld;
+        ld.channels.push(channel("Gear", "", 0.0, vec![3.0; 5]));
+        assert!(ld.channel(&["Gear"]).is_none());
+        assert_eq!(ld.duration_s(), 1.0);
     }
 
     #[test]
