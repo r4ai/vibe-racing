@@ -233,14 +233,14 @@ pub fn say(e: &Event) -> Option<String> {
         EventKind::PitExit { is_player, .. } if *is_player => "ピットアウト".into(),
         // The running total only once there is one beyond this.
         EventKind::Incident { added, total, .. } if added < total => {
-            format!("インシデント +{added}（計 {total}）")
+            format!("インシデント +{added}x（計 {total}x）")
         }
-        EventKind::Incident { added, .. } => format!("インシデント +{added}"),
+        EventKind::Incident { added, .. } => format!("インシデント +{added}x"),
         EventKind::FuelLow { laps } => format!("燃料 あと {laps:.1} 周"),
         EventKind::OffTrack { .. } => "コースアウト".into(),
         EventKind::Adjustment { control, from, to } => adjustment(control, *from, *to),
         EventKind::PartDamage { part, pct, .. } => format!("損傷 {part} {pct:.0}%"),
-        EventKind::RaceStart { from, to } if from == to => format!("スタート P{from} を守る"),
+        EventKind::RaceStart { from, to } if from == to => format!("スタート P{from} キープ"),
         EventKind::RaceStart { from, to } => format!("スタート P{from} → P{to}"),
         // What decides a result, in the engine's own words.
         EventKind::Penalty { .. }
@@ -794,7 +794,7 @@ pub(crate) mod tests {
                     total: 4,
                     limit: None,
                 },
-                Some("インシデント +2（計 4）"),
+                Some("インシデント +2x（計 4x）"),
             ),
             (
                 EventKind::Incident {
@@ -802,7 +802,7 @@ pub(crate) mod tests {
                     total: 2,
                     limit: None,
                 },
-                Some("インシデント +2"),
+                Some("インシデント +2x"),
             ),
             (
                 EventKind::Incident {
@@ -810,7 +810,7 @@ pub(crate) mod tests {
                     total: 3,
                     limit: None,
                 },
-                Some("インシデント +2（計 3）"),
+                Some("インシデント +2x（計 3x）"),
             ),
             (EventKind::FuelLow { laps: 2.46 }, Some("燃料 あと 2.5 周")),
             (EventKind::OffTrack { lap: Some(2) }, Some("コースアウト")),
@@ -849,7 +849,7 @@ pub(crate) mod tests {
             (EventKind::EngineStalled, Some("raw")),
             (
                 EventKind::RaceStart { from: 4, to: 4 },
-                Some("スタート P4 を守る"),
+                Some("スタート P4 キープ"),
             ),
             (
                 EventKind::RaceStart { from: 4, to: 2 },
