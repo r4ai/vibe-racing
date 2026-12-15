@@ -131,6 +131,44 @@ pub fn load(store: &SessionStore, id: &str, lap: i32, want: &Want) -> Result<Lap
     Ok(data)
 }
 
+/// [`load`] for each of `laps`, a few at a time on threads of their own:
+/// `None` where a lap cannot be read.
+pub fn load_many(
+    store: &SessionStore,
+    id: &str,
+    laps: &[i32],
+    want: &Want,
+) -> Vec<Option<LapData>> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(4)
+        .min(laps.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut out: Vec<Option<LapData>> = laps.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut got = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&lap) = laps.get(i) else {
+                            break got;
+                        };
+                        got.push((i, load(store, id, lap, want).ok()));
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            for (i, d) in w.join().unwrap_or_default() {
+                out[i] = d;
+            }
+        }
+    });
+    out
+}
+
 /// Makes the lap run from the line (0 m, 0 s) to the line (its length, its
 /// time as the game timed it): the first and last rows are a moment past
 /// and before the line, and the time between rows is stretched evenly so

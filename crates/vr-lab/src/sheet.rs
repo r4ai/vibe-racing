@@ -460,11 +460,8 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
     let record = store.find(id)?;
     let starts = starts(&record.sectors);
     let want = Want::only(&CHANNELS);
-    let data: Vec<Option<LapData>> = record
-        .laps
-        .iter()
-        .map(|l| lap::load(store, &record.id, l.lap, &want).ok())
-        .collect();
+    let numbers: Vec<i32> = record.laps.iter().map(|l| l.lap).collect();
+    let data: Vec<Option<LapData>> = lap::load_many(store, &record.id, &numbers, &want);
     let length = data.iter().flatten().map(|d| d.length_m).next();
     let corners = length.and_then(|m| corner_starts(record.track.as_deref(), m));
     let alone = length
