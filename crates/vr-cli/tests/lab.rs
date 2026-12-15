@@ -238,6 +238,12 @@ fn lab_commands_print_the_kept_race() {
         "{}",
         String::from_utf8_lossy(&imported.stderr)
     );
+    // Every channel written is read back: nothing to tell.
+    assert!(
+        !String::from_utf8_lossy(&imported.stderr).contains("not read"),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
     let id = String::from_utf8_lossy(&imported.stdout).trim().to_string();
     let laps = out(&back, &["laps", &id]);
     // Every lap written comes back, its time to the log's 10 Hz, every

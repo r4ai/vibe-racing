@@ -1496,6 +1496,19 @@ mod tests {
             weak(99.0),
             "保持中の減速 1.97 G（基準 2.00 G）。踏力は同じ: 進入の速度かラインの差"
         );
+        // Exactly the margin less, or less than it: the same.
+        for g in [2.0 - SAME_G, 1.99] {
+            assert_eq!(
+                said(
+                    part(2),
+                    shaped(|s| {
+                        s.hold_decel_g = Some(g);
+                        s.peak_pct = 98.9;
+                    })
+                ),
+                SAME_PEDAL
+            );
+        }
         assert_eq!(
             said(
                 part(2),
