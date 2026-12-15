@@ -3435,3 +3435,46 @@ fn a_plot_over_the_track_starts_at_the_earliest_point() {
     assert_eq!(earliest([None, Some(3.0), Some(2.0)].into_iter(), 9.0), 2.0);
     assert_eq!(earliest([None, None].into_iter(), 9.0), 9.0);
 }
+
+#[test]
+fn the_lap_list_scrolls_to_the_first_lap_compared() {
+    let rows = |n: i32| -> Vec<LapRow> {
+        (1..=n)
+            .map(|lap| LapRow {
+                lap,
+                time_s: Some(90.0),
+                pit: false,
+                invalid: false,
+                clean: true,
+                first: lap == 1,
+            })
+            .collect()
+    };
+    let laps = rows(21);
+    // Row 10 of 21 (from 0): half way; the earlier of two in list order.
+    assert_eq!(lap_list_at(&laps, &[16, 11]), Some(0.5));
+    assert_eq!(lap_list_at(&laps, &[21]), Some(1.0));
+    assert_eq!(lap_list_at(&laps, &[1]), Some(0.0));
+    assert_eq!(lap_list_at(&laps, &[99]), None);
+    // One lap: nothing to scroll.
+    assert_eq!(lap_list_at(&rows(1), &[1]), None);
+    assert_eq!(lap_list_at(&[], &[1]), None);
+}
+
+#[test]
+fn the_lap_list_is_scrolled_once_a_run_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    keep(dir.path(), 5);
+    let mut app = App::new(SessionStore::new(dir.path()));
+    assert_eq!(app.reveal_laps().units(), 0, "nothing open");
+    let _ = app.update(Message::Library(load_library(&app.store)));
+    let _ = app.update(Message::Opened(Ok(open_session(&app.store, ID).unwrap())));
+    assert_eq!(app.reveal_laps().units(), 1);
+    assert_eq!(app.update(Message::Mode(Mode::Graphs)).units(), 1);
+    // Only laps of another run compared: none of the list to show.
+    app.picked = vec![Key {
+        session: "other".into(),
+        lap: 2,
+    }];
+    assert_eq!(app.reveal_laps().units(), 0);
+}

@@ -238,11 +238,14 @@ fn lab_commands_print_the_kept_race() {
         "{}",
         String::from_utf8_lossy(&imported.stderr)
     );
-    // Every channel written is read back: nothing to tell.
+    // What the frame has no place for is told, by name.
+    let told = String::from_utf8_lossy(&imported.stderr);
     assert!(
-        !String::from_utf8_lossy(&imported.stderr).contains("not read"),
-        "{}",
-        String::from_utf8_lossy(&imported.stderr)
+        told.starts_with(&format!(
+            "{}: read 47 channels; not read: battery_pct, damage_aero,",
+            ld.display()
+        )),
+        "{told}"
     );
     let id = String::from_utf8_lossy(&imported.stdout).trim().to_string();
     let laps = out(&back, &["laps", &id]);

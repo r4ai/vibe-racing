@@ -170,6 +170,18 @@ pub enum Ai {
 /// The id of the box the questions are typed in, focused when the AI
 /// opens.
 pub const AI_INPUT: &str = "ai-input";
+/// The scroll of the list of laps.
+pub const LAP_LIST: &str = "laps";
+
+/// How far down the list of laps to scroll, as a share of the way, for
+/// the first lap compared to show: a row `i` of `n` is in view at
+/// `i / (n - 1)` whatever the height of the list. `None` with no lap of
+/// the list compared.
+pub fn lap_list_at(laps: &[LapRow], picked: &[i32]) -> Option<f32> {
+    let i = laps.iter().position(|l| picked.contains(&l.lap))?;
+    let last = laps.len().checked_sub(1).filter(|n| *n > 0)?;
+    Some(i as f32 / last as f32)
+}
 
 /// The id of the box to go anywhere by name.
 pub const FIND_INPUT: &str = "find-input";
@@ -1565,6 +1577,29 @@ impl App {
         self.loading.iter().cloned().collect()
     }
 
+    /// Scrolls the list of laps to the first lap compared of this run.
+    fn reveal_laps(&self) -> Task<Message> {
+        let Some(r) = &self.record else {
+            return Task::none();
+        };
+        let picked: Vec<i32> = self
+            .picked
+            .iter()
+            .filter(|k| k.session == r.id)
+            .map(|k| k.lap)
+            .collect();
+        match lap_list_at(&self.laps, &picked) {
+            Some(y) => iced::widget::operation::snap_to(
+                LAP_LIST,
+                iced::widget::scrollable::RelativeOffset {
+                    x: None,
+                    y: Some(y),
+                },
+            ),
+            None => Task::none(),
+        }
+    }
+
     fn load(&mut self, key: Key) -> Task<Message> {
         if self.data.contains_key(&key) || !self.loading.insert(key.clone()) {
             return Task::none();
@@ -1773,6 +1808,7 @@ impl App {
                         |(id, runs)| Message::RunsLike(id, runs),
                     ));
                 }
+                tasks.push(self.reveal_laps());
                 self.rebuild();
                 return Task::batch(tasks);
             }
@@ -1925,7 +1961,11 @@ impl App {
                 }
             }
             Message::Tagged(Err(e)) => self.error = Some(e),
-            Message::Mode(m) => self.mode = m,
+            Message::Mode(m) => {
+                self.mode = m;
+                // The list is drawn anew on the graphs and corner tabs.
+                return self.reveal_laps();
+            }
             Message::Ai(a) => {
                 self.ai = a;
                 if a != Ai::Closed {

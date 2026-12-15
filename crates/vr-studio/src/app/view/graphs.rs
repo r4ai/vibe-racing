@@ -212,7 +212,7 @@ impl App {
             }
             list = list.push(container(line).padding([3, 4]));
         }
-        scroll_area(list.padding(8)).into()
+        scroll_area(list.padding(8)).id(LAP_LIST).into()
     }
 
     pub(super) fn scatter_view(&self) -> Element<'_, Message> {
