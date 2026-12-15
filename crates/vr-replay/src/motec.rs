@@ -343,6 +343,11 @@ const YAW: &[&str] = &[
 ];
 const SIDEWAYS: &[&str] = &["vel_y_mps"];
 const FUEL: &[&str] = &["Fuel Level", "Fuel"];
+const WATER: &[&str] = &["Water Temp", "Engine Water Temp", "water_temp_c"];
+const OIL: &[&str] = &["Oil Temp", "Engine Oil Temp", "oil_temp_c"];
+const OIL_PRESS: &[&str] = &["Oil Pressure", "Engine Oil Pressure", "oil_press_bar"];
+const FUEL_PRESS: &[&str] = &["Fuel Pressure", "fuel_press_bar"];
+const VOLTS: &[&str] = &["Battery Volts", "Battery Voltage", "voltage"];
 const LAP_DIST: &[&str] = &["Lap Distance", "Lap Dist", "LAP_DISTANCE"];
 const LAP_NO: &[&str] = &["Lap Number", "LAP_NUMBER"];
 
@@ -368,6 +373,16 @@ fn bar(v: f64, unit: &str) -> f64 {
     }
 }
 
+/// Newtons from a load in `unit` (N, kN, kg or lb).
+fn newtons(v: f64, unit: &str) -> f64 {
+    match unit.to_ascii_lowercase().as_str() {
+        "kn" => v * 1000.0,
+        "kg" | "kgf" => v * 9.806_65,
+        "lb" | "lbf" => v * 4.448_222,
+        _ => v,
+    }
+}
+
 /// Metres (or metres a second) from millimetres, unless it says metres.
 fn from_mm(v: f64, unit: &str) -> f64 {
     let u = unit.to_ascii_lowercase();
@@ -387,6 +402,12 @@ struct WheelChannels<'a> {
     ride: Option<&'a LdChannel>,
     shock: Option<&'a LdChannel>,
     brake: Option<&'a LdChannel>,
+    load: Option<&'a LdChannel>,
+    camber: Option<&'a LdChannel>,
+    travel: Option<&'a LdChannel>,
+    brake_temp: Option<&'a LdChannel>,
+    core: Option<&'a LdChannel>,
+    cold: Option<&'a LdChannel>,
 }
 
 impl<'a> WheelChannels<'a> {
@@ -434,6 +455,30 @@ impl<'a> WheelChannels<'a> {
                 // A circuit's pressure, front or rear, for both its wheels.
                 format!("P_{}_BRAKE", &i2[..1]),
             ]),
+            load: find(vec![
+                format!("Tyre Load {i2}"),
+                format!("Wheel Load {i2}"),
+                format!("{own}_load_n"),
+            ]),
+            camber: find(vec![format!("Camber {i2}"), format!("{own}_camber_deg")]),
+            travel: find(vec![
+                format!("Susp Pos {i2}"),
+                format!("Suspension Position {i2}"),
+                format!("Damper Pos {i2}"),
+                format!("{own}_travel_mm"),
+            ]),
+            brake_temp: find(vec![
+                format!("Brake Temp {i2}"),
+                format!("{own}_brake_temp_c"),
+            ]),
+            core: find(vec![
+                format!("Tyre Temp {i2} Core"),
+                format!("{own}_core_c"),
+            ]),
+            cold: find(vec![
+                format!("Tyre Pressure {i2} Cold"),
+                format!("{own}_cold_kpa"),
+            ]),
         }
     }
 
@@ -444,6 +489,12 @@ impl<'a> WheelChannels<'a> {
             || self.ride.is_some()
             || self.shock.is_some()
             || self.brake.is_some()
+            || self.load.is_some()
+            || self.camber.is_some()
+            || self.travel.is_some()
+            || self.brake_temp.is_some()
+            || self.core.is_some()
+            || self.cold.is_some()
     }
 
     /// The wheel and its tyre at `t`.
@@ -460,11 +511,16 @@ impl<'a> WheelChannels<'a> {
             ride_height_m: read(self.ride, from_mm),
             shock_mps: read(self.shock, from_mm),
             brake_bar: read(self.brake, bar),
-            ..Wheel::default()
+            load_n: read(self.load, newtons),
+            camber_rad: read(self.camber, radians),
+            travel_m: read(self.travel, from_mm),
+            brake_temp_c: at(self.brake_temp, t),
         };
         let tyre = Tyre {
             hot_kpa: pressure,
+            cold_kpa: read(self.cold, kpa),
             temp_c: temp,
+            core_c: at(self.core, t),
             ..Tyre::default()
         };
         (wheel, tyre)
@@ -611,6 +667,10 @@ impl MotecSource {
             c(CLUTCH).map(Pedal::new),
         );
         let (yaw_c, steer, lat, long, sideways) = (c(YAW), c(STEER), c(LAT), c(LONG), c(SIDEWAYS));
+        let (water, oil, oil_press, fuel_press, volts) =
+            (c(WATER), c(OIL), c(OIL_PRESS), c(FUEL_PRESS), c(VOLTS));
+        let in_bar =
+            |p: Option<&LdChannel>, t: f64| p.and_then(|p| at(Some(p), t).map(|v| bar(v, &p.unit)));
         let mut frames = VecDeque::with_capacity(n);
         let mut last_heading: Option<f64> = None;
         for (i, &t) in times.iter().enumerate() {
@@ -693,6 +753,8 @@ impl MotecSource {
                     brake: pedal(&brake).or_else(|| pressed(t)),
                     fuel_l: at(fuel, t),
                     current_lap_s: Some(t - start),
+                    water_temp_c: at(water, t),
+                    oil_temp_c: at(oil, t),
                     car: CarTelemetry {
                         clutch: pedal(&clutch),
                         steering_rad: steer
@@ -720,6 +782,9 @@ impl MotecSource {
                         } else {
                             Tyres::default()
                         },
+                        oil_press_bar: in_bar(oil_press, t),
+                        fuel_press_bar: in_bar(fuel_press, t),
+                        voltage: at(volts, t),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -1290,16 +1355,16 @@ mod tests {
         let ld = Ld {
             channels: vec![
                 channel("Ground Speed", "km/h", 1.0, vec![36.0; 3]),
-                channel("Oil Temp", "C", 1.0, vec![90.0; 3]),
+                channel("Gearbox Temp", "C", 1.0, vec![90.0; 3]),
                 channel("Throttle Pos", "%", 1.0, vec![50.0; 3]),
-                channel("Oil Temp", "C", 1.0, vec![91.0; 3]),
+                channel("Gearbox Temp", "C", 1.0, vec![91.0; 3]),
                 channel("Fuel Flow", "l/h", 1.0, vec![]),
             ],
             ..Ld::default()
         };
         let s = MotecSource::of(&ld, &[], 1.0, 0);
         assert_eq!(s.read, 2);
-        assert_eq!(s.unread, ["Oil Temp"], "once, and not the empty one");
+        assert_eq!(s.unread, ["Gearbox Temp"], "once, and not the empty one");
         // Two names of one channel are one read.
         assert!(ld.channel(&["ground speed"]).is_some());
         assert!(ld.channel(&["nothing"]).is_none());
@@ -1357,6 +1422,10 @@ mod tests {
         assert_eq!(from_mm(0.05, "m"), 0.05);
         assert_eq!(from_mm(0.05, "M/S"), 0.05);
         assert_eq!(from_mm(50.0, ""), 0.05);
+        assert_eq!(newtons(2.0, "kN"), 2000.0);
+        assert_eq!(newtons(100.0, "kg"), 980.665);
+        assert_eq!(newtons(100.0, "lbf"), 444.8222);
+        assert_eq!(newtons(3000.0, "N"), 3000.0);
         let ld = Ld {
             channels: vec![
                 channel("Ground Speed", "km/h", 1.0, vec![36.0; 3]),
@@ -1383,10 +1452,47 @@ mod tests {
                 channel("Tire Pressure FR", "kPa", 1.0, vec![170.0; 3]),
                 channel("vel_y_mps", "m/s", 1.0, vec![1.5; 3]),
                 channel("yaw_dps", "deg/s", 1.0, vec![180.0; 3]),
+                channel("Tyre Load FL", "kN", 1.0, vec![4.0; 3]),
+                channel("rr_load_n", "N", 1.0, vec![3500.0; 3]),
+                channel("Camber FL", "deg", 1.0, vec![-180.0; 3]),
+                channel("rr_camber_deg", "rad", 1.0, vec![-0.05; 3]),
+                channel("Susp Pos FL", "mm", 1.0, vec![25.0; 3]),
+                channel("rr_travel_mm", "mm", 1.0, vec![30.0; 3]),
+                channel("Brake Temp FL", "C", 1.0, vec![450.0; 3]),
+                channel("rr_brake_temp_c", "C", 1.0, vec![380.0; 3]),
+                channel("Tyre Temp FL Core", "C", 1.0, vec![95.0; 3]),
+                channel("rr_core_c", "C", 1.0, vec![92.0; 3]),
+                channel("Tyre Pressure FL Cold", "bar", 1.0, vec![1.6; 3]),
+                channel("rr_cold_kpa", "kPa", 1.0, vec![165.0; 3]),
+                channel("Water Temp", "C", 1.0, vec![88.0; 3]),
+                channel("oil_temp_c", "C", 1.0, vec![105.0; 3]),
+                channel("Oil Pressure", "kPa", 1.0, vec![450.0; 3]),
+                channel("fuel_press_bar", "bar", 1.0, vec![5.0; 3]),
+                channel("Battery Volts", "V", 1.0, vec![13.5; 3]),
             ],
             ..Ld::default()
         };
         let f = drain(MotecSource::of(&ld, &[], 1.0, 0));
+        let p = f[0].player.as_ref().unwrap();
+        assert_eq!((p.water_temp_c, p.oil_temp_c), (Some(88.0), Some(105.0)));
+        assert_eq!(
+            (p.car.oil_press_bar, p.car.fuel_press_bar, p.car.voltage),
+            (Some(4.5), Some(5.0), Some(13.5))
+        );
+        let w = p.car.wheels.as_ref().unwrap();
+        assert_eq!((w.lf.load_n, w.rr.load_n), (Some(4000.0), Some(3500.0)));
+        assert_eq!(
+            (w.lf.camber_rad, w.rr.camber_rad),
+            (Some(-std::f64::consts::PI), Some(-0.05))
+        );
+        assert_eq!((w.lf.travel_m, w.rr.travel_m), (Some(0.025), Some(0.03)));
+        assert_eq!(
+            (w.lf.brake_temp_c, w.rr.brake_temp_c),
+            (Some(450.0), Some(380.0))
+        );
+        let t = &p.car.tyres;
+        assert_eq!((t.lf.core_c, t.rr.core_c), (Some(95.0), Some(92.0)));
+        assert_eq!((t.lf.cold_kpa, t.rr.cold_kpa), (Some(160.0), Some(165.0)));
         let car = &f[0].player.as_ref().unwrap().car;
         let w = car.wheels.as_ref().unwrap();
         assert_eq!(w.lf.speed_mps, Some(10.0));
@@ -1428,12 +1534,24 @@ mod tests {
             "Ride Height RR",
             "Damper Vel RR",
             "Brake Pressure RR",
+            "Tyre Load RR",
+            "Camber RR",
+            "Susp Pos RR",
+            "Brake Temp RR",
+            "Tyre Temp RR Core",
+            "Tyre Pressure RR Cold",
         ] {
             let mut ld = bare.clone();
             ld.channels.push(channel(name, "", 10.0, vec![1.0; 10]));
             let f = drain(MotecSource::of(&ld, &beacons, 10.0, 0));
-            let w = f[1].player.as_ref().unwrap().car.wheels.clone();
-            assert!(w.is_some_and(|w| w.rr != Wheel::default()), "{name}");
+            let car = &f[1].player.as_ref().unwrap().car;
+            // The core and the cold pressure are the tyre's.
+            let told = car
+                .wheels
+                .as_ref()
+                .is_some_and(|w| w.rr != Wheel::default())
+                || car.wheels.is_some() && car.tyres.rr != Tyre::default();
+            assert!(told, "{name}");
         }
     }
 
