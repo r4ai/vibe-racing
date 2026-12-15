@@ -613,8 +613,10 @@ pub enum Message {
     Hover(bool),
     /// A file dropped on the window, to keep as sessions.
     Import(std::path::PathBuf),
-    /// The sessions kept from it.
-    Imported(Result<Vec<String>, String>),
+    /// The sessions kept from a file, and what to say of it.
+    Imported(std::path::PathBuf, Result<Taken, String>),
+    /// What was said of a file taken in, put away.
+    Notice(Option<String>),
     /// A note opened to write, or put away.
     NoteOpen(bool),
     NoteTag(vr_lab::notes::Tag),
@@ -900,6 +902,12 @@ pub struct App {
     saved: Option<std::path::PathBuf>,
     /// A file held over the window, or one being taken in.
     drop: Option<Dropping>,
+    /// The files dropped that are being taken in, and the sessions kept
+    /// from those done: the first is opened once all are in.
+    taking: Vec<std::path::PathBuf>,
+    taken: Vec<String>,
+    /// What came in from the files dropped last.
+    notice: Option<String>,
     /// The report being taken: the tab to come back to, the tabs left
     /// and the pages so far.
     pub report: Option<Report>,
@@ -1486,6 +1494,9 @@ impl App {
             find: None,
             saved: None,
             drop: None,
+            taking: Vec::new(),
+            taken: Vec::new(),
+            notice: None,
             report: None,
             screen: Screen::Library,
             order: Order::Newest,
@@ -2366,24 +2377,50 @@ impl App {
                 Ok(path) => self.saved = Some(path),
                 Err(e) => self.error = Some(e),
             },
+            Message::Notice(n) => self.notice = n,
             Message::Hover(over) => self.drop = over.then_some(Dropping::Over),
             Message::Import(path) => {
+                // A log and its beacons dropped together are one file.
+                let path = log_of(path);
+                if self.taking.contains(&path) {
+                    return Task::none();
+                }
+                if self.taking.is_empty() {
+                    self.error = None;
+                    self.notice = None;
+                }
+                self.taking.push(path.clone());
                 self.drop = Some(Dropping::Taking);
                 let store = self.store.clone();
-                return Task::perform(blocking(move || import(&store, &path)), Message::Imported);
+                let from = path.clone();
+                return Task::perform(blocking(move || import(&store, &from)), move |r| {
+                    Message::Imported(path.clone(), r)
+                });
             }
-            Message::Imported(Ok(ids)) => {
-                self.error = None;
+            Message::Imported(path, done) => {
+                self.taking.retain(|p| *p != path);
+                match done {
+                    Ok(t) => {
+                        self.taken.extend(t.ids);
+                        self.notice = Some(match self.notice.take() {
+                            Some(n) => format!("{n}\n{}", t.said),
+                            None => t.said,
+                        });
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+                if !self.taking.is_empty() {
+                    return Task::none();
+                }
                 self.drop = None;
-                let open = ids.into_iter().next().map(Message::Open);
+                let open = std::mem::take(&mut self.taken)
+                    .into_iter()
+                    .next()
+                    .map(Message::Open);
                 return Task::batch([
                     self.refresh(),
                     open.map_or(Task::none(), |m| self.update(m)),
                 ]);
-            }
-            Message::Imported(Err(e)) => {
-                self.drop = None;
-                self.error = Some(e);
             }
             Message::Report => {
                 if self.record.is_none() || self.report.is_some() {
@@ -3038,23 +3075,90 @@ fn dropped((_, event): (iced::window::Id, iced::window::Event)) -> Option<Messag
     }
 }
 
+/// The log a dropped file belongs to: the `.ld` of a MoTeC `.ldx`.
+fn log_of(path: std::path::PathBuf) -> std::path::PathBuf {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("ldx"))
+    {
+        path.with_extension("ld")
+    } else {
+        path
+    }
+}
+
 /// Keeps the sessions of a recorded file: a MoTeC log (with the .ldx
 /// beside it) read here, an iRacing .ibt by `vr sessions import` (the
 /// studio reads no game's files itself).
-fn import(store: &SessionStore, path: &std::path::Path) -> Result<Vec<String>, String> {
+pub fn import(store: &SessionStore, path: &std::path::Path) -> Result<Taken, String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase());
-    match ext.as_deref() {
+    let (ids, unread) = match ext.as_deref() {
         Some("ld") => {
-            vr_server::import_motec(store, path, IMPORT_HZ).map_err(|e| format!("{name}: {e}"))
+            let done = vr_server::import_motec(store, path, IMPORT_HZ)
+                .map_err(|e| format!("{name}: {e}"))?;
+            (done.ids, Some((done.read, done.unread)))
         }
-        Some("ibt") => import_ibt(store, path, &vr_program()),
-        _ => Err(format!(
-            "{name}: 取り込めるのは MoTeC の .ld と iRacing の .ibt です"
-        )),
+        Some("ibt") => (import_ibt(store, path, &vr_program())?, None),
+        _ => {
+            return Err(format!(
+                "{name}: 取り込めるのは MoTeC の .ld と iRacing の .ibt です"
+            ));
+        }
+    };
+    let laps: usize = ids
+        .iter()
+        .filter_map(|id| store.find(id).ok())
+        .map(|r| r.laps_completed)
+        .sum();
+    Ok(Taken {
+        said: taken_said(&name, ids.len(), laps, unread),
+        ids,
+    })
+}
+
+/// The sessions kept from a dropped file, and what to say of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Taken {
+    pub ids: Vec<String>,
+    pub said: String,
+}
+
+/// Names of channels not read said at most, the rest counted.
+const UNREAD_SAID: usize = 6;
+
+/// What came in from `name`: sessions and laps, and of a log the
+/// channels read and those left, so the mapping can be checked.
+fn taken_said(
+    name: &str,
+    sessions: usize,
+    laps: usize,
+    unread: Option<(usize, Vec<String>)>,
+) -> String {
+    let mut s = if sessions == 0 {
+        format!("{name}: 取り込める周がありません")
+    } else {
+        format!("{name}: {sessions} セッション・{laps} 周")
+    };
+    if let Some((read, left)) = unread {
+        s += &format!("。読んだチャンネル {read}");
+        if !left.is_empty() {
+            let more = left.len().saturating_sub(UNREAD_SAID);
+            s += &format!(
+                "、使っていないもの {}: {}{}",
+                left.len(),
+                left[..left.len().min(UNREAD_SAID)].join(", "),
+                if more > 0 {
+                    format!(" ほか {more}")
+                } else {
+                    String::new()
+                }
+            );
+        }
     }
+    s
 }
 
 /// The `vr` beside this program, else the one on the path.

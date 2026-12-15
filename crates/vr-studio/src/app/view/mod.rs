@@ -10,7 +10,7 @@ use shadcn_iced::input_group::{group_icon_button, input_group};
 mod ai;
 mod corner;
 mod graphs;
-mod library;
+pub(super) mod library;
 mod race;
 mod setup;
 mod sheet;

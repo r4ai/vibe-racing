@@ -3261,18 +3261,66 @@ fn a_motec_log_dropped_on_the_window_comes_in_as_sessions() {
     assert_eq!(app.drop, Some(Dropping::Taking));
 
     let into = SessionStore::new(dir.path());
-    let ids = import(&into, &ld).unwrap();
+    let taken = import(&into, &ld).unwrap();
+    let ids = taken.ids.clone();
     assert_eq!(ids.len(), 1);
+    assert!(
+        taken
+            .said
+            .starts_with("run.ld: 1 セッション・3 周。読んだチャンネル "),
+        "{}",
+        taken.said
+    );
     assert_eq!(into.list().len(), 1);
     assert_eq!(into.list()[0].laps_completed, 3);
+    // Said where it came from, in the list and over the session.
+    assert_eq!(
+        view::library::read_from(&into.list()[0].game),
+        Some("MoTeC")
+    );
+    assert_eq!(view::library::read_from("demo"), None);
     // Once kept, the list is read again and the newest opened.
-    app.error = Some("old".into());
-    let _ = app.update(Message::Imported(Ok(ids.clone())));
-    assert_eq!((app.error.as_deref(), app.drop), (None, None));
+    let _ = app.update(Message::Imported(ld.clone(), Ok(taken.clone())));
+    assert_eq!(app.drop, None);
+    assert_eq!(app.notice.as_deref(), Some(taken.said.as_str()));
+    let _ = app.update(Message::Notice(None));
+    assert_eq!(app.notice, None);
     assert_eq!(app.opening.as_deref(), Some(ids[0].as_str()));
-    app.drop = Some(Dropping::Taking);
-    let _ = app.update(Message::Imported(Err("bad".into())));
+    // A log dropped with its beacons is taken in once; another file
+    // beside them waits with it, and what went wrong is said.
+    app.opening = None;
+    app.error = Some("old".into());
+    let ldx = from.path().join("run.LDX");
+    assert_eq!(app.update(Message::Import(ldx)).units(), 1);
+    assert_eq!(
+        (app.error.as_ref(), app.notice.as_ref()),
+        (None, None),
+        "a new drop starts afresh"
+    );
+    assert_eq!(app.update(Message::Import(ld.clone())).units(), 0);
+    let other = from.path().join("other.ld");
+    assert_eq!(app.update(Message::Import(other.clone())).units(), 1);
+    assert_eq!(app.taking, [ld.clone(), other.clone()]);
+    let _ = app.update(Message::Imported(other, Err("bad".into())));
+    assert_eq!(app.drop, Some(Dropping::Taking));
+    assert_eq!(
+        app.opening, None,
+        "nothing opened while one is still coming"
+    );
+    let two = Taken {
+        ids: vec!["b".into(), "c".into()],
+        said: "two".into(),
+    };
+    app.notice = Some("one".into());
+    let _ = app.update(Message::Imported(ld.clone(), Ok(two)));
+    assert_eq!(app.notice.as_deref(), Some("one\ntwo"));
     assert_eq!((app.error.as_deref(), app.drop), (Some("bad"), None));
+    assert_eq!(app.opening.as_deref(), Some("b"));
+    assert!(app.taken.is_empty());
+    let _ = app.update(Message::Import(ld.clone()));
+    let _ = app.update(Message::Imported(ld.clone(), Err("bad".into())));
+    assert_eq!((app.error.as_deref(), app.drop), (Some("bad"), None));
+    assert!(app.taking.is_empty());
 
     // Only MoTeC logs are taken.
     let csv = from.path().join("run.csv");
@@ -3315,4 +3363,22 @@ fn a_motec_log_dropped_on_the_window_comes_in_as_sessions() {
             .starts_with("run.IBT: vr を起動できません")
     );
     assert!(import(&into, &ibt).unwrap_err().starts_with("run.IBT: "));
+}
+
+#[test]
+fn a_file_taken_in_says_what_came_and_what_was_left() {
+    assert_eq!(taken_said("a.ibt", 2, 7, None), "a.ibt: 2 セッション・7 周");
+    assert_eq!(
+        taken_said("a.ld", 0, 0, Some((3, vec![]))),
+        "a.ld: 取り込める周がありません。読んだチャンネル 3"
+    );
+    let names = |n: usize| (0..n).map(|i| format!("c{i}")).collect::<Vec<_>>();
+    assert_eq!(
+        taken_said("a.ld", 1, 4, Some((20, names(UNREAD_SAID)))),
+        "a.ld: 1 セッション・4 周。読んだチャンネル 20、使っていないもの 6: c0, c1, c2, c3, c4, c5"
+    );
+    assert_eq!(
+        taken_said("a.ld", 1, 4, Some((20, names(UNREAD_SAID + 2)))),
+        "a.ld: 1 セッション・4 周。読んだチャンネル 20、使っていないもの 8: c0, c1, c2, c3, c4, c5 ほか 2"
+    );
 }

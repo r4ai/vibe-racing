@@ -566,12 +566,15 @@ fn main() {
     std::fs::write(&ld, vr_lab::ld::write(&log)).unwrap();
     std::fs::write(ld.with_extension("ldx"), vr_lab::ld::ldx(&log)).unwrap();
     let back = SessionStore::new(other.path().join("store"));
-    let ids = vr_server::import_motec(&back, &ld, 60.0).unwrap();
+    let taken = vr_studio::app::import(&back, &ld).unwrap();
+    let ids = taken.ids.clone();
     let mut app = App::new(back.clone());
     let _ = app.update(Message::Library(vr_studio::app::load_library(&back)));
     let _ = app.update(Message::Opened(vr_studio::app::open_session(
         &back, &ids[0],
     )));
+    // What came in is said over it, to check against the log.
+    let _ = app.update(Message::Notice(Some(taken.said)));
     settle(&mut app, &back);
     let _ = app.update(Message::Sheet(
         ids[0].clone(),

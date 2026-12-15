@@ -295,7 +295,16 @@ pub fn import(
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("ld"))
     {
-        return vr_server::import_motec(store, file, hz);
+        let done = vr_server::import_motec(store, file, hz)?;
+        if !done.unread.is_empty() {
+            eprintln!(
+                "{}: read {} channels; not read: {}",
+                file.display(),
+                done.read,
+                done.unread.join(", ")
+            );
+        }
+        return Ok(done.ids);
     }
     vr_server::import_from(store, &mut vr_iracing::IbtSource::open(file, hz)?)
 }

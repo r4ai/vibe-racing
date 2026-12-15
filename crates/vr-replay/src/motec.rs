@@ -51,17 +51,41 @@ pub struct Ld {
     pub date: String,
     pub time: String,
     pub channels: Vec<LdChannel>,
+    /// The channels found so far by [`Ld::channel`], by their names.
+    used: std::cell::RefCell<std::collections::BTreeSet<String>>,
 }
 
 impl Ld {
     /// The first channel of any of `names` (case and spaces ignored).
     pub fn channel(&self, names: &[&str]) -> Option<&LdChannel> {
         let key = |s: &str| s.trim().to_ascii_lowercase();
-        names.iter().find_map(|n| {
+        let found = names.iter().find_map(|n| {
             self.channels
                 .iter()
                 .find(|c| key(&c.name) == key(n) && !c.values.is_empty() && c.hz > 0.0)
-        })
+        });
+        if let Some(c) = found {
+            self.used.borrow_mut().insert(c.name.clone());
+        }
+        found
+    }
+
+    /// The channels with samples that no lookup has asked for, in the
+    /// log's order, each once.
+    pub fn unused(&self) -> Vec<String> {
+        let used = self.used.borrow();
+        let mut out: Vec<String> = Vec::new();
+        for c in &self.channels {
+            if !c.values.is_empty() && !used.contains(&c.name) && !out.contains(&c.name) {
+                out.push(c.name.clone());
+            }
+        }
+        out
+    }
+
+    /// How many channels the lookups found.
+    pub fn used(&self) -> usize {
+        self.used.borrow().len()
     }
 
     /// Seconds the log runs: its longest channel.
@@ -146,6 +170,7 @@ pub fn read_ld(b: &[u8]) -> Result<Ld, SourceError> {
         vehicle: text_at(b, 222, 64),
         venue: text_at(b, 350, 64),
         channels: Vec::new(),
+        ..Ld::default()
     };
     let mut at = u32_at(b, 8)? as usize;
     while at != 0 {
@@ -444,6 +469,10 @@ fn lap_ends(ld: &Ld, beacons: &[f64]) -> Vec<f64> {
 /// beacons.
 pub struct MotecSource {
     frames: VecDeque<Frame>,
+    /// How many of the log's channels were read, and the names of those
+    /// left: what the log holds that this tool does not take.
+    pub read: usize,
+    pub unread: Vec<String>,
 }
 
 impl MotecSource {
@@ -664,7 +693,11 @@ impl MotecSource {
             }
             frames.push_front(lead);
         }
-        Self { frames }
+        Self {
+            frames,
+            read: ld.used(),
+            unread: ld.unused(),
+        }
     }
 }
 
@@ -1196,6 +1229,27 @@ mod tests {
             .as_millis() as i64;
         assert_eq!(f[0].timestamp_ms, ms);
         assert!(MotecSource::open(&dir.path().join("none.ld"), 10.0).is_err());
+    }
+
+    #[test]
+    fn what_the_log_holds_that_is_not_read_is_named() {
+        let ld = Ld {
+            channels: vec![
+                channel("Ground Speed", "km/h", 1.0, vec![36.0; 3]),
+                channel("Oil Temp", "C", 1.0, vec![90.0; 3]),
+                channel("Throttle Pos", "%", 1.0, vec![50.0; 3]),
+                channel("Oil Temp", "C", 1.0, vec![91.0; 3]),
+                channel("Fuel Flow", "l/h", 1.0, vec![]),
+            ],
+            ..Ld::default()
+        };
+        let s = MotecSource::of(&ld, &[], 1.0, 0);
+        assert_eq!(s.read, 2);
+        assert_eq!(s.unread, ["Oil Temp"], "once, and not the empty one");
+        // Two names of one channel are one read.
+        assert!(ld.channel(&["ground speed"]).is_some());
+        assert!(ld.channel(&["nothing"]).is_none());
+        assert_eq!(ld.used(), 2);
     }
 
     #[test]

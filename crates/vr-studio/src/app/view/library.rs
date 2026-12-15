@@ -93,7 +93,10 @@ impl App {
             let this_track = e.track.as_deref().unwrap_or("--");
             let is_open = open == Some(e.id.as_str());
             let when = local_time(e.started_ms);
-            let mut tags = row![].spacing(4).align_y(Center);
+            let mut tags = row![]
+                .spacing(4)
+                .align_y(Center)
+                .push(read_from(&e.game).map(|f| badge(f).variant(badge::Variant::Outline)));
             for t in &e.tags {
                 // Open, a tag says it comes off with a click; outlined, as
                 // the open row's own color is the filled badge's.
@@ -165,6 +168,7 @@ impl App {
                 .padding([8, 20]),
             );
         }
+        page = page.push(self.notice_view());
         page.push(header)
             .push(separator())
             .push(scroll_area(list).height(Fill))
@@ -219,9 +223,10 @@ impl App {
                     .font(font::semibold())
                     .wrapping(iced::widget::text::Wrapping::None),
                 text(format!(
-                    "{} · {}",
+                    "{} · {}{}",
                     r.car.as_deref().unwrap_or("--"),
-                    local_time(r.started_ms)
+                    local_time(r.started_ms),
+                    read_from(&r.game).map_or(String::new(), |f| format!(" · {f} から"))
                 ))
                 .size(scale::NOTE)
                 .style(muted)
@@ -390,10 +395,39 @@ impl App {
                 .padding([8, 20]),
             );
         }
+        page = page.push(self.notice_view());
         let page: Element<'a, Message> = page.push(body).into();
         match &self.find {
             Some(q) => iced::widget::stack![page, self.find_view(q)].into(),
             None => page,
         }
+    }
+}
+
+/// The logger a session was read from, where it is not a game's own feed.
+pub(in crate::app) fn read_from(game: &str) -> Option<&'static str> {
+    (game == "motec").then_some("MoTeC")
+}
+
+impl App {
+    /// What came in from the files dropped last, until put away.
+    fn notice_view(&self) -> Option<Element<'_, Message>> {
+        let n = self.notice.as_ref()?;
+        Some(
+            container(
+                row![
+                    lucide::FILE_DOWN.sized(14).style(muted),
+                    text(n.as_str()).size(scale::NOTE).width(Fill),
+                    icon_button(lucide::X)
+                        .variant(Variant::Ghost)
+                        .size(button::Size::IconSm)
+                        .on_press(Message::Notice(None)),
+                ]
+                .spacing(8)
+                .align_y(Center),
+            )
+            .padding([4, 20])
+            .into(),
+        )
     }
 }

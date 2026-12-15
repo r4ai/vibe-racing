@@ -357,10 +357,26 @@ pub fn import_from(
     Ok(ids)
 }
 
+/// The sessions kept from a log, and what of it was read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Imported {
+    pub ids: Vec<String>,
+    /// How many of its channels were read.
+    pub read: usize,
+    /// The names of those it holds that were not.
+    pub unread: Vec<String>,
+}
+
 /// Keeps the sessions of a MoTeC log (`.ld`, with the lap beacons of the
 /// `.ldx` beside it), read `hz` times a second.
-pub fn import_motec(store: &SessionStore, path: &Path, hz: f64) -> anyhow::Result<Vec<String>> {
-    import_from(store, &mut vr_replay::MotecSource::open(path, hz)?)
+pub fn import_motec(store: &SessionStore, path: &Path, hz: f64) -> anyhow::Result<Imported> {
+    let mut source = vr_replay::MotecSource::open(path, hz)?;
+    let (read, unread) = (source.read, std::mem::take(&mut source.unread));
+    Ok(Imported {
+        ids: import_from(store, &mut source)?,
+        read,
+        unread,
+    })
 }
 
 /// Runs a finite source to its end and returns the sessions in it.

@@ -325,14 +325,20 @@ impl App {
                             text(format!("#{} {}", v.number, v.driver))
                                 .size(scale::BODY)
                                 .font(font::semibold()),
-                            text("ペース差").size(scale::NOTE).style(muted),
+                            tooltip(
+                                text("ペース差").size(scale::NOTE).style(muted),
+                                "自分 − 相手、両方の有効周の平均。+ は自分が遅い",
+                            ),
                             text(pace).size(scale::BODY).font(font::mono()),
-                            text("比較周のベスト差").size(scale::NOTE).style(muted),
+                            tooltip(
+                                text("ベスト差").size(scale::NOTE).style(muted),
+                                "自分 − 相手、有効周のベスト同士。+ は自分が遅い",
+                            ),
                             text(best).size(scale::BODY).font(font::mono()),
                             text(format!("比較 {} 周", v.counted))
                                 .size(scale::NOTE)
                                 .style(muted),
-                            button("外す")
+                            button("比較をやめる")
                                 .variant(Variant::Ghost)
                                 .size(button::Size::Sm)
                                 .on_press(Message::Rival(None)),
