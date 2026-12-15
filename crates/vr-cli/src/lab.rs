@@ -917,8 +917,8 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                             .iter()
                             .map(|l| {
                                 format!(
-                                    "{:+.3}s min {}{}{}",
-                                    l.delta_s,
+                                    "{}s min {}{}{}",
+                                    vr_lab::targets::signed(l.delta_s),
                                     l.min_kmh.map_or("--".into(), |v| num(v, 0)),
                                     moved(l.brake_m, base.brake_m, "brake"),
                                     moved(l.throttle_m, base.throttle_m, "throttle")
@@ -937,7 +937,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                     }
                     let behind: Vec<String> = out.delta_s[1..]
                         .iter()
-                        .map(|d| format!("{d:+.3}s"))
+                        .map(|d| format!("{}s", vr_lab::targets::signed(*d)))
                         .collect();
                     println!("total: {}", behind.join(" | "));
                     if let Some(i) = &out.ideal {

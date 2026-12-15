@@ -337,7 +337,7 @@ fn lab_commands_print_the_kept_race() {
          T4→T5 1956-2554 m: 9.839s min 158 | +0.025s min 157\n\
          T5 2554-2780 m: 6.249s min 78 | +0.040s min 78 brake -4m\n\
          T5→T6 2780-3079 m: 6.400s min 98 | +0.006s min 98\n\
-         T6 3079-3350 m: 4.958s min 173 | -0.000s min 174 brake -1m throttle -2m\n\
+         T6 3079-3350 m: 4.958s min 173 | 0.000s min 174 brake -1m throttle -2m\n\
          T7 3350-3507 m: 3.290s min 166 | +0.027s min 165 brake -3m throttle -1m\n\
          T8 3507-3640 m: 2.646s min 174 | +0.001s min 172 brake +2m\n\
          T8→T9 3640-3741 m: 1.818s min 188 | -0.003s min 189\n\
