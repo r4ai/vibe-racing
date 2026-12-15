@@ -1114,10 +1114,7 @@ pub(crate) mod tests {
         assert_eq!(l.len(), 4);
         assert_eq!(l[0].events, ["緑旗", "P4 → P3"]);
         assert!(l[1].events.is_empty() && l[1].pit && !l[1].caution);
-        assert_eq!(
-            l[2].events,
-            ["P3 → P2（黄旗中）", "コースアウト"]
-        );
+        assert_eq!(l[2].events, ["P3 → P2（黄旗中）", "コースアウト"]);
         assert!(l[2].invalid && l[2].caution && l[2].incident);
         assert!(!l[0].incident && !l[0].compromised());
         assert!(l[1].compromised() && !l[1].incident);

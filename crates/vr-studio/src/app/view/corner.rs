@@ -534,7 +534,13 @@ pub(super) fn stop_losses<'a>(z: &vr_lab::brake::Zone, names: &[String]) -> Elem
         .iter()
         .map(|l| (l.losses.as_slice(), l.total_s))
         .collect();
-    losses_table(&parts, &laps, names, (z.from_m, z.to_m))
+    losses_table(
+        &parts,
+        &laps,
+        names,
+        (z.from_m, z.to_m),
+        "ブレーキの区間: 踏み始めの少し手前から一番遅い所まで。見出しのコーナーの区間とは別",
+    )
 }
 
 /// The time each lap compared lost in each part of an exit, and in all.
@@ -545,7 +551,13 @@ pub(super) fn exit_losses<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Eleme
         .iter()
         .map(|l| (l.losses.as_slice(), l.total_s))
         .collect();
-    losses_table(&parts, &laps, names, (e.from_m, e.to_m))
+    losses_table(
+        &parts,
+        &laps,
+        names,
+        (e.from_m, e.to_m),
+        "立ち上がりの区間: 一番遅い所から次のブレーキの手前まで。見出しのコーナーの区間とは別",
+    )
 }
 
 /// Parts down, laps compared across (the reference left out): the time
@@ -556,6 +568,7 @@ pub(super) fn losses_table<'a>(
     laps: &[(&[f64], f64)],
     names: &[String],
     (from, to): (f64, f64),
+    what: &'static str,
 ) -> Element<'a, Message> {
     let cell = |t: String, color: Color| {
         text(t)
@@ -567,12 +580,13 @@ pub(super) fn losses_table<'a>(
     };
     let label = |t: &str| text(t.to_string()).size(scale::BODY).width(110);
     let mut table = column![names.iter().skip(1).fold(
-        row![
+        row![tooltip(
             text(format!("{from:.0}–{to:.0} m"))
                 .size(scale::NOTE)
                 .style(muted)
-                .width(110)
-        ],
+                .width(110),
+            what,
+        )],
         |r, n| {
             r.push(
                 text(n.clone())
