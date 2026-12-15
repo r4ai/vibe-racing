@@ -684,9 +684,9 @@ impl MotecSource {
                 .or_else(|| {
                     let h = heading(t)?;
                     let was = last_heading.replace(h)?;
-                    let turn = (h - was + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
-                        - std::f64::consts::PI;
-                    Some(turn * hz)
+                    // The turn the short way round, -π to π.
+                    let d = h - was;
+                    Some(d.sin().atan2(d.cos()) * hz)
                 });
             let pedal = |p: &Option<Pedal>| p.as_ref().and_then(|p| p.at(t));
             let car = CarState {
@@ -1281,12 +1281,18 @@ mod tests {
 
     #[test]
     fn the_gps_turns_into_a_yaw_rate() {
-        // Due east, then due north: a quarter turn in a sample.
+        // Due east, then due north, then due west: a quarter turn in a
+        // sample, twice.
         let ld = Ld {
             channels: vec![
-                channel("Ground Speed", "m/s", 2.0, vec![10.0; 4]),
-                channel("GPS Latitude", "deg", 2.0, vec![0.0, 0.0, 0.0, 1e-4]),
-                channel("GPS Longitude", "deg", 2.0, vec![0.0, 1e-4, 2e-4, 2e-4]),
+                channel("Ground Speed", "m/s", 2.0, vec![10.0; 5]),
+                channel("GPS Latitude", "deg", 2.0, vec![0.0, 0.0, 0.0, 1e-4, 1e-4]),
+                channel(
+                    "GPS Longitude",
+                    "deg",
+                    2.0,
+                    vec![0.0, 1e-4, 2e-4, 2e-4, 1e-4],
+                ),
             ],
             ..Ld::default()
         };
@@ -1295,13 +1301,30 @@ mod tests {
             .iter()
             .map(|f| f.player.as_ref().unwrap().car.yaw_rate_rps)
             .collect();
-        // Each heading is to the next fix: east, east, north, then none.
+        // Each heading is to the next fix: east, east, north, west, then
+        // none.
         assert_eq!(yaw[0], None, "a heading, nothing to turn from yet");
         assert_eq!(yaw[1], Some(0.0));
-        // A quarter turn in half a second.
+        // A quarter turn in half a second, left; the second from north.
         assert_eq!(yaw[2], Some(std::f64::consts::PI));
-        assert_eq!(yaw[3], None, "no fix after the last");
-        assert_eq!(f[0].player.as_ref().unwrap().speed_mps, Some(10.0));
+        assert_eq!(yaw[3], Some(std::f64::consts::PI));
+        assert_eq!(yaw[4], None, "no fix after the last");
+        let p = f[0].player.as_ref().unwrap();
+        assert_eq!(p.speed_mps, Some(10.0));
+        assert!(p.on_track);
+        // A frame every half second.
+        assert_eq!(f[3].timestamp_ms - f[0].timestamp_ms, 1500);
+        // West to south-west is left too, across the back of the circle.
+        let ld = Ld {
+            channels: vec![
+                channel("GPS Latitude", "deg", 1.0, vec![0.0, 0.0, -1e-4]),
+                channel("GPS Longitude", "deg", 1.0, vec![2e-4, 1e-4, 0.0]),
+            ],
+            ..Ld::default()
+        };
+        let f = drain(MotecSource::of(&ld, &[], 1.0, 0));
+        let turn = f[1].player.as_ref().unwrap().car.yaw_rate_rps.unwrap();
+        assert!((turn - std::f64::consts::FRAC_PI_4).abs() < 1e-9, "{turn}");
     }
 
     #[test]
