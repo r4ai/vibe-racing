@@ -211,10 +211,14 @@ fn the_brake_tab_shows_a_stop_and_opens_from_an_answer() {
     // value a metre; the deceleration the long G turned over.
     let along = plot.along.as_deref().unwrap();
     assert!(along.along.is_none());
-    assert_eq!(
-        along.grid.first(),
-        Some(&(z.from_m - ALONG_BEFORE_M).ceil())
-    );
+    // From a little before the earliest brake point.
+    let onset = z
+        .laps
+        .iter()
+        .filter_map(|l| Some(l.shape.as_ref()?.onset_m))
+        .fold(f64::MAX, f64::min);
+    assert!(onset > z.from_m + 1.0, "{onset} {}", z.from_m);
+    assert_eq!(along.grid.first(), Some(&(onset - ALONG_BEFORE_M).ceil()));
     assert_eq!(along.grid.last(), Some(&z.to_m.floor()));
     assert!(along.grid.windows(2).all(|w| w[1] - w[0] == 1.0));
     assert_eq!((along.brake.len(), along.decel.len()), (2, 2));
@@ -294,7 +298,12 @@ fn the_brake_tab_shows_a_stop_and_opens_from_an_answer() {
     assert!(eplot.brake.iter().all(|t| t.len() == n));
     assert!((eplot.grid[n - 1] - ((n - 1) as f64 * PLOT_DT - PLOT_BEFORE)).abs() < 1e-9);
     let out = eplot.along.as_deref().unwrap();
-    assert_eq!(out.grid.first(), Some(&(e.from_m - ALONG_BEFORE_M).ceil()));
+    let pickup = e
+        .laps
+        .iter()
+        .filter_map(|l| Some(l.shape.as_ref()?.pickup_m))
+        .fold(f64::MAX, f64::min);
+    assert_eq!(out.grid.first(), Some(&(pickup - ALONG_BEFORE_M).ceil()));
     assert_eq!(out.grid.last(), Some(&e.to_m.floor()));
     assert!(out.decel[0].iter().all(|k| *k > 30.0), "the speed, in km/h");
     assert!(peak(&out.brake[0]) > 90.0, "full throttle out of it");
@@ -2434,7 +2443,7 @@ fn the_map_is_colored_by_loss_or_a_channel() {
     assert_eq!(Paint::default(), Paint::Loss);
     assert_eq!(
         Paint::ALL.map(Paint::label),
-        ["損", "速度", "アクセル", "ブレーキ", "ギア", "滑り"]
+        ["ロス", "速度", "アクセル", "ブレーキ", "ギア", "滑り"]
     );
     assert_eq!(
         Paint::ALL.map(Paint::channel),
@@ -3419,4 +3428,10 @@ fn a_file_taken_in_says_what_came_and_what_was_left() {
         taken_said("a.ld", 1, 4, Some((20, names(UNREAD_SAID + 2)))),
         "a.ld: 1 セッション・4 周。読んだチャンネル 20、使っていないもの 8: c0, c1, c2, c3, c4, c5 ほか 2"
     );
+}
+
+#[test]
+fn a_plot_over_the_track_starts_at_the_earliest_point() {
+    assert_eq!(earliest([None, Some(3.0), Some(2.0)].into_iter(), 9.0), 2.0);
+    assert_eq!(earliest([None, None].into_iter(), 9.0), 9.0);
 }

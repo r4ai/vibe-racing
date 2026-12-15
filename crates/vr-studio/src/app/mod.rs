@@ -337,7 +337,7 @@ impl Paint {
 
     pub fn label(self) -> &'static str {
         match self {
-            Paint::Loss => "損",
+            Paint::Loss => "ロス",
             Paint::Speed => "速度",
             Paint::Throttle => "アクセル",
             Paint::Brake => "ブレーキ",

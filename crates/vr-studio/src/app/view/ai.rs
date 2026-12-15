@@ -921,7 +921,7 @@ impl App {
                             .on_press(Message::ShowStretch(p.keys.clone(), at)),
                     );
                 }
-                column![t, verified("損の大きい 8 区間".into())]
+                column![t, verified("ロスの大きい 8 区間".into())]
                     .spacing(8)
                     .into()
             }),
@@ -936,7 +936,7 @@ impl App {
                 // Asked for a corner it cannot find: says so, shows the worst.
                 let missing = corner.as_deref().filter(|c| *c != z.corner).map(|c| {
                     text(format!(
-                        "{c} のブレーキは見つかりません。損の大きい所を出しています"
+                        "{c} のブレーキは見つかりません。ロスの大きい所を出しています"
                     ))
                     .size(scale::NOTE)
                     .style(muted)
@@ -995,7 +995,7 @@ impl App {
                 let (e, plot) = &p.exits[i];
                 let missing = corner.as_deref().filter(|c| *c != e.corner).map(|c| {
                     text(format!(
-                        "{c} の立ち上がりは見つかりません。損の大きい所を出しています"
+                        "{c} の立ち上がりは見つかりません。ロスの大きい所を出しています"
                     ))
                     .size(scale::NOTE)
                     .style(muted)
@@ -1051,7 +1051,7 @@ impl App {
                 };
                 let missing = corner.as_deref().filter(|c| *c != z.corner).map(|c| {
                     text(format!(
-                        "{c} は見つかりません。損の大きいコーナーを出しています"
+                        "{c} は見つかりません。ロスの大きいコーナーを出しています"
                     ))
                     .size(scale::NOTE)
                     .style(muted)
@@ -1401,7 +1401,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
     let spread = p.names.len() >= 3;
     let mut head = row![
         container(sort_button(by_loss)).width(names),
-        text("平均の損 s")
+        text("平均ロス s")
             .size(scale::NOTE)
             .style(muted)
             .width(mean_w),
@@ -1415,7 +1415,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
                 .style(muted)
                 .width(48)
                 .align_x(iced::alignment::Horizontal::Right),
-            "その区間のタイムのばらつき（標準偏差 σ）。平均の損がこれより小さい区間は灰色: 誤差の内",
+            "その区間のタイムのばらつき（標準偏差 σ）。平均ロスがこれより小さい区間は灰色: 誤差の内",
         )
     }));
     if matrix {

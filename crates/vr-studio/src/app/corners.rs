@@ -19,6 +19,12 @@ pub struct BrakePlot {
 /// Metres drawn before a stop's or an exit's own stretch on the track.
 pub const ALONG_BEFORE_M: f64 = 30.0;
 
+/// The earliest of the laps' points (a brake point, a pickup), else
+/// `or`: the metres before it are of nothing to compare.
+pub(crate) fn earliest(at: impl Iterator<Item = Option<f64>>, or: f64) -> f64 {
+    at.flatten().reduce(f64::min).unwrap_or(or)
+}
+
 /// A channel of a plot and how its values are turned to be drawn.
 pub type Read = (&'static str, fn(f64) -> f64);
 
@@ -142,7 +148,13 @@ pub fn exit_plot(o: &Overlay, e: &vr_lab::exit::Exit) -> BrakePlot {
         decel: speed,
         along: Some(Box::new(along(
             o,
-            (e.from_m, e.to_m),
+            (
+                earliest(
+                    e.laps.iter().map(|l| Some(l.shape.as_ref()?.pickup_m)),
+                    e.from_m,
+                ),
+                e.to_m,
+            ),
             [("throttle_pct", |v| v), ("speed_kmh", |v| v)],
         ))),
     }
@@ -251,7 +263,13 @@ pub fn brake_plot(o: &Overlay, z: &vr_lab::brake::Zone) -> BrakePlot {
         decel,
         along: Some(Box::new(along(
             o,
-            (z.from_m, z.to_m),
+            (
+                earliest(
+                    z.laps.iter().map(|l| Some(l.shape.as_ref()?.onset_m)),
+                    z.from_m,
+                ),
+                z.to_m,
+            ),
             [("brake_pct", |v| v), ("long_g", |g| -g)],
         ))),
     }

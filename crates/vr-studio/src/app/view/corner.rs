@@ -169,7 +169,7 @@ impl App {
             .push(metric("保持", &|s| format!("{:.2} s", s.hold_s)))
             .push(metric("抜き", &|s| format!("{:.2} s", s.release_s)))
             .push(metric("旋回中", &|s| format!("{:.0} m", s.trail_m)))
-            .push(metric("踏み直し", &|s| format!("{}", s.reapplies)))
+            .push(metric("踏み直し", &|s| format!("{} 回", s.reapplies)))
             .push(metric("保持中の減速", &|s| {
                 opt(s.hold_decel_g, &|g| format!("{g:.2} G"))
             }))
@@ -1087,8 +1087,8 @@ pub(super) fn exit_pedal<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Elemen
         metric("全開まで", &|s| opt(s.to_full_s, &|t| format!(
             "{t:.2} s"
         ))),
-        metric("踏む前の探り", &|s| s.hunts.to_string()),
-        metric("踏み直し", &|s| s.lifts.to_string()),
+        metric("踏む前の探り", &|s| format!("{} 回", s.hunts)),
+        metric("踏み直し", &|s| format!("{} 回", s.lifts)),
         metric("後輪の空転", &|s| opt(s.spin_m, &|m| format!(
             "{m:.0} m"
         ))),
