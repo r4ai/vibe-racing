@@ -385,11 +385,11 @@ pub fn spreads(store: &SessionStore, sheet: &Sheet, corners: &[&str]) -> Vec<Cor
         })
         .collect();
     let want = Want::only(&SPREAD_CHANNELS);
-    let laps: Vec<(&crate::sheet::SheetRow, Option<LapData>)> = sheet
-        .rows
-        .iter()
-        .filter(|r| r.clean)
-        .map(|r| (r, lap::load(store, &sheet.session, r.lap, &want).ok()))
+    let counted: Vec<&crate::sheet::SheetRow> = sheet.rows.iter().filter(|r| r.clean).collect();
+    let numbers: Vec<i32> = counted.iter().map(|r| r.lap).collect();
+    let laps: Vec<(&crate::sheet::SheetRow, Option<LapData>)> = counted
+        .into_iter()
+        .zip(lap::load_many(store, &sheet.session, &numbers, &want))
         .collect();
     at.iter()
         .map(|(k, c, range)| {
