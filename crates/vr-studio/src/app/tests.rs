@@ -3279,9 +3279,40 @@ fn a_motec_log_dropped_on_the_window_comes_in_as_sessions() {
     std::fs::write(&csv, "a,b").unwrap();
     assert_eq!(
         import(&into, &csv).unwrap_err(),
-        "run.csv: 取り込めるのは MoTeC の .ld です"
+        "run.csv: 取り込めるのは MoTeC の .ld と iRacing の .ibt です"
     );
     let broken = from.path().join("bad.ld");
     std::fs::write(&broken, b"not a log").unwrap();
     assert!(import(&into, &broken).unwrap_err().starts_with("bad.ld: "));
+    // An iRacing file goes to `vr sessions import`, kept in the same
+    // place: here a stand-in that says what it was asked.
+    let ibt = from.path().join("run.IBT");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let fake = from.path().join("vr");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\nif [ \"$3\" = bad ]; then echo ' broken file ' >&2; exit 1; fi\necho \"$VR_SESSIONS\"; echo; echo \"$1 $2 $(basename \"$3\")\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            import_ibt(&into, &ibt, &fake).unwrap(),
+            [
+                dir.path().display().to_string(),
+                "sessions import run.IBT".to_string()
+            ]
+        );
+        assert_eq!(
+            import_ibt(&into, std::path::Path::new("bad"), &fake).unwrap_err(),
+            "bad: broken file"
+        );
+    }
+    assert!(
+        import_ibt(&into, &ibt, std::path::Path::new("/no/vr"))
+            .unwrap_err()
+            .starts_with("run.IBT: vr を起動できません")
+    );
+    assert!(import(&into, &ibt).unwrap_err().starts_with("run.IBT: "));
 }

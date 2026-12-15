@@ -3038,16 +3038,59 @@ fn dropped((_, event): (iced::window::Id, iced::window::Event)) -> Option<Messag
     }
 }
 
-/// Keeps the sessions of a MoTeC log (with the .ldx beside it).
+/// Keeps the sessions of a recorded file: a MoTeC log (with the .ldx
+/// beside it) read here, an iRacing .ibt by `vr sessions import` (the
+/// studio reads no game's files itself).
 fn import(store: &SessionStore, path: &std::path::Path) -> Result<Vec<String>, String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    if !path
+    let ext = path
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("ld"))
-    {
-        return Err(format!("{name}: 取り込めるのは MoTeC の .ld です"));
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("ld") => {
+            vr_server::import_motec(store, path, IMPORT_HZ).map_err(|e| format!("{name}: {e}"))
+        }
+        Some("ibt") => import_ibt(store, path, &vr_program()),
+        _ => Err(format!(
+            "{name}: 取り込めるのは MoTeC の .ld と iRacing の .ibt です"
+        )),
     }
-    vr_server::import_motec(store, path, IMPORT_HZ).map_err(|e| format!("{name}: {e}"))
+}
+
+/// The `vr` beside this program, else the one on the path.
+fn vr_program() -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .map(|e| e.with_file_name(format!("vr{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from("vr"))
+}
+
+/// `vr sessions import <path>` into `store`: the ids it printed, or what
+/// it said went wrong.
+fn import_ibt(
+    store: &SessionStore,
+    path: &std::path::Path,
+    vr: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let out = std::process::Command::new(vr)
+        .env("VR_SESSIONS", store.dir())
+        .env("VR_LOG", "warn")
+        .args(["sessions", "import"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("{name}: vr を起動できません（{e}）"))?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("{name}: {}", why.trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect())
 }
 
 /// Samples a second read from an imported log, as `vr sessions import`.

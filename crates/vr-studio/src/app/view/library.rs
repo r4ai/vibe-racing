@@ -53,7 +53,7 @@ impl App {
                     empty("保存したセッションがありません")
                         .icon(lucide::FOLDER_OPEN)
                         .description(
-                            "走行を残すと、ここに並びます。MoTeC の .ld はこの画面に落とすと取り込めます。ゲームなしで試すには vr serve --game demo --keep-sessions",
+                            "走行を残すと、ここに並びます。MoTeC の .ld と iRacing の .ibt はこの画面に落とすと取り込めます。ゲームなしで試すには vr serve --game demo --keep-sessions",
                         ),
                 )
                 .center(Fill)

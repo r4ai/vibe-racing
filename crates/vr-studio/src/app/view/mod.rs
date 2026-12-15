@@ -128,7 +128,7 @@ fn drop_view<'a>(d: super::Dropping) -> Element<'a, Message> {
     let line: Element<'a, Message> = match d {
         super::Dropping::Over => row![
             lucide::FILE_DOWN.sized(20),
-            text("離すと MoTeC のログ（.ld）を取り込みます").size(scale::TITLE),
+            text("離すと取り込みます（MoTeC の .ld・iRacing の .ibt）").size(scale::TITLE),
         ]
         .spacing(8)
         .align_y(Center)
