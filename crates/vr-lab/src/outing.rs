@@ -134,9 +134,10 @@ impl Line {
             return None;
         }
         let d = self.diff(from, to)?;
-        Some(if d == 0.0 || d.abs() <= self.noise.unwrap_or(0.0) {
+        // Nothing, or no more than the noise: the same. Past it, the sign.
+        Some(if d.abs() <= self.noise.unwrap_or(0.0) {
             Verdict::Same
-        } else if d < 0.0 {
+        } else if d.is_sign_negative() {
             Verdict::Faster
         } else {
             Verdict::Slower
