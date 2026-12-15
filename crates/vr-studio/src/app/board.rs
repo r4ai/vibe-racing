@@ -199,7 +199,7 @@ pub fn bands(node: &Node, p: &LapPanel) -> Option<(Vec<String>, Vec<Vec<f64>>)> 
     let digits = if fine { 2 } else { 0 };
     let labels = edges
         .windows(2)
-        .map(|e| format!("{:.digits$}–{:.digits$}", e[0], e[1]))
+        .map(|e| format!("{:.digits$}〜{:.digits$}", e[0], e[1]))
         .collect();
     Some((labels, shares))
 }
@@ -980,7 +980,7 @@ mod tests {
         let (node, p) = at(
             json!({"id": "root", "component": "Histogram", "laps": ["L1"], "channel": "gear", "bins": 2}),
         );
-        assert_eq!(bands(&node, &p).unwrap().0, ["0–1", "1–2"]);
+        assert_eq!(bands(&node, &p).unwrap().0, ["0〜1", "1〜2"]);
         // A measure alone opens at its window.
         let b = board(
             json!([{"id": "m", "component": "Measure", "label": "T", "laps": ["L3"], "stat": "time", "window": [10.0, 20.0]}]),
@@ -1014,7 +1014,7 @@ mod tests {
         // steady speed: a pedal counts only while pressed (5 % or more),
         // and of that time a little under half is below 50 %.
         let (labels, shares) = at(h("brake_pct", json!(2), json!([300.0, 0.0]))).unwrap();
-        assert_eq!(labels, ["0–50", "50–100"]);
+        assert_eq!(labels, ["0〜50", "50〜100"]);
         let per_mille: Vec<f64> = shares[1].iter().map(|s| (s * 1000.0).round()).collect();
         assert_eq!(per_mille, [472.0, 528.0]);
         assert!(pedal("throttle_pct") && pedal("clutch_pct") && !pedal("speed_kmh"));
@@ -1036,7 +1036,7 @@ mod tests {
         );
         // A steady speed: one value, shown finely.
         let (labels, _) = at(h("speed_kmh", json!(2), json!(null))).unwrap();
-        assert_eq!(labels[0], "100.00–100.00");
+        assert_eq!(labels[0], "100.00〜100.00");
         assert_eq!(at(h("rpm", json!(2), json!(null))), None);
         assert_eq!(
             at(json!({"id": "root", "component": "TrackMap", "laps": ["L1"]})),

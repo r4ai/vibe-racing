@@ -243,7 +243,7 @@ impl App {
             .fold(pairs, |g, p| g.label(p, p.label()));
         let note = if self.zoomed() {
             format!(
-                "{:.0}–{:.0} m（グラフの表示範囲）",
+                "{:.0}〜{:.0} m（グラフの表示範囲）",
                 self.window.0, self.window.1
             )
         } else {
@@ -310,6 +310,7 @@ impl App {
             dashed: 0..0,
             ends: &[],
             starts: Vec::new(),
+            marks: Vec::new(),
             cache: &self.scatter_cache,
         };
         let mut legend = row![].spacing(12);
@@ -1267,7 +1268,7 @@ impl App {
             names = names.push(cell(n.clone(), k));
         }
         let scope = if self.zoomed() {
-            format!("表示範囲 {:.0}–{:.0} m", self.window.0, self.window.1)
+            format!("表示範囲 {:.0}〜{:.0} m", self.window.0, self.window.1)
         } else {
             "1 周全体".to_string()
         };

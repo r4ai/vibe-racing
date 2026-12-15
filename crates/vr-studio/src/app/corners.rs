@@ -209,7 +209,7 @@ pub fn corner_loss(rows: &[SegmentRow], corner: &str) -> Option<f64> {
 pub fn corner_head(z: &vr_lab::brake::Zone, rows: &[SegmentRow], names: &[String]) -> String {
     let kmh = |k: Option<f64>| k.map_or("--".into(), |k| format!("{k:.0} km/h"));
     let Some(r) = rows.iter().find(|r| r.segment.name == z.corner) else {
-        return format!("{:.0}–{:.0} m · 最低 {}", z.from_m, z.to_m, kmh(z.min_kmh));
+        return format!("{:.0}〜{:.0} m · 最低 {}", z.from_m, z.to_m, kmh(z.min_kmh));
     };
     // The slowest point of the whole stretch, as the graphs list it; the
     // stop's own where the stretch was read without the speed.
@@ -219,7 +219,7 @@ pub fn corner_head(z: &vr_lab::brake::Zone, rows: &[SegmentRow], names: &[String
         _ => String::new(),
     };
     format!(
-        "{:.0}–{:.0} m · 最低 {slowest}{lost}",
+        "{:.0}〜{:.0} m · 最低 {slowest}{lost}",
         r.segment.from_m, r.segment.to_m
     )
 }

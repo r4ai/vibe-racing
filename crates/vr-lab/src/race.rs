@@ -179,6 +179,10 @@ pub struct Stop {
     /// Fuel put in, read off the laps' fuel level.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fuel_l: Option<f64>,
+    /// What the stop cost on the clock: its in-lap and out-lap against
+    /// two laps at the stint's pace ([`crate::pace::stop_lost_s`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost_s: Option<f64>,
 }
 
 /// The player's stops of a run ([`in_lap`]), each with its lane time (the
@@ -247,6 +251,7 @@ pub fn stops(r: &SessionRecord, data: &[Option<&crate::lap::LapData>]) -> Vec<St
                 lane_s: lane_told.then(|| lane[j]),
                 still_s: (still > 0.0).then_some(still),
                 fuel_l: (fuel > 0.0).then_some(fuel),
+                lost_s: None,
             }
         })
         .collect()
@@ -960,6 +965,7 @@ pub(crate) mod tests {
                 lane_s: Some(41.5),
                 still_s: Some(20.0),
                 fuel_l: Some(30.0),
+                lost_s: None,
             }]
         );
         // Exactly 1 km/h over a row is moving.

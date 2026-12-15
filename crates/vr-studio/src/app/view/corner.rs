@@ -620,7 +620,7 @@ pub(super) fn losses_table<'a>(
     let label = |t: &str| text(t.to_string()).size(scale::BODY).width(110);
     let mut table = column![names.iter().skip(1).fold(
         row![tooltip(
-            text(format!("{from:.0}–{to:.0} m"))
+            text(format!("{from:.0}〜{to:.0} m"))
                 .size(scale::NOTE)
                 .style(muted)
                 .width(110),

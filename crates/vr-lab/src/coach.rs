@@ -150,7 +150,7 @@ pub fn brief(c: &Context, question: &str) -> String {
         ));
     }
     if let Some((a, b)) = c.window {
-        out.push_str(&format!("いま {a:.0}–{b:.0} m を拡大して見ています。\n"));
+        out.push_str(&format!("いま {a:.0}〜{b:.0} m を拡大して見ています。\n"));
     }
     stretches(&mut out, c);
     if !c.setup_changes.is_empty() {
@@ -246,7 +246,7 @@ fn stretches(out: &mut String, c: &Context) {
             format!("（{note}）")
         };
         out.push_str(&format!(
-            "- {} {:.0}–{:.0} m: {:+.3} s{note}\n",
+            "- {} {:.0}〜{:.0} m: {:+.3} s{note}\n",
             r.segment.name, r.segment.from_m, r.segment.to_m, lap.delta_s
         ));
     }
@@ -275,6 +275,9 @@ fn sheet(out: &mut String, s: &Sheet) {
     // Each stop: what the stint after it started from.
     for st in &s.stops {
         let mut parts = vec![format!("ピット（L{} で入る）", st.in_lap)];
+        if let Some(t) = st.lost_s {
+            parts.push(format!("ロス {t:.1} 秒"));
+        }
         if let Some(t) = st.lane_s {
             parts.push(format!("レーン {t:.1} 秒"));
         }
@@ -500,14 +503,14 @@ mod tests {
             ダッシュボード: a「T1」 · 並び a\n\
             比べている周: L1 1:30.100（基準）、L2 --\n\
             同じ表は `vr lab compare s:1 s:2`、波形は `vr lab trace s:1 s:2` で出せます。\n\
-            いま 818–1112 m を拡大して見ています。\n\
+            いま 818〜1112 m を拡大して見ています。\n\
             \n\
             区間ごとの差（L2 − 基準、+ が遅い、損の大きい順）:\n\
-            - T6 600–700 m: +0.060 s\n\
-            - T5 500–600 m: +0.050 s\n\
-            - T4 400–500 m: +0.040 s\n\
-            - T3 300–400 m: +0.030 s\n\
-            - T2 200–300 m: +0.020 s\n\
+            - T6 600〜700 m: +0.060 s\n\
+            - T5 500〜600 m: +0.050 s\n\
+            - T4 400〜500 m: +0.040 s\n\
+            - T3 300〜400 m: +0.030 s\n\
+            - T2 200〜300 m: +0.020 s\n\
             合計 +0.160 s\n\
             \n\
             前回（同じ車・同じコース）からのセットアップ変更:\n\
@@ -564,6 +567,7 @@ mod tests {
                 lane_s: Some(41.25),
                 still_s: Some(25.04),
                 fuel_l: Some(36.0),
+                lost_s: Some(24.25),
             },
             crate::race::Stop {
                 in_lap: 9,
@@ -571,6 +575,7 @@ mod tests {
                 lane_s: None,
                 still_s: None,
                 fuel_l: None,
+                lost_s: None,
             },
         ];
         let b = brief(
@@ -581,7 +586,7 @@ mod tests {
             "x",
         );
         assert!(
-            b.contains("\nピット（L22 で入る） · レーン 41.2 秒 · 停車 25.0 秒 · 給油 36.0 L\nピット（L9 で入る）\n"),
+            b.contains("\nピット（L22 で入る） · ロス 24.2 秒 · レーン 41.2 秒 · 停車 25.0 秒 · 給油 36.0 L\nピット（L9 で入る）\n"),
             "{b}"
         );
         // The reason shows when the lap drove it differently.
@@ -599,7 +604,7 @@ mod tests {
                  セッション s\n\
                  \n\
                  区間ごとの差（2 周目 − 基準、+ が遅い、損の大きい順）:\n\
-                 - T1 0–100 m: +0.100 s（ブレーキ 10 m 遅い）\n\
+                 - T1 0〜100 m: +0.100 s（ブレーキ 10 m 遅い）\n\
                  合計 +0.100 s\n\
                  \n\
                  質問: {DEFAULT_QUESTION}\n"

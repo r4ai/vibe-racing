@@ -290,6 +290,13 @@ impl App {
                     dashed: 0..0,
                     ends: &[],
                     starts,
+                    // The player's stops on the floor: why a gap jumped.
+                    marks: log
+                        .iter()
+                        .enumerate()
+                        .filter(|(k, _)| vr_lab::race::in_lap(*k, |j| log[j].pit))
+                        .map(|(_, l)| ((f64::from(l.lap), 0.0), "ピット".to_string()))
+                        .collect(),
                     cache: &self.gaps_cache,
                 })
                 .width(Fill)

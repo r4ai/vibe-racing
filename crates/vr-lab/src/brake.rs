@@ -716,7 +716,7 @@ pub fn advice(z: &Zone, lap: usize) -> Option<Advice> {
         "保持" => match (s.hold_decel_g, r.hold_decel_g) {
             (Some(a), Some(b)) if a < b - SAME_G && s.peak_pct < r.peak_pct - SAME_PCT => {
                 format!(
-                    "保持中の減速 {a:.2} G（基準 {b:.2} G）。ピークも {:.0} %（基準 {:.0} %）と弱い: {:.0} % まで踏む",
+                    "保持中の減速 {a:.2} G（基準 {b:.2} G）。ピークも {:.0} %（基準 {:.0} %）と弱い。{:.0} % まで踏む",
                     s.peak_pct, r.peak_pct, r.peak_pct
                 )
             }
@@ -1490,7 +1490,7 @@ mod tests {
         };
         assert_eq!(
             weak(98.9),
-            "保持中の減速 1.97 G（基準 2.00 G）。ピークも 99 %（基準 100 %）と弱い: 100 % まで踏む"
+            "保持中の減速 1.97 G（基準 2.00 G）。ピークも 99 %（基準 100 %）と弱い。100 % まで踏む"
         );
         assert_eq!(
             weak(99.0),

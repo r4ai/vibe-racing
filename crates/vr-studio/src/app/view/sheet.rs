@@ -154,8 +154,8 @@ impl App {
                 head("惰行", 56.0),
                 head("消費 L", 56.0),
                 tooltip(
-                    head("左前 右前 | 左後 右後 °C", 140.0),
-                    "トレッド中央の温度、コーナーを走っている間の平均。外側・内側はセットアップのタイヤで"
+                    head("前輪　　後輪 °C", 140.0),
+                    "前輪・後輪とも左、右の順。トレッド中央の温度、コーナーを走っている間の平均。外側・内側はセットアップのタイヤで"
                 )
             ]
             .push(slides.then(|| {
@@ -756,7 +756,7 @@ fn stint_head<'a>(
     stop: Option<&vr_lab::race::Stop>,
 ) -> Element<'a, Message> {
     let mut parts = vec![
-        format!("L{}–L{}", st.first_lap, st.last_lap),
+        format!("L{}〜L{}", st.first_lap, st.last_lap),
         format!("有効 {} 周", st.counted),
     ];
     if let Some(b) = st.best_s {
@@ -772,6 +772,9 @@ fn stint_head<'a>(
     if let Some(l) = st.fuel_l {
         parts.push(format!("消費 {l:.1} L"));
     }
+    if let Some(l) = st.fuel_per_lap_l {
+        parts.push(format!("{l:.2} L/周"));
+    }
     container(
         row![
             text(format!("スティント {}", k + 1))
@@ -782,7 +785,7 @@ fn stint_head<'a>(
                 .font(font::mono())
                 .style(muted),
         ]
-        .push(stop.and_then(stop_said).map(|t| {
+        .push(stop.and_then(|s| stop_said(s, st.fuel_per_lap_l)).map(|t| {
             text(t)
                 .size(scale::NOTE)
                 .font(font::mono())
@@ -800,10 +803,14 @@ fn stint_head<'a>(
     .into()
 }
 
-/// What a stop took: `ピット L9 · レーン 41.2 s · 停車 25.1 s · 給油 +36.0 L`;
-/// `None` when nothing is known of it but its lap.
-pub(super) fn stop_said(s: &vr_lab::race::Stop) -> Option<String> {
+/// What a stop took: `ピット L9 · ロス 24.3 s · レーン 41.2 s · 停車 25.1 s ·
+/// 給油 +36.0 L（14 周分）`, the laps the fuel lasts at `per_lap_l` (the
+/// stint after it); `None` when nothing is known of it but its lap.
+pub(super) fn stop_said(s: &vr_lab::race::Stop, per_lap_l: Option<f64>) -> Option<String> {
     let mut parts = vec![format!("ピット L{}", s.in_lap)];
+    if let Some(t) = s.lost_s {
+        parts.push(format!("ロス {t:.1} s"));
+    }
     if let Some(t) = s.lane_s {
         parts.push(format!("レーン {t:.1} s"));
     }
@@ -811,7 +818,10 @@ pub(super) fn stop_said(s: &vr_lab::race::Stop) -> Option<String> {
         parts.push(format!("停車 {t:.1} s"));
     }
     if let Some(f) = s.fuel_l {
-        parts.push(format!("給油 +{f:.1} L"));
+        let laps = per_lap_l.filter(|l| *l > 0.0).map_or(String::new(), |l| {
+            format!("（{:.0} 周分）", (f / l).floor())
+        });
+        parts.push(format!("給油 +{f:.1} L{laps}"));
     }
     (parts.len() > 1).then(|| parts.join(" · "))
 }
@@ -841,16 +851,13 @@ pub(super) fn tyres<'a>(t: Option<[f64; 4]>) -> Element<'a, Message> {
             .width(28)
             .align_x(iced::alignment::Horizontal::Right)
     };
-    // One line, fronts | rears, so a row stays one line tall.
+    // One line, the fronts then the rears a gap apart, so a row stays one
+    // line tall.
     container(
         row![
             one(t[0]),
             one(t[1]),
-            text("|")
-                .size(scale::NOTE)
-                .style(muted)
-                .width(12)
-                .align_x(iced::alignment::Horizontal::Center),
+            Space::new().width(12),
             one(t[2]),
             one(t[3])
         ]
@@ -912,7 +919,7 @@ pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
     }
     // In litres, as the laps' use is: a litre weighs 0.75 kg.
     c = c.push(fact(
-        "燃料 1 L".into(),
+        "燃料 1 L あたり".into(),
         format!("{:.3} s", p.sec_per_kg * vr_lab::pace::FUEL_KG_PER_L),
     ));
     // The figures above say what was read: under them, what to look at,
@@ -1094,10 +1101,29 @@ pub(super) fn figure_chart<'a>(
             // A wheel's name at its line's end.
             ends: if figure.by_wheel { &WHEEL_NAMES } else { &[] },
             starts: Vec::new(),
+            marks: Vec::new(),
             cache,
         })
         .width(Fill)
     })
+}
+
+/// The laps left out, each held inside `lo`〜`hi` so a slow in-lap does
+/// not flatten the run's trend, with what a lap held at the edge took
+/// written beside it: `L10 1:54.7`.
+fn held(laps: Vec<(f64, f64)>, lo: f64, hi: f64) -> (Vec<(f64, f64)>, Vec<crate::scatter::Mark>) {
+    let mut marks = Vec::new();
+    let laps = laps
+        .into_iter()
+        .map(|(l, t)| {
+            let at = (l, t.clamp(lo, hi));
+            if at.1 != t {
+                marks.push((at, format!("L{l:.0} {}", fmt_lap(t))));
+            }
+            at
+        })
+        .collect();
+    (laps, marks)
 }
 
 pub(super) fn lap_times_chart<'a>(
@@ -1137,13 +1163,10 @@ pub(super) fn lap_times_chart<'a>(
             (lo.min(p.1), hi.max(p.1))
         });
     let pad = ((hi - lo) * 0.15).max(0.5);
-    let other = if lo <= hi {
-        other
-            .into_iter()
-            .map(|(l, t)| (l, t.clamp(lo - pad, hi + pad)))
-            .collect()
+    let (other, marks) = if lo <= hi {
+        held(other, lo - pad, hi + pad)
     } else {
-        other
+        (other, Vec::new())
     };
     series.push(other);
     (clean.len() > 1).then(|| {
@@ -1172,6 +1195,7 @@ pub(super) fn lap_times_chart<'a>(
             dashed: 0..0,
             ends: &[],
             starts: Vec::new(),
+            marks,
             cache,
         })
         .width(Fill)
@@ -1187,6 +1211,21 @@ mod tests {
     use super::{gap_color, places};
 
     #[test]
+    fn a_lap_held_at_the_edge_says_its_time() {
+        let (laps, marks) = super::held(vec![(9.0, 93.5), (10.0, 114.7), (11.0, 80.0)], 85.0, 95.0);
+        assert_eq!(laps, [(9.0, 93.5), (10.0, 95.0), (11.0, 85.0)]);
+        assert_eq!(
+            marks,
+            [
+                ((10.0, 95.0), "L10 1:54.700".to_string()),
+                ((11.0, 85.0), "L11 1:20.000".to_string())
+            ]
+        );
+        // On the edge itself: where it is, no words.
+        assert!(super::held(vec![(1.0, 95.0)], 85.0, 95.0).1.is_empty());
+    }
+
+    #[test]
     fn a_stop_says_what_it_took() {
         let mut s = vr_lab::race::Stop {
             in_lap: 9,
@@ -1194,15 +1233,36 @@ mod tests {
             lane_s: None,
             still_s: None,
             fuel_l: None,
+            lost_s: None,
         };
-        assert_eq!(super::stop_said(&s), None);
+        assert_eq!(super::stop_said(&s, None), None);
         s.still_s = Some(25.04);
-        assert_eq!(super::stop_said(&s).unwrap(), "ピット L9 · 停車 25.0 s");
+        assert_eq!(
+            super::stop_said(&s, None).unwrap(),
+            "ピット L9 · 停車 25.0 s"
+        );
         s.lane_s = Some(41.25);
         s.fuel_l = Some(36.0);
+        s.lost_s = Some(24.25);
         assert_eq!(
-            super::stop_said(&s).unwrap(),
-            "ピット L9 · レーン 41.2 s · 停車 25.0 s · 給油 +36.0 L"
+            super::stop_said(&s, None).unwrap(),
+            "ピット L9 · ロス 24.2 s · レーン 41.2 s · 停車 25.0 s · 給油 +36.0 L"
+        );
+        // The laps the fuel lasts: whole laps, 36 / 2.5 = 14.4.
+        assert!(
+            super::stop_said(&s, Some(2.5))
+                .unwrap()
+                .ends_with("給油 +36.0 L（14 周分）")
+        );
+        assert!(
+            super::stop_said(&s, Some(2.4))
+                .unwrap()
+                .ends_with("（15 周分）")
+        );
+        assert!(
+            super::stop_said(&s, Some(0.0))
+                .unwrap()
+                .ends_with("+36.0 L")
         );
     }
 

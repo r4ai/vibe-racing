@@ -34,7 +34,7 @@ pub struct Strip<'a> {
     pub unit: &'static str,
     /// One series per lap, on the grid; same order as the laps' colors.
     pub series: Vec<&'a [f64]>,
-    /// Fixed bounds (pedals 0–100), else from the visible values.
+    /// Fixed bounds (pedals 0〜100), else from the visible values.
     pub range: Option<(f64, f64)>,
     /// Values hold a step between rows (gear).
     pub stepped: bool,
@@ -1479,7 +1479,7 @@ mod tests {
     fn the_pointer_hovers_zooms_pans_and_resets() {
         use iced::event::Status::{Captured, Ignored};
         let cache = Cache::new();
-        // 1000 px of plot for 0–1000 m: a metre a pixel.
+        // 1000 px of plot for 0〜1000 m: a metre a pixel.
         let mut g = Graph {
             grid: &[],
             colors: &[],

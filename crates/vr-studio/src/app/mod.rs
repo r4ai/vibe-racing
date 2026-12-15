@@ -361,7 +361,7 @@ impl Paint {
         }
     }
 
-    /// The channel and its fixed ends, if any (pedals 0–100).
+    /// The channel and its fixed ends, if any (pedals 0〜100).
     pub fn channel(self) -> Option<(&'static str, Option<(f64, f64)>)> {
         match self {
             Paint::Loss | Paint::Slip => None,
@@ -980,8 +980,8 @@ pub fn context_line(names: &[String], window: Option<(f64, f64)>, name: Option<&
     };
     match window {
         Some((a, b)) => match name {
-            Some(n) => format!("{laps} · {n} {a:.0}–{b:.0} m"),
-            None => format!("{laps} · {a:.0}–{b:.0} m"),
+            Some(n) => format!("{laps} · {n} {a:.0}〜{b:.0} m"),
+            None => format!("{laps} · {a:.0}〜{b:.0} m"),
         },
         None => format!("{laps} · 1 周全体"),
     }
@@ -1021,8 +1021,8 @@ pub fn stretch_named<'a>(
 /// what to try.
 pub fn about_window(name: Option<&str>, (a, b): (f64, f64)) -> String {
     let at = match name {
-        Some(n) => format!("{n}（{a:.0}–{b:.0} m）"),
-        None => format!("{a:.0}–{b:.0} m の区間"),
+        Some(n) => format!("{n}（{a:.0}〜{b:.0} m）"),
+        None => format!("{a:.0}〜{b:.0} m の区間"),
     };
     format!("{at}で、基準の周との差はどこから来ている？次の走行で試すことは？")
 }

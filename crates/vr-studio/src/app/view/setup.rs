@@ -411,7 +411,8 @@ pub(super) fn shifts_body<'a>(
         };
         let verdict = text(verdict).size(scale::BODY);
         let spread = usual.map_or("--".into(), |u| {
-            if u.count > 1 {
+            // Shifts all at one rpm: the one figure, not a range of it.
+            if u.count > 1 && u.low_rpm.round() != u.high_rpm.round() {
                 format!("{:.0}〜{:.0}", u.low_rpm, u.high_rpm)
             } else {
                 rpm(u.median_rpm)
@@ -909,7 +910,7 @@ pub(super) fn tyre_body<'a>(laps: &[vr_lab::tyres::LapTyres], wide: bool) -> Ele
     if few && !changes.is_empty() {
         out = out.push(
             text(format!(
-                "{shown} 周だけの読みです。{} 周以上を比べると確かになります",
+                "{shown} 周分だけのデータです。{} 周以上で比べると確かになります",
                 vr_lab::tyres::SURE_LAPS
             ))
             .size(scale::NOTE)

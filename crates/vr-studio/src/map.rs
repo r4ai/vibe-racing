@@ -89,7 +89,7 @@ impl Fit {
 
 /// A channel along the lap in pieces of `step_m` for the map: each
 /// piece's from, to and its mean level between the channel's lowest and
-/// highest over the lap (0 to 1). `range` fixes the ends (pedals 0–100).
+/// highest over the lap (0 to 1). `range` fixes the ends (pedals 0〜100).
 /// Empty without two known values that differ.
 pub fn painted(
     distance: &[f64],
@@ -589,7 +589,7 @@ mod tests {
         // The levels are from the lowest, wherever it is.
         let up = [10.0, 20.0, 30.0, 40.0, 50.0];
         assert_eq!(painted(&d, &up, 10.0, None), painted(&d, &v, 10.0, None));
-        // Fixed ends: 0–80 halves the levels.
+        // Fixed ends: 0〜80 halves the levels.
         assert_eq!(
             painted(&d, &v, 20.0, Some((0.0, 80.0))),
             vec![(0.0, 20.0, 0.25)]
@@ -602,7 +602,7 @@ mod tests {
             painted(&d, &gap, 5.0, None),
             vec![(0.0, 5.0, 0.125), (5.0, 10.0, 0.25), (15.0, 20.0, 1.0)]
         );
-        // A lap read from 100 m: the pieces cover 100–120 m, no more.
+        // A lap read from 100 m: the pieces cover 100〜120 m, no more.
         let late = d.map(|x| x + 100.0);
         assert_eq!(
             painted(&late, &v, 10.0, None),

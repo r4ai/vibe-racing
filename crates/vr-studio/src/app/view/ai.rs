@@ -854,6 +854,7 @@ impl App {
                         dashed: 0..0,
                         ends: &[],
                         starts: Vec::new(),
+                        marks: Vec::new(),
                         cache: &p.cache,
                     })
                     .width(Fill)
@@ -1002,7 +1003,7 @@ impl App {
                 });
                 let head = row![
                     scale::head(format!("{} 立ち上がり", e.corner)),
-                    text(format!("{:.0}–{:.0} m", e.from_m, e.to_m))
+                    text(format!("{:.0}〜{:.0} m", e.from_m, e.to_m))
                         .size(scale::NOTE)
                         .style(muted),
                     Space::new().width(Fill),
@@ -1058,7 +1059,7 @@ impl App {
                 });
                 let head = row![
                     scale::head(format!("{} ライン", c.corner)),
-                    text(format!("{:.0}–{:.0} m", c.from_m, c.to_m))
+                    text(format!("{:.0}〜{:.0} m", c.from_m, c.to_m))
                         .size(scale::NOTE)
                         .style(muted),
                     Space::new().width(Fill),
@@ -1161,7 +1162,7 @@ impl App {
                 // its badge already says.
                 let w = (a.min(*b), a.max(*b));
                 let own = super::board::focus_of(s).is_some_and(|(_, f)| f == w);
-                col.push((!own).then(|| verified(format!("{:.0}–{:.0} m", w.0, w.1))))
+                col.push((!own).then(|| verified(format!("{:.0}〜{:.0} m", w.0, w.1))))
                     .into()
             }),
             Node::Histogram { channel, .. } => lap_panel(&|p: &'a LapPanel| {

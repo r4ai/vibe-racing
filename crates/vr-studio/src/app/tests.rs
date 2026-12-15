@@ -258,7 +258,7 @@ fn the_brake_tab_shows_a_stop_and_opens_from_an_answer() {
     assert_eq!(
         corner_head(z, &v.rows, &v.names),
         format!(
-            "{:.0}–{:.0} m · 最低 {:.0} km/h · {} {}",
+            "{:.0}〜{:.0} m · 最低 {:.0} km/h · {} {}",
             row.segment.from_m,
             row.segment.to_m,
             row.laps[0].min_kmh.unwrap(),
@@ -277,7 +277,7 @@ fn the_brake_tab_shows_a_stop_and_opens_from_an_answer() {
     assert_eq!(
         corner_head(z, &[], &v.names),
         format!(
-            "{:.0}–{:.0} m · 最低 {:.0} km/h",
+            "{:.0}〜{:.0} m · 最低 {:.0} km/h",
             z.from_m,
             z.to_m,
             z.min_kmh.unwrap()
@@ -1212,7 +1212,7 @@ fn answers_build_the_board_as_they_stream_in() {
         .unwrap();
     assert_eq!(
         app.card_scope(t1).as_deref(),
-        Some(format!("L3・L{} · T1 手前 100–300 m", best.lap).as_str())
+        Some(format!("L3・L{} · T1 手前 100〜300 m", best.lap).as_str())
     );
     // A corner of an answer's table: those laps, the corner with 20 m
     // either side.
@@ -1676,7 +1676,7 @@ fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
     let (a, b) = app.window;
     assert_eq!(
         app.ai_context(),
-        format!("グラフ · {names} · {} {a:.0}–{b:.0} m", seg.name)
+        format!("グラフ · {names} · {} {a:.0}〜{b:.0} m", seg.name)
     );
     let asked = about_window(Some(&seg.name), app.window);
     assert_eq!(app.selection_question(), Some(asked.clone()));
@@ -2183,11 +2183,11 @@ fn the_ai_is_told_the_laps_and_the_stretch_in_a_line() {
     assert_eq!(context_line(&names, None, None), "L3・L5 · 1 周全体");
     assert_eq!(
         context_line(&names[..1], Some((1200.4, 1799.6)), None),
-        "L3 · 1200–1800 m"
+        "L3 · 1200〜1800 m"
     );
     assert_eq!(
         context_line(&names[..1], Some((1200.0, 1800.0)), Some("T4")),
-        "L3 · T4 1200–1800 m"
+        "L3 · T4 1200〜1800 m"
     );
     assert_eq!(
         context_line(&[], None, None),
@@ -2195,11 +2195,11 @@ fn the_ai_is_told_the_laps_and_the_stretch_in_a_line() {
     );
     assert_eq!(
         about_window(Some("T1"), (100.0, 250.0)),
-        "T1（100–250 m）で、基準の周との差はどこから来ている？次の走行で試すことは？"
+        "T1（100〜250 m）で、基準の周との差はどこから来ている？次の走行で試すことは？"
     );
     assert_eq!(
         about_window(None, (100.0, 250.0)),
-        "100–250 m の区間で、基準の周との差はどこから来ている？次の走行で試すことは？"
+        "100〜250 m の区間で、基準の周との差はどこから来ている？次の走行で試すことは？"
     );
     // 100 m picked shows 20 m either side: 140 m, one more for
     // rounding, is still the stretch; wider is the lap round it.

@@ -71,8 +71,9 @@ pub(super) fn sheet_text(s: &vr_lab::Sheet) -> String {
     }
     for st in &s.stops {
         out.push_str(&format!(
-            "stop in L{} | lane {} | standing {} | fuel {}\n",
+            "stop in L{} | lost {} | lane {} | standing {} | fuel {}\n",
             st.in_lap,
+            st.lost_s.map_or("--".into(), |t| format!("{t:.1} s")),
             st.lane_s.map_or("--".into(), |t| format!("{t:.1} s")),
             st.still_s.map_or("--".into(), |t| format!("{t:.1} s")),
             st.fuel_l.map_or("--".into(), |f| format!("+{f:.1} L")),

@@ -233,6 +233,10 @@ pub struct Stint {
     pub fade_s: Option<f64>,
     /// Fuel the stint's laps took, every lap; `None` when none says.
     pub fuel_l: Option<f64>,
+    /// Fuel a counted lap of the stint takes, on average: the laps a tank
+    /// lasts at race pace. `None` when no counted lap says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fuel_per_lap_l: Option<f64>,
 }
 
 /// Each stint of the session in figures, in order.
@@ -245,6 +249,7 @@ pub fn stint_figures(rows: &[SheetRow]) -> Vec<Stint> {
             let n = times.len();
             let median_s = (n > 0).then(|| (times[(n - 1) / 2] + times[n / 2]) / 2.0);
             let fuel: Vec<f64> = s.iter().filter_map(|r| r.fuel_l).collect();
+            let per_lap: Vec<f64> = counted(s).iter().filter_map(|r| r.fuel_l).collect();
             Stint {
                 first_lap: s[0].lap,
                 last_lap: s[s.len() - 1].lap,
@@ -253,9 +258,23 @@ pub fn stint_figures(rows: &[SheetRow]) -> Vec<Stint> {
                 median_s,
                 fade_s: stint_pace(s).and_then(|p| p.fade_s),
                 fuel_l: (!fuel.is_empty()).then(|| fuel.iter().sum()),
+                fuel_per_lap_l: (!per_lap.is_empty())
+                    .then(|| per_lap.iter().sum::<f64>() / per_lap.len() as f64),
             }
         })
         .collect()
+}
+
+/// What a stop cost on the clock: its in-lap and out-lap against two laps
+/// at the median pace of the stint it ended. `None` when either lap has no
+/// time or the stint counted no lap.
+pub fn stop_lost_s(rows: &[SheetRow], stop: &crate::race::Stop) -> Option<f64> {
+    let time = |lap: i32| rows.iter().find(|r| r.lap == lap)?.time_s;
+    let pace = stint_figures(rows)
+        .into_iter()
+        .find(|s| s.last_lap == stop.in_lap)?
+        .median_s?;
+    Some(time(stop.in_lap)? + time(stop.out_lap?)? - 2.0 * pace)
 }
 
 /// The sector (from 0) whose times stray most, with its spread.
@@ -282,12 +301,12 @@ pub fn reads(p: &Pace) -> Vec<(String, Option<&'static str>)> {
             };
             out.push((
                 format!("タイヤのたれ 1 周 +{f:.2} 秒（燃料補正後{seen}）"),
-                Some("候補は空気圧・キャンバー・立ち上がりの空転"),
+                Some("考えられる原因は空気圧・キャンバー・立ち上がりの空転"),
             ));
         } else if f <= -FADE_S {
             out.push((
                 format!(
-                    "燃料補正後も 1 周 {:.2} 秒ずつ速くなる: 路面かタイヤが良くなった、またはドライバーが慣れた",
+                    "燃料補正後も 1 周 {:.2} 秒ずつ速くなる。路面かタイヤが良くなったか、ドライバーが慣れた",
                     -f
                 ),
                 None,
@@ -532,6 +551,52 @@ mod tests {
         // A stint of its first lap alone counts none: no best, no middle.
         let s = stint_figures(&none[..1]);
         assert_eq!((s[0].counted, s[0].best_s, s[0].median_s), (0, None, None));
+        assert_eq!(s[0].fuel_per_lap_l, None);
+    }
+
+    #[test]
+    fn a_stint_takes_its_counted_laps_fuel_on_average() {
+        // Laps 2 and 3 count: 2.0 and 3.0 L. The first and the stop's lap
+        // (5.0 L each) do not.
+        let mut rows: Vec<SheetRow> = (1..=4).map(|l| row(l, 60.0, Some(5.0))).collect();
+        rows[1].fuel_l = Some(2.0);
+        rows[2].fuel_l = Some(3.0);
+        rows[3].pit = true;
+        rows[3].clean = false;
+        assert_eq!(stint_figures(&rows)[0].fuel_per_lap_l, Some(2.5));
+        rows[2].fuel_l = None;
+        assert_eq!(stint_figures(&rows)[0].fuel_per_lap_l, Some(2.0));
+    }
+
+    #[test]
+    fn a_stop_costs_its_in_and_out_lap_over_two_at_the_stints_pace() {
+        // Laps 2-4 at 60.0, 60.5 and 61.0 (middle 60.5); in at 5 (80.0),
+        // out at 6 (75.0).
+        let times = [60.0, 60.0, 60.5, 61.0, 80.0, 75.0, 60.0];
+        let mut rows: Vec<SheetRow> = (1..=7)
+            .map(|l| row(l, times[(l - 1) as usize], Some(2.0)))
+            .collect();
+        rows[4].pit = true;
+        rows[4].clean = false;
+        rows[5].clean = false;
+        let mut stop = crate::race::Stop {
+            in_lap: 5,
+            out_lap: Some(6),
+            lane_s: None,
+            still_s: None,
+            fuel_l: None,
+            lost_s: None,
+        };
+        assert_eq!(stop_lost_s(&rows, &stop), Some(80.0 + 75.0 - 121.0));
+        // No out-lap yet, or no time on it: not known.
+        rows[5].time_s = None;
+        assert_eq!(stop_lost_s(&rows, &stop), None);
+        stop.out_lap = None;
+        assert_eq!(stop_lost_s(&rows, &stop), None);
+        // A lap that ends no stint: none.
+        stop.in_lap = 3;
+        stop.out_lap = Some(4);
+        assert_eq!(stop_lost_s(&rows, &stop), None);
     }
 
     #[test]
@@ -566,7 +631,7 @@ mod tests {
         assert_eq!(
             notes(&p),
             vec![
-                "タイヤのたれ 1 周 +0.05 秒（燃料補正後。見かけは +0.02 秒）。候補は空気圧・キャンバー・立ち上がりの空転",
+                "タイヤのたれ 1 周 +0.05 秒（燃料補正後。見かけは +0.02 秒）。考えられる原因は空気圧・キャンバー・立ち上がりの空転",
                 "周ごとのばらつき 0.30 秒。一番ばらつくのは S3（0.25 秒）。その区間のブレーキと立ち上がりを周ごとに重ねる",
             ]
         );
@@ -580,7 +645,7 @@ mod tests {
         assert_eq!(
             notes(&p),
             vec![
-                "燃料補正後も 1 周 0.05 秒ずつ速くなる: 路面かタイヤが良くなった、またはドライバーが慣れた"
+                "燃料補正後も 1 周 0.05 秒ずつ速くなる。路面かタイヤが良くなったか、ドライバーが慣れた"
             ]
         );
         p.fade_s = Some(FADE_S - 0.001);

@@ -506,10 +506,13 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
         }
         rows.push(r);
     }
-    let stops = crate::race::stops(
+    let mut stops = crate::race::stops(
         &record,
         &data.iter().map(Option::as_ref).collect::<Vec<_>>(),
     );
+    for s in &mut stops {
+        s.lost_s = crate::pace::stop_lost_s(&rows, s);
+    }
     let clean: Vec<LapData> = data
         .into_iter()
         .zip(&counts)

@@ -13,6 +13,9 @@ use crate::graph::{lap_text, tick_text, ticks};
 /// The unit of lap times up the side: ticks read `1:29.6`.
 pub const LAP: &str = "lap";
 
+/// Words beside a point of a chart.
+pub type Mark = ((f64, f64), String);
+
 /// The scatter of a pair of channels.
 pub struct Scatter<'a> {
     /// A series per lap, the reference first; same order as `colors`.
@@ -41,6 +44,8 @@ pub struct Scatter<'a> {
     /// Names written above the first point of each series where given:
     /// who a run of the gaps was to.
     pub starts: Vec<String>,
+    /// Words written beside a point: what a lap held at the edge took.
+    pub marks: Vec<Mark>,
     pub cache: &'a Cache,
 }
 
@@ -396,6 +401,34 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                     name.clone(),
                     Point::new(p.x + 6.0, y.clamp(a.y, a.y + a.height - 14.0)),
                     self.colors.get(i).copied().unwrap_or(t.foreground),
+                    crate::scale::TICK,
+                ));
+            }
+            // The marks beside their points: under one at the top, over
+            // one lower down.
+            // A mark running into the one before it (laps side by side)
+            // goes a row further from its point.
+            let mut taken: Vec<(f32, f32, f32)> = Vec::new();
+            for (at, said) in &self.marks {
+                let p = place(a, b, *at);
+                let down = p.y < a.y + a.height / 2.0;
+                let wide = said.chars().count() as f32 * crate::scale::TICK * 0.62;
+                let rows = taken
+                    .iter()
+                    .filter(|(x0, x1, y)| {
+                        p.x + 6.0 < *x1 && p.x + 6.0 + wide > *x0 && (*y - p.y).abs() < 1.0
+                    })
+                    .count() as f32;
+                taken.push((p.x + 6.0, p.x + 6.0 + wide, p.y));
+                let y = if down {
+                    p.y + 6.0 + rows * 14.0
+                } else {
+                    p.y - 18.0 - rows * 14.0
+                };
+                f.fill_text(paint::text(
+                    said.clone(),
+                    Point::new(p.x + 6.0, y.clamp(a.y, a.y + a.height - 14.0)),
+                    t.muted_foreground,
                     crate::scale::TICK,
                 ));
             }
