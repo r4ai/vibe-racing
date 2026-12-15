@@ -50,7 +50,7 @@ pub fn stepped(key: &str) -> bool {
 }
 
 /// The value at `d` between the rows around it.
-fn at(xs: &[f64], ys: &[f64], d: f64, step: bool, from: &mut usize) -> f64 {
+pub(crate) fn at(xs: &[f64], ys: &[f64], d: f64, step: bool, from: &mut usize) -> f64 {
     let n = xs.len();
     if n == 0 {
         return f64::NAN;

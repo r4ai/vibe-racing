@@ -103,6 +103,48 @@ fn demo_laps_are_read_from_the_lake_and_compared_corner_by_corner() {
 }
 
 #[test]
+fn a_track_with_no_corners_written_gets_them_off_its_best_lap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = keep(dir.path());
+    // The demo circuit under a name with nothing written for it.
+    let mut r = store.find(&id).unwrap();
+    r.track = Some("Nowhere Park".into());
+    store.save(r.clone()).unwrap();
+    let (best, _) = vr_lab::race::best_counted(&r).unwrap();
+    // Any lap read: the best is read for the corners and they are kept.
+    let other = if best == 2 { 3 } else { 2 };
+    let a = lap::load(&store, &id, other, &lap::Want::only(&["speed_kmh"])).unwrap();
+    let read = vr_engine::tracks::bends("Nowhere Park", a.length_m).expect("learned");
+    // Off the best lap, not the one read.
+    let fastest = lap::load(&store, &id, best, &lap::Want::default()).unwrap();
+    assert_eq!(read, vr_lab::track::detect(&fastest));
+    assert_ne!(read, vr_lab::track::detect(&a), "the laps differ");
+    let kept = vr_lab::track::path(dir.path(), "Nowhere Park", a.length_m);
+    assert_eq!(
+        vr_lab::track::from_lines(&std::fs::read_to_string(kept).unwrap()),
+        read
+    );
+    // On the corners written for the demo circuit: every one read lies on
+    // one written, and each written corner braked for is found.
+    let written = vr_engine::tracks::bends("Demo Raceway", a.length_m).unwrap();
+    assert_eq!(read.len(), written.len(), "{read:?}");
+    for b in read {
+        assert!(
+            written.iter().any(|w| b.from < w.to && w.from < b.to),
+            "{b:?} on none of {written:?}"
+        );
+    }
+    let t1 = read[0];
+    assert_eq!(t1.name, "T1");
+    assert!((t1.from - 0.185).abs() < 0.01, "{t1:?}");
+    assert!((t1.to - 0.234).abs() < 0.01, "{t1:?}");
+    // The analysis cuts the lap at them, named.
+    let segs = compare::segments(Some("Nowhere Park"), a.length_m);
+    assert!(segs.iter().any(|s| s.name == "T1"), "{segs:?}");
+    assert!(segs.iter().any(|s| s.name == "T1 手前"), "{segs:?}");
+}
+
+#[test]
 fn the_engine_names_the_turns_where_the_demo_circuit_has_them() {
     let c = vr_replay::circuit::Circuit::demo();
     let named = vr_engine::tracks::bends("Demo Raceway", c.length_m).expect("known");

@@ -840,6 +840,17 @@ impl App {
                 .style(muted)
             }));
         }
+        // Corners no one wrote down for the track: say where they come from.
+        let read_off = self
+            .record
+            .as_ref()
+            .and_then(|r| r.track.as_deref())
+            .is_some_and(|t| vr_engine::tracks::read_off(t, v.length));
+        summary = summary.push(read_off.then(|| {
+            text("コーナーは最速周の旋回とブレーキから自動で区切った")
+                .size(scale::NOTE)
+                .style(muted)
+        }));
         // The whole lap, or the stretch zoomed on.
         let window: Element<'_, Message> = scroll_area(container(self.window_panel(v)).padding(12))
             .height(Fill)

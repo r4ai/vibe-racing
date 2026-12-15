@@ -68,7 +68,54 @@ const DEMO_RACEWAY: &[Bend] = &[
 
 /// The named places of a track, if it is known. `track` is the name the game
 /// gives with its layout; the length tells layouts of the same place apart.
+/// Names for corners read off the laps, in the order they come.
+pub const NUMBERED: [&str; 40] = [
+    "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10", "T11", "T12", "T13", "T14", "T15",
+    "T16", "T17", "T18", "T19", "T20", "T21", "T22", "T23", "T24", "T25", "T26", "T27", "T28",
+    "T29", "T30", "T31", "T32", "T33", "T34", "T35", "T36", "T37", "T38", "T39", "T40",
+];
+
+/// Corners of tracks with none written here, read off the laps
+/// ([`learn`]): by track and length.
+type Learned = Vec<(String, f64, &'static [Bend])>;
+static LEARNED: std::sync::RwLock<Learned> = std::sync::RwLock::new(Vec::new());
+
+/// Metres two lengths of one track may differ by: the length is read off
+/// the laps.
+const SAME_LENGTH_M: f64 = 20.0;
+
+/// Keeps the corners of a track read off its laps for [`bends`] to give
+/// from now on in this process. The first ones kept for a track stay.
+pub fn learn(track: &str, length_m: f64, bends: &[Bend]) -> &'static [Bend] {
+    if let Some(known) = learned(track, length_m) {
+        return known;
+    }
+    let mut all = LEARNED.write().unwrap_or_else(|e| e.into_inner());
+    let kept: &'static [Bend] = Box::leak(bends.to_vec().into_boxed_slice());
+    all.push((track.to_lowercase(), length_m, kept));
+    kept
+}
+
+fn learned(track: &str, length_m: f64) -> Option<&'static [Bend]> {
+    let t = track.to_lowercase();
+    let all = LEARNED.read().unwrap_or_else(|e| e.into_inner());
+    all.iter()
+        .find(|(name, m, _)| *name == t && (m - length_m).abs() < SAME_LENGTH_M)
+        .map(|(_, _, b)| *b)
+}
+
 pub fn bends(track: &str, length_m: f64) -> Option<&'static [Bend]> {
+    written(track, length_m).or_else(|| learned(track, length_m))
+}
+
+/// Whether the corners [`bends`] gives for a track were read off its laps
+/// ([`learn`]), not written here.
+pub fn read_off(track: &str, length_m: f64) -> bool {
+    written(track, length_m).is_none() && learned(track, length_m).is_some()
+}
+
+/// The corners written here for a track.
+fn written(track: &str, length_m: f64) -> Option<&'static [Bend]> {
     let t = track.to_lowercase();
     let near = |km: f64| (length_m / 1000.0 - km).abs() < 0.12;
     if t.contains("suzuka") && near(5.78) {
@@ -165,6 +212,31 @@ mod tests {
         // Between corners: the nearest one.
         assert_eq!(names_in(s, 0.76, 0.80).as_deref(), Some("130R付近"));
         assert_eq!(names_in(&[], 0.1, 0.2), None);
+    }
+
+    #[test]
+    fn corners_read_off_the_laps_are_kept_by_track_and_length() {
+        let track = "Learned Test Ring";
+        assert!(bends(track, 3000.0).is_none());
+        let read = [bend("T1", 0.1, 0.2), bend("T2", 0.5, 0.6)];
+        assert_eq!(learn(track, 3000.0, &read), &read[..]);
+        // Within the margin of the length, any case: the same track.
+        assert_eq!(bends("learned test ring", 3019.9), Some(&read[..]));
+        assert_eq!(bends(track, 2980.1), Some(&read[..]));
+        assert!(bends(track, 3020.0).is_none());
+        assert!(bends(track, 2980.0).is_none());
+        // The first kept stay.
+        let other = [bend("T1", 0.3, 0.4)];
+        assert_eq!(learn(track, 3005.0, &other), &read[..]);
+        assert_eq!(learn("Learned Test Oval", 3000.0, &other), &other[..]);
+        // Written ones come first.
+        assert_eq!(learn("Suzuka", 5780.0, &other), &other[..]);
+        assert_eq!(bends("Suzuka", 5780.0), Some(SUZUKA));
+        assert!(!read_off("Suzuka", 5780.0));
+        assert!(read_off(track, 3000.0));
+        assert!(!read_off("Learned Test Nowhere", 3000.0));
+        assert_eq!(NUMBERED[0], "T1");
+        assert_eq!(NUMBERED[39], "T40");
     }
 
     #[test]

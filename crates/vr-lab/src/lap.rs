@@ -117,17 +117,24 @@ pub fn load(store: &SessionStore, id: &str, lap: i32, want: &Want) -> Result<Lap
         .find(|l| l.lap == lap)
         .and_then(|l| l.time_s);
     let lake = vr_server::lake::folder(store.dir(), &record.id).join("telemetry");
-    if let Some(mut data) = from_lake(&lake, &record.id, lap, want)? {
-        data.time_s = time_s.or(data.time_s);
-        close(&mut data);
-        return Ok(data);
-    }
-    let trace = store
-        .trace(&record.id, lap)
-        .with_context(|| format!("lap {lap} of {} was not kept", record.id))?;
-    let mut data = from_trace(&record.id, &trace);
-    data.time_s = time_s.or(Some(trace.time_s));
+    let data = match from_lake(&lake, &record.id, lap, want)? {
+        Some(mut data) => {
+            data.time_s = time_s.or(data.time_s);
+            data
+        }
+        None => {
+            let trace = store
+                .trace(&record.id, lap)
+                .with_context(|| format!("lap {lap} of {} was not kept", record.id))?;
+            let mut data = from_trace(&record.id, &trace);
+            data.time_s = time_s.or(Some(trace.time_s));
+            data
+        }
+    };
+    let mut data = data;
     close(&mut data);
+    // A track with no corners written down gets them off its best lap.
+    crate::track::learn(store, &record, &data);
     Ok(data)
 }
 
