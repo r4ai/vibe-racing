@@ -311,6 +311,7 @@ impl App {
             ends: &[],
             starts: Vec::new(),
             marks: Vec::new(),
+            rules: Vec::new(),
             cache: &self.scatter_cache,
         };
         let mut legend = row![].spacing(12);

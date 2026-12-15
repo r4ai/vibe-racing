@@ -46,6 +46,9 @@ pub struct Scatter<'a> {
     pub starts: Vec<String>,
     /// Words written beside a point: what a lap held at the edge took.
     pub marks: Vec<Mark>,
+    /// Lines up the chart at a value across, named at the top: where a
+    /// stop split the run.
+    pub rules: Vec<(f64, String)>,
     pub cache: &'a Cache,
 }
 
@@ -282,6 +285,17 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                     crate::scale::TICK,
                 ))));
             };
+            // A stop: a line up the chart, its name at the top.
+            for (x, name) in &self.rules {
+                let p = place(a, b, (*x, b.1.0));
+                f.stroke(
+                    &Path::line(Point::new(p.x, a.y), Point::new(p.x, a.y + a.height)),
+                    Stroke::default()
+                        .with_color(paint::fade(crate::palette::COLD, 0.6))
+                        .with_width(1.0),
+                );
+                label(f, name.clone(), Point::new(p.x, a.y - 8.0), paint::centred);
+            }
             // The laps of a run: each lap where there is room.
             let tx = if self.joined > 0 {
                 whole_ticks(b.0, a.width)

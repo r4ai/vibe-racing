@@ -290,12 +290,13 @@ impl App {
                     dashed: 0..0,
                     ends: &[],
                     starts,
-                    // The player's stops on the floor: why a gap jumped.
-                    marks: log
+                    marks: Vec::new(),
+                    // The player's stops, after the lap in: why a gap jumped.
+                    rules: log
                         .iter()
                         .enumerate()
                         .filter(|(k, _)| vr_lab::race::in_lap(*k, |j| log[j].pit))
-                        .map(|(_, l)| ((f64::from(l.lap), 0.0), "ピット".to_string()))
+                        .map(|(_, l)| (f64::from(l.lap) + 0.5, "ピット".to_string()))
                         .collect(),
                     cache: &self.gaps_cache,
                 })

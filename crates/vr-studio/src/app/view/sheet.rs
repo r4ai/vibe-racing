@@ -1145,6 +1145,7 @@ pub(super) fn figure_chart<'a>(
             ends: if figure.by_wheel { &WHEEL_NAMES } else { &[] },
             starts: Vec::new(),
             marks: Vec::new(),
+            rules: Vec::new(),
             cache,
         })
         .width(Fill)
@@ -1239,6 +1240,12 @@ pub(super) fn lap_times_chart<'a>(
             ends: &[],
             starts: Vec::new(),
             marks,
+            // A stop between the stints it split, after its lap in.
+            rules: s
+                .stops
+                .iter()
+                .map(|p| (f64::from(p.in_lap) + 0.5, "ピット".to_string()))
+                .collect(),
             cache,
         })
         .width(Fill)

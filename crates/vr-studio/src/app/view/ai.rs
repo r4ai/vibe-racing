@@ -855,6 +855,7 @@ impl App {
                         ends: &[],
                         starts: Vec::new(),
                         marks: Vec::new(),
+                        rules: Vec::new(),
                         cache: &p.cache,
                     })
                     .width(Fill)
