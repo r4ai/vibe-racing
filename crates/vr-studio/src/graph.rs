@@ -474,12 +474,19 @@ pub fn short(v: f64) -> String {
     // Nothing is nothing: a pedal off reads 0, not 0.00.
     if a == 0.0 {
         "0".into()
-    } else if a >= 100.0 {
-        format!("{v:.0}")
-    } else if a >= 10.0 {
-        format!("{v:.1}")
     } else {
-        format!("{v:.2}")
+        let t = if a >= 100.0 {
+            format!("{v:.0}")
+        } else if a >= 10.0 {
+            format!("{v:.1}")
+        } else {
+            format!("{v:.2}")
+        };
+        // Rounded to nothing, it has no sign: not -0.00.
+        match t.strip_prefix('-') {
+            Some(u) if u.chars().all(|c| c == '0' || c == '.') => u.to_string(),
+            _ => t,
+        }
     }
 }
 
@@ -1100,6 +1107,10 @@ mod tests {
         assert_eq!(short(0.0), "0");
         assert_eq!(short(-0.0), "0");
         assert_eq!(short(0.004), "0.00");
+        assert_eq!(short(-0.004), "0.00", "no sign on nothing");
+        assert_eq!(short(-0.006), "-0.01");
+        assert_eq!(short(-99.96), "-100.0");
+        assert_eq!(told(Some(0.004), Some(0.008), false), "0.00 +0.00");
     }
 
     #[test]
