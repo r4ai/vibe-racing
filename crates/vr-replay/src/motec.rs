@@ -350,6 +350,7 @@ const FUEL_PRESS: &[&str] = &["Fuel Pressure", "fuel_press_bar"];
 const VOLTS: &[&str] = &["Battery Volts", "Battery Voltage", "voltage"];
 const LAP_DIST: &[&str] = &["Lap Distance", "Lap Dist", "LAP_DISTANCE"];
 const LAP_NO: &[&str] = &["Lap Number", "LAP_NUMBER"];
+const LAP_TIME: &[&str] = &["Lap Time", "LAP_TIME"];
 
 /// The wheels: i2's name for each and the prefix of this tool's own
 /// channels (a log written by `vr lab motec`).
@@ -541,6 +542,9 @@ fn lap_ends(ld: &Ld, beacons: &[f64]) -> Vec<f64> {
                 .collect()
         })
     } else {
+        // The beacons tell the laps; the lap channels say the same, so
+        // they are not named as left unread.
+        let _ = (ld.channel(LAP_NO), ld.channel(LAP_TIME));
         beacons.to_vec()
     };
     ends.retain(|t| *t > 0.0 && *t <= end);

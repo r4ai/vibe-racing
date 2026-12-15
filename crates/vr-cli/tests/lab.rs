@@ -242,7 +242,7 @@ fn lab_commands_print_the_kept_race() {
     let told = String::from_utf8_lossy(&imported.stderr);
     assert!(
         told.starts_with(&format!(
-            "{}: read 76 channels; not read: battery_pct, damage_aero,",
+            "{}: read 78 channels; not read: battery_pct, damage_aero,",
             ld.display()
         )),
         "{told}"
