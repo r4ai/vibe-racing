@@ -372,15 +372,26 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
             // The start line.
             let start = fit.point(l.x[0], l.y[0]);
             f.fill(&Path::circle(start, 4.0), t.foreground);
+            // Each name outside the loop, away from the middle of the map,
+            // so it sits off the line and off the dots on it.
+            let (cx, cy) = (bounds.width / 2.0, bounds.height / 2.0);
             for (name, m) in self.labels {
                 if let Some((x, y)) = l.at(*m) {
                     let p = fit.point(x, y);
-                    f.fill_text(paint::text(
-                        name.clone(),
-                        Point::new(p.x + 6.0, p.y - 6.0),
-                        t.muted_foreground,
-                        crate::scale::TICK,
-                    ));
+                    let y = if p.y < cy { p.y - 18.0 } else { p.y + 4.0 };
+                    let label = |x| {
+                        paint::text(
+                            name.clone(),
+                            Point::new(x, y),
+                            t.muted_foreground,
+                            crate::scale::TICK,
+                        )
+                    };
+                    f.fill_text(if p.x < cx {
+                        paint::right(label(p.x - 8.0))
+                    } else {
+                        label(p.x + 8.0)
+                    });
                 }
             }
         });

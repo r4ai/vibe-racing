@@ -1394,24 +1394,22 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
     // Two laps make no spread worth reading: the column waits for a third.
     let spread = p.names.len() >= 3;
     let mut head = row![
-        container(
-            button(if by_loss { "損の順" } else { "コース順" })
-                .variant(Variant::Ghost)
-                .size(button::Size::Sm)
-                .on_press(Message::ByLoss(!by_loss)),
-        )
-        .width(names),
-        text("平均ロス s")
+        container(sort_button(by_loss)).width(names),
+        text("平均の損 s")
             .size(scale::NOTE)
             .style(muted)
             .width(mean_w),
     ]
-    .spacing(2)
+    .spacing(8)
     .align_y(Center)
     .push(spread.then(|| {
         tooltip(
-            text("±σ").size(scale::NOTE).style(muted).width(36),
-            "その区間のタイムのばらつき（標準偏差）。平均ロスがこれより小さい区間は灰色: 誤差の内",
+            text("ばらつき")
+                .size(scale::NOTE)
+                .style(muted)
+                .width(48)
+                .align_x(iced::alignment::Horizontal::Right),
+            "その区間のタイムのばらつき（標準偏差 σ）。平均の損がこれより小さい区間は灰色: 誤差の内",
         )
     }));
     if matrix {
@@ -1421,7 +1419,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
         }
     } else {
         head = head.push(tooltip(
-            text("最遅").size(scale::NOTE).style(muted),
+            text("一番遅い周").size(scale::NOTE).style(muted),
             format!(
                 "{} 周のうち、各区間で一番時間を失った周と、その区間の最速の周との差",
                 p.names.len()
@@ -1486,9 +1484,10 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
                 .size(scale::NOTE)
                 .font(font::mono())
                 .style(muted)
-                .width(36)
+                .width(48)
+                .align_x(iced::alignment::Horizontal::Right)
         }))
-        .spacing(2)
+        .spacing(8)
         .align_y(Center);
         if matrix {
             for v in &r.laps {

@@ -527,7 +527,8 @@ pub(super) fn shifts_body<'a>(
 }
 
 /// Each corner's best against the last run's: a name over its seconds,
-/// green where faster, their sum first; the width shared out evenly.
+/// green where faster, their sum first; to the hundredth, so the ten of a
+/// lap fit a line beside the table and wrap in the narrow dock.
 fn corner_change<'a>(
     change: &[(String, Option<f64>)],
     spread: &[Option<f64>],
@@ -544,12 +545,12 @@ fn corner_change<'a>(
         tooltip(
             column![
                 text("計").size(scale::NOTE).style(muted),
-                text(signed(t))
+                text(crate::num::signed_to(t, 2))
                     .size(scale::BODY)
                     .font(font::mono())
                     .color(crate::palette::gain(t)),
             ]
-            .width(Fill)
+            .width(56)
             .align_x(iced::alignment::Horizontal::Right),
             "各コーナーの最速をつないだタイムの差。ベスト周どうしの差とは別",
         )
@@ -559,7 +560,7 @@ fn corner_change<'a>(
         let within = d
             .zip(spread.get(k).copied().flatten())
             .is_some_and(|(d, s)| d.abs() < s);
-        let delta = text(d.map_or("--".into(), signed))
+        let delta = text(d.map_or("--".into(), |d| crate::num::signed_to(d, 2)))
             .size(scale::BODY)
             .font(font::mono());
         r.push(
@@ -571,7 +572,7 @@ fn corner_change<'a>(
                     None => delta.style(muted),
                 }
             ]
-            .width(Fill)
+            .width(48)
             .align_x(iced::alignment::Horizontal::Right),
         )
     });
@@ -583,7 +584,7 @@ fn corner_change<'a>(
         })
         .size(scale::NOTE)
         .style(muted),
-        cells
+        cells.wrap().vertical_spacing(4)
     ]
     .spacing(2)
     .into()
@@ -676,27 +677,22 @@ pub(super) fn platform_body<'a>(
         let floor = p.bottom_m[k]
             .filter(|m| *m > 0.0)
             .map(|m| format!("底づき {m:.0} m"));
-        // The time in each zone, as i2 lists it beside the histogram.
-        let zones = format!(
-            "伸び速 {:.0}%  伸び {:.0}%  縮み {:.0}%  縮み速 {:.0}%",
-            d.share[0] * 100.0,
-            d.share[1] * 100.0,
-            d.share[2] * 100.0,
-            d.share[3] * 100.0
-        );
+        // The time in each zone, as i2 lists it beside the histogram: each
+        // share under its own zone, the zones named once under the axis.
+        let zones = zone_row(|z| {
+            text(format!("{:.0}%", d.share[z] * 100.0))
+                .size(scale::NOTE)
+                .font(font::mono())
+                .style(muted)
+                .into()
+        });
         Some(
             row![
                 text(WHEELS[k].1).size(scale::NOTE).width(28),
-                column![
-                    bars,
-                    text(zones)
-                        .size(scale::NOTE)
-                        .font(font::mono())
-                        .style(muted)
-                ]
-                .push(floor.map(|f| text(f).size(scale::NOTE).style(muted)))
-                .spacing(2)
-                .width(Fill),
+                column![bars, zones]
+                    .push(floor.map(|f| text(f).size(scale::NOTE).style(muted)))
+                    .spacing(2)
+                    .width(Fill),
             ]
             .spacing(4)
             .width(Fill)
@@ -717,6 +713,21 @@ pub(super) fn platform_body<'a>(
                 .width(Fill)
                 .align_x(iced::alignment::Horizontal::Right),
         ]
+    };
+    let axis = || {
+        column![
+            row![
+                Space::new().width(32),
+                zone_row(|z| {
+                    text(["伸び速", "伸び", "縮み", "縮み速"][z])
+                        .size(scale::NOTE)
+                        .style(muted)
+                        .into()
+                })
+            ],
+            axis()
+        ]
+        .spacing(2)
     };
     // Laid out as the car, fronts above the rears; one under the other
     // where too narrow for two.
@@ -944,6 +955,26 @@ pub(super) fn units(s: &str) -> String {
         k += 2;
     }
     out.join(" ")
+}
+
+/// The four damper zones (fast and slow rebound, slow and fast bump) side
+/// by side as wide as their bins in the histogram above, each centred.
+fn zone_row<'a>(cell: impl Fn(usize) -> Element<'a, Message>) -> Element<'a, Message> {
+    use vr_lab::platform::{BIN_MMS, BINS, FAST_MMS, HIST_MMS};
+    let fast = ((HIST_MMS - FAST_MMS) / BIN_MMS).round() as u16;
+    let slow = (BINS / 2) as u16 - fast;
+    (0..4)
+        .fold(row![], |r, z| {
+            r.push(
+                container(cell(z)).center_x(iced::Length::FillPortion(if z == 0 || z == 3 {
+                    fast
+                } else {
+                    slow
+                })),
+            )
+        })
+        .width(Fill)
+        .into()
 }
 
 #[cfg(test)]

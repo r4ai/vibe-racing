@@ -128,6 +128,28 @@ fn short0(v: f64) -> String {
     }
 }
 
+/// The order of a list of stretches, by loss or along the track: an icon
+/// beside the words, so it reads as a control and not a heading.
+fn sort_button<'a>(by_loss: bool) -> Element<'a, Message> {
+    button::Button::new(
+        row![
+            if by_loss {
+                lucide::ARROW_DOWN_WIDE_NARROW
+            } else {
+                lucide::ARROW_DOWN_NARROW_WIDE
+            }
+            .sized(14),
+            text(if by_loss { "損の順" } else { "コース順" }).size(scale::NOTE),
+        ]
+        .spacing(4)
+        .align_y(Center),
+    )
+    .variant(Variant::Ghost)
+    .size(button::Size::Sm)
+    .on_press(Message::ByLoss(!by_loss))
+    .into()
+}
+
 fn muted(theme: &Theme) -> text::Style {
     text::Style {
         color: Some(shadcn_iced::tokens(theme).palette.muted_foreground),

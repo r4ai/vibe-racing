@@ -644,16 +644,7 @@ impl App {
         // order of the track; with more, what each loses, worst first.
         let alone = v.names.len() < 2;
         let mut head = row![text("区間").size(scale::NOTE).style(muted)]
-            .push((!alone).then(|| {
-                button(if self.by_loss {
-                    "損の順"
-                } else {
-                    "コース順"
-                })
-                .variant(Variant::Ghost)
-                .size(button::Size::Sm)
-                .on_press(Message::ByLoss(!self.by_loss))
-            }))
+            .push((!alone).then(|| sort_button(self.by_loss)))
             .push(Space::new().width(Fill))
             .spacing(8)
             .align_y(Center);

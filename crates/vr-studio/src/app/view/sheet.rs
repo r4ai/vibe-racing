@@ -1090,15 +1090,16 @@ pub(super) fn lap_times_chart<'a>(
         }
     }
     let joined = series.len();
-    // The laps left out sit at the edge when far off, so a slow in-lap or
-    // a quick first lap does not flatten the run's trend.
+    // The laps left out sit at the edge when far off (over half a second
+    // past the counted ones), so a slow in-lap does not flatten the run's
+    // trend; nearer, where they are.
     let (lo, hi) = series
         .iter()
         .flatten()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
             (lo.min(p.1), hi.max(p.1))
         });
-    let pad = ((hi - lo) * 0.15).max(0.05);
+    let pad = ((hi - lo) * 0.15).max(0.5);
     let other = if lo <= hi {
         other
             .into_iter()
