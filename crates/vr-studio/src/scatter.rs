@@ -316,6 +316,14 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                             &Path::circle(c, r),
                             Stroke::default().with_color(faint).with_width(1.0),
                         );
+                        // Named where it crosses up and right, off the axes.
+                        let at = std::f32::consts::FRAC_PI_4;
+                        f.fill_text(paint::text(
+                            format!("{g:.0} G"),
+                            Point::new(c.x + r * at.cos() + 3.0, c.y - r * at.sin() - 12.0),
+                            t.muted_foreground,
+                            crate::scale::TICK,
+                        ));
                     }
                 }
             }
