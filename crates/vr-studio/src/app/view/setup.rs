@@ -559,11 +559,32 @@ fn corner_change<'a>(
                 .align_x(iced::alignment::Horizontal::Right),
             )
         });
+    // Added up: the bests of every corner joined, against the same of the
+    // other run. Not the best laps' difference, so said apart.
+    let total = change
+        .iter()
+        .map(|(_, d)| *d)
+        .sum::<Option<f64>>()
+        .filter(|_| change.len() > 1);
+    let cells = cells.push(total.map(|t| {
+        tooltip(
+            column![
+                text("計").size(scale::NOTE).style(muted),
+                text(signed(t))
+                    .size(scale::BODY)
+                    .font(font::mono())
+                    .color(crate::palette::gain(t)),
+            ]
+            .width(64)
+            .align_x(iced::alignment::Horizontal::Right),
+            "各コーナーの最速をつないだタイムの差。ベスト周どうしの差とは別",
+        )
+    }));
     column![
         text(if spread.is_empty() {
-            format!("コーナーごとの最速、{vs}との差（− が速い）")
+            format!("各コーナーの最速どうし、{vs}との差（− が速い）")
         } else {
-            format!("コーナーごとの最速、{vs}との差（− が速い。ばらつきより小さい差は灰色）")
+            format!("各コーナーの最速どうし、{vs}との差（− が速い。ばらつきより小さい差は灰色）")
         })
         .size(scale::NOTE)
         .style(muted),
