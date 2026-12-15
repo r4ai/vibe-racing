@@ -912,7 +912,8 @@ pub(super) fn corner_turning<'a>(
     };
     let mut table = column![vr_lab::balance::PHASES.iter().fold(
         row![
-            text(format!("アンダー度 °/G（基準 {}）", names.first().map_or("", String::as_str)))
+            // The reference is the first row, named there.
+            text("アンダー度 °/G")
                 .size(scale::NOTE)
                 .style(muted)
                 .width(110)
