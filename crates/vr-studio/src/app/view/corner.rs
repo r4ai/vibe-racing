@@ -168,7 +168,7 @@ impl App {
             }))
             .push(metric("保持", &|s| format!("{:.2} s", s.hold_s)))
             .push(metric("抜き", &|s| format!("{:.2} s", s.release_s)))
-            .push(metric("旋回中", &|s| format!("{:.0} m", s.trail_m)))
+            .push(explained("旋回中のブレーキ", Some("頂点に向けて曲がりながら踏んでいた距離（トレイルブレーキ）"), &|s| format!("{:.0} m", s.trail_m)))
             .push(metric("踏み直し", &|s| format!("{} 回", s.reapplies)))
             .push(metric("保持中の減速", &|s| {
                 opt(s.hold_decel_g, &|g| format!("{g:.2} G"))
@@ -1093,7 +1093,7 @@ pub(super) fn exit_pedal<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Elemen
         metric("後輪の空転", &|s| opt(s.spin_m, &|m| format!(
             "{m:.0} m"
         ))),
-        metric("全開 50 m 先 km/h", &|s| opt(s.exit_kmh, &|k| format!(
+        metric("全開 50 m 後 km/h", &|s| opt(s.exit_kmh, &|k| format!(
             "{k:.0}"
         ))),
         metric("次のブレーキ km/h", &|s| opt(
