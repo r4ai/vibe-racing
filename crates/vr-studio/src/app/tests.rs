@@ -3002,6 +3002,16 @@ fn the_driver_says_what_the_car_did_where() {
         )]
     );
     assert!(app.corner_notes("T5").is_empty());
+    // The run sheet's comment column: where, the tag, the words; the
+    // metres where no stretch is.
+    assert_eq!(
+        app.lap_notes(3),
+        [
+            "200 m アンダー".to_string(),
+            format!("T4 {} オーバー 出口でリアが出る", phase(813.0))
+        ]
+    );
+    assert!(app.lap_notes(9).is_empty());
     app.previous_notes = vec![Note {
         lap: 4,
         at_m: 701.0,

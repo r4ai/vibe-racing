@@ -1228,6 +1228,23 @@ impl App {
         })
     }
 
+    /// What the driver said on a lap of this run, a line a note: where
+    /// (`T4 進入`, else the metres), the tag and the words.
+    pub fn lap_notes(&self, lap: i32) -> Vec<String> {
+        self.notes
+            .iter()
+            .filter(|n| n.lap == lap)
+            .map(|n| {
+                let place = self
+                    .place_of(n.at_m)
+                    .unwrap_or_else(|| format!("{:.0} m", n.at_m));
+                format!("{place} {} {}", n.tag.label(), n.text)
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
     /// What the driver said in a corner, this run's then the run compared
     /// with's: where (`L3 進入`, `前回 L4 旋回中`), the tag and the words.
     pub fn corner_notes(&self, corner: &str) -> Vec<(String, &'static str, String)> {

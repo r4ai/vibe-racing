@@ -44,6 +44,9 @@ impl App {
                 n as f32 * 12.0
             })
             .fold(0.0, f32::max);
+        // What the driver said, on the lap it was said: a column only when
+        // anything was.
+        let noted = !self.notes.is_empty();
         let mut header = row![head("周", 44.0), head("タイム", 84.0), head("差", 64.0)]
             .push((tag_w > 0.0).then(|| {
                 text("除外")
@@ -51,6 +54,7 @@ impl App {
                     .style(muted)
                     .width(tag_w)
             }))
+            .push(noted.then(|| head("コメント", NOTE_W)))
             .push(fuel.then(|| {
                 // Put back to the fuel of each stint's last lap counted.
                 tooltip(
@@ -313,6 +317,30 @@ impl App {
                     })
                     .width(tag_w)
                     .wrapping(iced::widget::text::Wrapping::None)
+            }))
+            .push(noted.then(|| -> Element<'_, Message> {
+                // The first note's tag, all of them on hover.
+                let said = self.lap_notes(r.lap);
+                let first = self
+                    .notes
+                    .iter()
+                    .find(|n| n.lap == r.lap)
+                    .map(|n| n.tag.label());
+                let more = said.len().saturating_sub(1);
+                let cell = text(match first {
+                    Some(t) if more > 0 => format!("{t} +{more}"),
+                    Some(t) => t.to_string(),
+                    None => String::new(),
+                })
+                .size(scale::NOTE)
+                .color(crate::palette::COLD)
+                .width(NOTE_W)
+                .wrapping(iced::widget::text::Wrapping::None);
+                if said.is_empty() {
+                    cell.into()
+                } else {
+                    tooltip(cell, said.join("\n")).into()
+                }
             }))
             .push(fuel.then(|| {
                 text(
@@ -802,6 +830,9 @@ fn stint_head<'a>(
     })
     .into()
 }
+
+/// The width of the run sheet's comment column: a tag and a count.
+const NOTE_W: f32 = 84.0;
 
 /// What a stop took: `ピット L9 · ロス 24.3 s · レーン 41.2 s · 停車 25.1 s ·
 /// 給油 +36.0 L（14 周分）`, the laps the fuel lasts at `per_lap_l` (the
