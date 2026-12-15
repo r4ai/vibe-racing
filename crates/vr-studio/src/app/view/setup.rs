@@ -193,11 +193,9 @@ impl App {
         for a in &r.adjustments {
             side = side.push(
                 text(format!(
-                    "{} {}: {} → {}",
+                    "{} {}",
                     a.lap.map_or("--".into(), |l| format!("L{l}")),
-                    a.control,
-                    graph::short(a.from),
-                    graph::short(a.to)
+                    vr_lab::race::adjustment(&a.control, a.from, a.to)
                 ))
                 .size(scale::BODY),
             );
@@ -529,36 +527,13 @@ pub(super) fn shifts_body<'a>(
 }
 
 /// Each corner's best against the last run's: a name over its seconds,
-/// green where faster; past the width the corners run onto a second line.
+/// green where faster, their sum first; past the width the corners run
+/// onto a second line.
 fn corner_change<'a>(
     change: &[(String, Option<f64>)],
     spread: &[Option<f64>],
     vs: &str,
 ) -> Element<'a, Message> {
-    let cells = change
-        .iter()
-        .enumerate()
-        .fold(row![].spacing(4), |r, (k, (n, d))| {
-            // Inside the corner's own spread: grey, as no change at all.
-            let within = d
-                .zip(spread.get(k).copied().flatten())
-                .is_some_and(|(d, s)| d.abs() < s);
-            let delta = text(d.map_or("--".into(), signed))
-                .size(scale::BODY)
-                .font(font::mono());
-            r.push(
-                column![
-                    text(n.clone()).size(scale::NOTE).style(muted),
-                    match d {
-                        Some(d) if !within => delta.color(crate::palette::gain(*d)),
-                        Some(_) => delta.style(muted),
-                        None => delta.style(muted),
-                    }
-                ]
-                .width(56)
-                .align_x(iced::alignment::Horizontal::Right),
-            )
-        });
     // Added up: the bests of every corner joined, against the same of the
     // other run. Not the best laps' difference, so said apart.
     let total = change
@@ -566,7 +541,7 @@ fn corner_change<'a>(
         .map(|(_, d)| *d)
         .sum::<Option<f64>>()
         .filter(|_| change.len() > 1);
-    let cells = cells.push(total.map(|t| {
+    let first = row![].spacing(2).push(total.map(|t| {
         tooltip(
             column![
                 text("計").size(scale::NOTE).style(muted),
@@ -580,6 +555,27 @@ fn corner_change<'a>(
             "各コーナーの最速をつないだタイムの差。ベスト周どうしの差とは別",
         )
     }));
+    let cells = change.iter().enumerate().fold(first, |r, (k, (n, d))| {
+        // Inside the corner's own spread: grey, as no change at all.
+        let within = d
+            .zip(spread.get(k).copied().flatten())
+            .is_some_and(|(d, s)| d.abs() < s);
+        let delta = text(d.map_or("--".into(), signed))
+            .size(scale::BODY)
+            .font(font::mono());
+        r.push(
+            column![
+                text(n.clone()).size(scale::NOTE).style(muted),
+                match d {
+                    Some(d) if !within => delta.color(crate::palette::gain(*d)),
+                    Some(_) => delta.style(muted),
+                    None => delta.style(muted),
+                }
+            ]
+            .width(50)
+            .align_x(iced::alignment::Horizontal::Right),
+        )
+    });
     column![
         text(if spread.is_empty() {
             format!("各コーナーの最速どうし、{vs}との差（− が速い）")

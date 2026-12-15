@@ -192,7 +192,7 @@ pub fn lines(runs: &[Outing], corners: &[String]) -> Vec<Line> {
     let wheel_names = ["左前", "右前", "左後", "右後"];
     for (k, w) in wheel_names.iter().enumerate() {
         out.push(line(
-            &format!("タイヤ温度 {w}"),
+            &format!("タイヤ中央温度 {w}"),
             "°C",
             0,
             false,
@@ -376,10 +376,10 @@ mod tests {
                 "気温",
                 "燃料（平均）",
                 "T1",
-                "タイヤ温度 左前",
-                "タイヤ温度 右前",
-                "タイヤ温度 左後",
-                "タイヤ温度 右後"
+                "タイヤ中央温度 左前",
+                "タイヤ中央温度 右前",
+                "タイヤ中央温度 左後",
+                "タイヤ中央温度 右後"
             ]
         );
         assert_eq!(l[0].values, [Some(3.0), Some(3.0)]);

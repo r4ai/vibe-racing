@@ -462,7 +462,10 @@ fn told(v: Option<f64>, base: Option<f64>, stepped: bool) -> String {
 /// `187.4`, `0.62`, `5`: as many places as a number of that size needs.
 pub fn short(v: f64) -> String {
     let a = v.abs();
-    if a >= 100.0 {
+    // Nothing is nothing: a pedal off reads 0, not 0.00.
+    if a == 0.0 {
+        "0".into()
+    } else if a >= 100.0 {
         format!("{v:.0}")
     } else if a >= 10.0 {
         format!("{v:.1}")
@@ -1085,6 +1088,9 @@ mod tests {
         assert_eq!(short(187.44), "187");
         assert_eq!(short(-12.34), "-12.3");
         assert_eq!(short(0.623), "0.62");
+        assert_eq!(short(0.0), "0");
+        assert_eq!(short(-0.0), "0");
+        assert_eq!(short(0.004), "0.00");
     }
 
     #[test]

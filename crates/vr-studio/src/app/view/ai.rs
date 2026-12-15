@@ -1529,7 +1529,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
         ));
     }
     let headline = row![
-        text(format!("理論ベストまで 平均 {total:+.3} s"))
+        text(format!("理論まで（平均の周） {total:+.3} s"))
             .size(scale::BODY)
             .font(font::semibold()),
         tooltip(

@@ -100,7 +100,10 @@ fn lab_commands_print_the_kept_race() {
         "{runs}"
     );
     // The older run kept its laps only: no tyres.
-    assert!(runs.contains("\nタイヤ温度 左前 °C: 82 | --\n"), "{runs}");
+    assert!(
+        runs.contains("\nタイヤ中央温度 左前 °C: 82 | --\n"),
+        "{runs}"
+    );
     assert_eq!(out(dir, &["outings", ID, OLD]), runs);
 
     // The laps against another car of the race.
@@ -336,7 +339,7 @@ fn lab_commands_print_the_kept_race() {
     );
     assert!(
         tyres.ends_with(
-            "後輪: 左右とも中央が端より 4.5°C 熱く、温度の分布からは空気圧が高め（温間 186 kPa、目安 180〜190 kPa の内） \
+            "後輪: 左右とも中央が端より 4.5°C 熱い。温間 186 kPa は目安 180〜190 kPa の内でも、温度の分布からは空気圧が高め \
              -> 冷間空気圧を 5.0 kPa 下げる\n"
         ),
         "{tyres}"

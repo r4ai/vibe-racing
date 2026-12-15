@@ -233,7 +233,7 @@ pub fn say(e: &Event) -> Option<String> {
         EventKind::Incident { added, .. } => format!("インシデント +{added}"),
         EventKind::FuelLow { laps } => format!("燃料 あと {laps:.1} 周"),
         EventKind::OffTrack { .. } => "コースアウト".into(),
-        EventKind::Adjustment { control, from, to } => format!("{control} {from} → {to}"),
+        EventKind::Adjustment { control, from, to } => adjustment(control, *from, *to),
         EventKind::PartDamage { part, pct, .. } => format!("損傷 {part} {pct:.0}%"),
         EventKind::RaceStart { from, to } if from == to => format!("スタート P{from} を守る"),
         EventKind::RaceStart { from, to } => format!("スタート P{from} → P{to}"),
@@ -327,15 +327,21 @@ pub fn log(r: &SessionRecord) -> Vec<LapLog> {
     }
     for (i, m) in moved.into_iter().enumerate() {
         let Some((at, from, to)) = m else { continue };
+        let caution = laps.get(i).is_some_and(|l| l.caution);
         let into = if i < laps.len() {
             &mut laps[i].events
         } else {
             &mut running
         };
-        if from == to {
-            into.remove(at);
-        } else {
-            into[at] = format!("P{from} → P{to}");
+        match from.cmp(&to) {
+            std::cmp::Ordering::Equal => {
+                into.remove(at);
+            }
+            // A place taken on a lap under a flag may have to be given back.
+            std::cmp::Ordering::Greater if caution => {
+                into[at] = format!("P{from} → P{to}（黄旗の周・要確認）");
+            }
+            _ => into[at] = format!("P{from} → P{to}"),
         }
     }
     if !running.is_empty() {
@@ -381,10 +387,7 @@ pub fn adjustments_on(r: &SessionRecord, lap: &crate::lap::LapData) -> Vec<(f64,
             let into = a.session_time_s - start;
             let i = lap.time.partition_point(|t| *t < into);
             let m = *lap.distance.get(i).or(lap.distance.last())?;
-            // Both to the same places: 56.5 → 56.0, not 56.5 → 56.
-            let places = |v: f64| v.to_string().split_once('.').map_or(0, |(_, d)| d.len());
-            let p = places(a.from).max(places(a.to));
-            Some((m, format!("{} {:.p$} → {:.p$}", a.control, a.from, a.to)))
+            Some((m, adjustment(&a.control, a.from, a.to)))
         })
         .collect()
 }
@@ -616,6 +619,26 @@ pub fn gaps(log: &[LapLog]) -> [Vec<Vec<(f64, f64)>>; 2] {
     [along(|l| l.ahead_s), along(|l| l.behind_s)]
 }
 
+/// A control turned in the car, for a person: `ブレーキバランス 56.5 → 56.0 %`.
+/// The ids are the same in every game; an id not known here is shown as
+/// it is.
+pub fn adjustment(control: &str, from: f64, to: f64) -> String {
+    let (name, unit) = match control {
+        "brake_bias" => ("ブレーキバランス", " %"),
+        "traction_control" => ("TC", ""),
+        "traction_control2" => ("TC2", ""),
+        "abs" => ("ABS", ""),
+        "engine_brake" => ("エンジンブレーキ", ""),
+        "anti_roll_front" => ("フロントスタビ", ""),
+        "anti_roll_rear" => ("リアスタビ", ""),
+        _ => (control, ""),
+    };
+    // Both to the same places: 56.5 → 56.0, not 56.5 → 56.
+    let places = |v: f64| v.to_string().split_once('.').map_or(0, |(_, d)| d.len());
+    let p = places(from).max(places(to));
+    format!("{name} {from:.p$} → {to:.p$}{unit}")
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use vr_core::SetupItem;
@@ -673,6 +696,30 @@ pub(crate) mod tests {
             session_time_s: end,
             invalid: n == 3,
         }
+    }
+
+    #[test]
+    fn a_control_turned_reads_in_words() {
+        assert_eq!(
+            adjustment("brake_bias", 56.5, 56.0),
+            "ブレーキバランス 56.5 → 56.0 %"
+        );
+        assert_eq!(adjustment("traction_control", 3.0, 2.0), "TC 3 → 2");
+        assert_eq!(adjustment("traction_control2", 1.0, 2.0), "TC2 1 → 2");
+        assert_eq!(adjustment("abs", 4.0, 5.0), "ABS 4 → 5");
+        assert_eq!(
+            adjustment("engine_brake", 1.0, 2.0),
+            "エンジンブレーキ 1 → 2"
+        );
+        assert_eq!(
+            adjustment("anti_roll_front", 1.0, 2.0),
+            "フロントスタビ 1 → 2"
+        );
+        assert_eq!(adjustment("anti_roll_rear", 1.0, 2.0), "リアスタビ 1 → 2");
+        assert_eq!(
+            adjustment("boost_level", 0.25, 1.0),
+            "boost_level 0.25 → 1.00"
+        );
     }
 
     #[test]
@@ -750,7 +797,7 @@ pub(crate) mod tests {
                     from: 56.0,
                     to: 55.5,
                 },
-                Some("brake_bias 56 → 55.5"),
+                Some("ブレーキバランス 56.0 → 55.5 %"),
             ),
             (
                 EventKind::PartDamage {
@@ -1023,6 +1070,8 @@ pub(crate) mod tests {
                     position: None,
                 },
             ),
+            // Under the flag of lap 3: a place taken, to be checked.
+            event(278.0, EventKind::PositionChanged { from: 3, to: 2 }),
             event(279.0, EventKind::OffTrack { lap: None }),
             // Off after the last lap: told, on no lap of the table.
             event(285.0, EventKind::OffTrack { lap: None }),
@@ -1038,7 +1087,7 @@ pub(crate) mod tests {
         assert_eq!(l.len(), 4);
         assert_eq!(l[0].events, ["緑旗", "P4 → P3"]);
         assert!(l[1].events.is_empty() && l[1].pit && !l[1].caution);
-        assert_eq!(l[2].events, ["コースアウト"]);
+        assert_eq!(l[2].events, ["P3 → P2（黄旗の周・要確認）", "コースアウト"]);
         assert!(l[2].invalid && l[2].caution && l[2].incident);
         assert!(!l[0].incident && !l[0].compromised());
         assert!(l[1].compromised() && !l[1].incident);

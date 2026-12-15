@@ -315,6 +315,9 @@ impl App {
     }
 
     pub(super) fn graphs(&self) -> Element<'_, Message> {
+        // With the AI beside, the bar has less room: the comment button is
+        // its icon and the formula box narrower, so nothing is cut.
+        let narrow = self.ai == Ai::Side;
         let picker = {
             let mut s = select(None::<String>, Message::AddChannel).placeholder("チャンネルを追加");
             for c in vr_lab::channels::all() {
@@ -325,11 +328,18 @@ impl App {
             s.width(170)
         };
         let formula = container(
-            input("ƒ 数式 名前 = 式", &self.math_input)
-                .on_input(Message::MathInput)
-                .on_submit(Message::AddMath),
+            input(
+                if narrow {
+                    "ƒ 数式"
+                } else {
+                    "ƒ 数式 名前 = 式"
+                },
+                &self.math_input,
+            )
+            .on_input(Message::MathInput)
+            .on_submit(Message::AddMath),
         )
-        .width(160);
+        .width(if narrow { 110 } else { 160 });
         let presets = Preset::ALL.into_iter().fold(
             select(self.preset, Message::Preset).placeholder("自分の組み合わせ"),
             |s, p| s.option(p, p.label()),
@@ -372,15 +382,30 @@ impl App {
                 .push(
                     // What the driver said, kept at the cursor.
                     tooltip(
-                        button("コメント")
-                            .icon(lucide::MESSAGE_SQUARE_TEXT)
-                            .variant(if self.note_draft.is_some() {
+                        {
+                            let on = self.note_draft.is_some();
+                            let variant = if on {
                                 Variant::Secondary
                             } else {
                                 Variant::Outline
-                            })
-                            .size(button::Size::Sm)
-                            .on_press(Message::NoteOpen(self.note_draft.is_none())),
+                            };
+                            let press = Message::NoteOpen(!on);
+                            let b: Element<'_, Message> = if narrow {
+                                icon_button(lucide::MESSAGE_SQUARE_TEXT)
+                                    .variant(variant)
+                                    .size(button::Size::IconSm)
+                                    .on_press(press)
+                                    .into()
+                            } else {
+                                button("コメント")
+                                    .icon(lucide::MESSAGE_SQUARE_TEXT)
+                                    .variant(variant)
+                                    .size(button::Size::Sm)
+                                    .on_press(press)
+                                    .into()
+                            };
+                            b
+                        },
                         "ドライバーのコメントをカーソルの位置に残す",
                     ),
                 )
@@ -812,7 +837,7 @@ impl App {
             let parts: Vec<String> = count.iter().map(|(l, n)| format!("L{l} {n}区間")).collect();
             summary = summary.push((count.len() > 1).then(|| {
                 text(format!(
-                    "合成ラップ {}（{}）",
+                    "表示中の周の速い区間をつなぐと {}（{}）",
                     fmt_lap(i.time_s),
                     parts.join("、")
                 ))
@@ -1007,7 +1032,7 @@ impl App {
             text(t)
                 .size(scale::NOTE)
                 .font(font::mono())
-                .width(64)
+                .width(72)
                 .align_x(iced::alignment::Horizontal::Right)
                 .wrapping(iced::widget::text::Wrapping::None)
                 .color(palette::lap(colors, k))
@@ -1091,7 +1116,7 @@ impl App {
             }
             return panel.into();
         }
-        panel = panel.push(read_as("平均 / 最小–最大", how));
+        panel = panel.push(read_as("平均 / 最小〜最大", how));
         for (key, stats) in self.window_stats() {
             let label = self.stat_label(&key);
             // A gear is a step, not a level: its mean says nothing.
@@ -1100,14 +1125,14 @@ impl App {
             let mut range = row![Space::new().width(Fill)];
             for (k, st) in stats.iter().enumerate().take(laps) {
                 let (m, r) = match st {
-                    Some(s) if step => (format!("{:.0}–{:.0}", s.min, s.max), String::new()),
+                    Some(s) if step => (format!("{:.0}〜{:.0}", s.min, s.max), String::new()),
                     Some(s) => (
                         graph::short(s.mean),
                         // Thousands in k: the range fits under its mean.
                         if s.max.abs().max(s.min.abs()) >= 1000.0 {
-                            format!("{:.1}–{:.1}k", s.min / 1000.0, s.max / 1000.0)
+                            format!("{:.1}〜{:.1}k", s.min / 1000.0, s.max / 1000.0)
                         } else {
-                            format!("{}–{}", short0(s.min), short0(s.max))
+                            format!("{}〜{}", short0(s.min), short0(s.max))
                         },
                     ),
                     None => ("--".into(), String::new()),
@@ -1117,7 +1142,7 @@ impl App {
                     text(r)
                         .size(scale::NOTE)
                         .font(font::mono())
-                        .width(64)
+                        .width(72)
                         .align_x(iced::alignment::Horizontal::Right)
                         .wrapping(iced::widget::text::Wrapping::None)
                         .style(muted),

@@ -65,7 +65,7 @@ fn keep(dir: &std::path::Path, id: &str, laps: i32, epoch_ms: i64) {
         r.adjustments = vec![vr_engine::Adjustment {
             session_time_s: start + 30.0,
             lap: Some(2),
-            control: "ブレーキバランス".into(),
+            control: "brake_bias".into(),
             from: 56.5,
             to: 56.0,
         }];
