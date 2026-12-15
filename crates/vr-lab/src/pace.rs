@@ -91,10 +91,23 @@ pub fn off_line(points: &[(f64, f64)]) -> Option<f64> {
     Some((ss / (points.len() - 2) as f64).sqrt())
 }
 
-/// The stints of a session: its rows cut after each pit lap, where the
-/// car may have been refuelled and given new tyres.
+/// The stints of a session: its rows cut after each stop's in-lap
+/// ([`in_lap`]), where the car may have been refuelled and given new tyres.
+///
+/// [`in_lap`]: crate::race::in_lap
 pub fn stints(rows: &[SheetRow]) -> Vec<&[SheetRow]> {
-    rows.split_inclusive(|r| r.pit).collect()
+    let mut out = Vec::new();
+    let mut from = 0;
+    for k in 0..rows.len() {
+        if crate::race::in_lap(k, |j| rows[j].pit) {
+            out.push(&rows[from..=k]);
+            from = k + 1;
+        }
+    }
+    if from < rows.len() {
+        out.push(&rows[from..]);
+    }
+    out
 }
 
 /// Counted laps it takes before a corner's spread is read as one.
@@ -422,6 +435,21 @@ mod tests {
                 .collect::<Vec<_>>(),
             [5, 2]
         );
+        // A stop on two laps, in and out: one cut, after the in-lap.
+        let mut two = pitted(8, 4);
+        two[4].pit = true;
+        assert_eq!(
+            stints(&two).iter().map(|s| s.len()).collect::<Vec<_>>(),
+            [4, 4]
+        );
+        // Out of the pits at the start, and a stop at the last lap.
+        let mut ends = pitted(4, 4);
+        ends[0].pit = true;
+        assert_eq!(
+            stints(&ends).iter().map(|s| s.len()).collect::<Vec<_>>(),
+            [4]
+        );
+        assert!(stints(&[]).is_empty());
     }
 
     #[test]

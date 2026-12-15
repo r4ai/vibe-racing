@@ -41,7 +41,7 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, r)| {
-                let n: usize = tags(r, i > 0 && s.rows[i - 1].pit)
+                let n: usize = tags(r, vr_lab::race::out_lap(i, |j| s.rows[j].pit))
                     .iter()
                     .map(|t| t.chars().count() + 1)
                     .sum();
@@ -243,7 +243,7 @@ impl App {
         let split = stints.len() > 1;
         for (i, r) in s.rows.iter().enumerate() {
             // Out of the pits: the lap left out of the pace, and why.
-            let out = i > 0 && s.rows[i - 1].pit;
+            let out = vr_lab::race::out_lap(i, |j| s.rows[j].pit);
             let said = tags(r, out);
             if let Some((k, st)) = stints
                 .iter()

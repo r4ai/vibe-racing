@@ -450,7 +450,12 @@ pub fn counts(r: &vr_engine::SessionRecord) -> Vec<bool> {
     log.iter()
         .take(r.laps.len())
         .enumerate()
-        .map(|(k, l)| k > 0 && !log[k - 1].pit && l.time_s.is_some() && !l.compromised())
+        .map(|(k, l)| {
+            k > 0
+                && !crate::race::out_lap(k, |j| log[j].pit)
+                && l.time_s.is_some()
+                && !l.compromised()
+        })
         .collect()
 }
 

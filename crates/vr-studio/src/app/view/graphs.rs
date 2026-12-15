@@ -164,7 +164,7 @@ impl App {
                 "無効".to_string()
             } else if l.first {
                 "1周目".to_string()
-            } else if i > 0 && self.laps[i - 1].pit {
+            } else if vr_lab::race::out_lap(i, |j| self.laps[j].pit) {
                 "アウト".to_string()
             } else if !l.clean {
                 // A flag or an incident: no gap to a best it is not held to.

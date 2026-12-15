@@ -144,13 +144,35 @@ pub struct Rival {
     pub best_s: Option<f64>,
 }
 
+/// Whether lap `k` is a stop's in-lap, by which laps touched the pit
+/// road: the first of a run of them, not the session's first lap (out of
+/// the pits at the start). With the line in the pit lane the stop marks two
+/// laps, in and out; the stint ends after the first.
+pub fn in_lap(k: usize, pit: impl Fn(usize) -> bool) -> bool {
+    k > 0 && pit(k) && !pit(k - 1)
+}
+
+/// Whether lap `k` is the lap out of the pits that the pit road did not
+/// mark: the one after a stop marked on a single lap. Its tyres are cold
+/// and its tank full, so it is no pace. After a stop marked on two laps the
+/// second is the out-lap; after the session's first lap out of the pits
+/// the next one is not.
+pub fn out_lap(k: usize, pit: impl Fn(usize) -> bool) -> bool {
+    k >= 2 && !pit(k) && pit(k - 1) && !pit(k - 2)
+}
+
 /// The player against car `number` of the race, on the laps both ran.
 pub fn rival(r: &SessionRecord, number: &str) -> Option<Rival> {
     let car = r.others.iter().find(|c| c.car.number == number)?;
     let mine = crate::sheet::counts(r);
     let theirs = |k: usize| {
         let l = &car.laps[k];
-        k > 0 && !car.laps[k - 1].pit && !l.pit && !l.caution && !l.invalid && l.time_s.is_some()
+        k > 0
+            && !out_lap(k, |j| car.laps[j].pit)
+            && !l.pit
+            && !l.caution
+            && !l.invalid
+            && l.time_s.is_some()
     };
     let laps: Vec<RivalLap> = r
         .laps
@@ -719,6 +741,34 @@ pub(crate) mod tests {
             session_time_s: end,
             invalid: n == 3,
         }
+    }
+
+    #[test]
+    fn a_stop_is_read_off_the_laps_on_the_pit_road() {
+        let pits = |p: &[bool]| {
+            let p = p.to_vec();
+            move |j: usize| p[j]
+        };
+        // One lap in the pits: in at 2, out at 3.
+        let one = pits(&[false, false, true, false, false]);
+        assert_eq!(
+            (0..5).map(|k| in_lap(k, &one)).collect::<Vec<_>>(),
+            [false, false, true, false, false]
+        );
+        assert_eq!(
+            (0..5).map(|k| out_lap(k, &one)).collect::<Vec<_>>(),
+            [false, false, false, true, false]
+        );
+        // Two: in at 2, the out-lap is 3 itself; 4 is pace.
+        let two = pits(&[false, false, true, true, false]);
+        assert_eq!(
+            (0..5).map(|k| in_lap(k, &two)).collect::<Vec<_>>(),
+            [false, false, true, false, false]
+        );
+        assert!((0..5).all(|k| !out_lap(k, &two)));
+        // Out of the pits at the start: no stop, and the next lap is pace.
+        let start = pits(&[true, false, false]);
+        assert!((0..3).all(|k| !in_lap(k, &start) && !out_lap(k, &start)));
     }
 
     #[test]
