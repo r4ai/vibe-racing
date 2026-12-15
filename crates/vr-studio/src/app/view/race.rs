@@ -108,12 +108,15 @@ impl App {
                 iced::widget::Row::with_children(marks.into_iter().map(|m| {
                     // A place taken under yellow can cost a penalty.
                     let warned = m.contains("黄旗中");
+                    let incident = m.starts_with("インシデント");
                     let t = text(m)
                         .size(scale::BODY)
                         .wrapping(iced::widget::text::Wrapping::None)
                         .color_maybe(warned.then_some(crate::palette::LOSS));
                     if warned {
                         tooltip(t, "黄旗中に順位が上がった。ペナルティの対象になりうる").into()
+                    } else if incident {
+                        tooltip(t, "その周に増えたインシデントのポイント（接触・コースアウトなどでゲームが数える）").into()
                     } else {
                         t.into()
                     }
