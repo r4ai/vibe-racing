@@ -60,7 +60,7 @@ impl App {
                     .on_submit(Message::FindGo(0)),
                 list,
             ]
-            .spacing(6),
+            .spacing(8),
         )
         .padding(8)
         .width(560)
@@ -187,7 +187,7 @@ pub(super) fn dashed_swatch<'a>(color: Color, name: &'a str) -> Element<'a, Mess
         row![dash(), dash()].spacing(2),
         text(name).size(scale::NOTE).style(muted)
     ]
-    .spacing(6)
+    .spacing(8)
     .align_y(Center)
     .into()
 }
@@ -210,7 +210,7 @@ fn key<'a>(
         }),
         text(name).size(scale::NOTE).style(muted),
     ]
-    .spacing(6)
+    .spacing(8)
     .align_y(Center)
     .into()
 }

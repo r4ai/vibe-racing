@@ -198,8 +198,8 @@ impl App {
         let advice = stop_advice(z, &v.names, &v.colors);
 
         let card = |title: &'static str, body: Element<'a, Message>| {
-            container(column![scale::head(title), body].spacing(6))
-                .padding(10)
+            container(column![scale::head(title), body].spacing(8))
+                .padding(12)
                 .width(Fill)
                 .style(|theme: &Theme| {
                     let t = shadcn_iced::tokens(theme).palette;
@@ -237,7 +237,7 @@ impl App {
                 .spacing(12),
             ]
             .push(compared.then(|| card("次の走行で", exit_advice(e, &v.names, &v.colors))))
-            .spacing(10)
+            .spacing(8)
         });
         // What the driver said here, this run and the last.
         let said = self.corner_notes(&z.corner);
@@ -296,7 +296,7 @@ impl App {
                     card("前後バランスとブレーキバランス", self.bias_card(v, true))
                         .width(iced::Length::FillPortion(2)),
                 )
-                .spacing(10),
+                .spacing(8),
         )
         .push(super::line_of(z, &v.lines).map(|c| {
             // The line from above beside its figures; how far each lap ran
@@ -308,13 +308,13 @@ impl App {
                     .push(compared.then(|| {
                         card("基準のラインからの距離", line_offsets(c, &v.colors, 150.0))
                     }))
-                    .spacing(10)
+                    .spacing(8)
                     .width(iced::Length::FillPortion(3)),
             ]
-            .spacing(10)
+            .spacing(8)
         }))
-        .spacing(10)
-        .padding(10);
+        .spacing(8)
+        .padding(12);
         scroll_area(detail).height(Fill).into()
     }
 
@@ -357,7 +357,7 @@ pub(super) fn bias_body<'a>(
             container(key).width(if narrow { 130 } else { 150 }),
             text(val).size(scale::BODY).font(font::mono()),
         ]
-        .spacing(10)
+        .spacing(8)
         .align_y(Center)
         .into()
     };
@@ -438,7 +438,7 @@ pub(super) fn bias_body<'a>(
                     t.now_from
                 ),
             ))
-                .spacing(6)
+                .spacing(8)
                 .into()
         },
     )
@@ -449,15 +449,15 @@ pub(super) fn bias_body<'a>(
             "最も強く止まる所（ブレーキ中）での前の荷重。参考値で、圧の配分とは直接比べられない".to_string(),
         )
     }))
-    .spacing(6);
+    .spacing(8);
     // The verdict without a box of its own: the panel is the box.
     let verdict = row![
         lucide::FLASK_CONICAL.sized(16),
         column![scale::head(title), text(sub).size(scale::BODY), assumptions,].spacing(4)
     ]
-    .spacing(10);
+    .spacing(8);
     if narrow {
-        column![figures, verdict].spacing(10).into()
+        column![figures, verdict].spacing(8).into()
     } else {
         row![figures.width(260), verdict.width(Fill)]
             .spacing(24)
@@ -689,7 +689,7 @@ pub(super) fn balance_body<'a>(
         out = out.push(if narrow {
             Element::from(column![said, why].spacing(2))
         } else {
-            row![said.width(Fill), why].spacing(10).into()
+            row![said.width(Fill), why].spacing(8).into()
         });
     }
     out.into()
@@ -825,7 +825,7 @@ pub(super) fn line_table<'a>(
                         .size(scale::BODY)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 ]
-                .spacing(10)
+                .spacing(8)
                 .align_y(Center),
             );
         }
@@ -927,7 +927,7 @@ pub(super) fn corner_turning<'a>(
                         .size(scale::BODY)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 ]
-                .spacing(10)
+                .spacing(8)
                 .align_y(Center),
             );
         }
@@ -942,7 +942,7 @@ pub(super) fn advice_list<'a>(
     names: &[String],
     colors: &[Color],
 ) -> Element<'a, Message> {
-    let mut advice = column![].spacing(6);
+    let mut advice = column![].spacing(8);
     for (i, (n, a)) in names.iter().zip(each).enumerate().skip(1) {
         if let Some(a) = a {
             advice = advice.push(
@@ -960,7 +960,7 @@ pub(super) fn advice_list<'a>(
                         .size(scale::BODY)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 ]
-                .spacing(10)
+                .spacing(8)
                 .align_y(Center),
             );
         }

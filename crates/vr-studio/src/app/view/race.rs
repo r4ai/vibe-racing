@@ -47,7 +47,7 @@ impl App {
                 head("消費 L", 56.0),
                 text("出来事").size(scale::NOTE).style(muted)
             ]
-            .spacing(10)
+            .spacing(8)
         ]
         .spacing(4);
         let counts = vr_lab::sheet::counts(r);
@@ -100,7 +100,7 @@ impl App {
                 ),
                 text(marks.join(" · ")).size(scale::BODY),
             ]
-            .spacing(10)
+            .spacing(8)
             .align_y(Center);
             let lap = l.lap;
             laps = laps.push(if l.time_s.is_some() {
@@ -126,7 +126,7 @@ impl App {
                     "ゲームの記録。1 周目も含むので、上のベスト（ペースに数える周だけ）と違うことがあります",
                 ),
             ]
-            .spacing(10)
+            .spacing(8)
         ]
         .spacing(4);
         let leader_laps = r.standings.iter().filter_map(|s| s.laps_completed).max();
@@ -157,7 +157,7 @@ impl App {
                 ),
                 cell(s.best_lap_s.map_or("--".into(), fmt_lap), 80.0),
             ]
-            .spacing(10)
+            .spacing(8)
             .align_y(Center);
             let line = container(line).padding([2, 6]).style(move |theme: &Theme| {
                 let p = shadcn_iced::tokens(theme).palette;
@@ -312,7 +312,7 @@ impl App {
                                 .size(button::Size::Sm)
                                 .on_press(Message::Rival(None)),
                         ]
-                        .spacing(10)
+                        .spacing(8)
                         .align_y(Center)
                     }),
                     laps

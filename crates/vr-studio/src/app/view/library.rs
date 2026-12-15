@@ -185,7 +185,7 @@ impl App {
                     text(k).size(scale::NOTE).style(muted),
                     text(v).size(scale::BODY).font(font::semibold()),
                 ]
-                .spacing(5)
+                .spacing(4)
                 .align_y(iced::Alignment::End),
                 tip,
             )
@@ -248,7 +248,7 @@ impl App {
             ),
             fact("周", r.laps_completed.to_string(), "走った周".into()),
         ]
-        .spacing(14)
+        .spacing(16)
         .align_y(Center);
         if self.mode.beside() {
             // Each says what a press does: close the panel shown, or open it.

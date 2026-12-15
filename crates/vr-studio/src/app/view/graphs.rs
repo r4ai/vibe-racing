@@ -34,7 +34,7 @@ impl App {
                     .size(button::Size::IconSm)
                     .on_press_maybe((!self.picked.is_empty()).then_some(Message::Pin(!pinned))),
             ]
-            .spacing(6)
+            .spacing(8)
             .align_y(Center)
             .padding([0, 4])
         ]
@@ -190,7 +190,7 @@ impl App {
                     .width(Fill)
                     .wrapping(iced::widget::text::Wrapping::None),
             ]
-            .spacing(6)
+            .spacing(8)
             .align_y(Center);
             if let Some(i) = at {
                 line = line.push(if i == 0 {
@@ -533,7 +533,7 @@ impl App {
                         .style(muted),
                     text(n.tag.label()).size(scale::NOTE).color(palette::COLD),
                 ]
-                .spacing(6);
+                .spacing(8);
                 let line = column![head]
                     .push((!n.text.is_empty()).then(|| text(n.text.clone()).size(scale::NOTE)))
                     .spacing(2)
@@ -576,7 +576,7 @@ impl App {
                             .style(muted),
                         text(n.tag.label()).size(scale::NOTE).style(muted),
                     ]
-                    .spacing(6);
+                    .spacing(8);
                     c.push(
                         column![head]
                             .push(
@@ -655,7 +655,7 @@ impl App {
                 .on_press(Message::ByLoss(!self.by_loss))
             }))
             .push(Space::new().width(Fill))
-            .spacing(6)
+            .spacing(8)
             .align_y(Center);
         if alone {
             for t in ["タイム s", "最低 km/h"] {
@@ -709,7 +709,7 @@ impl App {
                 .interaction(iced::mouse::Interaction::Pointer)
                 .on_press(Message::Segment(i))
             ]
-            .spacing(6)
+            .spacing(8)
             .align_y(Center);
             if let (true, Some(l)) = (alone, r.laps.first()) {
                 for t in [
@@ -736,7 +736,7 @@ impl App {
             }
             let hot = worst.iter().any(|(w, _)| *w == i);
             // Why, only where the most is lost: one line a stretch else.
-            let mut cell = column![line].spacing(1);
+            let mut cell = column![line].spacing(2);
             if hot && let (Some(base), Some(first)) = (r.laps.first(), r.laps.get(1)) {
                 let note = how(first, base);
                 if !note.is_empty() {
@@ -774,7 +774,7 @@ impl App {
                     .font(font::medium())
                     .width(Fill)
             ]
-            .spacing(6),
+            .spacing(8),
             |row, (k, d)| {
                 let end = d.last().copied().unwrap_or(f64::NAN);
                 row.push(
@@ -819,11 +819,11 @@ impl App {
         let mut summary = column![]
             .push(
                 self.notes_list()
-                    .map(|n| column![n, separator()].spacing(6)),
+                    .map(|n| column![n, separator()].spacing(8)),
             )
-            .push((v.names.len() > 1).then(|| column![total, separator()].spacing(6)))
+            .push((v.names.len() > 1).then(|| column![total, separator()].spacing(8)))
             .push(table)
-            .spacing(6)
+            .spacing(8)
             .padding(8);
         // The quickest stretches of the laps shown, put together: worth a
         // line only when more than one lap gives a stretch.
@@ -916,7 +916,7 @@ impl App {
                     let figures = metres
                         .iter()
                         .enumerate()
-                        .fold(row![].spacing(6), |f, (k, m)| {
+                        .fold(row![].spacing(8), |f, (k, m)| {
                             // Each lap's figure after its name: no row of
                             // bare "なし なし".
                             let f = f.push(text(v.names[k].clone()).size(scale::NOTE).style(muted));
@@ -1004,7 +1004,7 @@ impl App {
                     .size(scale::NOTE)
                     .style(muted),
             ]
-            .spacing(6)
+            .spacing(8)
             .align_y(Center)
             .into(),
         )

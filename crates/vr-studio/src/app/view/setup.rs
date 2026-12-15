@@ -79,7 +79,7 @@ impl App {
                         .size(button::Size::Sm)
                         .on_press(Message::Open(p.id.clone())),
                 ]
-                .spacing(10)
+                .spacing(8)
                 .align_y(Center),
             );
             // What the changes did where: each corner's best against the
@@ -161,7 +161,7 @@ impl App {
                     }
                 },
             ]
-            .spacing(10)
+            .spacing(8)
             .align_y(Center);
             if let Some(b) = row_.before {
                 let moved = row_
@@ -239,7 +239,7 @@ impl App {
             text("比べる走行").size(scale::NOTE).style(muted),
             container(picker).width(300),
         ]
-        .spacing(10)
+        .spacing(8)
         .align_y(Center);
         let lines = self.outing_lines();
         let vs_name = self.versus();
@@ -388,7 +388,7 @@ pub(super) fn shifts_body<'a>(
         ]
         .push(compared.then(|| head(format!("{reference} rpm"), 76.0)))
         .push(crossing.then(|| head("逆転点".into(), 64.0)))
-        .spacing(10)
+        .spacing(8)
     ]
     .spacing(2);
     for s in &g.shifts {
@@ -458,7 +458,7 @@ pub(super) fn shifts_body<'a>(
             } else {
                 verdict.style(muted)
             })
-            .spacing(10)
+            .spacing(8)
             .align_y(Center),
         );
     }
@@ -527,8 +527,7 @@ pub(super) fn shifts_body<'a>(
 }
 
 /// Each corner's best against the last run's: a name over its seconds,
-/// green where faster, their sum first; past the width the corners run
-/// onto a second line.
+/// green where faster, their sum first; the width shared out evenly.
 fn corner_change<'a>(
     change: &[(String, Option<f64>)],
     spread: &[Option<f64>],
@@ -541,7 +540,7 @@ fn corner_change<'a>(
         .map(|(_, d)| *d)
         .sum::<Option<f64>>()
         .filter(|_| change.len() > 1);
-    let first = row![].spacing(2).push(total.map(|t| {
+    let first = row![].spacing(4).push(total.map(|t| {
         tooltip(
             column![
                 text("計").size(scale::NOTE).style(muted),
@@ -550,7 +549,7 @@ fn corner_change<'a>(
                     .font(font::mono())
                     .color(crate::palette::gain(t)),
             ]
-            .width(64)
+            .width(Fill)
             .align_x(iced::alignment::Horizontal::Right),
             "各コーナーの最速をつないだタイムの差。ベスト周どうしの差とは別",
         )
@@ -572,7 +571,7 @@ fn corner_change<'a>(
                     None => delta.style(muted),
                 }
             ]
-            .width(50)
+            .width(Fill)
             .align_x(iced::alignment::Horizontal::Right),
         )
     });
@@ -584,7 +583,7 @@ fn corner_change<'a>(
         })
         .size(scale::NOTE)
         .style(muted),
-        cells.wrap().vertical_spacing(4)
+        cells
     ]
     .spacing(2)
     .into()
@@ -651,7 +650,7 @@ pub(super) fn platform_body<'a>(
     const HIGH: f32 = 32.0;
     let wheel = |k: usize| -> Option<Element<'a, Message>> {
         let d = p.dampers[k]?;
-        let mut bars = row![].spacing(1).height(HIGH).align_y(iced::Bottom);
+        let mut bars = row![].spacing(2).height(HIGH).align_y(iced::Bottom);
         for (j, share) in d.histogram.iter().enumerate() {
             let mid = -HIST_MMS + BIN_MMS * (j as f64 + 0.5);
             let fast = mid.abs() >= FAST_MMS;
@@ -723,7 +722,7 @@ pub(super) fn platform_body<'a>(
     // where too narrow for two.
     let dampers = if narrow {
         (0..4)
-            .fold(column![].spacing(6), |c, k| c.push(wheel(k)))
+            .fold(column![].spacing(8), |c, k| c.push(wheel(k)))
             .push(axis())
     } else {
         column![
@@ -731,7 +730,7 @@ pub(super) fn platform_body<'a>(
             row![].push(wheel(2)).push(wheel(3)).spacing(12),
             row![axis(), axis()].spacing(12),
         ]
-        .spacing(6)
+        .spacing(8)
     };
     let note = read_as(
         format!("{} · 車高は速度帯ごとの平均", names.join("・")),
@@ -745,7 +744,7 @@ pub(super) fn platform_body<'a>(
     );
     // No damper speed recorded: no empty scale for it.
     let dampers = p.dampers.iter().any(Option::is_some).then_some(dampers);
-    let mut out = column![table].push(dampers).push(note).spacing(10);
+    let mut out = column![table].push(dampers).push(note).spacing(8);
     let changes = vr_lab::platform::changes(p);
     if changes.is_empty() {
         out = out.push(
@@ -767,7 +766,7 @@ pub(super) fn platform_body<'a>(
                 ]
                 .spacing(2)
             ]
-            .spacing(10)
+            .spacing(8)
             .align_y(Center),
         );
     }
@@ -816,7 +815,7 @@ pub(super) fn tyre_body<'a>(laps: &[vr_lab::tyres::LapTyres], wide: bool) -> Ele
     let tile = |k: usize| -> Element<'a, Message> {
         let Some(t) = all[k] else {
             return container(text(WHEELS[k].1).size(scale::BODY).style(muted))
-                .padding(10)
+                .padding(12)
                 .width(Fill)
                 .into();
         };
@@ -907,7 +906,7 @@ pub(super) fn tyre_body<'a>(laps: &[vr_lab::tyres::LapTyres], wide: bool) -> Ele
         .spacing(2);
         out = out.push(
             row![badge(c.at).variant(badge::Variant::Outline), said]
-                .spacing(10)
+                .spacing(8)
                 .align_y(Center),
         );
     }

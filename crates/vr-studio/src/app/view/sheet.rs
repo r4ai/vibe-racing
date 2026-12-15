@@ -744,7 +744,7 @@ fn column_picker<'a>(d: &ColumnDraft, corners: &[String]) -> Element<'a, Message
             .size(button::Size::IconSm)
             .on_press(Message::ColumnDraft(None)),
     ]
-    .spacing(6)
+    .spacing(8)
     .align_y(Center)
     .into()
 }
@@ -778,7 +778,7 @@ fn stint_head<'a>(k: usize, st: &vr_lab::pace::Stint) -> Element<'a, Message> {
                 .font(font::mono())
                 .style(muted),
         ]
-        .spacing(10)
+        .spacing(8)
         .align_y(Center),
     )
     .padding(iced::Padding {

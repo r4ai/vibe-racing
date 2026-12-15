@@ -38,7 +38,7 @@ impl App {
                     text(format!("次の走行: {todo}")).size(scale::BODY),
                     self.keep_target(todo),
                 ]
-                .spacing(6)
+                .spacing(8)
                 .align_y(Center)
             }),
             Space::new().width(Fill),
@@ -133,7 +133,7 @@ impl App {
         };
         let mut before = row![].spacing(24).align_y(Center);
         for f in &follow {
-            let mut r = row![target(&f.target)].spacing(6).align_y(Center);
+            let mut r = row![target(&f.target)].spacing(8).align_y(Center);
             r = match (&f.corner, f.before_s.zip(f.now_s), f.verdict) {
                 // Within the spread the change says nothing: no figure.
                 (Some(c), _, Some(vr_lab::targets::Verdict::Same)) => r.push(
@@ -641,7 +641,7 @@ impl App {
                                     .style(muted)
                                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                             ]
-                            .spacing(6),
+                            .spacing(8),
                             "AI の推測。データでは確かめていません",
                         )
                     }))
@@ -668,7 +668,7 @@ impl App {
             {
                 children
                     .iter()
-                    .fold(column![].spacing(10), |col, c| {
+                    .fold(column![].spacing(8), |col, c| {
                         col.push(self.part(s, c, depth + 1, room))
                     })
                     .into()
@@ -688,12 +688,12 @@ impl App {
                 .into(),
             Node::Column { children } => children
                 .iter()
-                .fold(column![].spacing(10), |col, c| {
+                .fold(column![].spacing(8), |col, c| {
                     col.push(self.part(s, c, depth + 1, room))
                 })
                 .into(),
             Node::Card { child } => container(self.part(s, child, depth + 1, room))
-                .padding(10)
+                .padding(12)
                 .width(Fill)
                 .style(|theme: &Theme| container::Style {
                     background: Some(shadcn_iced::tokens(theme).palette.muted.into()),
@@ -784,12 +784,12 @@ impl App {
                 rows,
                 source,
             } => {
-                let head = columns.iter().fold(row![].spacing(10), |r, c| {
+                let head = columns.iter().fold(row![].spacing(8), |r, c| {
                     r.push(text(c.clone()).size(scale::NOTE).style(muted).width(Fill))
                 });
                 let mut t = column![head].spacing(4);
                 for cells in s.cells(rows) {
-                    t = t.push(cells.into_iter().fold(row![].spacing(10), |r, c| {
+                    t = t.push(cells.into_iter().fold(row![].spacing(8), |r, c| {
                         r.push(text(c).size(scale::BODY).font(font::mono()).width(Fill))
                     }));
                 }
@@ -880,7 +880,7 @@ impl App {
             }),
             Node::CornerTable { .. } => lap_panel(&|p: &'a LapPanel| {
                 let mut head =
-                    row![text("コーナー").size(scale::NOTE).style(muted).width(90)].spacing(10);
+                    row![text("コーナー").size(scale::NOTE).style(muted).width(90)].spacing(8);
                 for n in p.names.iter().skip(1) {
                     head = head.push(
                         text(format!("{n}（+ 遅い）"))
@@ -894,10 +894,10 @@ impl App {
                     r.laps.iter().skip(1).map(|l| l.delta_s).fold(0.0, f64::max)
                 };
                 rows.sort_by(|a, b| loss(b).total_cmp(&loss(a)));
-                let mut t = column![head].spacing(3);
+                let mut t = column![head].spacing(4);
                 for r in rows.into_iter().take(8) {
                     let mut line =
-                        row![text(r.segment.name.clone()).size(scale::BODY).width(90)].spacing(10);
+                        row![text(r.segment.name.clone()).size(scale::BODY).width(90)].spacing(8);
                     for l in r.laps.iter().skip(1) {
                         line = line.push(
                             text(signed(l.delta_s))
@@ -916,7 +916,7 @@ impl App {
                     );
                 }
                 column![t, verified("損の大きい 8 区間".into())]
-                    .spacing(6)
+                    .spacing(8)
                     .into()
             }),
             Node::BrakeStop { corner, .. } => lap_panel(&|p: &'a LapPanel| {
@@ -949,7 +949,7 @@ impl App {
                         "コーナーのタブで開く",
                     ),
                 ]
-                .spacing(10)
+                .spacing(8)
                 .align_y(Center);
                 column![
                     head,
@@ -1008,7 +1008,7 @@ impl App {
                         "コーナーのタブで開く",
                     ),
                 ]
-                .spacing(10)
+                .spacing(8)
                 .align_y(Center);
                 column![
                     head,
@@ -1064,7 +1064,7 @@ impl App {
                         "コーナーのタブで開く",
                     ),
                 ]
-                .spacing(10)
+                .spacing(8)
                 .align_y(Center);
                 let side = narrow;
                 let pictures: Element<'a, Message> = if side {
@@ -1128,7 +1128,7 @@ impl App {
                 ..
             } => lap_panel(&|p: &'a LapPanel| {
                 let mut col =
-                    column![text(s.text(label)).size(scale::NOTE).style(muted)].spacing(3);
+                    column![text(s.text(label)).size(scale::NOTE).style(muted)].spacing(4);
                 for (i, m) in super::board::measured(node, p).into_iter().enumerate() {
                     let swatch = palette::lap(&p.colors, i);
                     let mut line = row![
@@ -1184,9 +1184,9 @@ impl App {
                     .size(scale::NOTE)
                     .style(muted),
                 ]
-                .spacing(3);
+                .spacing(4);
                 for (k, label) in labels.into_iter().enumerate() {
-                    let mut bars = column![].spacing(1).width(Fill);
+                    let mut bars = column![].spacing(2).width(Fill);
                     for (i, lap) in shares.iter().enumerate() {
                         let share = lap.get(k).copied().unwrap_or(0.0).clamp(0.0, 1.0);
                         let color = palette::lap(&p.colors, i);
@@ -1216,7 +1216,7 @@ impl App {
                                     .width(40)
                                     .align_x(iced::alignment::Horizontal::Right),
                             ]
-                            .spacing(6)
+                            .spacing(8)
                             .align_y(Center),
                         );
                     }
@@ -1248,7 +1248,7 @@ impl App {
                     .style(muted)
                     .into();
                 }
-                let mut t = column![].spacing(3);
+                let mut t = column![].spacing(4);
                 for r in rows {
                     let mut line = row![
                         // `リア ウイング角`: where on the car, then what,
@@ -1270,7 +1270,7 @@ impl App {
                         .size(scale::BODY)
                         .width(Fill),
                     ]
-                    .spacing(10)
+                    .spacing(8)
                     .align_y(Center);
                     if let Some(b) = r.before {
                         line = line.push(
@@ -1304,7 +1304,7 @@ impl App {
             Node::LapTimes {} => match (&self.sheet, self.coach().trends.get(&pid)) {
                 (Some(sheet), Some(cache)) => {
                     match lap_times_chart(sheet, cache, tall(200.0, 70.0)) {
-                        Some(c) => column![lap_times_legend(sheet), c].spacing(6).into(),
+                        Some(c) => column![lap_times_legend(sheet), c].spacing(8).into(),
                         None => Space::new().into(),
                     }
                 }
@@ -1477,7 +1477,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
                         text::default
                     }),
             ]
-            .spacing(6)
+            .spacing(8)
             .align_y(Center)
             .width(mean_w),
         ]
@@ -1541,7 +1541,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
             ),
         ),
     ]
-    .spacing(6)
+    .spacing(8)
     .align_y(Center);
     // Where on the track: the stretches in the red of their cost; a click
     // opens the one under it.
