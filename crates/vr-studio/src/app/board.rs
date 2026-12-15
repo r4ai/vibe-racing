@@ -403,7 +403,7 @@ pub fn wanted(
                     })
                     .collect();
                 let keys = if keys.len() < 2 {
-                    Err("ペースに数える周が 2 周ありません".to_string())
+                    Err("有効周が 2 周ありません".to_string())
                 } else {
                     Ok(keys)
                 };
@@ -770,7 +770,7 @@ mod tests {
         assert_eq!(two, [1, 2]);
         assert_eq!(
             keys(&[laps[0].clone(), row(2, Some(12.0), true, false)]),
-            Err("ペースに数える周が 2 周ありません".to_string())
+            Err("有効周が 2 周ありません".to_string())
         );
         let three = [
             laps[0].clone(),

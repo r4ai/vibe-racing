@@ -1541,7 +1541,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
         tooltip(
             lucide::INFO.sized(12).style(muted),
             format!(
-                "ペースに数える {} 周。各区間で一番速かった周との差。— がその区間の最速。平均の大きい順",
+                "有効周 {} 周。各区間で一番速かった周との差。— がその区間の最速。平均の大きい順",
                 p.names.len()
             ),
         ),

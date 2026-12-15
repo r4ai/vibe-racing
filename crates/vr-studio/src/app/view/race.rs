@@ -145,7 +145,7 @@ impl App {
                 // can be under the header's best, which leaves lap 1 out.
                 tooltip(
                     head("公式ベスト", 80.0),
-                    "ゲームの記録。1 周目も含むので、上のベスト（ペースに数える周だけ）と違うことがあります",
+                    "ゲームの記録。1 周目も含むので、上のベスト（有効周だけ）と違うことがあります",
                 ),
             ]
             .spacing(8)
