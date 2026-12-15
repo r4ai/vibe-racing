@@ -212,10 +212,6 @@ fn main() {
     let _ = app.update(Message::Segment(1));
     let _ = app.update(Message::Graph(Interaction::Hover(Some(905.0))));
     render("corner", &app, &theme);
-    // The same over the metres of the track.
-    let _ = app.update(Message::CornerAlong(true));
-    render("corner-along", &app, &theme);
-    let _ = app.update(Message::CornerAlong(false));
 
     // What the driver said, kept where it was said; a third being written.
     use vr_lab::notes::Tag;
@@ -272,6 +268,11 @@ fn main() {
     let _ = app.update(Message::Mode(Show::Brakes));
     let _ = app.update(Message::BrakeGraph(Interaction::Hover(Some(0.4))));
     render("brakes", &app, &theme);
+    // The same over the metres of the track.
+    let _ = app.update(Message::CornerAlong(true));
+    render("corner-along", &app, &theme);
+    let _ = app.update(Message::CornerAlong(false));
+    let _ = app.update(Message::BrakeGraph(Interaction::Hover(Some(0.4))));
     render_at("brakes-tall", &app, &theme, 3200.0);
 
     let _ = app.update(Message::Mode(Show::Sheet));
