@@ -50,10 +50,18 @@ pub fn save(dir: &Path, name: &str, shot: &Screenshot) -> Result<PathBuf, String
 
 /// Writes `text` to `dir/name`, the folder made where missing.
 pub fn save_text(dir: &Path, name: &str, text: &str) -> Result<PathBuf, String> {
-    let fail = |e: &dyn std::fmt::Display| format!("CSV を保存できません: {e}");
-    std::fs::create_dir_all(dir).map_err(|e| fail(&e))?;
+    write(dir, name, text.as_bytes()).map_err(|e| format!("CSV を保存できません: {e}"))
+}
+
+/// Writes `bytes` to `dir/name`, the folder made where missing.
+pub fn save_bytes(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    write(dir, name, bytes).map_err(|e| format!("レポートを保存できません: {e}"))
+}
+
+fn write(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
     let path = dir.join(name);
-    std::fs::write(&path, text).map_err(|e| fail(&e))?;
+    std::fs::write(&path, bytes)?;
     Ok(path)
 }
 

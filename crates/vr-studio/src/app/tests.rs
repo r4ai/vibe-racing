@@ -2317,6 +2317,70 @@ fn anything_is_reached_by_name() {
     let _ = app.update(Message::Find(Some("x".into())));
     let _ = app.update(Message::FindGo(usize::MAX));
     assert_eq!(app.find.as_deref(), Some("x"));
+    // The debrief as one PDF: each tab shown in turn, its picture a page,
+    // then back where it began.
+    let _ = app.update(Message::Find(None));
+    let _ = app.update(Message::Mode(Mode::Graphs));
+    assert!(app.view.is_some());
+    assert!(app.update(Message::Report).units() > 0);
+    let mut seen = vec![app.mode];
+    let page = |n: u8| iced::window::Screenshot::new(vec![n; 8], iced::Size::new(2, 1), 1.0);
+    // Asked again while taken: nothing more.
+    assert_eq!(app.update(Message::Report).units(), 0);
+    for n in 0..4 {
+        assert!(app.update(Message::ReportPage(page(n))).units() > 0);
+        seen.push(app.mode);
+    }
+    assert_eq!(seen, REPORT_TABS);
+    let _ = app.update(Message::ReportPage(page(4)));
+    assert!(app.report.is_none());
+    assert_eq!(app.mode, Mode::Graphs);
+    let saved = app.saved.clone().unwrap();
+    let file = saved.file_name().unwrap().to_string_lossy().to_string();
+    assert!(
+        file.starts_with(&format!("{ID}-report-")) && file.ends_with(".pdf"),
+        "{file}"
+    );
+    let pdf = std::fs::read(&saved).unwrap();
+    let count = "/Type /Page /Parent";
+    assert_eq!(
+        pdf.windows(count.len())
+            .filter(|w| *w == count.as_bytes())
+            .count(),
+        5
+    );
+    // Without laps shown, no corner tab; a page lost, the rest kept.
+    app.view = None;
+    let _ = app.update(Message::Report);
+    let mut seen = vec![app.mode];
+    for _ in 0..3 {
+        let _ = app.update(Message::ReportPage(page(0)));
+        seen.push(app.mode);
+    }
+    assert_eq!(seen, [Mode::Board, Mode::Sheet, Mode::Race, Mode::Setup]);
+    // A report that took nothing writes nothing.
+    app.report = Some(Report {
+        back: Mode::Sheet,
+        left: Vec::new(),
+        pages: Vec::new(),
+    });
+    app.saved = None;
+    let _ = app.update(Message::ReportPage(page(0)));
+    assert!(app.saved.is_some(), "the page that came");
+    app.report = Some(Report {
+        back: Mode::Sheet,
+        left: Vec::new(),
+        pages: Vec::new(),
+    });
+    app.saved = None;
+    assert_eq!(app.report_next().units(), 0);
+    assert_eq!((app.saved.clone(), app.mode), (None, Mode::Sheet));
+    // A page with no report under way: nothing.
+    assert_eq!(app.update(Message::ReportPage(page(0))).units(), 0);
+    // No session open: no report.
+    app.record = None;
+    assert_eq!(app.update(Message::Report).units(), 0);
+    assert!(app.report.is_none());
 }
 
 #[test]

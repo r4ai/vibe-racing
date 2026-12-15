@@ -442,6 +442,26 @@ pub fn stretch_at(marks: &[(String, f64)], at: f64) -> Option<&str> {
         .map(|(n, _)| n.as_str())
 }
 
+/// How long a tab of the report is given to be drawn before its picture.
+const REPORT_SETTLE_MS: u64 = 300;
+
+/// The tabs of the debrief report, in its order.
+pub const REPORT_TABS: [Mode; 5] = [
+    Mode::Board,
+    Mode::Sheet,
+    Mode::Brakes,
+    Mode::Race,
+    Mode::Setup,
+];
+
+/// A report being taken, a tab at a time.
+#[derive(Debug, Clone)]
+pub struct Report {
+    pub back: Mode,
+    pub left: Vec<Mode>,
+    pub pages: Vec<iced::window::Screenshot>,
+}
+
 /// A place stepped to on the graphs: a slide or a change up of the laps
 /// shown then, with where it stands among its kind.
 #[derive(Debug, Clone, PartialEq)]
@@ -635,6 +655,10 @@ pub enum Message {
     Snap,
     /// The picture taken, saved.
     Snapped(iced::window::Screenshot),
+    /// A picture of each tab of the debrief, as the pages of one PDF.
+    Report,
+    /// A page of the report taken.
+    ReportPage(iced::window::Screenshot),
     /// Goes to the hit of the box at this place, the first on Enter.
     FindGo(usize),
     /// Asks this question (an example on the empty board).
@@ -865,6 +889,9 @@ pub struct App {
     pub find: Option<String>,
     /// The last picture of the screen saved, to say where it went.
     saved: Option<std::path::PathBuf>,
+    /// The report being taken: the tab to come back to, the tabs left
+    /// and the pages so far.
+    pub report: Option<Report>,
     pub screen: Screen,
     pub order: Order,
     /// The lap list and the side panel (map, stretches) shown.
@@ -1129,6 +1156,56 @@ impl App {
                     .map(|n| told(&vs, n)),
             )
             .collect()
+    }
+
+    /// The next tab of the report shown and its picture asked for once it
+    /// is drawn; none left, the pages written as one PDF and the tab the
+    /// report began on shown again.
+    pub(super) fn report_next(&mut self) -> Task<Message> {
+        let Some(r) = &mut self.report else {
+            return Task::none();
+        };
+        if let Some(m) = r.left.pop() {
+            self.mode = m;
+            // In a block: the timer is made where the runtime runs it.
+            return Task::perform(
+                async {
+                    tokio::time::sleep(std::time::Duration::from_millis(REPORT_SETTLE_MS)).await;
+                },
+                |()| (),
+            )
+            .then(|_| iced::window::latest())
+            .and_then(iced::window::screenshot)
+            .map(Message::ReportPage);
+        }
+        let Some(r) = self.report.take() else {
+            return Task::none();
+        };
+        self.mode = r.back;
+        let pictures: Vec<crate::pdf::Picture> = r
+            .pages
+            .iter()
+            .map(|s| crate::pdf::Picture {
+                width: s.size.width,
+                height: s.size.height,
+                rgba: &s.rgba,
+            })
+            .collect();
+        if pictures.is_empty() {
+            return Task::none();
+        }
+        let session = self.record.as_ref().map_or("studio", |r| r.id.as_str());
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let name = export::named(session, "report", &stamp, "pdf");
+        match export::save_bytes(
+            &self.store.dir().join(export::DIR),
+            &name,
+            &crate::pdf::write(&pictures),
+        ) {
+            Ok(path) => self.saved = Some(path),
+            Err(e) => self.error = Some(e),
+        }
+        Task::none()
     }
 
     fn load_notes(&mut self, session: &str) -> Vec<vr_lab::notes::Note> {
@@ -1402,6 +1479,7 @@ impl App {
             dash: None,
             find: None,
             saved: None,
+            report: None,
             screen: Screen::Library,
             order: Order::Newest,
             panels: (true, true),
@@ -2256,6 +2334,29 @@ impl App {
                     Ok(path) => self.saved = Some(path),
                     Err(e) => self.error = Some(e),
                 }
+            }
+            Message::Report => {
+                if self.record.is_none() || self.report.is_some() {
+                    return Task::none();
+                }
+                // The corner tab needs laps shown.
+                let left = REPORT_TABS
+                    .into_iter()
+                    .filter(|m| *m != Mode::Brakes || self.view.is_some())
+                    .rev()
+                    .collect();
+                self.report = Some(Report {
+                    back: self.mode,
+                    left,
+                    pages: Vec::new(),
+                });
+                return self.report_next();
+            }
+            Message::ReportPage(shot) => {
+                if let Some(r) = &mut self.report {
+                    r.pages.push(shot);
+                }
+                return self.report_next();
             }
             Message::Snapped(shot) => {
                 let session = self.record.as_ref().map_or("studio", |r| r.id.as_str());

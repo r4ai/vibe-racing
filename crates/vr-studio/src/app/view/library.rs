@@ -297,6 +297,16 @@ impl App {
                 None => "この画面を PNG で保存（Ctrl+S）".to_string(),
             },
         ));
+        // Every tab of the debrief as one PDF to print or send.
+        bar = bar.push(self.record.is_some().then(|| {
+            tooltip(
+                icon_button(lucide::FILE_TEXT)
+                    .variant(Variant::Ghost)
+                    .size(button::Size::IconSm)
+                    .on_press_maybe(self.report.is_none().then_some(Message::Report)),
+                "ダッシュボード・ランシート・コーナー・レース・セットアップを 1 つの PDF に",
+            )
+        }));
         // The laps shown, as numbers for another tool.
         bar = bar.push(self.view.is_some().then(|| {
             tooltip(
