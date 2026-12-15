@@ -243,8 +243,8 @@ pub(crate) fn tick_text(v: f64, ticks: &[f64]) -> String {
     // As many places as the step has: 2.5 a step reads 7.5, not 8.
     let places = (0..6)
         .find(|p| {
-            let s = step * 10f64.powi(*p);
-            (s - s.round()).abs() < 1e-6
+            // Whole to a millionth: counted in millionths, none left over.
+            ((step * 10f64.powi(*p) * 1e6).round() as i64) % 1_000_000 == 0
         })
         .unwrap_or(6) as usize;
     format!("{v:.places$}{k}")

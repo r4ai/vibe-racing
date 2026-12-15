@@ -410,3 +410,24 @@ fn tags_are_kept_clean_and_survive_a_later_save() {
     let none = store.tag(id, &[], &["new-setup", "quali"]).unwrap();
     assert!(serde_json::to_value(none).unwrap().get("tags").is_none());
 }
+
+#[test]
+fn corners_are_found_for_the_same_track_within_twenty_metres() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path());
+    let tracks = store.tracks_dir();
+    std::fs::create_dir_all(&tracks).unwrap();
+    let keep = |name: &str| std::fs::write(tracks.join(name), "T1\t0.1\t0.2\n").unwrap();
+    // Another track of the same length is not this one.
+    keep("other-park-1000.tsv");
+    assert_eq!(store.corners_file("Edit Park", 1000.0), None);
+    // Exactly the margin off is another layout; far longer, too.
+    keep("edit-park-1020.tsv");
+    keep("edit-park-5000.tsv");
+    assert_eq!(store.corners_file("Edit Park", 1000.0), None);
+    keep("edit-park-1010.tsv");
+    assert_eq!(
+        store.corners_file("Edit Park", 1000.0),
+        Some(tracks.join("edit-park-1010.tsv"))
+    );
+}

@@ -2990,6 +2990,20 @@ fn the_driver_says_what_the_car_did_where() {
         );
     }
     assert_eq!(app.place_of(699.0), None, "before every stretch");
+    // Off the throttle for 60 m past the apex: the way out starts where it
+    // goes back on, not 25 m past the apex.
+    {
+        let key = app.view.as_ref().unwrap().keys[0].clone();
+        let lap = std::sync::Arc::make_mut(app.data.get_mut(&key).unwrap());
+        let d = lap.distance.clone();
+        let t = lap.channels.get_mut("throttle_pct").unwrap();
+        for (k, at) in d.iter().enumerate() {
+            if (apex..apex + 60.0).contains(at) {
+                t[k] = 0.0;
+            }
+        }
+    }
+    assert_eq!(app.place_of(apex + 40.0).as_deref(), Some("T4 旋回中"));
     // The corner tab lists what was said in its corner, the last run's
     // after this one's.
     let phase = |at| vr_lab::notes::phase(at, apex, on);
@@ -3437,7 +3451,14 @@ fn a_motec_log_dropped_on_the_window_comes_in_as_sessions() {
             .unwrap_err()
             .starts_with("run.IBT: vr を起動できません")
     );
-    assert!(import(&into, &ibt).unwrap_err().starts_with("run.IBT: "));
+    let said = import(&into, &ibt).unwrap_err();
+    assert!(said.starts_with("run.IBT: "), "{said}");
+    assert!(!said.contains("取り込めるのは"), "an .ibt is taken: {said}");
+    // The `vr` it runs: beside this program, else the one on the path.
+    assert_eq!(
+        vr_program().file_stem().and_then(|s| s.to_str()),
+        Some("vr")
+    );
 }
 
 #[test]
@@ -3590,6 +3611,16 @@ fn the_driver_names_the_corners_read_off_the_track() {
     assert!(app.corners_asked && app.corner_draft.is_some());
     let _ = app.update(Message::CornersAgain(true));
     assert_eq!((app.corner_draft.clone(), app.corners_asked), (None, false));
+    // Read off the graphs' reference when it is a lap of this run.
+    let first = app.picked[0].clone();
+    assert_eq!(app.corners_lap(), Some(first.lap));
+    app.picked[0].session = "another run".into();
+    assert_eq!(
+        app.corners_lap(),
+        None,
+        "another run's lap is not this track's"
+    );
+    app.picked[0] = first;
     let again =
         vr_lab::track::again(&store, &store.find(ID).unwrap(), app.corners_lap()).map(|_| ());
     let _ = app.update(Message::CornersChanged(again));
