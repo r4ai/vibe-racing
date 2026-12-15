@@ -2,6 +2,7 @@
 //! line: from the lake (every frame), or from the lap's trace (1000 points
 //! of a few channels) for sessions kept before the lake.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -203,6 +204,26 @@ fn columns(db: &Connection, files: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
+thread_local! {
+    /// One in-memory database a thread: opening one registers every
+    /// function DuckDB has, which takes longer than reading a lap.
+    static DB: RefCell<Option<Connection>> = const { RefCell::new(None) };
+}
+
+/// A connection to this thread's database.
+fn db() -> Result<Connection> {
+    DB.with(|d| {
+        let mut d = d.borrow_mut();
+        let open = match d.take() {
+            Some(c) => c,
+            None => Connection::open_in_memory()?,
+        };
+        let c = open.try_clone()?;
+        *d = Some(open);
+        Ok(c)
+    })
+}
+
 /// The lap from the lake, if the session's lake has rows of it.
 pub fn from_lake(dir: &Path, session: &str, lap: i32, want: &Want) -> Result<Option<LapData>> {
     if !std::fs::read_dir(dir).is_ok_and(|mut d| {
@@ -210,7 +231,7 @@ pub fn from_lake(dir: &Path, session: &str, lap: i32, want: &Want) -> Result<Opt
     }) {
         return Ok(None);
     }
-    let db = Connection::open_in_memory()?;
+    let db = db()?;
     let files = format!(
         "read_parquet('{}/*.parquet', union_by_name = true)",
         dir.to_string_lossy().replace('\'', "''")
@@ -455,7 +476,7 @@ pub fn kept(store: &SessionStore, id: &str) -> Result<Vec<(i32, Source)>> {
     let mut out: Vec<(i32, Source)> = Vec::new();
     let lake = vr_server::lake::folder(store.dir(), &record.id).join("telemetry");
     if lake.is_dir() {
-        let db = Connection::open_in_memory()?;
+        let db = db()?;
         let files = format!(
             "read_parquet('{}/*.parquet', union_by_name = true)",
             lake.to_string_lossy().replace('\'', "''")
