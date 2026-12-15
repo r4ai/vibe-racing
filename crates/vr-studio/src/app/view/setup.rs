@@ -99,6 +99,14 @@ impl App {
                     .push(Space::new().height(6));
             }
         }
+        // Every item follows, not only the changes: say so.
+        if self.previous.is_some() {
+            items = items.push(
+                text(format!("全項目（{vs}と違う項目は色付き）"))
+                    .size(scale::NOTE)
+                    .style(muted),
+            );
+        }
         // The group in its own column, named on its first item only: one
         // line an item, no line for a heading.
         let mut group = None;
