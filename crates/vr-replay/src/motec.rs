@@ -1071,13 +1071,18 @@ mod tests {
     #[test]
     fn the_log_s_own_lap_distance_lines_the_laps_up() {
         let (mut ld, beacons) = laps_log(2, 0.0);
-        // A lap of 1000 m read 0 to 999.
-        let d: Vec<f64> = (0..200).map(|i| f64::from(i % 100) * 10.0).collect();
+        // A lap read 0 to 980.1 m, not as the speed would add it up.
+        let d: Vec<f64> = (0..200)
+            .map(|i| f64::from(i % 100).powi(2) / 10.0)
+            .collect();
         ld.channels.push(channel("Lap Distance", "m", 10.0, d));
         let f = drain(MotecSource::of(&ld, &beacons, 10.0, 0));
-        assert_eq!(f[51].cars[0].lap_dist_pct, Some(500.0 / 990.0));
+        assert_eq!(f[51].cars[0].lap_dist_pct, Some(250.0 / 980.1));
+        // At the log's end the lap just begun is not held at its last.
+        assert_eq!(f[201].session.time_s, 20.0);
+        assert_eq!(f[201].cars[0].lap_dist_pct, Some(0.0));
         // Past the log the distance is the speed's again: the last lap closes.
-        assert_eq!(f.last().unwrap().cars[0].lap_dist_pct, Some(10.0 / 990.0));
+        assert_eq!(f.last().unwrap().cars[0].lap_dist_pct, Some(10.0 / 980.1));
     }
 
     #[test]
@@ -1085,13 +1090,13 @@ mod tests {
         // Due east, then due north: a quarter turn in a sample.
         let ld = Ld {
             channels: vec![
-                channel("Ground Speed", "m/s", 1.0, vec![10.0; 4]),
-                channel("GPS Latitude", "deg", 1.0, vec![0.0, 0.0, 0.0, 1e-4]),
-                channel("GPS Longitude", "deg", 1.0, vec![0.0, 1e-4, 2e-4, 2e-4]),
+                channel("Ground Speed", "m/s", 2.0, vec![10.0; 4]),
+                channel("GPS Latitude", "deg", 2.0, vec![0.0, 0.0, 0.0, 1e-4]),
+                channel("GPS Longitude", "deg", 2.0, vec![0.0, 1e-4, 2e-4, 2e-4]),
             ],
             ..Ld::default()
         };
-        let f = drain(MotecSource::of(&ld, &[], 1.0, 0));
+        let f = drain(MotecSource::of(&ld, &[], 2.0, 0));
         let yaw: Vec<Option<f64>> = f
             .iter()
             .map(|f| f.player.as_ref().unwrap().car.yaw_rate_rps)
@@ -1099,7 +1104,8 @@ mod tests {
         // Each heading is to the next fix: east, east, north, then none.
         assert_eq!(yaw[0], None, "a heading, nothing to turn from yet");
         assert_eq!(yaw[1], Some(0.0));
-        assert_eq!(yaw[2], Some(std::f64::consts::FRAC_PI_2));
+        // A quarter turn in half a second.
+        assert_eq!(yaw[2], Some(std::f64::consts::PI));
         assert_eq!(yaw[3], None, "no fix after the last");
         assert_eq!(f[0].player.as_ref().unwrap().speed_mps, Some(10.0));
     }
@@ -1213,5 +1219,94 @@ mod tests {
         let car = &f[0].player.as_ref().unwrap().car;
         assert!(car.wheels.is_none());
         assert_eq!(car.tyres, Tyres::default());
+        // Any one of them is enough to tell the wheels.
+        for name in [
+            "Wheel Speed RR",
+            "Tyre Pressure RR",
+            "Tyre Temp RR",
+            "Ride Height RR",
+            "Damper Vel RR",
+        ] {
+            let mut ld = bare.clone();
+            ld.channels.push(channel(name, "", 10.0, vec![1.0; 10]));
+            let f = drain(MotecSource::of(&ld, &beacons, 10.0, 0));
+            let w = f[1].player.as_ref().unwrap().car.wheels.clone();
+            assert!(w.is_some_and(|w| w.rr != Wheel::default()), "{name}");
+        }
+    }
+
+    #[test]
+    fn fields_and_headers_end_where_they_say() {
+        assert_eq!(text_at(b"abcdef", 1, 2), "bc");
+        assert_eq!(text_at(b"ab", 1, 9), "b", "cut at the end of the file");
+        // A header that ends with the file, its data empty, is read.
+        let mut empty = floats("Speed", "km/h", 1, &[]);
+        empty.n = 0;
+        let b = ld_bytes(&[empty]);
+        assert_eq!(b.len(), 1762 + META);
+        assert_eq!(read_ld(&b).unwrap().channels.len(), 1);
+        // 1.5 at most: a share, not a percent.
+        let c = channel("Throttle", "", 1.0, vec![0.0, 1.5]);
+        assert_eq!(share(0.5, &c), 0.5);
+    }
+
+    #[test]
+    fn the_way_is_added_up_at_the_speed_before() {
+        // Standing, then 10 m a second.
+        let ld = Ld {
+            channels: vec![channel(
+                "Ground Speed",
+                "m/s",
+                1.0,
+                vec![0.0, 10.0, 10.0, 10.0],
+            )],
+            ..Ld::default()
+        };
+        let f = drain(MotecSource::of(&ld, &[], 1.0, 0));
+        let pct: Vec<f64> = f.iter().map(|f| f.cars[0].lap_dist_pct.unwrap()).collect();
+        // 0, 0, 10, 20, 30, 40 m of the longest, 40 m.
+        assert_eq!(pct[..4], [0.0, 0.0, 0.25, 0.5]);
+    }
+
+    #[test]
+    fn a_lap_is_lined_up_over_its_own_length() {
+        // An out lap of 4 s, then three of 10 s; the second whole lap at
+        // 90 m/s, the others at 100.
+        let (mut ld, beacons) = laps_log(3, 4.0);
+        for (i, v) in ld.channels[0].values.iter_mut().enumerate() {
+            if (140..240).contains(&i) {
+                *v = 324.0;
+            }
+        }
+        let f = drain(MotecSource::of(&ld, &beacons, 10.0, 0));
+        // Half way round the slow lap: 450 m of its own 891.
+        let mid = &f[190].cars[0];
+        assert_eq!(mid.laps_completed, Some(2));
+        assert!(
+            (mid.lap_dist_pct.unwrap() - 450.0 / 891.0).abs() < 1e-9,
+            "{:?}",
+            mid.lap_dist_pct
+        );
+    }
+
+    #[test]
+    fn east_is_shrunk_towards_the_pole() {
+        // At 60° north a degree east is half as long: north-east here.
+        let ld = Ld {
+            channels: vec![
+                channel("Ground Speed", "m/s", 1.0, vec![10.0; 4]),
+                channel(
+                    "GPS Latitude",
+                    "deg",
+                    1.0,
+                    vec![60.0, 60.0, 60.00005, 60.00005],
+                ),
+                channel("GPS Longitude", "deg", 1.0, vec![0.0, 1e-4, 2e-4, 2e-4]),
+            ],
+            ..Ld::default()
+        };
+        let f = drain(MotecSource::of(&ld, &[], 1.0, 0));
+        let yaw = f[1].player.as_ref().unwrap().car.yaw_rate_rps.unwrap();
+        assert!((yaw - std::f64::consts::FRAC_PI_4).abs() < 1e-5, "{yaw}");
     }
 }
