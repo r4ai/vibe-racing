@@ -156,6 +156,9 @@ impl App {
                 _ => String::new(),
             };
             // Pit and invalid laps say so in place of the gap to the best.
+            // Grey as in the run sheet: not one the bests are of.
+            let counted =
+                !(l.pit || l.invalid || l.first || !l.clean || (i > 0 && self.laps[i - 1].pit));
             let note = if l.pit {
                 "ピット".to_string()
             } else if l.invalid {
@@ -183,6 +186,7 @@ impl App {
                 text(l.time_s.map_or("--".into(), fmt_lap))
                     .size(scale::BODY)
                     .font(font::mono())
+                    .style(if counted { text::default } else { muted })
                     .width(64),
                 text(note)
                     .size(scale::NOTE)
