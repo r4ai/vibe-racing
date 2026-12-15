@@ -294,6 +294,15 @@ fn kpa(v: f64, unit: &str) -> f64 {
     }
 }
 
+/// Bar from a pressure in `unit` (kPa, psi or bar).
+fn bar(v: f64, unit: &str) -> f64 {
+    match unit.to_ascii_lowercase().as_str() {
+        "kpa" => v / 100.0,
+        "psi" => v * 0.068_947_57,
+        _ => v,
+    }
+}
+
 /// Metres (or metres a second) from millimetres, unless it says metres.
 fn from_mm(v: f64, unit: &str) -> f64 {
     let u = unit.to_ascii_lowercase();
@@ -312,6 +321,7 @@ struct WheelChannels<'a> {
     temp: [Option<&'a LdChannel>; 3],
     ride: Option<&'a LdChannel>,
     shock: Option<&'a LdChannel>,
+    brake: Option<&'a LdChannel>,
 }
 
 impl<'a> WheelChannels<'a> {
@@ -348,6 +358,11 @@ impl<'a> WheelChannels<'a> {
                 format!("Damper Vel {i2}"),
                 format!("{own}_shock_mps"),
             ]),
+            brake: find(vec![
+                format!("Brake Pressure {i2}"),
+                format!("Brake Pres {i2}"),
+                format!("{own}_brake_bar"),
+            ]),
         }
     }
 
@@ -357,6 +372,7 @@ impl<'a> WheelChannels<'a> {
             || self.temp.iter().any(Option::is_some)
             || self.ride.is_some()
             || self.shock.is_some()
+            || self.brake.is_some()
     }
 
     /// The wheel and its tyre at `t`.
@@ -372,6 +388,7 @@ impl<'a> WheelChannels<'a> {
             surface_c: temp,
             ride_height_m: read(self.ride, from_mm),
             shock_mps: read(self.shock, from_mm),
+            brake_bar: read(self.brake, bar),
             ..Wheel::default()
         };
         let tyre = Tyre {
@@ -1166,6 +1183,9 @@ mod tests {
         assert_eq!(kpa(2.0, "bar"), 200.0);
         assert_eq!(kpa(10.0, "psi"), 68.94757);
         assert_eq!(kpa(180.0, "kPa"), 180.0);
+        assert_eq!(bar(500.0, "kPa"), 5.0);
+        assert_eq!(bar(100.0, "psi"), 6.894757);
+        assert_eq!(bar(40.0, "bar"), 40.0);
         assert_eq!(from_mm(50.0, "mm"), 0.05);
         assert_eq!(from_mm(50.0, "mm/s"), 0.05);
         assert_eq!(from_mm(0.05, "m"), 0.05);
@@ -1181,6 +1201,8 @@ mod tests {
                 channel("Tyre Temp FL Inner", "C", 1.0, vec![90.0; 3]),
                 channel("Ride Height FL", "mm", 1.0, vec![50.0; 3]),
                 channel("Damper Vel FL", "mm/s", 1.0, vec![-20.0; 3]),
+                channel("Brake Pressure FL", "bar", 1.0, vec![40.0; 3]),
+                channel("rr_brake_bar", "bar", 1.0, vec![20.0; 3]),
                 // As `vr lab motec` writes them.
                 channel("rr_speed_kmh", "km/h", 1.0, vec![72.0; 3]),
                 channel("rr_pressure_kpa", "kPa", 1.0, vec![190.0; 3]),
@@ -1201,6 +1223,7 @@ mod tests {
         assert_eq!(w.lf.surface_c, [Some(80.0), Some(85.0), Some(90.0)]);
         assert_eq!(w.lf.ride_height_m, Some(0.05));
         assert_eq!(w.lf.shock_mps, Some(-0.02));
+        assert_eq!((w.lf.brake_bar, w.rr.brake_bar), (Some(40.0), Some(20.0)));
         assert_eq!(w.rr.speed_mps, Some(20.0));
         assert_eq!(w.rr.pressure_kpa, Some(190.0));
         assert_eq!(w.rr.surface_c, [None, Some(88.0), None]);
@@ -1231,6 +1254,7 @@ mod tests {
             "Tyre Temp RR",
             "Ride Height RR",
             "Damper Vel RR",
+            "Brake Pressure RR",
         ] {
             let mut ld = bare.clone();
             ld.channels.push(channel(name, "", 10.0, vec![1.0; 10]));

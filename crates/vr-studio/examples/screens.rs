@@ -556,6 +556,33 @@ fn main() {
     let _ = app.update(Message::AddPanel(vr_lab::board::Ready::Shifts));
     settle(&mut app, &store);
     render("board-shifts", &app, &theme);
+
+    // The run written for MoTeC and taken back in, as a log from another
+    // logger would come in.
+    let other = tempfile::tempdir().unwrap();
+    let ld = other.path().join("run.ld");
+    let log =
+        vr_lab::ld::session(&store, "20261210-090000-race-demo-raceway", vr_lab::ld::HZ).unwrap();
+    std::fs::write(&ld, vr_lab::ld::write(&log)).unwrap();
+    std::fs::write(ld.with_extension("ldx"), vr_lab::ld::ldx(&log)).unwrap();
+    let back = SessionStore::new(other.path().join("store"));
+    let ids = vr_server::import_motec(&back, &ld, 60.0).unwrap();
+    let mut app = App::new(back.clone());
+    let _ = app.update(Message::Library(vr_studio::app::load_library(&back)));
+    let _ = app.update(Message::Opened(vr_studio::app::open_session(
+        &back, &ids[0],
+    )));
+    settle(&mut app, &back);
+    let _ = app.update(Message::Sheet(
+        ids[0].clone(),
+        vr_studio::app::load_sheet(&back, &ids[0]),
+    ));
+    let _ = app.update(Message::BoardKept(ids[0].clone(), Default::default()));
+    settle(&mut app, &back);
+    render("imported", &app, &theme);
+    let _ = app.update(Message::Mode(Show::Brakes));
+    settle(&mut app, &back);
+    render("imported-corner", &app, &theme);
 }
 
 fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
