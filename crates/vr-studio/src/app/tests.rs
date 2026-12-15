@@ -2841,6 +2841,10 @@ fn the_driver_says_what_the_car_did_where() {
     );
     assert!(on.is_some_and(|on| on > apex), "{on:?} after {apex}");
     assert_eq!(vr_lab::notes::phase(1149.0, apex, on), "立ち上がり");
+    // On the throttle within the apex's 25 m: the way out from there.
+    let early = on.unwrap() + 1.0;
+    assert!(early < apex + vr_lab::notes::APEX_M, "{on:?} {apex}");
+    assert_eq!(app.place_of(early).as_deref(), Some("T4 立ち上がり"));
     for at in [701.0, 813.0, 999.0, 1149.0] {
         assert_eq!(
             app.place_of(at),
