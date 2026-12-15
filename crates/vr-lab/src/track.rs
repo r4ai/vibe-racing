@@ -25,6 +25,17 @@ const SHORT_M: f64 = 15.0;
 /// How much faster (m/s) a point is than the next for it to be part of
 /// the braking (or lifting) before a corner.
 const STILL_BRAKING_MPS: f64 = 0.05;
+/// The points a lap of `length` metres is read at, one every [`STEP_M`].
+fn points(length: f64) -> usize {
+    (length / STEP_M) as usize
+}
+
+/// A run of turning from its first point to its last as long as
+/// [`SHORT_M`] at least: a corner, not a wobble of the line.
+fn long_enough((first, last): (usize, usize)) -> bool {
+    (last - first) as f64 * STEP_M >= SHORT_M
+}
+
 /// Below this speed the yaw says little of the curvature.
 const SLOWEST_MPS: f64 = 5.0;
 
@@ -38,7 +49,7 @@ pub fn detect(lap: &LapData) -> Vec<Bend> {
     let mut from = 0;
     let throttle = lap.channel("throttle_pct");
     let mut full = Vec::new();
-    let (v, k): (Vec<f64>, Vec<f64>) = (0..(length / STEP_M) as usize)
+    let (v, k): (Vec<f64>, Vec<f64>) = (0..points(length))
         .map(|i| {
             let d = i as f64 * STEP_M;
             let s = crate::compare::at(&lap.distance, speed, d, false, &mut from) / 3.6;
@@ -53,7 +64,7 @@ pub fn detect(lap: &LapData) -> Vec<Bend> {
         .unzip();
     let parts: Vec<(usize, usize)> = split(&runs(&smooth(&k)), &v)
         .into_iter()
-        .filter(|r| (r.1 - r.0) as f64 * STEP_M >= SHORT_M)
+        .filter(|r| long_enough(*r))
         .collect();
     named(&parts, &v, &full, length)
 }
@@ -645,6 +656,28 @@ mod tests {
             named(&[(0, 2)], &[5.0, 4.0, 3.0], &[true; 3], 100.0)[0].from,
             0.0
         );
+    }
+
+    #[test]
+    fn a_lap_is_read_every_step_and_a_short_turn_is_no_corner() {
+        assert_eq!(points(1000.0), 200);
+        assert_eq!(points(1004.9), 200);
+        // 15 m from first point to last is a corner; 10 m is not,
+        // wherever on the lap.
+        assert!(long_enough((100, 103)));
+        assert!(long_enough((0, 9)));
+        assert!(!long_enough((100, 102)));
+    }
+
+    #[test]
+    fn a_point_faster_than_the_next_by_exactly_the_margin_is_not_braking() {
+        let mut v = vec![20.0; 30];
+        v[19] = 16.0 + STILL_BRAKING_MPS;
+        v[20..23].fill(16.0);
+        // Braking from 20: the corner from 6 points before it.
+        assert_eq!(named(&[(20, 21)], &v, &[true; 30], 100.0)[0].from, 0.7);
+        v[19] += 0.01;
+        assert_eq!(named(&[(20, 21)], &v, &[true; 30], 100.0)[0].from, 0.6);
     }
 
     #[test]
