@@ -218,7 +218,7 @@ pub fn follow(
                     .unwrap_or(0.0);
                 if d.abs() <= s || d.abs() < TIMED_S {
                     Verdict::Same
-                } else if d < 0.0 {
+                } else if d.is_sign_negative() {
                     Verdict::Faster
                 } else {
                     Verdict::Slower
