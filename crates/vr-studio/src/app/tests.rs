@@ -3504,6 +3504,18 @@ fn the_driver_names_the_corners_read_off_the_track() {
     let _ = app.update(Message::CornersOpen(true));
     let names: Vec<String> = read.iter().map(|b| b.name.to_string()).collect();
     assert_eq!(app.corner_draft.as_ref(), Some(&names));
+    // Pointed at: the corner on the graphs.
+    let len = app.view.as_ref().unwrap().length;
+    let _ = app.update(Message::CornerHover(Some(1)));
+    assert_eq!(
+        app.focus_shown(),
+        Some((read[1].from * len, read[1].to * len, read[1].name))
+    );
+    let _ = app.update(Message::CornerHover(Some(n + 5)));
+    assert_eq!(app.focus_shown(), None);
+    let _ = app.update(Message::CornerHover(Some(1)));
+    let _ = app.update(Message::CornerHover(None));
+    assert_eq!(app.focus_shown(), None);
     let _ = app.update(Message::CornerName(0, " Paddock ".into()));
     let _ = app.update(Message::CornerName(n + 5, "nowhere".into()));
     let _ = app.update(Message::CornerJoin(1));
@@ -3556,6 +3568,9 @@ fn the_driver_names_the_corners_read_off_the_track() {
     assert_eq!(app.read_corners().unwrap(), &read[..]);
     let _ = app.update(Message::CornersOpen(true));
     let _ = app.update(Message::CornersAgain(false));
+    let _ = app.update(Message::CornerHover(Some(0)));
+    assert!(app.corner_pointed().is_some());
     let _ = app.update(Message::CornersOpen(false));
+    assert_eq!((app.corner_hover, app.corner_pointed()), (None, None));
     assert_eq!((app.corner_draft.clone(), app.corners_asked), (None, false));
 }

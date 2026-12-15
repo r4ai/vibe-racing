@@ -563,25 +563,29 @@ impl App {
                             .on_press(Message::CornerDrop(k)),
                         "コーナーではない（直線にする）",
                     );
+                    let line = row![
+                        container(
+                            input(b.name, name)
+                                .on_input(move |t| Message::CornerName(k, t))
+                                .on_submit(Message::CornersName),
+                        )
+                        .width(Fill),
+                        // One width for every line: the boxes line up.
+                        text(format!("{:.0}〜{:.0} m", b.from * length, b.to * length))
+                            .size(scale::NOTE)
+                            .style(muted)
+                            .width(96)
+                            .align_x(iced::alignment::Horizontal::Right),
+                    ]
+                    .push(join)
+                    .push(drop)
+                    .spacing(8)
+                    .align_y(Center);
+                    // Pointed at: shown on the graphs and the map.
                     c.push(
-                        row![
-                            container(
-                                input(b.name, name)
-                                    .on_input(move |t| Message::CornerName(k, t))
-                                    .on_submit(Message::CornersName),
-                            )
-                            .width(Fill),
-                            // One width for every line: the boxes line up.
-                            text(format!("{:.0}〜{:.0} m", b.from * length, b.to * length))
-                                .size(scale::NOTE)
-                                .style(muted)
-                                .width(96)
-                                .align_x(iced::alignment::Horizontal::Right),
-                        ]
-                        .push(join)
-                        .push(drop)
-                        .spacing(8)
-                        .align_y(Center),
+                        iced::widget::mouse_area(line)
+                            .on_enter(Message::CornerHover(Some(k)))
+                            .on_exit(Message::CornerHover(None)),
                     )
                 });
         // Where the names go: every run of the track from now on.
@@ -786,15 +790,21 @@ impl App {
             cursor: self.cursor,
             color: palette::LAPS[1],
             labels: &v.labels,
-            stretches: match self.paint {
-                Paint::Loss => std::borrow::Cow::Borrowed(&v.stretches),
-                Paint::Slip => std::borrow::Cow::Owned(
+            stretches: match (self.paint, self.corner_pointed()) {
+                // The corner pointed at in the editor, over the rest.
+                (_, Some(b)) => std::borrow::Cow::Owned(vec![(
+                    b.from * v.length,
+                    b.to * v.length,
+                    palette::MARK,
+                )]),
+                (Paint::Loss, None) => std::borrow::Cow::Borrowed(&v.stretches),
+                (Paint::Slip, None) => std::borrow::Cow::Owned(
                     self.slides(v)
                         .into_iter()
                         .flat_map(|(_, c, runs)| runs.into_iter().map(move |(a, b)| (a, b, c)))
                         .collect(),
                 ),
-                _ => std::borrow::Cow::Owned(painted),
+                (_, None) => std::borrow::Cow::Owned(painted),
             },
             stretch_width: if self.paint == Paint::Slip { 8.0 } else { 3.0 },
             notes: note_at.into(),

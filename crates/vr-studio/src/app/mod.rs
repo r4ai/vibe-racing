@@ -643,6 +643,9 @@ pub enum Message {
     CornersName,
     /// Joins a corner read off the track with the one after it.
     CornerJoin(usize),
+    /// The corner whose line the pointer is over in the editor, shown on
+    /// the graphs and the map.
+    CornerHover(Option<usize>),
     /// Takes a corner read off the track out: not one.
     CornerDrop(usize),
     /// Reads the corners off the run's best lap again: asked first
@@ -921,6 +924,8 @@ pub struct App {
     pub corners_asked: bool,
     /// The lap the corners read off the open run's track came from.
     pub corners_from: Option<vr_lab::track::ReadOff>,
+    /// The corner pointed at in the editor ([`Message::CornerHover`]).
+    pub corner_hover: Option<usize>,
     /// What is set to try after the open session ([`vr_lab::targets`]).
     pub targets: Vec<String>,
     /// What was set after the run compared with: read against this one.
@@ -1117,6 +1122,12 @@ impl App {
         vr_engine::tracks::read_off(track, length)
             .then(|| vr_engine::tracks::bends(track, length))
             .flatten()
+    }
+
+    /// The corner pointed at in the open editor.
+    pub fn corner_pointed(&self) -> Option<&'static vr_engine::tracks::Bend> {
+        self.corner_draft.as_ref()?;
+        self.read_corners()?.get(self.corner_hover?)
     }
 
     /// The lap of the open run the corners are read again off: the
@@ -1558,6 +1569,7 @@ impl App {
             corner_draft: None,
             corners_asked: false,
             corners_from: None,
+            corner_hover: None,
             targets: Vec::new(),
             previous_targets: Vec::new(),
             previous_notes: Vec::new(),
@@ -2034,8 +2046,16 @@ impl App {
                 let pad = margin(b - a);
                 return self.show_in_graphs(keys, (a - pad, b + pad));
             }
+            Message::CornerHover(k) => {
+                if self.corner_hover != k {
+                    self.corner_hover = k;
+                    self.graph_cache.clear();
+                    self.map_cache.clear();
+                }
+            }
             Message::CornersOpen(on) => {
                 self.corners_asked = false;
+                self.corner_hover = None;
                 self.corner_draft = on
                     .then(|| self.read_corners())
                     .flatten()
@@ -2798,9 +2818,13 @@ impl App {
         }
     }
 
-    /// The place stepped to, while the laps it was on are shown.
+    /// The place stepped to, while the laps it was on are shown; while a
+    /// corner's line is pointed at in the editor, that corner.
     pub fn focus_shown(&self) -> Option<(f64, f64, &str)> {
         let v = self.view.as_ref()?;
+        if let Some(b) = self.corner_pointed() {
+            return Some((b.from * v.length, b.to * v.length, b.name));
+        }
         self.focus
             .as_ref()
             .filter(|f| f.keys == v.keys)
