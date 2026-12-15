@@ -500,21 +500,17 @@ pub(super) fn shifts_body<'a>(
             )
         )
     };
-    let lines = column![
-        text(match peak {
-            Some(p) => format!("{limiter}　{p}"),
-            None => limiter,
-        })
-        .size(scale::BODY),
-        text(over).size(scale::BODY),
-    ]
-    .spacing(2);
+    // A line a fact, so none breaks inside its brackets.
+    let lines = column![text(limiter).size(scale::BODY)]
+        .push(peak.map(|p| text(p).size(scale::BODY)))
+        .push(text(over).size(scale::BODY))
+        .spacing(2);
     let note = read_as(
         if crossing {
             format!("ギアごとの中央値。普段の幅と逆転点は {} 周から", read.laps)
         } else {
             format!(
-                "ギアごとの中央値。普段の幅は {} 周から。逆転点は出ない",
+                "ギアごとの中央値。普段の幅は {} 周から。逆転点はなし",
                 read.laps
             )
         },
@@ -880,11 +876,12 @@ pub(super) fn tyre_body<'a>(laps: &[vr_lab::tyres::LapTyres], wide: bool) -> Ele
     // The edges of one tyre close enough to read as one.
     .max_width(440);
     // Which laps, by name: the board may show other laps than the tab.
-    let names = laps
+    let mut names = laps
         .iter()
         .map(|l| format!("L{}", l.lap))
-        .collect::<Vec<_>>()
-        .join("・");
+        .collect::<Vec<_>>();
+    names.dedup();
+    let names = names.join("・");
     let note = read_as(
         format!("{names} · コーナーの平均 °C"),
         format!(

@@ -1130,8 +1130,8 @@ impl App {
     }
 
     /// What the driver said in a corner, this run's then the run compared
-    /// with's: `L3 進入 ブレーキ フロントが抜ける`, `前回 L4 頂点 アンダー`.
-    pub fn corner_notes(&self, corner: &str) -> Vec<String> {
+    /// with's: where (`L3 進入`, `前回 L4 頂点`), the tag and the words.
+    pub fn corner_notes(&self, corner: &str) -> Vec<(String, &'static str, String)> {
         let Some(v) = &self.view else {
             return Vec::new();
         };
@@ -1144,12 +1144,7 @@ impl App {
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
                 .join(" ");
-            let what = [n.tag.label(), n.text.as_str()]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
-            format!("{head} {what}")
+            (head, n.tag.label(), n.text.clone())
         };
         let here = |n: &&vr_lab::notes::Note| stretch_at(&v.marks, n.at_m) == Some(corner);
         self.notes

@@ -1218,7 +1218,7 @@ pub(super) fn lap_strips<'a>(
 pub(super) fn lap_legend<'a>(names: &'a [String], colors: &[Color]) -> Element<'a, Message> {
     // One lap has nothing to be read against: say where the others are.
     let alone = (names.len() == 1).then(|| {
-        text("左の周の表で周を足すと差が出ます")
+        text("左で周を追加すると差を表示")
             .size(scale::NOTE)
             .style(muted)
     });

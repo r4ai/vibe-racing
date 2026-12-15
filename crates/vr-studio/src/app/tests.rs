@@ -2930,7 +2930,11 @@ fn the_driver_says_what_the_car_did_where() {
     let phase = |at| vr_lab::notes::phase(at, apex, on);
     assert_eq!(
         app.corner_notes("T4"),
-        [format!("L3 {} オーバー 出口でリアが出る", phase(813.0))]
+        [(
+            format!("L3 {}", phase(813.0)),
+            "オーバー",
+            "出口でリアが出る".to_string()
+        )]
     );
     assert!(app.corner_notes("T5").is_empty());
     app.previous_notes = vec![Note {
@@ -2941,7 +2945,11 @@ fn the_driver_says_what_the_car_did_where() {
     }];
     assert_eq!(
         app.corner_notes("T4")[1],
-        format!("前回 L4 {} アンダー", phase(701.0))
+        (
+            format!("前回 L4 {}", phase(701.0)),
+            "アンダー",
+            String::new()
+        )
     );
     app.previous_notes.clear();
     assert!(

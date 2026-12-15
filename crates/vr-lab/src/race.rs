@@ -210,7 +210,7 @@ pub fn flag_name(f: Flag) -> String {
     match f {
         Flag::Green => "緑旗".into(),
         Flag::Yellow => "黄旗".into(),
-        Flag::YellowWaving => "黄旗（振動）".into(),
+        Flag::YellowWaving => "黄旗（振動表示）".into(),
         Flag::Caution => "セーフティカー".into(),
         Flag::Red => "赤旗".into(),
         Flag::Blue => "青旗".into(),
@@ -879,7 +879,7 @@ pub(crate) mod tests {
             names,
             [
                 "緑旗",
-                "黄旗（振動）",
+                "黄旗（振動表示）",
                 "セーフティカー",
                 "赤旗",
                 "青旗",

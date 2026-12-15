@@ -106,10 +106,17 @@ impl App {
                 ),
                 // A line breaks between the events, never inside one.
                 iced::widget::Row::with_children(marks.into_iter().map(|m| {
-                    text(m)
+                    // A place taken under yellow can cost a penalty.
+                    let warned = m.contains("黄旗中");
+                    let t = text(m)
                         .size(scale::BODY)
                         .wrapping(iced::widget::text::Wrapping::None)
-                        .into()
+                        .color_maybe(warned.then_some(crate::palette::LOSS));
+                    if warned {
+                        tooltip(t, "黄旗中に順位が上がった。ペナルティの対象になりうる").into()
+                    } else {
+                        t.into()
+                    }
                 }))
                 .spacing(12)
                 .width(Fill)

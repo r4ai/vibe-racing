@@ -247,9 +247,20 @@ impl App {
         // What the driver said here, this run and the last.
         let said = self.corner_notes(&z.corner);
         let said = (!said.is_empty()).then(|| {
-            said.into_iter().fold(column![].spacing(2), |c, l| {
-                c.push(text(l).size(scale::BODY))
-            })
+            said.into_iter()
+                .fold(column![].spacing(2), |c, (at, tag, words)| {
+                    // Where, the tag in its colour, then the words, as in the
+                    // graph's list.
+                    c.push(
+                        row![
+                            text(at).size(scale::NOTE).style(muted),
+                            text(tag).size(scale::NOTE).color(crate::palette::COLD),
+                            text(words).size(scale::BODY),
+                        ]
+                        .spacing(8)
+                        .align_y(Center),
+                    )
+                })
         });
         let head = column![head].push(said).spacing(4);
         let detail = column![
@@ -666,7 +677,7 @@ pub(super) fn balance_body<'a>(
     };
     let first = if narrow { 80.0 } else { 110.0 };
     let mut table = column![BANDS.iter().fold(
-        row![text("°/G").size(scale::NOTE).style(muted).width(first)],
+        row![text("アンダー度 °/G").size(scale::NOTE).style(muted).width(first)],
         |r, band| r.push(head(&if band.2.is_finite() {
             format!("{} 〜{:.0}", band.0, band.2)
         } else {
@@ -873,7 +884,7 @@ pub(super) fn corner_turning<'a>(
     };
     let mut table = column![vr_lab::balance::PHASES.iter().fold(
         row![
-            text(format!("°/G（基準 {}）", names.first().map_or("", String::as_str)))
+            text(format!("アンダー度 °/G（基準 {}）", names.first().map_or("", String::as_str)))
                 .size(scale::NOTE)
                 .style(muted)
                 .width(110)
