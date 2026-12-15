@@ -156,6 +156,10 @@ pub struct Usual {
     pub median_rpm: f64,
     pub min_rpm: f64,
     pub max_rpm: f64,
+    /// The middle half of the changes: from the first quarter to the
+    /// third. A change inside it is as usual however far from the median.
+    pub low_rpm: f64,
+    pub high_rpm: f64,
 }
 
 /// The highest revs of a lap.
@@ -219,10 +223,20 @@ impl Shifts {
 }
 
 /// How far from its usual a change up came, rpm: below zero earlier;
-/// `None` within [`SAME_RPM`] or while too few changes tell the usual.
+/// `None` within [`SAME_RPM`], inside the middle half of the changes, or
+/// while too few changes tell the usual.
 pub fn off_usual(rpm: f64, u: &Usual) -> Option<f64> {
     let d = rpm - u.median_rpm;
-    (u.count >= USUAL_COUNT && d.abs() >= SAME_RPM).then_some(d)
+    let inside = (u.low_rpm..=u.high_rpm).contains(&rpm);
+    (u.count >= USUAL_COUNT && d.abs() >= SAME_RPM && !inside).then_some(d)
+}
+
+/// The value a share `p` of the way up sorted `v`, between neighbours.
+fn quantile(v: &[f64], p: f64) -> f64 {
+    let pos = p * (v.len() - 1) as f64;
+    let i = pos.floor() as usize;
+    let next = v[(i + 1).min(v.len() - 1)];
+    v[i] + (next - v[i]) * (pos - i as f64)
 }
 
 fn median(v: &mut [f64]) -> Option<f64> {
@@ -268,12 +282,16 @@ fn usual(traces: &[LapTrace]) -> Vec<Usual> {
         .into_iter()
         .filter_map(|gear| {
             let mut rpm: Vec<f64> = all.iter().filter(|c| c.0 == gear).map(|c| c.1).collect();
+            let median_rpm = median(&mut rpm)?;
+            // `median` sorted them.
             Some(Usual {
                 gear,
                 count: rpm.len(),
-                min_rpm: rpm.iter().copied().fold(f64::INFINITY, f64::min),
-                max_rpm: rpm.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-                median_rpm: median(&mut rpm)?,
+                min_rpm: rpm[0],
+                max_rpm: rpm[rpm.len() - 1],
+                low_rpm: quantile(&rpm, 0.25),
+                high_rpm: quantile(&rpm, 0.75),
+                median_rpm,
             })
         })
         .collect()
@@ -396,13 +414,25 @@ mod tests {
             gear: 3,
             count: USUAL_COUNT,
             median_rpm: 8000.0,
-            min_rpm: 7900.0,
-            max_rpm: 8100.0,
+            min_rpm: 7800.0,
+            max_rpm: 8200.0,
+            low_rpm: 7950.0,
+            high_rpm: 8050.0,
         };
         assert_eq!(off_usual(7850.0, &u), Some(-150.0));
         assert_eq!(off_usual(7851.0, &u), None);
         assert_eq!(off_usual(8150.0, &u), Some(150.0));
         assert_eq!(off_usual(8149.0, &u), None);
+        // Inside a wide middle half, a change far from the median is usual.
+        let wide = Usual {
+            low_rpm: 7800.0,
+            high_rpm: 8200.0,
+            ..u
+        };
+        assert_eq!(off_usual(7800.0, &wide), None);
+        assert_eq!(off_usual(8200.0, &wide), None);
+        assert_eq!(off_usual(7799.0, &wide), Some(-201.0));
+        assert_eq!(off_usual(8201.0, &wide), Some(201.0));
         let few = Usual {
             count: USUAL_COUNT - 1,
             ..u
@@ -470,10 +500,16 @@ mod tests {
                 median_rpm: 4599.0,
                 min_rpm: 4499.0,
                 max_rpm: 4799.0,
+                low_rpm: 4549.0,
+                high_rpm: 4699.0,
             }]
         );
         assert_eq!(median(&mut [1.0, 4.0, 2.0, 3.0]), Some(2.5));
         assert_eq!(median(&mut []), None);
+        assert_eq!(quantile(&[1.0, 2.0, 3.0, 5.0, 9.0], 0.25), 2.0);
+        assert_eq!(quantile(&[1.0, 2.0, 3.0, 5.0, 9.0], 0.75), 5.0);
+        assert_eq!(quantile(&[0.0, 10.0], 0.25), 2.5);
+        assert_eq!(quantile(&[4.0], 0.75), 4.0);
     }
 
     #[test]
@@ -564,6 +600,8 @@ mod tests {
                 median_rpm: 4499.0,
                 min_rpm: 4499.0,
                 max_rpm: 4499.0,
+                low_rpm: 4499.0,
+                high_rpm: 4499.0,
             }]
         );
         // The revs just after, in 3rd: the lowest of the next points.
