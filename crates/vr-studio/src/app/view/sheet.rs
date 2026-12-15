@@ -870,7 +870,11 @@ pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
             format!("{s:.2} s"),
         ));
     }
-    c = c.push(fact("燃料 1 kg".into(), format!("{:.3} s", p.sec_per_kg)));
+    // In litres, as the laps' use is: a litre weighs 0.75 kg.
+    c = c.push(fact(
+        "燃料 1 L".into(),
+        format!("{:.3} s", p.sec_per_kg * vr_lab::pace::FUEL_KG_PER_L),
+    ));
     // The figures above say what was read: under them, what to look at,
     // or the read itself where it asks nothing.
     vr_lab::pace::reads(p)
