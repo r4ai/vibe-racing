@@ -405,6 +405,8 @@ impl SynthSource {
                 continue;
             }
             let target = c.lap_target(&self.cfg, self.t);
+            let was = c.pct;
+            let mut refuelled = false;
             match self.demo.as_mut().filter(|_| c.idx == player_idx) {
                 Some(d) => {
                     let age = f64::from((c.laps_completed - c.stint_start).max(0));
@@ -414,6 +416,8 @@ impl SynthSource {
                     if in_box && d.stopped_on != Some(c.laps_completed) {
                         d.stopped_on = Some(c.laps_completed);
                         d.stop_left = PIT_STOP_S;
+                        // Filled up while it stands, not at the line.
+                        refuelled = true;
                     }
                     let v = d.speed(c.pct, c.on_pit_road());
                     d.stop_left = (d.stop_left - dt).max(0.0);
@@ -423,7 +427,12 @@ impl SynthSource {
                 None => c.pct += dt / target * c.pace_factor(),
             }
             if c.idx == player_idx {
-                self.fuel_l = (self.fuel_l - self.cfg.fuel_per_lap_l * dt / target).max(0.0);
+                // Burnt by the distance run: none standing in the box.
+                let run = c.pct - was;
+                self.fuel_l = (self.fuel_l - self.cfg.fuel_per_lap_l * run).max(0.0);
+                if refuelled {
+                    self.fuel_l = self.cfg.fuel_capacity_l;
+                }
             }
             if c.pct >= 1.0 {
                 c.pct -= 1.0;
@@ -436,7 +445,8 @@ impl SynthSource {
                 c.lap_start_t = self.t;
                 if c.pit_laps.contains(&c.laps_completed) {
                     c.stint_start = c.laps_completed;
-                    if c.idx == player_idx {
+                    // A car with no box to stand in fills up at the line.
+                    if c.idx == player_idx && self.demo.is_none() {
                         self.fuel_l = self.cfg.fuel_capacity_l;
                     }
                 }
@@ -1007,6 +1017,17 @@ mod tests {
         let top = speeds.iter().cloned().fold(0.0, f64::max) * 3.6;
         assert!((240.0..290.0).contains(&top), "{top}");
         assert!(speeds.contains(&0.0), "standing in the box");
+        // Fuel goes by the distance run and comes in the box, standing.
+        let fuel: Vec<f64> = frames.iter().map(|f| me(f).fuel_l.unwrap()).collect();
+        let filled: Vec<usize> = (1..fuel.len()).filter(|&i| fuel[i] > fuel[i - 1]).collect();
+        assert_eq!(filled.len(), 1, "one stop");
+        assert!(speeds[filled[0]] < 0.1, "in the box: {}", speeds[filled[0]]);
+        assert_eq!(fuel[filled[0]], cfg_capacity(&frames));
+        let still = (1..fuel.len()).filter(|&i| speeds[i] == 0.0 && i != filled[0]);
+        assert!(
+            still.into_iter().all(|i| fuel[i] == fuel[i - 1]),
+            "none burnt standing"
+        );
         // Braking and turning happen, with the wheels and the tyres alive.
         assert!(frames.iter().any(|f| me(f).brake.unwrap() > 0.8));
         assert!(
@@ -1033,6 +1054,10 @@ mod tests {
         // The race without the circuit is as before.
         let plain = synth_frames(SynthConfig::default(), Some(5.0));
         assert_eq!(me(plain.last().unwrap()).speed_mps, Some(50.0));
+    }
+
+    fn cfg_capacity(frames: &[Frame]) -> f64 {
+        frames[0].player.as_ref().unwrap().fuel_capacity_l.unwrap()
     }
 
     fn quiet(laps: i32) -> SynthConfig {

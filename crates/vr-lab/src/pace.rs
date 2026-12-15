@@ -201,6 +201,24 @@ fn spreads(used: &[&SheetRow], parts: impl Fn(&SheetRow) -> &[Option<f64>]) -> V
         .collect()
 }
 
+/// Each stint's counted laps put back to its last lap's fuel
+/// ([`stint_pace`]), lap and time: none for a stint under [`MIN_LAPS`].
+pub fn corrected(rows: &[SheetRow]) -> Vec<Vec<(i32, f64)>> {
+    stints(rows)
+        .into_iter()
+        .map(|s| {
+            stint_pace(s)
+                .map(|p| {
+                    p.laps
+                        .iter()
+                        .filter_map(|l| Some((l.lap, l.corrected_s?)))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
 /// One stint in figures, from its laps that count for pace.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Stint {
@@ -450,6 +468,27 @@ mod tests {
             [4]
         );
         assert!(stints(&[]).is_empty());
+    }
+
+    #[test]
+    fn every_stint_is_put_back_to_its_own_fuel() {
+        let mut rows: Vec<SheetRow> = (1..=12).map(|l| row(l, 60.0, Some(2.0))).collect();
+        rows[5].pit = true;
+        rows[5].clean = false;
+        let c = corrected(&rows);
+        assert_eq!(c.len(), 2);
+        let laps = |k: usize| c[k].iter().map(|p| p.0).collect::<Vec<_>>();
+        // The first lap is not pace, nor the stop's.
+        assert_eq!(laps(0), [2, 3, 4, 5]);
+        assert_eq!(laps(1), [7, 8, 9, 10, 11, 12]);
+        // Each at the fuel of its own last lap: the last as it was.
+        assert_eq!(c[0].last(), Some(&(5, 60.0)));
+        assert_eq!(c[1].last(), Some(&(12, 60.0)));
+        // Heavier before: as fast at the last lap's fuel would be quicker.
+        assert_eq!(c[0][0], (2, 59.901));
+        assert_eq!(c[1][0], (7, 59.835));
+        // A stint under the laps it takes is left empty.
+        assert_eq!(corrected(&rows[..3]), vec![Vec::<(i32, f64)>::new()]);
     }
 
     #[test]

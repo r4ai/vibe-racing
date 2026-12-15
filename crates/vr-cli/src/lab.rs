@@ -259,9 +259,12 @@ pub enum LabCmd {
         /// Gives a corner a name: `T3=Eau Rouge`.
         #[arg(long)]
         name: Vec<String>,
-        /// Joins two corners one after the other into the first: `T3+T4`.
+        /// Joins two corners one after the other: `T3+T4` (named `T3-4`).
         #[arg(long)]
         join: Vec<String>,
+        /// Not a corner (a lift on a straight): `T7`.
+        #[arg(long)]
+        drop: Vec<String>,
         /// Reads the corners off this session's best lap again, in place of
         /// those kept (names given are lost).
         #[arg(long)]
@@ -1200,6 +1203,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             session,
             name,
             join,
+            drop,
             again,
         } => {
             use vr_lab::track::Edit;
@@ -1216,6 +1220,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                     .context("--join takes FIRST+NEXT: T3+T4")?;
                 edits.push(Edit::Merge(a.trim().into(), b.trim().into()));
             }
+            edits.extend(drop.iter().map(|d| Edit::Drop(d.trim().into())));
             let r = store.find(&session)?;
             let Some(track) = r.track.clone() else {
                 bail!("{} has no track named", r.id);

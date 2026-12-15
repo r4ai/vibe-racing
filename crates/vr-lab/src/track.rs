@@ -208,9 +208,28 @@ pub fn learn(store: &SessionStore, record: &SessionRecord, lap: &LapData) {
 pub enum Edit {
     /// `T3=Eau Rouge`: the corner gets a name of its own.
     Name(String, String),
-    /// `T3+T4`: two corners one after the other are one, under the first
-    /// one's name (a chicane, an esses).
+    /// `T3+T4`: two corners one after the other are one (a chicane, an
+    /// esses): `T3-4` when both are numbered, else the first one's name.
     Merge(String, String),
+    /// `T7`: not a corner (a lift on a straight): its stretch joins the
+    /// straight.
+    Drop(String),
+}
+
+/// The name of two corners joined: numbered ones keep both numbers, the
+/// way tracks name them (`T3-4`); else the first one's name.
+fn joined(a: &str, b: &str) -> String {
+    let number = |n: &str| {
+        let d = n.strip_prefix('T')?;
+        let first = d.split('-').next()?;
+        let last = d.rsplit('-').next()?;
+        (first.parse::<u32>().is_ok() && last.parse::<u32>().is_ok())
+            .then(|| (first.to_string(), last.to_string()))
+    };
+    match (number(a), number(b)) {
+        (Some((first, _)), Some((_, last))) => format!("T{first}-{last}"),
+        _ => a.to_string(),
+    }
 }
 
 /// The corners with `edit` made; why not when it cannot be.
@@ -240,7 +259,11 @@ pub fn edit(bends: &[Bend], edit: &Edit) -> Result<Vec<Bend>, String> {
                 return Err(format!("{b} does not come right after {a}"));
             }
             out[i].to = out[j].to;
+            out[i].name = tracks::named(&joined(a, b));
             out.remove(j);
+        }
+        Edit::Drop(n) => {
+            out.remove(find(n)?);
         }
     }
     Ok(out)
@@ -402,8 +425,21 @@ mod tests {
         assert!(edit(&all, &p("T1=a\tb")).is_err());
         assert_eq!(
             edit(&all, &p("T2+T3")).unwrap(),
-            [b("T1", 0.1, 0.2), b("T2", 0.25, 0.4)]
+            [b("T1", 0.1, 0.2), b("T2-3", 0.25, 0.4)]
         );
+        // Joined again, the numbers run on; a name keeps its own.
+        assert_eq!(joined("T2-3", "T4"), "T2-4");
+        assert_eq!(joined("T12", "T13-14"), "T12-14");
+        assert_eq!(joined("Paddock", "T2"), "Paddock");
+        assert_eq!(joined("T1", "Paddock"), "T1");
+        assert_eq!(joined("Tx", "T2"), "Tx");
+        assert_eq!(joined("T1-x", "T2"), "T1-x");
+        assert_eq!(joined("T", "T2"), "T");
+        assert_eq!(
+            edit(&all, &Edit::Drop("T2".into())).unwrap(),
+            [b("T1", 0.1, 0.2), b("T3", 0.31, 0.4)]
+        );
+        assert!(edit(&all, &Edit::Drop("T9".into())).is_err());
         assert_eq!(
             edit(&all, &p("T1+T3")).unwrap_err(),
             "T3 does not come right after T1"

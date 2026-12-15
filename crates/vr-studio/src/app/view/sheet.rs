@@ -24,16 +24,12 @@ impl App {
                 .width(w)
                 .align_x(iced::alignment::Horizontal::Right)
         };
-        // Each counted lap at the last lap's fuel, beside its time: the
-        // times the pace is read from.
-        let corrected: Vec<(i32, f64)> = vr_lab::pace::pace(&s.rows)
-            .map(|p| {
-                p.laps
-                    .iter()
-                    .filter_map(|l| Some((l.lap, l.corrected_s?)))
-                    .collect()
-            })
-            .unwrap_or_default();
+        // Each counted lap at its stint's last lap's fuel, beside its time:
+        // the times the pace is read from.
+        let corrected: Vec<(i32, f64)> = vr_lab::pace::corrected(&s.rows)
+            .into_iter()
+            .flatten()
+            .collect();
         let fuel = !corrected.is_empty();
         // The words of the longest tags, a 12 px character each.
         let tag_w = s
@@ -56,11 +52,10 @@ impl App {
                     .width(tag_w)
             }))
             .push(fuel.then(|| {
-                // Put back to the fuel of the last lap counted.
-                let last = corrected.last().map_or(0, |(l, _)| *l);
+                // Put back to the fuel of each stint's last lap counted.
                 tooltip(
                     head("燃料補正", 84.0),
-                    format!("有効周だけ、L{last} の燃料の重さにそろえたタイム（L{last} は補正なしと同じ）。燃料が減って速くなる分を除き、タイヤのたれだけを見るため"),
+                    "有効周だけ、スティントの最後の有効周の燃料の重さにそろえたタイム（その周は補正なしと同じ）。燃料が減って速くなる分を除き、タイヤのたれだけを見るため",
                 )
             }))
             .spacing(8);
@@ -763,7 +758,7 @@ fn stint_head<'a>(k: usize, st: &vr_lab::pace::Stint) -> Element<'a, Message> {
         parts.push(format!("中央値 {}", fmt_lap(m)));
     }
     if let Some(f) = st.fade_s {
-        parts.push(format!("劣化 {f:+.2} 秒/周"));
+        parts.push(format!("タイヤのたれ {f:+.2} s/周"));
     }
     if let Some(l) = st.fuel_l {
         parts.push(format!("消費 {l:.1} L"));
@@ -911,8 +906,9 @@ pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
 pub(super) fn lap_times_legend<'a>(s: &Sheet) -> Element<'a, Message> {
     row![swatch(Color::from_rgb8(0xfa, 0xfa, 0xfa), "タイム")]
         .push(
-            vr_lab::pace::pace(&s.rows)
-                .is_some()
+            vr_lab::pace::corrected(&s.rows)
+                .iter()
+                .any(|c| !c.is_empty())
                 .then(|| swatch(crate::palette::DERIVED, "燃料補正")),
         )
         .push(dot(Color::from_rgb8(0xd4, 0xd4, 0xd8), "除外周"))
@@ -1079,19 +1075,15 @@ pub(super) fn lap_times_chart<'a>(
     height: f32,
 ) -> Option<iced::widget::Canvas<Scatter<'a>, Message>> {
     let [clean, other] = vr_lab::sheet::trend(&s.rows);
-    // The clean laps put back to the last one's fuel: the line the tyres
-    // alone draw.
-    let corrected: Vec<(f64, f64)> = vr_lab::pace::pace(&s.rows)
-        .map(|p| {
-            p.laps
-                .iter()
-                .filter_map(|l| l.corrected_s.map(|c| (f64::from(l.lap), c)))
-                .collect()
-        })
-        .unwrap_or_default();
-    // A line a stint: a stop puts the fuel and the tyres back, so the
-    // times are not joined across it.
-    let mut series: Vec<Vec<(f64, f64)>> = vec![corrected];
+    // The clean laps put back to their stint's last lap's fuel: the line
+    // the tyres alone draw, a line a stint. A stop puts the fuel and the
+    // tyres back, so no line is joined across it.
+    let mut series: Vec<Vec<(f64, f64)>> = vr_lab::pace::corrected(&s.rows)
+        .into_iter()
+        .take(STINT_LINES)
+        .map(|c| c.into_iter().map(|(l, t)| (f64::from(l), t)).collect())
+        .collect();
+    let fuelled = series.len();
     for st in vr_lab::pace::stints(&s.rows) {
         let (first, last) = (st[0].lap, st[st.len() - 1].lap);
         let part: Vec<(f64, f64)> = clean
@@ -1124,23 +1116,21 @@ pub(super) fn lap_times_chart<'a>(
     };
     series.push(other);
     (clean.len() > 1).then(|| {
-        // The fuel-corrected line, then the stints' (the laps left out
-        // after them take the last of these, a step dimmer).
+        // The fuel-corrected lines, then the stints' times (the laps left
+        // out after them take the last of these, a step dimmer).
         const LIGHT: Color = Color::from_rgb8(0xfa, 0xfa, 0xfa);
-        const COLORS: [Color; 9] = [
-            crate::palette::DERIVED,
-            LIGHT,
-            LIGHT,
-            LIGHT,
-            LIGHT,
-            LIGHT,
-            LIGHT,
-            LIGHT,
-            LIGHT,
-        ];
+        const COLORS: [Color; 2 * STINT_LINES + 1] = {
+            let mut c = [LIGHT; 2 * STINT_LINES + 1];
+            let mut k = 0;
+            while k < STINT_LINES {
+                c[k] = crate::palette::DERIVED;
+                k += 1;
+            }
+            c
+        };
         canvas::Canvas::new(Scatter {
             series,
-            colors: &COLORS,
+            colors: &COLORS[STINT_LINES - fuelled..],
             x: ("周".into(), ""),
             y: (String::new(), crate::scatter::LAP),
             same_scale: false,
@@ -1157,6 +1147,9 @@ pub(super) fn lap_times_chart<'a>(
         .height(height)
     })
 }
+
+/// Stints the lap-time chart draws a fuel-corrected line for.
+const STINT_LINES: usize = 8;
 
 #[cfg(test)]
 mod tests {

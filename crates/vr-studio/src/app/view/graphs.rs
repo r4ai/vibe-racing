@@ -481,13 +481,21 @@ impl App {
     /// driver's own names for them: each named in a box, joined to the next
     /// (a chicane), or all read again off the best lap.
     fn corners_read_off(&self, length: f64) -> Element<'_, Message> {
-        let said = text("コーナーは最速周の旋回とブレーキから自動で区切った")
-            .size(scale::NOTE)
-            .style(muted);
+        // The lap they were read off, by name.
+        let best = self
+            .record
+            .as_ref()
+            .and_then(vr_lab::race::best_counted)
+            .map_or_else(String::new, |(l, _)| format!("（L{l}）"));
+        let said = text(format!(
+            "最速周{best}のブレーキと旋回からコーナーを自動で分けています"
+        ))
+        .size(scale::NOTE)
+        .style(muted);
         let (Some(draft), Some(bends)) = (&self.corner_draft, self.read_corners()) else {
             return row![
                 said,
-                button("名前を変える")
+                button("コーナー名を編集")
                     .variant(Variant::Ghost)
                     .size(button::Size::Sm)
                     .on_press(Message::CornersOpen(true)),
@@ -509,13 +517,21 @@ impl App {
                                 .variant(Variant::Ghost)
                                 .size(button::Size::IconSm)
                                 .on_press(Message::CornerJoin(k)),
-                            "次のコーナーとまとめる",
+                            "次のコーナーとつなぐ（シケインなど）",
                         )
                         .into()
                     } else {
                         // The last joins nothing: its box as wide as the rest.
                         Space::new().width(JOIN_W).into()
                     };
+                    // Not a corner: a lift on a straight read as one.
+                    let drop = tooltip(
+                        icon_button(lucide::X)
+                            .variant(Variant::Ghost)
+                            .size(button::Size::IconSm)
+                            .on_press(Message::CornerDrop(k)),
+                        "コーナーではない（直線にする）",
+                    );
                     c.push(
                         row![
                             container(
@@ -532,27 +548,51 @@ impl App {
                                 .align_x(iced::alignment::Horizontal::Right),
                         ]
                         .push(join)
+                        .push(drop)
                         .spacing(8)
                         .align_y(Center),
                     )
                 });
+        // Where the names go: every run of the track from now on.
+        let track = self
+            .record
+            .as_ref()
+            .and_then(|r| r.track.clone())
+            .unwrap_or_default();
+        let scope = text(format!(
+            "{track}（{:.2} km）の全セッションと無線でこの名前を使います",
+            length / 1000.0
+        ))
+        .size(scale::NOTE)
+        .style(muted);
+        // Read again: the names and joins go, so asked once more.
+        let again = if self.corners_asked {
+            button("名前とつなぎを消して作り直す")
+                .variant(Variant::Destructive)
+                .size(button::Size::Sm)
+                .on_press(Message::CornersAgain(true))
+        } else {
+            button("最速周から作り直す")
+                .variant(Variant::Outline)
+                .size(button::Size::Sm)
+                .on_press(Message::CornersAgain(false))
+        };
         column![
             said,
             list,
+            scope,
             row![
                 button("残す")
                     .size(button::Size::Sm)
                     .on_press(Message::CornersName),
-                button("読み直す")
-                    .variant(Variant::Outline)
-                    .size(button::Size::Sm)
-                    .on_press(Message::CornersAgain),
+                again,
                 button("やめる")
                     .variant(Variant::Ghost)
                     .size(button::Size::Sm)
                     .on_press(Message::CornersOpen(false)),
             ]
-            .spacing(8),
+            .spacing(8)
+            .wrap(),
         ]
         .spacing(8)
         .into()

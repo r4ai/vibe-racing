@@ -3511,12 +3511,23 @@ fn the_driver_names_the_corners_read_off_the_track() {
     assert_eq!(app.read_corners().unwrap().len(), n - 1);
     let draft = app.corner_draft.clone().unwrap();
     assert_eq!((draft[0].as_str(), draft.len()), (" Paddock ", n - 1));
+    assert_eq!(draft[1], "T2-3", "an untouched name, the joined one's");
+    // Not a corner: taken out at once.
+    let _ = app.update(Message::CornerDrop(n - 2));
+    let _ = app.update(Message::CornerDrop(n + 5));
+    assert_eq!(app.read_corners().unwrap().len(), n - 2);
+    assert_eq!(app.corner_draft.as_ref().map(Vec::len), Some(n - 2));
     let _ = app.update(Message::CornersName);
     assert_eq!(app.corner_draft, None, "kept and put away");
     let now = app.read_corners().unwrap();
     assert_eq!(
-        (now[0].name, now[1].from, now[1].to),
-        ("Paddock", read[1].from, read[2].to)
+        (now[0].name, now[1].name, now[1].from, now[1].to),
+        ("Paddock", "T2-3", read[1].from, read[2].to)
+    );
+    assert_eq!(
+        now.last().map(|b| b.name),
+        Some(read[n - 2].name),
+        "the last gone"
     );
     let v = app.view.as_ref().unwrap();
     assert!(
@@ -3534,11 +3545,16 @@ fn the_driver_names_the_corners_read_off_the_track() {
     );
     assert!(app.corner_draft.is_some(), "left open to put right");
     // Read again off the best lap: the numbers back.
-    let _ = app.update(Message::CornersAgain);
-    assert_eq!(app.corner_draft, None);
+    // Asked once: nothing gone yet.
+    let _ = app.update(Message::CornersAgain(false));
+    assert!(app.corners_asked && app.corner_draft.is_some());
+    let _ = app.update(Message::CornersAgain(true));
+    assert_eq!((app.corner_draft.clone(), app.corners_asked), (None, false));
     let again = vr_lab::track::again(&store, &store.find(ID).unwrap()).map(|_| ());
     let _ = app.update(Message::CornersChanged(again));
     assert_eq!(app.read_corners().unwrap(), &read[..]);
+    let _ = app.update(Message::CornersOpen(true));
+    let _ = app.update(Message::CornersAgain(false));
     let _ = app.update(Message::CornersOpen(false));
-    assert_eq!(app.corner_draft, None);
+    assert_eq!((app.corner_draft.clone(), app.corners_asked), (None, false));
 }

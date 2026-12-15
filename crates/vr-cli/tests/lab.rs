@@ -505,14 +505,27 @@ T10\t4425–4595 m
     );
     let edited = at(out(
         dir.path(),
-        &["corners", ID, "--name", "T1=Paddock", "--join", "T3+T4"],
+        &[
+            "corners",
+            ID,
+            "--name",
+            "T1=Paddock",
+            "--join",
+            "T3+T4",
+            "--drop",
+            "T9",
+        ],
     ));
     assert!(
-        edited.starts_with("Nowhere Park (4602 m): 9 corners,"),
+        edited.starts_with("Nowhere Park (4602 m): 8 corners,"),
         "{edited}"
     );
     assert!(
-        edited.contains("\nPaddock\t835–1090 m\nT2\t1390–1530 m\nT3\t1630–1960 m\nT5\t"),
+        edited.contains("\nPaddock\t835–1090 m\nT2\t1390–1530 m\nT3-4\t1630–1960 m\nT5\t"),
+        "{edited}"
+    );
+    assert!(
+        edited.ends_with("\nT8\t3510–3640 m\nT10\t4425–4595 m\n"),
         "{edited}"
     );
     // Kept in the file: read the same next time, by every command.

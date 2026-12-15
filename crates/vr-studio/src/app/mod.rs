@@ -643,8 +643,11 @@ pub enum Message {
     CornersName,
     /// Joins a corner read off the track with the one after it.
     CornerJoin(usize),
-    /// Reads the corners off the run's best lap again.
-    CornersAgain,
+    /// Takes a corner read off the track out: not one.
+    CornerDrop(usize),
+    /// Reads the corners off the run's best lap again: asked first
+    /// (`false`), as the names and joins go; then done (`true`).
+    CornersAgain(bool),
     /// The corners as they now are, or why they did not change.
     CornersChanged(Result<(), String>),
     /// A note opened to write, or put away.
@@ -913,6 +916,9 @@ pub struct App {
     pub note_draft: Option<NoteDraft>,
     /// The names of the corners read off the track, as being written.
     pub corner_draft: Option<Vec<String>>,
+    /// Whether reading the corners again was pressed once: the next press
+    /// does it.
+    pub corners_asked: bool,
     /// What is set to try after the open session ([`vr_lab::targets`]).
     pub targets: Vec<String>,
     /// What was set after the run compared with: read against this one.
@@ -1537,6 +1543,7 @@ impl App {
             notes: Vec::new(),
             note_draft: None,
             corner_draft: None,
+            corners_asked: false,
             targets: Vec::new(),
             previous_targets: Vec::new(),
             previous_notes: Vec::new(),
@@ -2014,6 +2021,7 @@ impl App {
                 return self.show_in_graphs(keys, (a - pad, b + pad));
             }
             Message::CornersOpen(on) => {
+                self.corners_asked = false;
                 self.corner_draft = on
                     .then(|| self.read_corners())
                     .flatten()
@@ -2049,22 +2057,39 @@ impl App {
                 };
                 let edit = vr_lab::track::Edit::Merge(a.name.into(), b.name.into());
                 let done = self.change_corners(&[edit]);
-                if let (Ok(()), Some(d)) = (&done, &mut self.corner_draft) {
-                    // The names being written stay; the joined one goes.
+                let now = self.read_corners().and_then(|b| b.get(k)).map(|b| b.name);
+                if let (Ok(()), Some(d), Some(now)) = (&done, &mut self.corner_draft, now) {
+                    // The names being written stay; the joined one goes,
+                    // and an untouched name becomes the joined one's.
+                    if d[k] == a.name {
+                        d[k] = now.to_string();
+                    }
                     d.remove(k + 1);
                 }
                 return self.update(Message::CornersChanged(done));
             }
-            Message::CornersAgain => {
+            Message::CornersAgain(false) => self.corners_asked = true,
+            Message::CornersAgain(true) => {
                 let Some(r) = self.record.clone() else {
                     return Task::none();
                 };
                 self.corner_draft = None;
+                self.corners_asked = false;
                 let store = self.store.clone();
                 return Task::perform(
                     blocking(move || vr_lab::track::again(&store, &r).map(|_| ())),
                     Message::CornersChanged,
                 );
+            }
+            Message::CornerDrop(k) => {
+                let Some(b) = self.read_corners().and_then(|b| b.get(k)) else {
+                    return Task::none();
+                };
+                let done = self.change_corners(&[vr_lab::track::Edit::Drop(b.name.into())]);
+                if let (Ok(()), Some(d)) = (&done, &mut self.corner_draft) {
+                    d.remove(k);
+                }
+                return self.update(Message::CornersChanged(done));
             }
             Message::CornersChanged(Err(e)) => self.error = Some(e),
             Message::CornersChanged(Ok(())) => {
