@@ -267,15 +267,31 @@ fn radians(v: f64, unit: &str) -> f64 {
 }
 
 const SPEED: &[&str] = &["Ground Speed", "Speed", "Vehicle Speed", "Corr Speed"];
-const THROTTLE: &[&str] = &["Throttle Pos", "Throttle", "TPS"];
+const THROTTLE: &[&str] = &["Throttle Pos", "Driver Throttle Pos", "Throttle", "TPS"];
 const BRAKE: &[&str] = &["Brake Pos", "Brake"];
 const CLUTCH: &[&str] = &["Clutch Pos", "Clutch"];
 const GEAR: &[&str] = &["Gear"];
 const RPM: &[&str] = &["Engine RPM", "RPMS", "RPM"];
 const STEER: &[&str] = &["Steered Angle", "SteerAngle", "Steering Angle"];
-const LAT: &[&str] = &["G Force Lat", "G_LAT", "Lateral Acceleration"];
-const LONG: &[&str] = &["G Force Long", "G_LON", "Longitudinal Acceleration"];
-const YAW: &[&str] = &["Yaw Rate", "Gyro Yaw Velocity", "ROTY", "yaw_dps"];
+const LAT: &[&str] = &[
+    "G Force Lat",
+    "G_LAT",
+    "CG Accel Lateral",
+    "Lateral Acceleration",
+];
+const LONG: &[&str] = &[
+    "G Force Long",
+    "G_LON",
+    "CG Accel Longitudinal",
+    "Longitudinal Acceleration",
+];
+const YAW: &[&str] = &[
+    "Yaw Rate",
+    "Chassis Yaw Rate",
+    "Gyro Yaw Velocity",
+    "ROTY",
+    "yaw_dps",
+];
 const SIDEWAYS: &[&str] = &["vel_y_mps"];
 const FUEL: &[&str] = &["Fuel Level", "Fuel"];
 const LAP_DIST: &[&str] = &["Lap Distance", "Lap Dist", "LAP_DISTANCE"];
@@ -330,9 +346,11 @@ impl<'a> WheelChannels<'a> {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             ld.channel(&names)
         };
+        // i2 writes `Tyre Temp FL Outer`; others `Tire Temp Outer FL`.
         let temp = |edge: &str, short: &str| {
             find(vec![
                 format!("Tyre Temp {i2} {edge}"),
+                format!("Tire Temp {edge} {i2}"),
                 format!("{own}_temp_{short}_c"),
             ])
         };
@@ -343,13 +361,15 @@ impl<'a> WheelChannels<'a> {
             ]),
             pressure: find(vec![
                 format!("Tyre Pressure {i2}"),
+                format!("Tire Pressure {i2}"),
                 format!("{own}_pressure_kpa"),
             ]),
             temp: [
                 temp("Outer", "o"),
                 temp("Centre", "m")
                     .or_else(|| temp("Center", "m"))
-                    .or_else(|| find(vec![format!("Tyre Temp {i2}")])),
+                    .or_else(|| temp("Middle", "m"))
+                    .or_else(|| find(vec![format!("Tyre Temp {i2}"), format!("Tire Temp {i2}")])),
                 temp("Inner", "i"),
             ],
             ride: find(vec![format!("Ride Height {i2}"), format!("{own}_ride_mm")]),
@@ -1210,6 +1230,10 @@ mod tests {
                 channel("rr_ride_mm", "mm", 1.0, vec![70.0; 3]),
                 channel("rr_shock_mps", "m/s", 1.0, vec![0.1; 3]),
                 channel("Tyre Temp RL", "C", 1.0, vec![77.0; 3]),
+                // As other loggers name them.
+                channel("Tire Temp Outer FR", "C", 1.0, vec![70.0; 3]),
+                channel("Tire Temp Middle FR", "C", 1.0, vec![75.0; 3]),
+                channel("Tire Pressure FR", "kPa", 1.0, vec![170.0; 3]),
                 channel("vel_y_mps", "m/s", 1.0, vec![1.5; 3]),
                 channel("yaw_dps", "deg/s", 1.0, vec![180.0; 3]),
             ],
@@ -1234,7 +1258,8 @@ mod tests {
             [None, Some(77.0), None],
             "one reading: the middle"
         );
-        assert_eq!(w.rf, Wheel::default());
+        assert_eq!(w.rf.surface_c, [Some(70.0), Some(75.0), None]);
+        assert_eq!(w.rf.pressure_kpa, Some(170.0));
         assert_eq!(car.velocity_y_mps, Some(1.5));
         assert_eq!(car.yaw_rate_rps, Some(std::f64::consts::PI));
         assert!(car.tyres.live);
