@@ -474,3 +474,87 @@ fn lab_commands_print_the_kept_race() {
         "{balance}"
     );
 }
+
+#[test]
+fn corners_read_off_a_track_are_named_joined_and_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = keep(dir.path());
+    let mut r = store.find(ID).unwrap();
+    r.track = Some("Nowhere Park".into());
+    store.save(r).unwrap();
+    let at = |s: String| s.replace(&dir.path().display().to_string(), "<dir>");
+    let first = at(out(dir.path(), &["corners", ID]));
+    assert_eq!(
+        first,
+        "Nowhere Park (4602 m): 10 corners, read off the laps, kept in <dir>/tracks/nowhere-park-4602.tsv
+T1\t835–1090 m
+T2\t1390–1530 m
+T3\t1630–1875 m
+T4\t1875–1960 m
+T5\t2540–2800 m
+T6\t3155–3350 m
+T7\t3350–3505 m
+T8\t3510–3640 m
+T9\t3785–3990 m
+T10\t4425–4595 m
+"
+    );
+    let edited = at(out(
+        dir.path(),
+        &["corners", ID, "--name", "T1=Paddock", "--join", "T3+T4"],
+    ));
+    assert!(
+        edited.starts_with("Nowhere Park (4602 m): 9 corners,"),
+        "{edited}"
+    );
+    assert!(
+        edited.contains("\nPaddock\t835–1090 m\nT2\t1390–1530 m\nT3\t1630–1960 m\nT5\t"),
+        "{edited}"
+    );
+    // Kept in the file: read the same next time, by every command.
+    assert_eq!(at(out(dir.path(), &["corners", ID])), edited);
+    assert!(out(dir.path(), &["sheet", ID]).contains("Paddock"));
+    // Read again: the names given are gone.
+    assert_eq!(at(out(dir.path(), &["corners", ID, "--again"])), first);
+    // A track written in the program is told, never changed.
+    let written = out(dir.path(), &["corners", OLD]);
+    assert!(
+        written.starts_with(
+            "Demo Raceway - GP (4602 m): 10 corners, written in the program\nT1\t851–1077 m\n"
+        ),
+        "{written}"
+    );
+    for args in [["--name", "T1=X"], ["--join", "T1+T2"]] {
+        let o = lab(dir.path(), &["corners", OLD, args[0], args[1]]);
+        assert!(!o.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&o.stderr),
+            "error: the corners of Demo Raceway - GP are written in the program: they are not changed here\n"
+        );
+    }
+    let o = lab(dir.path(), &["corners", OLD, "--again"]);
+    assert!(!o.status.success());
+    for (args, said) in [
+        (
+            ["--name", "T1"],
+            "error: --name takes OLD=NEW: T3=Eau Rouge\n",
+        ),
+        (["--join", "T1"], "error: --join takes FIRST+NEXT: T3+T4\n"),
+        (
+            ["--join", "T1+T3"],
+            "error: T3 does not come right after T1\n",
+        ),
+    ] {
+        let o = lab(dir.path(), &["corners", ID, args[0], args[1]]);
+        assert!(!o.status.success());
+        assert_eq!(String::from_utf8_lossy(&o.stderr), said);
+    }
+    let json: serde_json::Value =
+        serde_json::from_str(&out(dir.path(), &["--format", "json", "corners", ID])).unwrap();
+    assert_eq!(json["read_off"], true);
+    assert_eq!(json["corners"][0]["name"], "T1");
+    assert_eq!(
+        json["corners"][0]["from_m"].as_f64().map(f64::round),
+        Some(835.0)
+    );
+}

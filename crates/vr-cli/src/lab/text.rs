@@ -496,3 +496,21 @@ pub(super) fn brake_text(
     }
     out
 }
+
+pub(super) fn corners_text(c: &vr_lab::track::Corners) -> String {
+    let how = match (&c.file, c.read_off) {
+        (Some(f), _) => format!("read off the laps, kept in {}", f.display()),
+        (None, true) => "read off the laps".to_string(),
+        (None, false) => "written in the program".to_string(),
+    };
+    let mut out = format!(
+        "{} ({:.0} m): {} corners, {how}\n",
+        c.track,
+        c.length_m,
+        c.corners.len()
+    );
+    for k in &c.corners {
+        out += &format!("{}\t{:.0}–{:.0} m\n", k.name, k.from_m, k.to_m);
+    }
+    out
+}

@@ -84,23 +84,32 @@ impl SessionStore {
         if tracks::bends(track, length_m).is_some() {
             return false;
         }
-        let want = tracks::slug(track);
-        let Ok(files) = std::fs::read_dir(self.tracks_dir()) else {
-            return false;
-        };
-        let read = files.flatten().find_map(|f| {
-            let name = f.file_name().to_string_lossy().into_owned();
-            let (s, m) = tracks::of_file(&name)?;
-            if s != want || (m - length_m).abs() >= tracks::SAME_LENGTH_M {
-                return None;
-            }
-            let read = tracks::from_lines(&std::fs::read_to_string(f.path()).ok()?);
-            (!read.is_empty()).then_some(read)
-        });
+        let read = self
+            .corners_file(track, length_m)
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .map(|text| tracks::from_lines(&text))
+            .filter(|r| !r.is_empty());
         read.is_some_and(|r| {
             tracks::learn(track, length_m, &r);
             true
         })
+    }
+
+    /// The file the corners of a track are kept in
+    /// ([`vr_engine::tracks::file_name`]), matched by name and length
+    /// (within [`vr_engine::tracks::SAME_LENGTH_M`]): `None` when none is.
+    pub fn corners_file(&self, track: &str, length_m: f64) -> Option<PathBuf> {
+        use vr_engine::tracks;
+        let want = tracks::slug(track);
+        std::fs::read_dir(self.tracks_dir())
+            .ok()?
+            .flatten()
+            .find(|f| {
+                let name = f.file_name().to_string_lossy().into_owned();
+                tracks::of_file(&name)
+                    .is_some_and(|(s, m)| s == want && (m - length_m).abs() < tracks::SAME_LENGTH_M)
+            })
+            .map(|f| f.path())
     }
 
     /// Ids come from file names, and go back into them.

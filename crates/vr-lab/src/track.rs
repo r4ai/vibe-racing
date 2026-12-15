@@ -198,16 +198,182 @@ pub fn learn(store: &SessionStore, record: &SessionRecord, lap: &LapData) {
     if read.is_empty() {
         return;
     }
-    if let Some(parent) = file.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(&file, to_lines(&read));
+    let _ = keep(&file, &read);
     tracks::learn(track, length, &read);
+}
+
+/// A change the driver makes to the corners read off a track.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Edit {
+    /// `T3=Eau Rouge`: the corner gets a name of its own.
+    Name(String, String),
+    /// `T3+T4`: two corners one after the other are one, under the first
+    /// one's name (a chicane, an esses).
+    Merge(String, String),
+}
+
+/// The corners with `edit` made; why not when it cannot be.
+pub fn edit(bends: &[Bend], edit: &Edit) -> Result<Vec<Bend>, String> {
+    let names = || bends.iter().map(|b| b.name).collect::<Vec<_>>().join(", ");
+    let find = |n: &str| {
+        bends
+            .iter()
+            .position(|b| b.name == n)
+            .ok_or_else(|| format!("no corner {n}: there are {}", names()))
+    };
+    let mut out = bends.to_vec();
+    match edit {
+        Edit::Name(old, new) => {
+            let k = find(old)?;
+            if new.is_empty() || new.contains(['\t', '\n', '\r']) {
+                return Err(format!("{new:?}: a name is one line of text"));
+            }
+            if bends.iter().any(|b| b.name == new && b.name != old) {
+                return Err(format!("{new} is the name of another corner"));
+            }
+            out[k].name = tracks::named(new);
+        }
+        Edit::Merge(a, b) => {
+            let (i, j) = (find(a)?, find(b)?);
+            if j != i + 1 {
+                return Err(format!("{b} does not come right after {a}"));
+            }
+            out[i].to = out[j].to;
+            out.remove(j);
+        }
+    }
+    Ok(out)
+}
+
+/// The corners of a track as `vr lab corners` tells them.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Corners {
+    pub track: String,
+    pub length_m: f64,
+    /// Read off the laps (and kept in `file`), not written in the program.
+    pub read_off: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
+    pub corners: Vec<Corner>,
+}
+
+/// One corner, from where to where on the lap.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Corner {
+    pub name: String,
+    /// Shares of the lap.
+    pub from: f64,
+    pub to: f64,
+    pub from_m: f64,
+    pub to_m: f64,
+}
+
+impl Corners {
+    pub fn new(
+        track: &str,
+        length_m: f64,
+        read_off: bool,
+        file: Option<PathBuf>,
+        bends: &[Bend],
+    ) -> Self {
+        Corners {
+            track: track.to_string(),
+            length_m,
+            read_off,
+            file,
+            corners: bends
+                .iter()
+                .map(|b| Corner {
+                    name: b.name.to_string(),
+                    from: b.from,
+                    to: b.to,
+                    from_m: b.from * length_m,
+                    to_m: b.to * length_m,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Reads the corners of a track off `lap` again, in place of those kept
+/// (`kept`, the file they were in): written to the file for `lap`'s length.
+pub fn read_again(
+    store: &SessionStore,
+    track: &str,
+    lap: &LapData,
+    kept: Option<&Path>,
+) -> std::io::Result<(PathBuf, Vec<Bend>)> {
+    let read = detect(lap);
+    let file = path(store.dir(), track, lap.length_m);
+    if let Some(old) = kept.filter(|k| *k != file) {
+        std::fs::remove_file(old)?;
+    }
+    keep(&file, &read)?;
+    Ok((file, read))
+}
+
+/// Writes the corners to `file`, its folder made when there is none.
+pub fn keep(file: &Path, bends: &[Bend]) -> std::io::Result<()> {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(file, to_lines(bends))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_driver_names_and_joins_corners() {
+        let b = |name, from, to| Bend { name, from, to };
+        let all = [b("T1", 0.1, 0.2), b("T2", 0.25, 0.3), b("T3", 0.31, 0.4)];
+        let p = |s: &str| match s.split_once('=') {
+            Some((a, b)) => Edit::Name(a.into(), b.into()),
+            None => {
+                let (a, b) = s.split_once('+').unwrap();
+                Edit::Merge(a.into(), b.into())
+            }
+        };
+        assert_eq!(
+            edit(&all, &p("T2=La Source")).unwrap(),
+            [
+                b("T1", 0.1, 0.2),
+                b("La Source", 0.25, 0.3),
+                b("T3", 0.31, 0.4)
+            ]
+        );
+        // Its own name again is no change.
+        assert_eq!(edit(&all, &p("T2=T2")).unwrap(), all);
+        assert_eq!(
+            edit(&all, &p("T2=T3")).unwrap_err(),
+            "T3 is the name of another corner"
+        );
+        assert_eq!(
+            edit(&all, &p("T9=X")).unwrap_err(),
+            "no corner T9: there are T1, T2, T3"
+        );
+        assert!(edit(&all, &Edit::Name("T1".into(), String::new())).is_err());
+        assert!(edit(&all, &p("T1=a\tb")).is_err());
+        assert_eq!(
+            edit(&all, &p("T2+T3")).unwrap(),
+            [b("T1", 0.1, 0.2), b("T2", 0.25, 0.4)]
+        );
+        assert_eq!(
+            edit(&all, &p("T1+T3")).unwrap_err(),
+            "T3 does not come right after T1"
+        );
+        assert!(edit(&all, &p("T2+T1")).is_err());
+        let c = Corners::new("X", 1000.0, true, None, &all[..1]);
+        assert_eq!(
+            (
+                c.corners[0].from_m,
+                c.corners[0].to_m,
+                c.corners[0].name.as_str()
+            ),
+            (100.0, 200.0, "T1")
+        );
+    }
 
     #[test]
     fn kept_corners_are_in_the_tracks_folder() {

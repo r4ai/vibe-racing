@@ -249,6 +249,24 @@ pub enum LabCmd {
         /// The other car's number, as the result lists it.
         number: String,
     },
+    /// The corners of a session's track: where each runs on the lap. On a
+    /// track with none written in the program they are read off the best
+    /// lap and kept in `tracks/` of the sessions folder, where they can be
+    /// named, joined, or read again.
+    Corners {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest).
+        session: String,
+        /// Gives a corner a name: `T3=Eau Rouge`.
+        #[arg(long)]
+        name: Vec<String>,
+        /// Joins two corners one after the other into the first: `T3+T4`.
+        #[arg(long)]
+        join: Vec<String>,
+        /// Reads the corners off this session's best lap again, in place of
+        /// those kept (names given are lost).
+        #[arg(long)]
+        again: bool,
+    },
     /// What to try next run, kept with a session a line each; and how
     /// what was set after the run before it went (its corner's mean time
     /// then and now, against the corner's spread).
@@ -1176,6 +1194,66 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                         println!("{t}");
                     }
                 }
+            }
+        }
+        LabCmd::Corners {
+            session,
+            name,
+            join,
+            again,
+        } => {
+            let r = store.find(&session)?;
+            let Some(track) = r.track.clone() else {
+                bail!("{} has no track named", r.id);
+            };
+            let Some((best, _)) = vr_lab::race::best_counted(&r) else {
+                bail!("{} has no lap that counts to read the track off", r.id);
+            };
+            let want = lap::Want::only(&["speed_kmh", "yaw_dps", "throttle_pct"]);
+            let best = lap::load(store, &r.id, best, &want)?;
+            let length = best.length_m;
+            let mut file = store.corners_file(&track, length);
+            use vr_lab::track::Edit;
+            let mut edits = Vec::new();
+            for s in &name {
+                let (a, b) = s
+                    .split_once('=')
+                    .context("--name takes OLD=NEW: T3=Eau Rouge")?;
+                edits.push(Edit::Name(a.trim().into(), b.trim().into()));
+            }
+            for s in &join {
+                let (a, b) = s
+                    .split_once('+')
+                    .context("--join takes FIRST+NEXT: T3+T4")?;
+                edits.push(Edit::Merge(a.trim().into(), b.trim().into()));
+            }
+            let written = file.is_none() && vr_engine::tracks::bends(&track, length).is_some();
+            if written && (again || !edits.is_empty()) {
+                bail!(
+                    "the corners of {track} are written in the program: they are not changed here"
+                );
+            }
+            let mut bends = match &file {
+                Some(f) => vr_lab::track::from_lines(&std::fs::read_to_string(f)?),
+                None => vr_engine::tracks::bends(&track, length)
+                    .map(<[_]>::to_vec)
+                    .unwrap_or_default(),
+            };
+            if again {
+                let (f, read) = vr_lab::track::read_again(store, &track, &best, file.as_deref())?;
+                file = Some(f);
+                bends = read;
+            }
+            for e in &edits {
+                bends = vr_lab::track::edit(&bends, e).map_err(anyhow::Error::msg)?;
+            }
+            if let (Some(f), false) = (&file, edits.is_empty()) {
+                vr_lab::track::keep(f, &bends)?;
+            }
+            let c = vr_lab::track::Corners::new(&track, length, !written, file, &bends);
+            match fmt {
+                Format::Json => crate::out::json(&c)?,
+                Format::Text => print!("{}", corners_text(&c)),
             }
         }
         LabCmd::Rival { session, number } => {

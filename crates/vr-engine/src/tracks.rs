@@ -139,13 +139,31 @@ pub fn to_lines(bends: &[Bend]) -> String {
         .collect()
 }
 
+/// Names given to corners other than [`NUMBERED`], kept once a process.
+static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// A corner's name for as long as the process runs: one of [`NUMBERED`] or
+/// a name the driver gave it, kept once however often it is read.
+pub fn named(name: &str) -> &'static str {
+    if let Some(n) = NUMBERED.iter().find(|n| **n == name) {
+        return n;
+    }
+    let mut all = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(n) = all.iter().find(|n| **n == name) {
+        return n;
+    }
+    let kept: &'static str = Box::leak(name.to_string().into_boxed_str());
+    all.push(kept);
+    kept
+}
+
 /// The corners of [`to_lines`]; a line that does not read is left out.
 pub fn from_lines(text: &str) -> Vec<Bend> {
     text.lines()
         .filter_map(|l| {
             let mut f = l.split('\t');
-            let name = f.next()?;
-            let name = *NUMBERED.iter().find(|n| **n == name)?;
+            let name = f.next().map(str::trim).filter(|n| !n.is_empty())?;
+            let name = named(name);
             let from = f.next()?.parse().ok()?;
             let to = f.next()?.parse().ok()?;
             Some(Bend { name, from, to })
@@ -295,9 +313,15 @@ mod tests {
         assert_eq!(text, "T1\t0.1000\t0.2000\nT2\t0.5500\t0.6250\n");
         assert_eq!(from_lines(&text), b);
         assert_eq!(
-            from_lines("X\t0.1\t0.2\nT3\tx\t0.2\nT4\t0.1\nT5\t0.3\t0.4"),
+            from_lines("\t0.1\t0.2\nT3\tx\t0.2\nT4\t0.1\nT5\t0.3\t0.4\nT6\t0.5\tx"),
             [bend("T5", 0.3, 0.4)]
         );
+        // A name the driver gave, kept once.
+        let given = from_lines("Eau Rouge\t0.1\t0.2\n");
+        assert_eq!(given, [bend("Eau Rouge", 0.1, 0.2)]);
+        assert!(std::ptr::eq(given[0].name, named("Eau Rouge")));
+        assert_eq!(named("T3"), "T3");
+        assert!(!NAMES.lock().unwrap().contains(&"T3"), "numbered: not kept");
         assert_eq!(slug("Lime Rock Park - Classic"), "lime-rock-park-classic");
         assert_eq!(slug("  Lime Rock Park Classic! "), "lime-rock-park-classic");
         assert_eq!(slug("Nürburgring"), "nürburgring");
