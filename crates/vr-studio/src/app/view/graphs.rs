@@ -864,6 +864,48 @@ impl App {
     }
 
     fn paint_legend(&self, v: &View) -> Option<Element<'_, Message>> {
+        if self.paint == Paint::Loss {
+            // What the reds and greens are: the first lap compared against
+            // the reference, stretch by stretch.
+            let Some(lap) = v.names.get(1) else {
+                return Some(
+                    text("周を 2 つ選ぶと区間ごとの差を塗ります")
+                        .size(scale::NOTE)
+                        .style(muted)
+                        .into(),
+                );
+            };
+            let key = |c: Color, t: String| {
+                row![
+                    container(Space::new().width(14).height(8)).style(move |_: &Theme| {
+                        container::Style {
+                            background: Some(c.into()),
+                            ..Default::default()
+                        }
+                    }),
+                    text(t).size(scale::NOTE),
+                ]
+                .spacing(4)
+                .align_y(Center)
+            };
+            return Some(
+                row![
+                    key(palette::LOSS, format!("{lap} が遅い")),
+                    key(palette::GAIN, "速い".into()),
+                    text(format!(
+                        "{} と比べて。濃いほど大きい（{LOSS_FULL_S} s 以上で最も濃い）",
+                        v.names[0]
+                    ))
+                    .size(scale::NOTE)
+                    .style(muted),
+                ]
+                .spacing(12)
+                .align_y(Center)
+                .wrap()
+                .vertical_spacing(4)
+                .into(),
+            );
+        }
         if self.paint == Paint::Slip {
             let kinds = self.slides(v);
             if kinds.is_empty() {

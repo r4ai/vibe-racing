@@ -49,6 +49,9 @@ pub struct Key {
     pub lap: i32,
 }
 
+/// Seconds a stretch loses or gains at which the map paints it fullest.
+pub const LOSS_FULL_S: f64 = 0.05;
+
 /// A lap in the list of the open session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LapRow {
@@ -2988,7 +2991,7 @@ impl App {
             .iter()
             .filter_map(|r| {
                 let d = r.laps.get(1)?.delta_s;
-                let strength = (d.abs() / 0.05).clamp(0.25, 1.0) as f32;
+                let strength = (d.abs() / LOSS_FULL_S).clamp(0.25, 1.0) as f32;
                 let c = palette::gain(d);
                 Some((r.segment.from_m, r.segment.to_m, Color { a: strength, ..c }))
             })
