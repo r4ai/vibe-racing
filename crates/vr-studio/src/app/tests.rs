@@ -757,6 +757,18 @@ fn the_studio_follows_what_the_engineer_does() {
     );
     let _ = app.update(Message::ColumnValues(ID.into(), Err("no".into())));
     assert_eq!(app.error.as_deref(), Some("no"));
+    // Every corner over the counted laps, for this session only; a sheet
+    // read again reads them again.
+    let names: Vec<&str> = sheet.corner_names.iter().map(String::as_str).collect();
+    let spreads = vr_lab::report::spreads(&store, &sheet, &names);
+    assert_eq!(spreads.len(), names.len());
+    let _ = app.update(Message::Spreads("other".into(), spreads.clone()));
+    assert!(app.spreads.is_empty());
+    let _ = app.update(Message::Spreads(ID.into(), spreads.clone()));
+    assert_eq!(app.spreads, spreads);
+    let _ = app.update(Message::Sheet(ID.into(), load_sheet(&app.store, ID)));
+    assert!(app.spreads.is_empty());
+    let _ = app.update(Message::ColumnValues(ID.into(), read(&brake)));
     let _ = app.update(Message::Plot(Plot::Tyres));
     app.columns.push(slow.clone());
     let _ = app.update(Message::RemoveColumn(1));
@@ -785,7 +797,11 @@ fn the_studio_follows_what_the_engineer_does() {
         .push(Column::parse("speed_kmh:min@T99").unwrap());
     let corners = app.sheet.as_ref().unwrap().corner_names.len();
     let again = app.update(Message::Sheet(ID.into(), load_sheet(&app.store, ID)));
-    assert_eq!(again.units(), 1, "brake only; {corners} corners");
+    assert_eq!(
+        again.units(),
+        2,
+        "brake and the spreads only; {corners} corners"
+    );
     app.columns.pop();
     let _ = app.update(Message::RemoveColumn(0));
     app.error = None;

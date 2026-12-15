@@ -249,6 +249,17 @@ pub enum LabCmd {
         /// The other car's number, as the result lists it.
         number: String,
     },
+    /// How alike the laps that count for pace take a corner: where the
+    /// brake goes on, the slowest speed, where the throttle goes back on
+    /// and the corner's time, each as mean ± σ and on the lap fastest
+    /// through it. Every corner of the run sheet, or one.
+    Spread {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest).
+        session: String,
+        /// One corner of the sheet: `T1`.
+        #[arg(long)]
+        corner: Option<String>,
+    },
     /// The corners of a session's track: where each runs on the lap. On a
     /// track with none written in the program they are read off the best
     /// lap and kept in `tracks/` of the sessions folder, where they can be
@@ -1265,6 +1276,23 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             match fmt {
                 Format::Json => crate::out::json(&v)?,
                 Format::Text => print!("{}", rival_text(&v)),
+            }
+        }
+        LabCmd::Spread { session, corner } => {
+            let sheet = vr_lab::sheet::sheet(store, &session)?;
+            if sheet.corner_names.is_empty() {
+                bail!("the track of {} has no corners", sheet.session);
+            }
+            let spreads = match corner {
+                Some(c) => vec![vr_lab::report::corner_spread(store, &sheet, &c)?],
+                None => {
+                    let names: Vec<&str> = sheet.corner_names.iter().map(String::as_str).collect();
+                    vr_lab::report::spreads(store, &sheet, &names)
+                }
+            };
+            match fmt {
+                Format::Json => crate::out::json(&spreads)?,
+                Format::Text => print!("{}", spread_text(&spreads)),
             }
         }
         LabCmd::Targets {

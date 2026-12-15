@@ -229,6 +229,179 @@ pub fn column(store: &SessionStore, sheet: &Sheet, column: &Column) -> Result<Va
     })
 }
 
+/// Where the throttle goes back on in `range` (lap fractions), in metres
+/// from the line, as the exit reads it ([`crate::exit`]): after the brake
+/// comes off (the slowest point without a brake channel), the first point
+/// [`stats::PEDAL_ON_PCT`] over the least throttle from there, kept over
+/// half of that for [`crate::exit::PICKUP_HOLD_S`]. A steady touch held
+/// through the turn is not the pick-up. `None` without the channels or a
+/// pick-up there.
+pub fn pickup(lap: &LapData, range: (f64, f64)) -> Option<f64> {
+    let throttle = lap.channel("throttle_pct")?;
+    let (from, to) = (range.0 * lap.length_m, range.1 * lap.length_m);
+    let rows: Vec<usize> = (0..lap.distance.len())
+        .filter(|&i| {
+            let d = lap.distance[i];
+            d >= from && d <= to && throttle.get(i).is_some_and(|t| t.is_finite())
+        })
+        .collect();
+    let released = match lap.channel("brake_pct") {
+        Some(b) => rows
+            .iter()
+            .rposition(|&i| b.get(i).is_some_and(|b| *b >= stats::PEDAL_ON_PCT))
+            .map_or(0, |k| k + 1),
+        None => {
+            let slowest = figure(lap, "speed_kmh", Stat::MinAt, range)?;
+            rows.iter().position(|&i| lap.distance[i] >= slowest)?
+        }
+    };
+    let rows = rows.get(released..)?;
+    let low = rows
+        .iter()
+        .map(|&i| throttle[i])
+        .fold(f64::INFINITY, f64::min);
+    let on = stats::PEDAL_ON_PCT;
+    rows.iter()
+        .enumerate()
+        .find(|&(k, &i)| {
+            throttle[i] >= low + on
+                && rows[k..]
+                    .iter()
+                    .take_while(|&&j| lap.time[j] - lap.time[i] < crate::exit::PICKUP_HOLD_S)
+                    .all(|&j| throttle[j] > low + on / 2.0)
+        })
+        .map(|(_, &i)| lap.distance[i])
+}
+
+/// A figure over the laps: its mean, its spread (σ, the sample's) and its
+/// value on the lap fastest through the corner.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Spread {
+    pub mean: f64,
+    pub sd: f64,
+    /// On the lap with the corner's best time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best: Option<f64>,
+}
+
+/// The spread of `values` (a figure a lap, the fastest lap's at `best`):
+/// `None` under two values.
+pub fn spread(values: &[Option<f64>], best: Option<usize>) -> Option<Spread> {
+    let v: Vec<f64> = values.iter().flatten().copied().collect();
+    if v.len() < 2 {
+        return None;
+    }
+    let n = v.len() as f64;
+    let mean = v.iter().sum::<f64>() / n;
+    let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
+    Some(Spread {
+        mean,
+        sd,
+        best: best.and_then(|k| values.get(k).copied().flatten()),
+    })
+}
+
+/// A corner of the run sheet over every lap that counts for pace: where
+/// the brake goes on, the slowest speed, where the throttle goes back on
+/// and the corner's time. How alike the laps are, beside the two laps the
+/// corner tab draws.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CornerSpread {
+    pub corner: String,
+    /// Laps read.
+    pub laps: usize,
+    /// The lap fastest through the corner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best_lap: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brake_on_m: Option<Spread>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_kmh: Option<Spread>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pickup_m: Option<Spread>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_s: Option<Spread>,
+}
+
+/// The channels a corner's spread reads.
+pub const SPREAD_CHANNELS: [&str; 3] = ["brake_pct", "speed_kmh", "throttle_pct"];
+
+/// The figures of a corner off one lap: brake on, slowest speed, pick-up.
+pub fn corner_figures(lap: &LapData, range: (f64, f64)) -> [Option<f64>; 3] {
+    [
+        figure(lap, "brake_pct", Stat::OnAt, range),
+        figure(lap, "speed_kmh", Stat::Min, range),
+        pickup(lap, range),
+    ]
+}
+
+/// A lap of a corner: its number, its figures ([`corner_figures`]) and
+/// its time through the corner.
+pub type CornerLap = (i32, [Option<f64>; 3], Option<f64>);
+
+/// [`CornerSpread`] off `laps`, a lap's figures ([`corner_figures`]) and
+/// its time through the corner each.
+pub fn corner_spread_of(corner: &str, laps: &[CornerLap]) -> CornerSpread {
+    let best = laps
+        .iter()
+        .enumerate()
+        .filter_map(|(k, l)| Some((k, l.2?)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(k, _)| k);
+    let column = |j: usize| -> Vec<Option<f64>> { laps.iter().map(|l| l.1[j]).collect() };
+    let times: Vec<Option<f64>> = laps.iter().map(|l| l.2).collect();
+    CornerSpread {
+        corner: corner.to_string(),
+        laps: laps.len(),
+        best_lap: best.map(|k| laps[k].0),
+        brake_on_m: spread(&column(0), best),
+        min_kmh: spread(&column(1), best),
+        pickup_m: spread(&column(2), best),
+        time_s: spread(&times, best),
+    }
+}
+
+/// A corner of the sheet over its laps that count for pace.
+pub fn corner_spread(store: &SessionStore, sheet: &Sheet, corner: &str) -> Result<CornerSpread> {
+    range(sheet, Some(corner))
+        .with_context(|| format!("コーナー {corner} はこのコースにありません"))?;
+    spreads(store, sheet, &[corner])
+        .pop()
+        .with_context(|| format!("コーナー {corner} を読めません"))
+}
+
+/// Each of `corners` (names of the sheet's) over the laps that count for
+/// pace, every lap loaded once; a name the sheet does not have is left
+/// out.
+pub fn spreads(store: &SessionStore, sheet: &Sheet, corners: &[&str]) -> Vec<CornerSpread> {
+    let at: Vec<(usize, &str, (f64, f64))> = corners
+        .iter()
+        .filter_map(|c| {
+            let k = sheet.corner_names.iter().position(|n| n == c)?;
+            Some((k, *c, range(sheet, Some(c))?))
+        })
+        .collect();
+    let want = Want::only(&SPREAD_CHANNELS);
+    let laps: Vec<(&crate::sheet::SheetRow, Option<LapData>)> = sheet
+        .rows
+        .iter()
+        .filter(|r| r.clean)
+        .map(|r| (r, lap::load(store, &sheet.session, r.lap, &want).ok()))
+        .collect();
+    at.iter()
+        .map(|(k, c, range)| {
+            let read: Vec<_> = laps
+                .iter()
+                .map(|(r, d)| {
+                    let figures = d.as_ref().map_or([None; 3], |d| corner_figures(d, *range));
+                    (r.lap, figures, r.corners.get(*k).copied().flatten())
+                })
+                .collect();
+            corner_spread_of(c, &read)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -375,5 +548,65 @@ mod tests {
         std::fs::remove_file(sub.join(FILE)).unwrap();
         std::fs::create_dir(sub.join(FILE)).unwrap();
         assert!(load(&sub).unwrap_err().starts_with("columns.txt: "));
+    }
+
+    #[test]
+    fn the_throttle_comes_back_on_as_the_exit_reads_it() {
+        // A row every 50 m, 0.1 s apart: the hold takes two rows.
+        let mut l = lap();
+        l.distance = (0..9).map(|k| f64::from(k) * 50.0).collect();
+        l.time = (0..9).map(|k| f64::from(k) * 0.1).collect();
+        l.channels.insert(
+            "speed_kmh".into(),
+            vec![200.0, 150.0, 100.0, 80.0, 82.0, 90.0, 110.0, 130.0, 150.0],
+        );
+        l.channels.insert(
+            "brake_pct".into(),
+            vec![0.0, 90.0, 60.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        );
+        // Full at the line, a steady 8 % touch through the turn, a blip to
+        // 14 % that drops back, then on at 300 m.
+        l.channels.insert(
+            "throttle_pct".into(),
+            vec![100.0, 0.0, 0.0, 8.0, 14.0, 8.0, 13.0, 60.0, 100.0],
+        );
+        // From the brake's release (150 m): the least is 8 %, on at
+        // exactly 13 % and kept; the blip at 200 m falls back to 8 %, not
+        // over 10.5.
+        assert_eq!(pickup(&l, (0.0, 1.0)), Some(300.0));
+        // No brake: from the slowest point (150 m), the same.
+        let brake = l.channels.remove("brake_pct").unwrap();
+        assert_eq!(pickup(&l, (0.0, 1.0)), Some(300.0));
+        l.channels.insert("brake_pct".into(), brake);
+        // Braking to the end of the range: nothing after it.
+        assert_eq!(pickup(&l, (0.0, 0.1)), None);
+        l.channels.remove("throttle_pct");
+        assert_eq!(pickup(&l, (0.0, 1.0)), None);
+    }
+
+    #[test]
+    fn a_spread_is_the_mean_the_sample_sigma_and_the_best_laps_value() {
+        let s = spread(&[Some(1.0), None, Some(3.0)], Some(2)).unwrap();
+        assert_eq!((s.mean, s.best), (2.0, Some(3.0)));
+        assert!((s.sd - 2.0_f64.sqrt()).abs() < 1e-12);
+        assert_eq!(spread(&[Some(1.0), Some(3.0)], Some(5)).unwrap().best, None);
+        assert_eq!(spread(&[Some(1.0), None], None), None);
+    }
+
+    #[test]
+    fn a_corner_over_its_laps_names_the_fastest_through_it() {
+        let laps = [
+            (2, [Some(100.0), Some(80.0), Some(200.0)], Some(10.2)),
+            (3, [Some(104.0), Some(84.0), Some(190.0)], Some(10.0)),
+            (4, [None, Some(82.0), None], None),
+        ];
+        let c = corner_spread_of("T1", &laps);
+        assert_eq!((c.laps, c.best_lap), (3, Some(3)));
+        assert_eq!(c.brake_on_m.unwrap().mean, 102.0);
+        assert_eq!(c.brake_on_m.unwrap().best, Some(104.0));
+        assert_eq!(c.min_kmh.unwrap().mean, 82.0);
+        assert_eq!(c.pickup_m.unwrap().best, Some(190.0));
+        assert_eq!(c.time_s.unwrap().best, Some(10.0));
+        assert_eq!(corner_spread_of("T1", &[]).best_lap, None);
     }
 }

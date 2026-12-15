@@ -167,6 +167,33 @@ pub(super) fn rival_text(v: &vr_lab::race::Rival) -> String {
     out
 }
 
+/// A corner a line: the laps read, then each figure as mean ±σ (best:
+/// its value on the lap fastest through the corner).
+pub(super) fn spread_text(spreads: &[vr_lab::report::CornerSpread]) -> String {
+    let mut out = String::new();
+    for c in spreads {
+        let one = |name: &str, s: Option<vr_lab::report::Spread>, digits: usize, unit: &str| {
+            s.map_or(format!("{name} --"), |s| {
+                let best = s
+                    .best
+                    .map_or(String::new(), |b| format!(" (best {b:.digits$})"));
+                format!("{name} {:.digits$} ±{:.digits$} {unit}{best}", s.mean, s.sd)
+            })
+        };
+        let best = c.best_lap.map_or("--".into(), |l| format!("L{l}"));
+        out.push_str(&format!(
+            "{} | {} laps, fastest {best} | {} | {} | {} | {}\n",
+            c.corner,
+            c.laps,
+            one("brake on", c.brake_on_m, 0, "m"),
+            one("min", c.min_kmh, 1, "km/h"),
+            one("pickup", c.pickup_m, 0, "m"),
+            one("time", c.time_s, 3, "s"),
+        ));
+    }
+    out
+}
+
 /// The targets set after a session, numbered; then how those set after
 /// the run before went, a line each.
 pub(super) fn targets_text(

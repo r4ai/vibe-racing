@@ -291,6 +291,13 @@ impl App {
                 column![]
                     .push(compared.then(|| card("どこで失ったか", parts)))
                     .push(card("ブレーキの踏み方", pedal.into()))
+                    .push(
+                        self.spreads
+                            .iter()
+                            .find(|s| s.corner == z.corner)
+                            .and_then(spread_body)
+                            .map(|b| card("全周のばらつき", b)),
+                    )
                     .spacing(8)
                     .width(SIDE),
             ]
@@ -505,6 +512,66 @@ pub(super) fn bias_body<'a>(
 
 /// The pedal and the deceleration of each lap through a stop, from each
 /// lap's own brake point.
+/// A corner over every counted lap: each figure's mean, its spread (σ)
+/// and its value on the lap fastest through it. `None` when no figure has
+/// two laps.
+pub(super) fn spread_body<'a>(c: &vr_lab::report::CornerSpread) -> Option<Element<'a, Message>> {
+    let rows = [
+        ("ブレーキ開始", c.brake_on_m, 0, " m"),
+        ("最低速度", c.min_kmh, 1, " km/h"),
+        ("アクセル踏み始め", c.pickup_m, 0, " m"),
+        ("区間タイム", c.time_s, 3, " s"),
+    ];
+    if rows.iter().all(|r| r.1.is_none()) {
+        return None;
+    }
+    let cell = |t: String| {
+        text(t)
+            .size(scale::BODY)
+            .font(font::mono())
+            .width(Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+    };
+    let head = |t: String| {
+        text(t)
+            .size(scale::NOTE)
+            .style(muted)
+            .width(Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+    };
+    let best = c.best_lap.map_or("最速".into(), |l| format!("最速 L{l}"));
+    let table = rows.into_iter().fold(
+        column![row![
+            Space::new().width(120),
+            head("平均".into()),
+            head("σ".into()),
+            head(best)
+        ]]
+        .spacing(2),
+        |t, (name, s, digits, unit)| {
+            let Some(s) = s else {
+                return t;
+            };
+            t.push(row![
+                text(name).size(scale::BODY).width(120),
+                cell(format!("{:.digits$}{unit}", s.mean)),
+                cell(format!("{:.digits$}", s.sd)),
+                cell(s.best.map_or("--".into(), |b| format!("{b:.digits$}"))),
+            ])
+        },
+    );
+    Some(
+        column![
+            text(format!("有効 {} 周", c.laps))
+                .size(scale::NOTE)
+                .style(muted),
+            table
+        ]
+        .spacing(4)
+        .into(),
+    )
+}
+
 pub(super) fn stop_graph<'a>(
     plot: &'a BrakePlot,
     (names, colors): (&'a [String], &'a [Color]),

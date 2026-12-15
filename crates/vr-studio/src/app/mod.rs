@@ -566,6 +566,8 @@ pub enum Message {
     RemoveColumn(usize),
     /// A column read off the laps of a session's sheet.
     ColumnValues(String, Result<Box<vr_lab::report::Values>, String>),
+    /// Every corner of a session's sheet over its counted laps.
+    Spreads(String, Vec<vr_lab::report::CornerSpread>),
     MathInput(String),
     AddMath,
     RemoveMath(String),
@@ -913,6 +915,9 @@ pub struct App {
     pub column_values: Vec<vr_lab::report::Values>,
     /// The column being picked; `None` when the picker is closed.
     pub column_draft: Option<ColumnDraft>,
+    /// Each corner of the sheet open over its counted laps
+    /// ([`vr_lab::report::corner_spread`]), read after the sheet.
+    pub spreads: Vec<vr_lab::report::CornerSpread>,
     /// What the driver said about the open session ([`vr_lab::notes`]).
     pub notes: Vec<vr_lab::notes::Note>,
     /// A note being written, at the cursor of the graphs.
@@ -1466,6 +1471,23 @@ impl App {
         Some(Message::ShowSlides(vec![key], (from * length, to * length)))
     }
 
+    /// Reads every corner of the sheet open over its counted laps, off the
+    /// interface's thread, each lap loaded once.
+    fn read_spreads(&self) -> Task<Message> {
+        let Some(sheet) = self.sheet.clone() else {
+            return Task::none();
+        };
+        let store = self.store.clone();
+        Task::perform(
+            blocking(move || {
+                let names: Vec<&str> = sheet.corner_names.iter().map(String::as_str).collect();
+                let spreads = vr_lab::report::spreads(&store, &sheet, &names);
+                (sheet.session, spreads)
+            }),
+            |(id, s)| Message::Spreads(id, s),
+        )
+    }
+
     /// Reads a column off the laps of the sheet open, off the interface's
     /// thread.
     fn read_column(&self, c: vr_lab::report::Column) -> Task<Message> {
@@ -1563,6 +1585,7 @@ impl App {
             corner_alone: false,
             columns,
             column_values: Vec::new(),
+            spreads: Vec::new(),
             column_draft: None,
             notes: Vec::new(),
             note_draft: None,
@@ -2264,10 +2287,17 @@ impl App {
                                 .map(|c| self.read_column(c))
                                 .collect();
                             tasks.push(self.measure_targets());
+                            self.spreads.clear();
+                            tasks.push(self.read_spreads());
                             return Task::batch(tasks);
                         }
                         Err(e) => self.error = Some(e),
                     }
+                }
+            }
+            Message::Spreads(id, spreads) => {
+                if self.sheet.as_ref().is_some_and(|s| s.session == id) {
+                    self.spreads = spreads;
                 }
             }
             Message::ColumnDraft(d) => self.column_draft = d,

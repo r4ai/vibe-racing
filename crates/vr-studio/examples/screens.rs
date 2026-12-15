@@ -179,6 +179,13 @@ fn main() {
         id.into(),
         vr_studio::app::load_sheet(&store, id),
     ));
+    // Every corner over the counted laps, as read after the sheet.
+    let sheet = vr_studio::app::load_sheet(&store, id).unwrap();
+    let names: Vec<&str> = sheet.corner_names.iter().map(String::as_str).collect();
+    let _ = app.update(Message::Spreads(
+        id.into(),
+        vr_lab::report::spreads(&store, &sheet, &names),
+    ));
     // Nothing kept for the session: it opens on the starter dashboard.
     let _ = app.update(Message::BoardKept(id.into(), Default::default()));
     settle(&mut app, &store);

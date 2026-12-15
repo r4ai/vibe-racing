@@ -120,6 +120,21 @@ fn lab_commands_print_the_kept_race() {
     let json = out(dir, &["--format", "json", "rival", ID, "2"]);
     assert!(json.contains("\"pace_s\":-0.35"), "{json}");
 
+    // How alike the counted laps take a corner: one counted lap here,
+    // so no spread.
+    assert_eq!(
+        out(dir, &["spread", ID, "--corner", "T1"]),
+        "T1 | 1 laps, fastest L3 | brake on -- | min -- | pickup -- | time --\n"
+    );
+    assert_eq!(
+        out(dir, &["spread", ID]).lines().count(),
+        10,
+        "a line a corner"
+    );
+    let o = lab(dir, &["spread", ID, "--corner", "T99"]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("コーナー T99 はこのコースにありません"));
+
     // What to try next run, set after the older one and read against
     // this one: the corner it names, its mean then and now.
     assert_eq!(out(dir, &["targets", ID]), "no targets\n");
