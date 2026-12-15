@@ -3001,7 +3001,30 @@ fn what_to_try_next_run_is_read_against_it() {
     assert!(app.brief("?").contains("速くなった（ブレーキ 2 m 奥）\n"));
     app.previous_targets.clear();
     assert_eq!(app.measure_targets().units(), 0, "nothing to measure");
-    // The sheet of another session: nothing to read.
+    // How far each corner strays this run, off the open sheet: from
+    // enough laps only.
+    let mut wide = now.clone();
+    wide.rows = (0..6)
+        .map(|k| {
+            let mut r = now.rows[0].clone();
+            r.lap = k + 2;
+            (r.first, r.clean, r.pit) = (false, true, false);
+            r.time_s = Some(90.0 + f64::from(k) * 0.1);
+            r.corners = vec![Some(10.0 + 0.2 * f64::from(k % 2)), Some(9.0)];
+            r
+        })
+        .collect();
+    app.sheet = Some(wide.clone());
+    let spread = app.corner_spread();
+    assert_eq!(spread, vr_lab::pace::corner_spread(&wide.rows));
+    assert!(
+        spread.first().copied().flatten().is_some_and(|s| s > 0.0),
+        "{spread:?}"
+    );
+    app.sheet = None;
+    assert!(app.corner_spread().is_empty());
+    // The sheet of another session: nothing to read, whatever was set.
+    app.previous_targets = vec!["T1 を奥へ".into()];
     now.session = "other".into();
     app.sheet = Some(now);
     assert!(app.follow_ups().is_empty());
