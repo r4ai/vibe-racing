@@ -89,6 +89,16 @@ pub const CHANNELS: [&str; 21] = [
     "fuel_l",
 ];
 
+/// Each wheel's tyre temperature, pressure and hot pressure channels.
+const TEMPS: [&str; 4] = ["lf_temp_m_c", "rf_temp_m_c", "lr_temp_m_c", "rr_temp_m_c"];
+const PRESSURES: [&str; 4] = [
+    "lf_pressure_kpa",
+    "rf_pressure_kpa",
+    "lr_pressure_kpa",
+    "rr_pressure_kpa",
+];
+const HOT: [&str; 4] = ["lf_hot_kpa", "rf_hot_kpa", "lr_hot_kpa", "rr_hot_kpa"];
+
 /// Metres between the points the slides are read on: one, so a point
 /// slid is a metre.
 const SLIDE_STEP_M: f64 = 1.0;
@@ -291,7 +301,7 @@ pub fn row(record: &LapRecord, data: Option<&LapData>, starts: &[f64]) -> SheetR
     let pedals = data.and_then(stats::pedals);
     let tyres_c = data.and_then(|d| {
         let mut out = [0.0; 4];
-        for (o, k) in out.iter_mut().zip(&CHANNELS[3..7]) {
+        for (o, k) in out.iter_mut().zip(TEMPS) {
             // As the tyres tab reads them: in the corners, on track.
             *o = crate::tyres::mean(d, d.channel(k)?)?;
         }
@@ -299,9 +309,9 @@ pub fn row(record: &LapRecord, data: Option<&LapData>, starts: &[f64]) -> SheetR
     });
     let pressures_kpa = data.and_then(|d| {
         let mut out = [0.0; 4];
-        for (k, o) in out.iter_mut().enumerate() {
+        for ((o, pressure), hot) in out.iter_mut().zip(PRESSURES).zip(HOT) {
             let read = |key: &str| crate::tyres::mean(d, d.channel(key)?);
-            *o = read(CHANNELS[7 + k]).or_else(|| read(CHANNELS[11 + k]))?;
+            *o = read(pressure).or_else(|| read(hot))?;
         }
         Some(out)
     });
@@ -583,6 +593,13 @@ mod tests {
             position: None,
             session_time_s: 0.0,
             invalid: false,
+        }
+    }
+
+    #[test]
+    fn every_tyre_channel_read_is_loaded() {
+        for k in TEMPS.iter().chain(&PRESSURES).chain(&HOT) {
+            assert!(CHANNELS.contains(k), "{k}");
         }
     }
 
