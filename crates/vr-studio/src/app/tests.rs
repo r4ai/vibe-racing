@@ -2884,9 +2884,14 @@ fn the_driver_says_what_the_car_did_where() {
     assert_eq!(app.note_marks().len(), 1);
     let _ = app.update(Message::ShowNote(9));
     assert_eq!(app.cursor, Some(300.0), "no such note");
+    // Its lap shown but on another screen: the graphs come up.
+    app.mode = Mode::Board;
+    let _ = app.update(Message::ShowNote(0));
+    assert_eq!(app.mode, Mode::Graphs);
     // Forgotten, one at a time; none left, the file goes.
     let _ = app.update(Message::NoteRemove(9));
-    assert_eq!(app.notes.len(), 3);
+    let _ = app.update(Message::NoteRemove(3));
+    assert_eq!(app.notes.len(), 3, "past the last");
     for _ in 0..3 {
         let _ = app.update(Message::NoteRemove(0));
     }
@@ -2935,6 +2940,7 @@ fn what_to_try_next_run_is_read_against_it() {
             .contains("次の走行の課題（決めたもの）:\n- T9 を奥へ\n- T1 を奥へ\n")
     );
     let _ = app.update(Message::DropTarget(9));
+    let _ = app.update(Message::DropTarget(app.targets.len()));
     let _ = app.update(Message::DropTarget(0));
     assert_eq!(app.targets, ["T1 を奥へ"]);
     let _ = app.update(Message::DropTarget(0));
