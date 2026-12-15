@@ -125,11 +125,19 @@ impl App {
         // The pedal of each lap, the reference first.
         let shapes: Vec<Option<&vr_lab::brake::Shape>> =
             z.laps.iter().map(|l| l.shape.as_ref()).collect();
-        let metric = |name: &str, f: &dyn Fn(&vr_lab::brake::Shape) -> String| {
-            shapes.iter().fold(row![label(name)], |r, s| {
-                r.push(cell(s.map_or("--".into(), f), None))
-            })
-        };
+        // A row's name, with what it means where the name alone is short.
+        let explained =
+            |name: &str, tip: Option<&'static str>, f: &dyn Fn(&vr_lab::brake::Shape) -> String| {
+                let head: Element<'a, Message> = match tip {
+                    Some(t) => tooltip(label(name), t).into(),
+                    None => label(name).into(),
+                };
+                shapes.iter().fold(row![head], |r, s| {
+                    r.push(cell(s.map_or("--".into(), f), None))
+                })
+            };
+        let metric =
+            |name: &str, f: &dyn Fn(&vr_lab::brake::Shape) -> String| explained(name, None, f);
         let opt = |v: Option<f64>, f: &dyn Fn(f64) -> String| v.map_or("--".into(), f);
         let r0 = shapes.first().copied().flatten();
         let pedal = column![]
@@ -144,7 +152,7 @@ impl App {
                     )
                 })
             }))
-            .push(metric("踏み始め", &|s| match r0 {
+            .push(explained("踏み始め", Some("基準と 1 m 以上違う周は基準との差"), &|s| match r0 {
                 Some(r) if (s.onset_m - r.onset_m).abs() >= 1.0 => {
                     let d = s.onset_m - r.onset_m;
                     format!("{:.0} m {}", d.abs(), if d < 0.0 { "早い" } else { "遅い" })
@@ -172,7 +180,7 @@ impl App {
                     .flatten()
                     .any(|s| s.front_slip_m.unwrap_or(0.0) + s.rear_slip_m.unwrap_or(0.0) >= 0.5)
                     .then(|| {
-                        metric("限界 前/後", &|s| match (s.front_slip_m, s.rear_slip_m) {
+                        explained("限界 前/後", Some("ブレーキ中にフロント／リアの車輪が限界のスリップ（ABS が効く域）だった距離"), &|s| match (s.front_slip_m, s.rear_slip_m) {
                             (None, None) => "--".into(),
                             (f, r) => format!("{:.0}/{:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
                         })
@@ -184,13 +192,13 @@ impl App {
                     .flatten()
                     .any(|s| s.front_lock_m.unwrap_or(0.0) + s.rear_lock_m.unwrap_or(0.0) >= 0.5)
                     .then(|| {
-                        metric("ロック 前/後", &|s| match (s.front_lock_m, s.rear_lock_m) {
+                        explained("ロック 前/後", Some("フロント／リアの車輪がロックした距離"), &|s| match (s.front_lock_m, s.rear_lock_m) {
                             (None, None) => "--".into(),
                             (f, r) => format!("{:.0}/{:.0} m", f.unwrap_or(0.0), r.unwrap_or(0.0)),
                         })
                     }),
             )
-            .push(metric("回頭（ヨー/舵角）", &|s| {
+            .push(explained("回頭（ヨー/舵角）", Some("ピークから頂点までの、舵角 1° あたりのヨーレート（°/s）。低いほど同じ舵で曲がらない（アンダー）"), &|s| {
                 opt(s.turn, &|t| format!("{t:.2}"))
             }))
             .spacing(2);

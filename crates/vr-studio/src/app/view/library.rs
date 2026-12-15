@@ -76,10 +76,19 @@ impl App {
             head("車", W[1]),
             head("種類", W[2]),
             head("周", W[3]).align_x(iced::alignment::Horizontal::Right),
-            head("ベスト", W[4]).align_x(iced::alignment::Horizontal::Right),
-            head("平均", W[5]).align_x(iced::alignment::Horizontal::Right),
+            tooltip(
+                head("ベスト", W[4]).align_x(iced::alignment::Horizontal::Right),
+                "有効周の最速（1 周目・ピット・旗・インシデント・無効の周を除く）",
+            ),
+            tooltip(
+                head("平均", W[5]).align_x(iced::alignment::Horizontal::Right),
+                "有効周の平均",
+            ),
             head("タグ", 260.0),
-            head("容量", W[6]).align_x(iced::alignment::Horizontal::Right),
+            tooltip(
+                head("容量", W[6]).align_x(iced::alignment::Horizontal::Right),
+                "記録とテレメトリがディスクで占める大きさ",
+            ),
         ]
         .spacing(16)
         .padding([6, 20]);
