@@ -613,27 +613,33 @@ pub fn runs_like(store: &SessionStore, r: &SessionRecord) -> Vec<SessionRecord> 
 
 /// The gaps to the car ahead and the car behind over the race, as runs of
 /// (lap, seconds): whether the player closed on the one and pulled away
-/// from the other. A run ends where the position changes, as the car
-/// ahead or behind is another one then, and where a lap has no gap.
+/// from the other. A run ends where the car ahead or behind is another
+/// one (by its name, else by the player's position changing), and where a
+/// lap has no gap.
 pub fn gaps(log: &[LapLog]) -> [Vec<Vec<(f64, f64)>>; 2] {
-    let along = |gap: fn(&LapLog) -> Option<f64>| {
+    type Side = fn(&LapLog) -> (Option<f64>, Option<&str>);
+    let along = |side: Side| {
         let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
-        // The position of the lap before, where it had a gap.
-        let mut before: Option<Option<u32>> = None;
+        // Who was there on the lap before, where it had a gap.
+        let mut before = None;
         for l in log {
-            let Some(g) = gap(l) else {
+            let (Some(g), who) = side(l) else {
                 before = None;
                 continue;
             };
+            let now = Some((l.position, who));
             match runs.last_mut() {
-                Some(run) if before == Some(l.position) => run.push((f64::from(l.lap), g)),
+                Some(run) if before == now => run.push((f64::from(l.lap), g)),
                 _ => runs.push(vec![(f64::from(l.lap), g)]),
             }
-            before = Some(l.position);
+            before = now;
         }
         runs
     };
-    [along(|l| l.ahead_s), along(|l| l.behind_s)]
+    [
+        along(|l| (l.ahead_s, l.ahead.as_deref())),
+        along(|l| (l.behind_s, l.behind.as_deref())),
+    ]
 }
 
 /// A control turned in the car, for a person: `ブレーキバランス 56.5 → 56.0 %`.
@@ -1218,6 +1224,18 @@ pub(crate) mod tests {
         assert_eq!(
             gaps(&log)[1],
             [vec![(2.0, 0.5)], vec![(3.0, 0.75)], vec![(5.0, 0.25)]]
+        );
+        // In the same place, another car ahead: the cars in front swapped.
+        log[3].ahead = Some("#7 X".into());
+        log[4].ahead = Some("#7 X".into());
+        log[4].behind = Some("#9 Y".into());
+        assert_eq!(
+            gaps(&log)[0],
+            [
+                vec![(1.0, 1.5), (2.0, 1.25)],
+                vec![(3.0, 2.0)],
+                vec![(4.0, 1.0), (5.0, 0.5)]
+            ]
         );
     }
 
