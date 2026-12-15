@@ -67,6 +67,8 @@ pub fn name(key: &str) -> String {
         "lat_g" => "G Force Lat",
         "long_g" => "G Force Long",
         "fuel_l" => "Fuel Level",
+        "gps_lat_deg" => "GPS Latitude",
+        "gps_long_deg" => "GPS Longitude",
         _ => key,
     };
     cut(known, 32)
@@ -81,6 +83,22 @@ pub fn unit(key: &str) -> String {
         u => u,
     };
     cut(u, 12)
+}
+
+/// Metres of a degree of latitude.
+const M_PER_DEG: f64 = 111_320.0;
+
+/// The line driven as GPS channels, for i2's track map: the start at 0°
+/// north 0° east, a metre north a metre's worth of latitude. A lap with
+/// no line driven is left as it is.
+pub fn with_position(lap: &mut LapData) {
+    if lap.x.len() != lap.len() || lap.y.len() != lap.len() {
+        return;
+    }
+    let deg = |v: &[f64]| v.iter().map(|m| m / M_PER_DEG).collect();
+    let (lat, long) = (deg(&lap.y), deg(&lap.x));
+    lap.channels.insert("gps_lat_deg".into(), lat);
+    lap.channels.insert("gps_long_deg".into(), long);
 }
 
 /// The first `bytes` of the ASCII in `s`.
@@ -180,10 +198,11 @@ pub fn sample(laps: &[LapData], hz: u16) -> (Vec<Channel>, Vec<(i32, f64)>) {
 /// A kept session's laps as a log.
 pub fn session(store: &SessionStore, id: &str, hz: u16) -> Result<Log> {
     let record = store.find(id)?;
-    let laps: Vec<LapData> = lap::laps(store, &record.id)?
+    let mut laps: Vec<LapData> = lap::laps(store, &record.id)?
         .into_iter()
         .map(|n| lap::load(store, &record.id, n, &Want::default()))
         .collect::<Result<_>>()?;
+    laps.iter_mut().for_each(with_position);
     let (channels, laps) = sample(&laps, hz);
     let head = Head {
         driver: record
@@ -375,6 +394,8 @@ mod tests {
             ("lat_g", "G Force Lat"),
             ("long_g", "G Force Long"),
             ("fuel_l", "Fuel Level"),
+            ("gps_lat_deg", "GPS Latitude"),
+            ("gps_long_deg", "GPS Longitude"),
         ];
         for (key, i2) in known {
             assert_eq!(name(key), i2);
@@ -386,6 +407,28 @@ mod tests {
         assert_eq!(unit("lf_temp_m_c"), "C");
         assert_eq!(unit("speed_kmh"), "km/h");
         assert_eq!(cut("速度abc", 2), "ab");
+    }
+
+    #[test]
+    fn the_line_driven_becomes_gps() {
+        let mut l = lap(1, vec![0.0, 1.0], vec![0.0, 1.0], vec![1.0, 1.0]);
+        let before = l.clone();
+        with_position(&mut l);
+        assert_eq!(l, before, "no line driven");
+        l.x = vec![0.0, 111_320.0];
+        l.y = vec![-55_660.0, 0.0];
+        with_position(&mut l);
+        assert_eq!(l.channels["gps_long_deg"], [0.0, 1.0]);
+        assert_eq!(l.channels["gps_lat_deg"], [-0.5, 0.0]);
+        let mut short = before.clone();
+        short.x = vec![0.0];
+        short.y = vec![0.0, 1.0];
+        with_position(&mut short);
+        assert!(!short.channels.contains_key("gps_lat_deg"));
+        short.x = vec![0.0, 1.0];
+        short.y = vec![0.0];
+        with_position(&mut short);
+        assert!(!short.channels.contains_key("gps_lat_deg"));
     }
 
     #[test]
