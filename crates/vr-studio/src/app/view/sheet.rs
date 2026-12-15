@@ -1048,6 +1048,7 @@ pub(super) fn figure_chart<'a>(
             dashed: if figure.by_wheel { 2..4 } else { 0..0 },
             // A wheel's name at its line's end.
             ends: if figure.by_wheel { &WHEEL_NAMES } else { &[] },
+            starts: Vec::new(),
             cache,
         })
         .width(Fill)
@@ -1127,9 +1128,10 @@ pub(super) fn lap_times_chart<'a>(
             joined,
             from_zero: false,
             band: None,
-            span: None,
+            span: crate::scatter::least_span(crate::scatter::LAP),
             dashed: 0..0,
             ends: &[],
+            starts: Vec::new(),
             cache,
         })
         .width(Fill)

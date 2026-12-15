@@ -217,6 +217,24 @@ impl App {
                 runs.resize(RUNS, Vec::new());
                 runs
             };
+            // Who each run was to, over its first point.
+            let names =
+                |runs: &[Vec<(f64, f64)>], who: fn(&vr_lab::race::LapLog) -> &Option<String>| {
+                    let mut n: Vec<String> = runs
+                        .iter()
+                        .take(RUNS)
+                        .map(|r| {
+                            r.first()
+                                .and_then(|(lap, _)| log.iter().find(|l| f64::from(l.lap) == *lap))
+                                .and_then(|l| who(l).clone())
+                                .unwrap_or_default()
+                        })
+                        .collect();
+                    n.resize(RUNS, String::new());
+                    n
+                };
+            let mut starts = names(&ahead, |l| &l.ahead);
+            starts.extend(names(&behind, |l| &l.behind));
             let mut series = fit(ahead);
             series.extend(fit(behind));
             // The car compared with: behind it (+) or ahead (−) at each line.
@@ -244,6 +262,7 @@ impl App {
                     span: None,
                     dashed: 0..0,
                     ends: &[],
+                    starts,
                     cache: &self.gaps_cache,
                 })
                 .width(Fill)

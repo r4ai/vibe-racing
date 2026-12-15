@@ -38,6 +38,9 @@ pub struct Scatter<'a> {
     /// Names written at the last point of the first joined series, with
     /// the value there ("右後 92"): the line reads without the legend.
     pub ends: &'a [&'a str],
+    /// Names written above the first point of each series where given:
+    /// who a run of the gaps was to.
+    pub starts: Vec<String>,
     pub cache: &'a Cache,
 }
 
@@ -171,6 +174,8 @@ pub fn least_span(unit: &str) -> Option<f64> {
         "m" | "kPa" => Some(5.0),
         "km/h" | "°C" | "%" => Some(2.0),
         "L" => Some(0.1),
+        // Laps a second apart fill the chart; a tenth of noise does not.
+        LAP => Some(1.0),
         _ => None,
     }
 }
@@ -367,6 +372,25 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                     }
                 }
             }
+            // The names over the first points, each in its line's color.
+            for (i, name) in self.starts.iter().enumerate() {
+                let Some(s) = self.series.get(i).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                if name.is_empty() {
+                    continue;
+                }
+                let p = place(a, b, s[0]);
+                // On the side the line leaves free: under a line going up.
+                let up = s.get(1).is_some_and(|n| place(a, b, *n).y < p.y);
+                let y = if up { p.y + 4.0 } else { p.y - 16.0 };
+                f.fill_text(paint::text(
+                    name.clone(),
+                    Point::new(p.x + 6.0, y.clamp(a.y, a.y + a.height - 14.0)),
+                    self.colors.get(i).copied().unwrap_or(t.foreground),
+                    crate::scale::TICK,
+                ));
+            }
             // The names at the lines' ends, each in its line's color.
             let last: Vec<(usize, (f64, f64))> = self
                 .ends
@@ -433,7 +457,7 @@ mod tests {
         assert_eq!(at_least((10.0, 20.0), Some(5.0)), (10.0, 20.0));
         assert_eq!(at_least((1.0, 1.0), None), (1.0, 1.0));
         assert_eq!(
-            ["m", "kPa", "km/h", "°C", "%", "L", "s", ""].map(least_span),
+            ["m", "kPa", "km/h", "°C", "%", "L", LAP, "s", ""].map(least_span),
             [
                 Some(5.0),
                 Some(5.0),
@@ -441,6 +465,7 @@ mod tests {
                 Some(2.0),
                 Some(2.0),
                 Some(0.1),
+                Some(1.0),
                 None,
                 None
             ]

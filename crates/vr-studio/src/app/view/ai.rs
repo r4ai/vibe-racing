@@ -847,6 +847,7 @@ impl App {
                         span: None,
                         dashed: 0..0,
                         ends: &[],
+                        starts: Vec::new(),
                         cache: &p.cache,
                     })
                     .width(Fill)

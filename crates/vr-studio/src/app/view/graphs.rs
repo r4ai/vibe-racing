@@ -285,6 +285,7 @@ impl App {
             span: None,
             dashed: 0..0,
             ends: &[],
+            starts: Vec::new(),
             cache: &self.scatter_cache,
         };
         let mut legend = row![].spacing(12);
