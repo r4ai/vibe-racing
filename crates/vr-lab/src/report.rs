@@ -154,17 +154,26 @@ pub struct Values {
     pub laps: Vec<(i32, Option<f64>)>,
 }
 
+/// The rows of a lap over `range` of its length (lap fractions, both
+/// ends in) where `values` is known.
+fn rows_in<'a>(
+    lap: &'a LapData,
+    values: &'a [f64],
+    range: (f64, f64),
+) -> impl Iterator<Item = usize> + 'a {
+    let (from, to) = (range.0 * lap.length_m, range.1 * lap.length_m);
+    (0..lap.distance.len()).filter(move |&i| {
+        let d = lap.distance[i];
+        d >= from && d <= to && values.get(i).is_some_and(|v| v.is_finite())
+    })
+}
+
 /// The figure of a lap over `range` of its length (lap fractions); none
 /// where the lap has no sample of the channel there.
 pub fn figure(lap: &LapData, channel: &str, stat: Stat, range: (f64, f64)) -> Option<f64> {
     let values = lap.channel(channel)?;
-    let (from, to) = (range.0 * lap.length_m, range.1 * lap.length_m);
-    let inside: Vec<(f64, f64)> = lap
-        .distance
-        .iter()
-        .zip(values)
-        .filter(|(d, v)| **d >= from && **d <= to && v.is_finite())
-        .map(|(d, v)| (*d, *v))
+    let inside: Vec<(f64, f64)> = rows_in(lap, values, range)
+        .map(|i| (lap.distance[i], values[i]))
         .collect();
     let values: Vec<f64> = inside.iter().map(|(_, v)| *v).collect();
     match stat {
@@ -238,13 +247,7 @@ pub fn column(store: &SessionStore, sheet: &Sheet, column: &Column) -> Result<Va
 /// pick-up there.
 pub fn pickup(lap: &LapData, range: (f64, f64)) -> Option<f64> {
     let throttle = lap.channel("throttle_pct")?;
-    let (from, to) = (range.0 * lap.length_m, range.1 * lap.length_m);
-    let rows: Vec<usize> = (0..lap.distance.len())
-        .filter(|&i| {
-            let d = lap.distance[i];
-            d >= from && d <= to && throttle.get(i).is_some_and(|t| t.is_finite())
-        })
-        .collect();
+    let rows: Vec<usize> = rows_in(lap, throttle, range).collect();
     let released = match lap.channel("brake_pct") {
         Some(b) => rows
             .iter()
@@ -552,10 +555,11 @@ mod tests {
 
     #[test]
     fn the_throttle_comes_back_on_as_the_exit_reads_it() {
-        // A row every 50 m, 0.1 s apart: the hold takes two rows.
+        // A row every 50 m, 0.1 s apart, 300 m at 0 s: the hold takes two
+        // rows, the third exactly the hold after.
         let mut l = lap();
         l.distance = (0..9).map(|k| f64::from(k) * 50.0).collect();
-        l.time = (0..9).map(|k| f64::from(k) * 0.1).collect();
+        l.time = (0..9).map(|k| f64::from(k - 6) * 0.1).collect();
         l.channels.insert(
             "speed_kmh".into(),
             vec![200.0, 150.0, 100.0, 80.0, 82.0, 90.0, 110.0, 130.0, 150.0],
@@ -565,21 +569,34 @@ mod tests {
             vec![0.0, 90.0, 60.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         );
         // Full at the line, a steady 8 % touch through the turn, a blip to
-        // 14 % that drops back, then on at 300 m.
+        // 14 % that drops back to 10 %, then on at 300 m.
+        let set = |l: &mut LapData, k: usize, v: f64| {
+            l.channels.get_mut("throttle_pct").unwrap()[k] = v;
+        };
         l.channels.insert(
             "throttle_pct".into(),
-            vec![100.0, 0.0, 0.0, 8.0, 14.0, 8.0, 13.0, 60.0, 100.0],
+            vec![100.0, 0.0, 0.0, 8.0, 14.0, 10.0, 13.0, 60.0, 100.0],
         );
         // From the brake's release (150 m): the least is 8 %, on at
-        // exactly 13 % and kept; the blip at 200 m falls back to 8 %, not
+        // exactly 13 % and kept; the blip at 200 m falls back to 10 %, not
         // over 10.5.
         assert_eq!(pickup(&l, (0.0, 1.0)), Some(300.0));
-        // No brake: from the slowest point (150 m), the same.
-        let brake = l.channels.remove("brake_pct").unwrap();
+        // Dropping back exactly the hold after: held long enough.
+        set(&mut l, 8, 9.0);
         assert_eq!(pickup(&l, (0.0, 1.0)), Some(300.0));
-        l.channels.insert("brake_pct".into(), brake);
+        set(&mut l, 8, 100.0);
+        // The brake on at exactly 5 % at 300 m: from after it.
+        l.channels.get_mut("brake_pct").unwrap()[6] = 5.0;
+        assert_eq!(pickup(&l, (0.0, 1.0)), Some(400.0));
+        l.channels.get_mut("brake_pct").unwrap()[6] = 0.0;
         // Braking to the end of the range: nothing after it.
         assert_eq!(pickup(&l, (0.0, 0.1)), None);
+        // No brake: from the slowest point (150 m), its own throttle in.
+        let brake = l.channels.remove("brake_pct").unwrap();
+        assert_eq!(pickup(&l, (0.0, 1.0)), Some(300.0));
+        set(&mut l, 3, 2.0);
+        assert_eq!(pickup(&l, (0.0, 1.0)), Some(200.0));
+        l.channels.insert("brake_pct".into(), brake);
         l.channels.remove("throttle_pct");
         assert_eq!(pickup(&l, (0.0, 1.0)), None);
     }
