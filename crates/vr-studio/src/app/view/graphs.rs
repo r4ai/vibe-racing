@@ -157,8 +157,7 @@ impl App {
             };
             // Pit and invalid laps say so in place of the gap to the best.
             // Grey as in the run sheet: not one the bests are of.
-            let counted =
-                !(l.pit || l.invalid || l.first || !l.clean || (i > 0 && self.laps[i - 1].pit));
+            let counted = l.clean;
             let note = if l.pit {
                 "ピット".to_string()
             } else if l.invalid {
