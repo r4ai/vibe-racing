@@ -665,6 +665,8 @@ pub const MIN_LOSS_S: f64 = 0.01;
 pub const SAME_S: f64 = 0.03;
 pub const SAME_M: f64 = 5.0;
 pub const SAME_G: f64 = 0.03;
+/// Peaks of the pedal this close are the same press.
+pub const SAME_PCT: f64 = 1.0;
 
 /// What a lap says where its pedal is the reference's.
 pub const SAME_PEDAL: &str = "踏み方は基準と同じ。差は速度かライン";
@@ -708,6 +710,12 @@ pub fn advice(z: &Zone, lap: usize) -> Option<Advice> {
             s.hold_s, r.hold_s, r.hold_s
         ),
         "保持" => match (s.hold_decel_g, r.hold_decel_g) {
+            (Some(a), Some(b)) if a < b - SAME_G && s.peak_pct < r.peak_pct - SAME_PCT => {
+                format!(
+                    "保持中の減速 {a:.2} G（基準 {b:.2} G）。ピークも {:.0} %（基準 {:.0} %）と弱い: {:.0} % まで踏む",
+                    s.peak_pct, r.peak_pct, r.peak_pct
+                )
+            }
             (Some(a), Some(b)) if a < b - SAME_G => format!(
                 "保持中の減速 {a:.2} G（基準 {b:.2} G）。踏力は同じ: 進入の速度かラインの差"
             ),
@@ -1464,6 +1472,24 @@ mod tests {
         );
         assert_eq!(
             said(part(2), shaped(|s| s.hold_decel_g = Some(1.969))),
+            "保持中の減速 1.97 G（基準 2.00 G）。踏力は同じ: 進入の速度かラインの差"
+        );
+        // A peak a little under the reference's is the reason, not the line.
+        let weak = |pct| {
+            said(
+                part(2),
+                shaped(|s| {
+                    s.hold_decel_g = Some(1.969);
+                    s.peak_pct = pct;
+                }),
+            )
+        };
+        assert_eq!(
+            weak(98.9),
+            "保持中の減速 1.97 G（基準 2.00 G）。ピークも 99 %（基準 100 %）と弱い: 100 % まで踏む"
+        );
+        assert_eq!(
+            weak(99.0),
             "保持中の減速 1.97 G（基準 2.00 G）。踏力は同じ: 進入の速度かラインの差"
         );
         assert_eq!(
