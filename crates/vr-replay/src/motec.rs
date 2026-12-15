@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use vr_core::{
     Capabilities, CarState, CarTelemetry, Flag, Frame, PlayerTelemetry, Poll, SessionKind,
-    SessionPhase, SessionState, SourceError, TelemetrySource, TrackInfo, TrackSurface,
+    SessionPhase, SessionState, SourceError, TelemetrySource, TrackInfo, TrackSurface, Tyre, Tyres,
+    Wheel, Wheels,
 };
 
 /// The id the sessions read from a log carry.
@@ -274,10 +275,113 @@ const RPM: &[&str] = &["Engine RPM", "RPMS", "RPM"];
 const STEER: &[&str] = &["Steered Angle", "SteerAngle", "Steering Angle"];
 const LAT: &[&str] = &["G Force Lat", "G_LAT", "Lateral Acceleration"];
 const LONG: &[&str] = &["G Force Long", "G_LON", "Longitudinal Acceleration"];
-const YAW: &[&str] = &["Yaw Rate", "Gyro Yaw Velocity", "ROTY"];
+const YAW: &[&str] = &["Yaw Rate", "Gyro Yaw Velocity", "ROTY", "yaw_dps"];
+const SIDEWAYS: &[&str] = &["vel_y_mps"];
 const FUEL: &[&str] = &["Fuel Level", "Fuel"];
 const LAP_DIST: &[&str] = &["Lap Distance", "Lap Dist", "LAP_DISTANCE"];
 const LAP_NO: &[&str] = &["Lap Number", "LAP_NUMBER"];
+
+/// The wheels: i2's name for each and the prefix of this tool's own
+/// channels (a log written by `vr lab motec`).
+const WHEELS: [(&str, &str); 4] = [("FL", "lf"), ("FR", "rf"), ("RL", "lr"), ("RR", "rr")];
+
+/// Kilopascals from a pressure in `unit` (psi, bar or kPa).
+fn kpa(v: f64, unit: &str) -> f64 {
+    match unit.to_ascii_lowercase().as_str() {
+        "psi" => v * 6.894_757,
+        "bar" => v * 100.0,
+        _ => v,
+    }
+}
+
+/// Metres (or metres a second) from millimetres, unless it says metres.
+fn from_mm(v: f64, unit: &str) -> f64 {
+    let u = unit.to_ascii_lowercase();
+    if u.starts_with('m') && !u.starts_with("mm") {
+        v
+    } else {
+        v / 1000.0
+    }
+}
+
+/// One wheel's channels in a log, by any of their names.
+struct WheelChannels<'a> {
+    speed: Option<&'a LdChannel>,
+    pressure: Option<&'a LdChannel>,
+    /// Outer, middle, inner.
+    temp: [Option<&'a LdChannel>; 3],
+    ride: Option<&'a LdChannel>,
+    shock: Option<&'a LdChannel>,
+}
+
+impl<'a> WheelChannels<'a> {
+    fn of(ld: &'a Ld, (i2, own): (&str, &str)) -> Self {
+        let find = |names: Vec<String>| {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            ld.channel(&names)
+        };
+        let temp = |edge: &str, short: &str| {
+            find(vec![
+                format!("Tyre Temp {i2} {edge}"),
+                format!("{own}_temp_{short}_c"),
+            ])
+        };
+        Self {
+            speed: find(vec![
+                format!("Wheel Speed {i2}"),
+                format!("{own}_speed_kmh"),
+            ]),
+            pressure: find(vec![
+                format!("Tyre Pressure {i2}"),
+                format!("{own}_pressure_kpa"),
+            ]),
+            temp: [
+                temp("Outer", "o"),
+                temp("Centre", "m")
+                    .or_else(|| temp("Center", "m"))
+                    .or_else(|| find(vec![format!("Tyre Temp {i2}")])),
+                temp("Inner", "i"),
+            ],
+            ride: find(vec![format!("Ride Height {i2}"), format!("{own}_ride_mm")]),
+            shock: find(vec![
+                format!("Damper Velocity {i2}"),
+                format!("Damper Vel {i2}"),
+                format!("{own}_shock_mps"),
+            ]),
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.speed.is_some()
+            || self.pressure.is_some()
+            || self.temp.iter().any(Option::is_some)
+            || self.ride.is_some()
+            || self.shock.is_some()
+    }
+
+    /// The wheel and its tyre at `t`.
+    fn at(&self, t: f64) -> (Wheel, Tyre) {
+        let read = |c: Option<&LdChannel>, f: fn(f64, &str) -> f64| {
+            c.and_then(|c| at(Some(c), t).map(|v| f(v, &c.unit)))
+        };
+        let temp = self.temp.map(|c| at(c, t));
+        let pressure = read(self.pressure, kpa);
+        let wheel = Wheel {
+            speed_mps: read(self.speed, mps),
+            pressure_kpa: pressure,
+            surface_c: temp,
+            ride_height_m: read(self.ride, from_mm),
+            shock_mps: read(self.shock, from_mm),
+            ..Wheel::default()
+        };
+        let tyre = Tyre {
+            hot_kpa: pressure,
+            temp_c: temp,
+            ..Tyre::default()
+        };
+        (wheel, tyre)
+    }
+}
 
 /// Where each lap of a log ends (seconds): its beacons, else where its lap
 /// number goes up; the end of the log closes the last.
@@ -390,6 +494,8 @@ impl MotecSource {
             let (dx, dy) = ((x1 - x0) * y0.to_radians().cos(), y1 - y0);
             (dx.abs() + dy.abs() > 0.0).then(|| dy.atan2(dx))
         };
+        let wheels = WHEELS.map(|w| WheelChannels::of(ld, w));
+        let has_wheels = wheels.iter().any(WheelChannels::any);
         let mut frames = VecDeque::with_capacity(n);
         let mut last_heading: Option<f64> = None;
         for (i, &t) in times.iter().enumerate() {
@@ -484,6 +590,24 @@ impl MotecSource {
                             .and_then(|a| at(Some(a), t).map(|g| accel(g, &a.unit))),
                         yaw_rate_rps: yaw,
                         velocity_x_mps: v,
+                        velocity_y_mps: c(SIDEWAYS)
+                            .and_then(|s| at(Some(s), t).map(|v| mps(v, &s.unit))),
+                        wheels: has_wheels.then(|| {
+                            let [lf, rf, lr, rr] = wheels.each_ref().map(|w| w.at(t).0);
+                            Wheels { lf, rf, lr, rr }
+                        }),
+                        tyres: if has_wheels {
+                            let [lf, rf, lr, rr] = wheels.each_ref().map(|w| w.at(t).1);
+                            Tyres {
+                                lf,
+                                rf,
+                                lr,
+                                rr,
+                                live: true,
+                            }
+                        } else {
+                            Tyres::default()
+                        },
                         ..Default::default()
                     },
                     ..Default::default()
@@ -1024,5 +1148,70 @@ mod tests {
             .as_millis() as i64;
         assert_eq!(f[0].timestamp_ms, ms);
         assert!(MotecSource::open(&dir.path().join("none.ld"), 10.0).is_err());
+    }
+
+    #[test]
+    fn the_wheels_are_read_by_i2_s_names_or_this_tool_s() {
+        assert_eq!(kpa(2.0, "bar"), 200.0);
+        assert_eq!(kpa(10.0, "psi"), 68.94757);
+        assert_eq!(kpa(180.0, "kPa"), 180.0);
+        assert_eq!(from_mm(50.0, "mm"), 0.05);
+        assert_eq!(from_mm(50.0, "mm/s"), 0.05);
+        assert_eq!(from_mm(0.05, "m"), 0.05);
+        assert_eq!(from_mm(0.05, "M/S"), 0.05);
+        assert_eq!(from_mm(50.0, ""), 0.05);
+        let ld = Ld {
+            channels: vec![
+                channel("Ground Speed", "km/h", 1.0, vec![36.0; 3]),
+                channel("Wheel Speed FL", "km/h", 1.0, vec![36.0; 3]),
+                channel("Tyre Pressure FL", "psi", 1.0, vec![10.0; 3]),
+                channel("Tyre Temp FL Outer", "C", 1.0, vec![80.0; 3]),
+                channel("Tyre Temp FL Center", "C", 1.0, vec![85.0; 3]),
+                channel("Tyre Temp FL Inner", "C", 1.0, vec![90.0; 3]),
+                channel("Ride Height FL", "mm", 1.0, vec![50.0; 3]),
+                channel("Damper Vel FL", "mm/s", 1.0, vec![-20.0; 3]),
+                // As `vr lab motec` writes them.
+                channel("rr_speed_kmh", "km/h", 1.0, vec![72.0; 3]),
+                channel("rr_pressure_kpa", "kPa", 1.0, vec![190.0; 3]),
+                channel("rr_temp_m_c", "C", 1.0, vec![88.0; 3]),
+                channel("rr_ride_mm", "mm", 1.0, vec![70.0; 3]),
+                channel("rr_shock_mps", "m/s", 1.0, vec![0.1; 3]),
+                channel("Tyre Temp RL", "C", 1.0, vec![77.0; 3]),
+                channel("vel_y_mps", "m/s", 1.0, vec![1.5; 3]),
+                channel("yaw_dps", "deg/s", 1.0, vec![180.0; 3]),
+            ],
+            ..Ld::default()
+        };
+        let f = drain(MotecSource::of(&ld, &[], 1.0, 0));
+        let car = &f[0].player.as_ref().unwrap().car;
+        let w = car.wheels.as_ref().unwrap();
+        assert_eq!(w.lf.speed_mps, Some(10.0));
+        assert_eq!(w.lf.pressure_kpa, Some(68.94757));
+        assert_eq!(w.lf.surface_c, [Some(80.0), Some(85.0), Some(90.0)]);
+        assert_eq!(w.lf.ride_height_m, Some(0.05));
+        assert_eq!(w.lf.shock_mps, Some(-0.02));
+        assert_eq!(w.rr.speed_mps, Some(20.0));
+        assert_eq!(w.rr.pressure_kpa, Some(190.0));
+        assert_eq!(w.rr.surface_c, [None, Some(88.0), None]);
+        assert_eq!(w.rr.ride_height_m, Some(0.07));
+        assert_eq!(w.rr.shock_mps, Some(0.1));
+        assert_eq!(
+            w.lr.surface_c,
+            [None, Some(77.0), None],
+            "one reading: the middle"
+        );
+        assert_eq!(w.rf, Wheel::default());
+        assert_eq!(car.velocity_y_mps, Some(1.5));
+        assert_eq!(car.yaw_rate_rps, Some(std::f64::consts::PI));
+        assert!(car.tyres.live);
+        assert_eq!(car.tyres.lf.hot_kpa, Some(68.94757));
+        assert_eq!(car.tyres.lf.temp_c, [Some(80.0), Some(85.0), Some(90.0)]);
+        assert_eq!(car.tyres.rr.temp_c[1], Some(88.0));
+        // A log with no wheel channels tells nothing of them.
+        let (bare, beacons) = laps_log(1, 0.0);
+        let f = drain(MotecSource::of(&bare, &beacons, 10.0, 0));
+        let car = &f[0].player.as_ref().unwrap().car;
+        assert!(car.wheels.is_none());
+        assert_eq!(car.tyres, Tyres::default());
     }
 }
