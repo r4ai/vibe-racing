@@ -11,6 +11,39 @@ pub struct BrakePlot {
     pub grid: Vec<f64>,
     pub brake: Vec<Vec<f64>>,
     pub decel: Vec<Vec<f64>>,
+    /// The same over the metres of the track, where the laps line up by
+    /// place (as i2 overlays them) and not by their own brake point.
+    pub along: Option<Box<BrakePlot>>,
+}
+
+/// Metres drawn before a stop's or an exit's own stretch on the track.
+pub const ALONG_BEFORE_M: f64 = 30.0;
+
+/// A channel of a plot and how its values are turned to be drawn.
+pub type Read = (&'static str, fn(f64) -> f64);
+
+/// Each lap's `key` over the metres `from`..`to` of `o` (with
+/// [`ALONG_BEFORE_M`] before), changed by `f`; the grid in metres.
+pub fn along(o: &Overlay, (from, to): (f64, f64), keys: [Read; 2]) -> BrakePlot {
+    let at: Vec<usize> = (0..o.grid.len())
+        .filter(|&i| o.grid[i] >= from - ALONG_BEFORE_M && o.grid[i] <= to)
+        .collect();
+    let read = |(key, f): Read| -> Vec<Vec<f64>> {
+        o.laps
+            .iter()
+            .map(|l| {
+                at.iter()
+                    .map(|&i| l.channels.get(key).map_or(f64::NAN, |v| f(v[i])))
+                    .collect()
+            })
+            .collect()
+    };
+    BrakePlot {
+        grid: at.iter().map(|&i| o.grid[i]).collect(),
+        brake: read(keys[0]),
+        decel: read(keys[1]),
+        along: None,
+    }
 }
 
 /// Seconds between two points of a brake plot.
@@ -107,6 +140,11 @@ pub fn exit_plot(o: &Overlay, e: &vr_lab::exit::Exit) -> BrakePlot {
         grid,
         brake: throttle,
         decel: speed,
+        along: Some(Box::new(along(
+            o,
+            (e.from_m, e.to_m),
+            [("throttle_pct", |v| v), ("speed_kmh", |v| v)],
+        ))),
     }
 }
 
@@ -207,5 +245,14 @@ pub fn brake_plot(o: &Overlay, z: &vr_lab::brake::Zone) -> BrakePlot {
         brake.push(read("brake_pct"));
         decel.push(read("long_g").into_iter().map(|g| -g).collect());
     }
-    BrakePlot { grid, brake, decel }
+    BrakePlot {
+        grid,
+        brake,
+        decel,
+        along: Some(Box::new(along(
+            o,
+            (z.from_m, z.to_m),
+            [("brake_pct", |v| v), ("long_g", |g| -g)],
+        ))),
+    }
 }

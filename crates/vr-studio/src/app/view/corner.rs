@@ -108,7 +108,7 @@ impl App {
             &self.brake_cache,
             Box::new(Message::BrakeGraph),
             420.0,
-            BRAKE_STRIPS,
+            (BRAKE_STRIPS, self.corner_along),
         );
 
         let parts = stop_losses(z, &v.names);
@@ -233,7 +233,7 @@ impl App {
                         &self.exit_cache,
                         Box::new(|_| Message::BrakeGraph(Interaction::Reset)),
                         260.0,
-                        EXIT_STRIPS,
+                        (EXIT_STRIPS, self.corner_along),
                     ))
                     .width(Fill),
                     column![]
@@ -273,7 +273,17 @@ impl App {
         let head = column![head].push(said).spacing(4);
         let detail = column![
             head,
-            section("ブレーキ"),
+            row![
+                section("ブレーキ"),
+                Space::new().width(Fill),
+                // Each lap from its own brake point shows the pedal's shape;
+                // over the track, where on the track it happens.
+                toggle_group(&[self.corner_along], Message::CornerAlong)
+                    .size(shadcn_iced::toggle::Size::Sm)
+                    .label(false, "踏み始めから")
+                    .label(true, "コース上の位置"),
+            ]
+            .align_y(Center),
             // The traces with their figures beside them, as a worksheet
             // keeps a channel report by its graph.
             row![
@@ -502,8 +512,18 @@ pub(super) fn stop_graph<'a>(
     cache: &'a Cache,
     on: Box<dyn Fn(Interaction) -> Message + 'a>,
     height: f32,
-    labels: [(&'static str, &'static str); 2],
+    (labels, along): ([(&'static str, &'static str); 2], bool),
 ) -> Element<'a, Message> {
+    // Over the metres, where the laps line up by place: the pedal is no
+    // longer from its own start.
+    let (plot, labels, time) = match plot.along.as_deref().filter(|_| along) {
+        Some(a) => (
+            a,
+            labels.map(|(l, u)| (l, u.split('（').next().unwrap_or(u))),
+            None,
+        ),
+        None => (plot, labels, Some(plot.grid.as_slice())),
+    };
     let strip = |label: &str, unit: &'static str, series: &'a Vec<Vec<f64>>, range| Strip {
         label: label.into(),
         unit,
@@ -540,7 +560,7 @@ pub(super) fn stop_graph<'a>(
         notes: Vec::new(),
         cache,
         on,
-        time: Some(&plot.grid),
+        time,
     };
     canvas::Canvas::new(graph).width(Fill).height(height).into()
 }

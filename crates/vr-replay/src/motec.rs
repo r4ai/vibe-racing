@@ -169,7 +169,6 @@ pub fn read_ld(b: &[u8]) -> Result<Ld, SourceError> {
         driver: text_at(b, 158, 64),
         vehicle: text_at(b, 222, 64),
         venue: text_at(b, 350, 64),
-        channels: Vec::new(),
         ..Ld::default()
     };
     let mut at = u32_at(b, 8)? as usize;

@@ -581,6 +581,9 @@ pub enum Message {
     CornerColumns(bool),
     /// The corners of the run sheet as time lost to their best.
     CornerGaps(bool),
+    /// The corner tab's traces over the metres of the track, not the time
+    /// from each lap's own brake point or pickup.
+    CornerAlong(bool),
     /// The corners of the run sheet alone, entry to exit.
     CornerAlone(bool),
     /// Graphs against the reference lap's time, not distance.
@@ -869,6 +872,7 @@ pub struct App {
     pub plot: Plot,
     pub corner_columns: bool,
     pub corner_gaps: bool,
+    pub corner_along: bool,
     pub corner_alone: bool,
     /// Columns added to the run sheet, kept from session to session.
     pub columns: Vec<vr_lab::report::Column>,
@@ -1477,6 +1481,7 @@ impl App {
             plot: Plot::default(),
             corner_columns: false,
             corner_gaps: false,
+            corner_along: false,
             corner_alone: false,
             columns,
             column_values: Vec::new(),
@@ -2134,6 +2139,13 @@ impl App {
             Message::ByLoss(on) => self.by_loss = on,
             Message::CornerColumns(on) => self.corner_columns = on,
             Message::CornerGaps(on) => self.corner_gaps = on,
+            Message::CornerAlong(on) => {
+                // The cursor was read on the other axis.
+                self.corner_along = on;
+                self.brake_cursor = None;
+                self.brake_cache.clear();
+                self.exit_cache.clear();
+            }
             Message::CornerAlone(on) => self.corner_alone = on,
             Message::Plot(p) => {
                 self.plot = p;

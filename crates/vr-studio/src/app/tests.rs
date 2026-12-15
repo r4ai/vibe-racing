@@ -207,6 +207,39 @@ fn the_brake_tab_shows_a_stop_and_opens_from_an_answer() {
     assert!(plot.brake[0][0] < vr_lab::stats::PEDAL_ON_PCT);
     assert!(plot.decel[0][zero + 10] > 0.5, "deceleration is positive");
     assert_eq!(plot.grid.len(), plot.brake[1].len());
+    // Over the track: the metres of the stop, with some before it, a
+    // value a metre; the deceleration the long G turned over.
+    let along = plot.along.as_deref().unwrap();
+    assert!(along.along.is_none());
+    assert_eq!(
+        along.grid.first(),
+        Some(&(z.from_m - ALONG_BEFORE_M).ceil())
+    );
+    assert_eq!(along.grid.last(), Some(&z.to_m.floor()));
+    assert!(along.grid.windows(2).all(|w| w[1] - w[0] == 1.0));
+    assert_eq!((along.brake.len(), along.decel.len()), (2, 2));
+    assert!(
+        along
+            .brake
+            .iter()
+            .chain(&along.decel)
+            .all(|l| l.len() == along.grid.len())
+    );
+    let peak = |v: &[f64]| v.iter().copied().fold(f64::MIN, f64::max);
+    assert!(peak(&along.brake[0]) > 90.0, "{}", peak(&along.brake[0]));
+    assert!(peak(&along.decel[0]) > 1.0, "decelerating is positive");
+    assert!(
+        along.brake[0][0] < vr_lab::stats::PEDAL_ON_PCT,
+        "off before"
+    );
+    // Switched to it, the pointer read on the time goes.
+    app.brake_cursor = Some(0.5);
+    let _ = app.update(Message::CornerAlong(true));
+    assert!(app.corner_along);
+    assert_eq!(app.brake_cursor, None);
+    let _ = app.update(Message::CornerAlong(false));
+    assert!(!app.corner_along);
+    let v = app.view.as_ref().unwrap();
     // A corner it cannot find shows the stop lost most in.
     let worst = pick_stop(&v.brakes, &v.rows, None).unwrap();
     assert_eq!(pick_stop(&v.brakes, &v.rows, Some("nope")), Some(worst));
@@ -260,6 +293,11 @@ fn the_brake_tab_shows_a_stop_and_opens_from_an_answer() {
     assert!((eplot.grid[0] + PLOT_BEFORE).abs() < 1e-9);
     assert!(eplot.brake.iter().all(|t| t.len() == n));
     assert!((eplot.grid[n - 1] - ((n - 1) as f64 * PLOT_DT - PLOT_BEFORE)).abs() < 1e-9);
+    let out = eplot.along.as_deref().unwrap();
+    assert_eq!(out.grid.first(), Some(&(e.from_m - ALONG_BEFORE_M).ceil()));
+    assert_eq!(out.grid.last(), Some(&e.to_m.floor()));
+    assert!(out.decel[0].iter().all(|k| *k > 30.0), "the speed, in km/h");
+    assert!(peak(&out.brake[0]) > 90.0, "full throttle out of it");
     // The exit after a stop is the one that starts where the stop ends,
     // in the same corner: one of the corner's elsewhere is not it.
     let mut elsewhere = v.exits.clone();
