@@ -266,14 +266,14 @@ pub fn stint_figures(rows: &[SheetRow]) -> Vec<Stint> {
 }
 
 /// What a stop cost on the clock: its in-lap and out-lap against two laps
-/// at the median pace of the stint it ended. `None` when either lap has no
-/// time or the stint counted no lap.
+/// at the median pace of the stint it ended, or of the stint after it when
+/// that one counted no lap. `None` when either lap has no time or neither
+/// stint counted a lap.
 pub fn stop_lost_s(rows: &[SheetRow], stop: &crate::race::Stop) -> Option<f64> {
     let time = |lap: i32| rows.iter().find(|r| r.lap == lap)?.time_s;
-    let pace = stint_figures(rows)
-        .into_iter()
-        .find(|s| s.last_lap == stop.in_lap)?
-        .median_s?;
+    let stints = stint_figures(rows);
+    let k = stints.iter().position(|s| s.last_lap == stop.in_lap)?;
+    let pace = stints[k].median_s.or_else(|| stints.get(k + 1)?.median_s)?;
     Some(time(stop.in_lap)? + time(stop.out_lap?)? - 2.0 * pace)
 }
 
@@ -588,6 +588,15 @@ mod tests {
             lost_s: None,
         };
         assert_eq!(stop_lost_s(&rows, &stop), Some(80.0 + 75.0 - 121.0));
+        // No lap counted before it: the pace of the stint after (lap 7,
+        // 60.0 s).
+        let mut first = rows.clone();
+        for r in &mut first[..4] {
+            r.clean = false;
+        }
+        assert_eq!(stop_lost_s(&first, &stop), Some(80.0 + 75.0 - 120.0));
+        first[6].clean = false;
+        assert_eq!(stop_lost_s(&first, &stop), None);
         // No out-lap yet, or no time on it: not known.
         rows[5].time_s = None;
         assert_eq!(stop_lost_s(&rows, &stop), None);

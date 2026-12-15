@@ -15,11 +15,17 @@ fn keep(dir: &std::path::Path) -> (SessionStore, String) {
 
 /// `laps` laps of the demo race kept in `dir`; the session's id.
 fn keep_laps(dir: &std::path::Path, laps: i32) -> (SessionStore, String) {
+    keep_with(dir, laps, None)
+}
+
+/// `laps` laps of the demo race kept in `dir`, the player stopping in the
+/// pits on `pit`; the session's id.
+fn keep_with(dir: &std::path::Path, laps: i32, pit: Option<i32>) -> (SessionStore, String) {
     let store = SessionStore::new(dir);
     let cfg = SynthConfig {
         laps: laps + 1,
         cars: 2,
-        player_pit_lap: None,
+        player_pit_lap: pit,
         ..SynthConfig::demo()
     };
     let mut state = RaceState::new("synthetic", SourceKind::Synthetic, Capabilities::ALL);
@@ -436,4 +442,19 @@ fn corners_kept_for_a_track_are_changed_and_read_again_off_a_lap() {
         assert!(e.contains("written in the program"), "{e}");
     }
     assert_eq!(track::kept_from(&store, "Demo Raceway - GP", len), None);
+}
+
+#[test]
+fn a_stop_on_the_sheet_says_what_it_cost() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = keep_with(dir.path(), 6, Some(3));
+    let s = vr_lab::sheet::sheet(&store, &id).unwrap();
+    assert_eq!(s.stops.len(), 1, "{:?}", s.stops);
+    let stop = &s.stops[0];
+    // Lap 2 had an incident: the stint before counts none, so the stint
+    // after sets the pace.
+    let lost = stop.lost_s.expect("in and out laps timed");
+    assert_eq!(Some(lost), vr_lab::pace::stop_lost_s(&s.rows, stop));
+    // The lane and the box take far more than a lap's spread.
+    assert!(lost > 10.0, "{stop:?}");
 }

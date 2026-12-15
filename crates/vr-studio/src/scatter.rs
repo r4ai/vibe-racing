@@ -49,6 +49,33 @@ pub struct Scatter<'a> {
     pub cache: &'a Cache,
 }
 
+/// Where the words of each mark go, from its point and its length in
+/// characters: beside the point, under one in the top half and over one
+/// lower down; a mark running into one before it at the same height (laps
+/// side by side) a row further off. Kept inside `area`.
+pub fn mark_places(marks: &[(Point, usize)], area: Rectangle) -> Vec<Point> {
+    const ROW: f32 = 14.0;
+    let mut taken: Vec<(f32, f32, f32)> = Vec::new();
+    marks
+        .iter()
+        .map(|&(p, chars)| {
+            let x = p.x + 6.0;
+            let wide = chars as f32 * crate::scale::TICK * 0.62;
+            let rows = taken
+                .iter()
+                .filter(|(x0, x1, y)| x < *x1 && x + wide > *x0 && (*y - p.y).abs() < 1.0)
+                .count() as f32;
+            taken.push((x, x + wide, p.y));
+            let y = if p.y < area.y + area.height / 2.0 {
+                p.y + 6.0 + rows * ROW
+            } else {
+                p.y - 18.0 - rows * ROW
+            };
+            Point::new(x, y.clamp(area.y, area.y + area.height - ROW))
+        })
+        .collect()
+}
+
 /// Whole numbers across `width` pixels, one at least every 60 px apart.
 fn whole_ticks((lo, hi): (f64, f64), width: f32) -> Vec<f64> {
     let step = crate::graph::nice_step(hi - lo, f64::from(width / 60.0)).max(1.0);
@@ -404,30 +431,16 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
                     crate::scale::TICK,
                 ));
             }
-            // The marks beside their points: under one at the top, over
-            // one lower down.
-            // A mark running into the one before it (laps side by side)
-            // goes a row further from its point.
-            let mut taken: Vec<(f32, f32, f32)> = Vec::new();
-            for (at, said) in &self.marks {
-                let p = place(a, b, *at);
-                let down = p.y < a.y + a.height / 2.0;
-                let wide = said.chars().count() as f32 * crate::scale::TICK * 0.62;
-                let rows = taken
-                    .iter()
-                    .filter(|(x0, x1, y)| {
-                        p.x + 6.0 < *x1 && p.x + 6.0 + wide > *x0 && (*y - p.y).abs() < 1.0
-                    })
-                    .count() as f32;
-                taken.push((p.x + 6.0, p.x + 6.0 + wide, p.y));
-                let y = if down {
-                    p.y + 6.0 + rows * 14.0
-                } else {
-                    p.y - 18.0 - rows * 14.0
-                };
+            // The marks beside their points.
+            let at: Vec<(Point, usize)> = self
+                .marks
+                .iter()
+                .map(|(at, said)| (place(a, b, *at), said.chars().count()))
+                .collect();
+            for ((_, said), p) in self.marks.iter().zip(mark_places(&at, a)) {
                 f.fill_text(paint::text(
                     said.clone(),
-                    Point::new(p.x + 6.0, y.clamp(a.y, a.y + a.height - 14.0)),
+                    p,
                     t.muted_foreground,
                     crate::scale::TICK,
                 ));
@@ -457,6 +470,46 @@ impl<Message> canvas::Program<Message> for Scatter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_sit_beside_their_points_and_step_off_one_another() {
+        let area = Rectangle::new(Point::ORIGIN, Size::new(400.0, 200.0));
+        // Ten characters are 68.2 px wide at the tick size.
+        let wide = 10.0 * crate::scale::TICK * 0.62;
+        let p = |x: f32, y: f32| (Point::new(x, y), 10);
+        let at = mark_places(
+            &[
+                p(100.0, 10.0),
+                // Runs into the first: a row under it.
+                p(130.0, 10.0),
+                // Starts where the first ends: no row more.
+                p(100.0 + wide, 10.0),
+                // A pixel lower: its own row.
+                p(130.0, 11.0),
+                // In the lower half: over its point.
+                p(100.0, 100.0),
+                p(120.0, 100.0),
+            ],
+            area,
+        );
+        let ys: Vec<f32> = at.iter().map(|p| p.y).collect();
+        assert_eq!(ys, [16.0, 30.0, 30.0, 17.0, 82.0, 68.0]);
+        assert_eq!(at[0].x, 106.0);
+        // Kept inside: over the top, under the bottom.
+        let low = Rectangle::new(Point::new(0.0, 10.0), Size::new(400.0, 40.0));
+        let at = mark_places(
+            &[
+                p(10.0, 30.0),
+                p(10.0, 30.0),
+                p(10.0, 12.0),
+                p(10.0, 12.0),
+                p(10.0, 12.0),
+            ],
+            low,
+        );
+        let ys: Vec<f32> = at.iter().map(|p| p.y).collect();
+        assert_eq!(ys, [12.0, 10.0, 18.0, 32.0, 36.0]);
+    }
 
     #[test]
     fn laps_are_ticked_whole_where_there_is_room() {
