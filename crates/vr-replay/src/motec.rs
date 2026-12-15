@@ -256,20 +256,36 @@ fn mps(v: f64, unit: &str) -> f64 {
     }
 }
 
-/// 0 to 1 from a pedal in % or already a share.
-fn share(v: f64, c: &LdChannel) -> f64 {
-    let full = c
-        .values
-        .iter()
-        .copied()
-        .filter(|v| v.is_finite())
-        .fold(0.0, f64::max);
-    if c.unit.contains('%') || full > 1.5 {
-        v / 100.0
-    } else {
-        v
+/// A pedal's channel and how it is read: in % or already a share,
+/// judged once over the whole log.
+struct Pedal<'a> {
+    c: &'a LdChannel,
+    percent: bool,
+}
+
+impl<'a> Pedal<'a> {
+    fn new(c: &'a LdChannel) -> Self {
+        let full = c
+            .values
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .fold(0.0, f64::max);
+        Self {
+            c,
+            percent: c.unit.contains('%') || full > 1.5,
+        }
     }
-    .clamp(0.0, 1.0)
+
+    /// 0 to 1 from a value of the channel.
+    fn share(&self, v: f64) -> f64 {
+        if self.percent { v / 100.0 } else { v }.clamp(0.0, 1.0)
+    }
+
+    /// The share at `t`.
+    fn at(&self, t: f64) -> Option<f64> {
+        at(Some(self.c), t).map(|v| self.share(v))
+    }
 }
 
 /// Metres a second squared from an acceleration in G or m/s².
@@ -587,6 +603,14 @@ impl MotecSource {
                 .filter(|_| peak > 0.0)
                 .map(|p| (p / peak).clamp(0.0, 1.0))
         };
+        // Each channel looked up once, not at every sample.
+        let (rpm, gear, fuel) = (c(RPM), c(GEAR), c(FUEL));
+        let (throttle, brake, clutch) = (
+            c(THROTTLE).map(Pedal::new),
+            c(BRAKE).map(Pedal::new),
+            c(CLUTCH).map(Pedal::new),
+        );
+        let (yaw_c, steer, lat, long, sideways) = (c(YAW), c(STEER), c(LAT), c(LONG), c(SIDEWAYS));
         let mut frames = VecDeque::with_capacity(n);
         let mut last_heading: Option<f64> = None;
         for (i, &t) in times.iter().enumerate() {
@@ -595,7 +619,7 @@ impl MotecSource {
             let last_lap_s =
                 (done > 0).then(|| ends[done - 1] - if done > 1 { ends[done - 2] } else { 0.0 });
             let v = speed.and_then(|s| at(Some(s), t).map(|v| mps(v, &s.unit)));
-            let yaw = c(YAW)
+            let yaw = yaw_c
                 .and_then(|y| at(Some(y), t).map(|r| radians(r, &y.unit)))
                 .or_else(|| {
                     let h = heading(t)?;
@@ -604,9 +628,7 @@ impl MotecSource {
                         - std::f64::consts::PI;
                     Some(turn * hz)
                 });
-            let pedal = |names: &'static [&'static str]| {
-                c(names).and_then(|p| at(Some(p), t).map(|v| share(v, p)))
-            };
+            let pedal = |p: &Option<Pedal>| p.as_ref().and_then(|p| p.at(t));
             let car = CarState {
                 idx: 0,
                 number: String::new(),
@@ -665,23 +687,22 @@ impl MotecSource {
                 player: Some(PlayerTelemetry {
                     on_track: true,
                     speed_mps: v,
-                    rpm: at(c(RPM), t),
-                    gear: at(c(GEAR), t).map(|g| g.round() as i32),
-                    throttle: pedal(THROTTLE),
-                    brake: pedal(BRAKE).or_else(|| pressed(t)),
-                    fuel_l: at(c(FUEL), t),
+                    rpm: at(rpm, t),
+                    gear: at(gear, t).map(|g| g.round() as i32),
+                    throttle: pedal(&throttle),
+                    brake: pedal(&brake).or_else(|| pressed(t)),
+                    fuel_l: at(fuel, t),
                     current_lap_s: Some(t - start),
                     car: CarTelemetry {
-                        clutch: pedal(CLUTCH),
-                        steering_rad: c(STEER)
+                        clutch: pedal(&clutch),
+                        steering_rad: steer
                             .and_then(|s| at(Some(s), t).map(|a| radians(a, &s.unit))),
-                        lat_accel_mps2: c(LAT)
-                            .and_then(|a| at(Some(a), t).map(|g| accel(g, &a.unit))),
-                        long_accel_mps2: c(LONG)
+                        lat_accel_mps2: lat.and_then(|a| at(Some(a), t).map(|g| accel(g, &a.unit))),
+                        long_accel_mps2: long
                             .and_then(|a| at(Some(a), t).map(|g| accel(g, &a.unit))),
                         yaw_rate_rps: yaw,
                         velocity_x_mps: v,
-                        velocity_y_mps: c(SIDEWAYS)
+                        velocity_y_mps: sideways
                             .and_then(|s| at(Some(s), t).map(|v| mps(v, &s.unit))),
                         wheels: has_wheels.then(|| {
                             let [lf, rf, lr, rr] = wheels.each_ref().map(|w| w.at(t).0);
@@ -982,20 +1003,28 @@ mod tests {
             hz: 1.0,
             values: vec![0.0, 100.0],
         };
-        assert_eq!(share(50.0, &c), 0.5);
-        assert_eq!(share(150.0, &c), 1.0);
+        assert_eq!(Pedal::new(&c).share(50.0), 0.5);
+        assert_eq!(Pedal::new(&c).share(150.0), 1.0);
         let unitless = LdChannel {
             unit: String::new(),
             ..c.clone()
         };
-        assert_eq!(share(50.0, &unitless), 0.5, "over 1.5 at most: percent");
+        assert_eq!(
+            Pedal::new(&unitless).share(50.0),
+            0.5,
+            "over 1.5 at most: percent"
+        );
         let one = LdChannel {
             unit: String::new(),
             values: vec![0.0, 1.0, f64::NAN],
             ..c
         };
-        assert_eq!(share(0.25, &one), 0.25, "1 at most: already a share");
-        assert_eq!(share(-0.5, &one), 0.0);
+        assert_eq!(
+            Pedal::new(&one).share(0.25),
+            0.25,
+            "1 at most: already a share"
+        );
+        assert_eq!(Pedal::new(&one).share(-0.5), 0.0);
     }
 
     fn channel(name: &str, unit: &str, hz: f64, values: Vec<f64>) -> LdChannel {
@@ -1420,7 +1449,7 @@ mod tests {
         assert_eq!(read_ld(&b).unwrap().channels.len(), 1);
         // 1.5 at most: a share, not a percent.
         let c = channel("Throttle", "", 1.0, vec![0.0, 1.5]);
-        assert_eq!(share(0.5, &c), 0.5);
+        assert_eq!(Pedal::new(&c).share(0.5), 0.5);
     }
 
     #[test]
