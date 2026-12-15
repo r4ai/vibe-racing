@@ -69,6 +69,15 @@ pub(super) fn sheet_text(s: &vr_lab::Sheet) -> String {
             }
         ));
     }
+    for st in &s.stops {
+        out.push_str(&format!(
+            "stop in L{} | lane {} | standing {} | fuel {}\n",
+            st.in_lap,
+            st.lane_s.map_or("--".into(), |t| format!("{t:.1} s")),
+            st.still_s.map_or("--".into(), |t| format!("{t:.1} s")),
+            st.fuel_l.map_or("--".into(), |f| format!("+{f:.1} L")),
+        ));
+    }
     let best: Vec<String> = s.best_sectors.iter().map(|v| opt(*v, 3)).collect();
     out.push_str(&format!(
         "best {} | best sectors {} | ideal {} | ideal by corner {}\n",

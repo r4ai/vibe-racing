@@ -63,7 +63,7 @@ pub fn corner_starts(track: Option<&str>, length_m: f64) -> Option<(Vec<String>,
 }
 
 /// The channels the sheet reads.
-pub const CHANNELS: [&str; 20] = [
+pub const CHANNELS: [&str; 21] = [
     "speed_kmh",
     "throttle_pct",
     "brake_pct",
@@ -85,6 +85,8 @@ pub const CHANNELS: [&str; 20] = [
     "lr_speed_kmh",
     "rr_speed_kmh",
     "yaw_dps",
+    // What a stop put in.
+    "fuel_l",
 ];
 
 /// Metres between the points the slides are read on: one, so a point
@@ -244,6 +246,9 @@ pub struct Sheet {
     pub air_c: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_c: Option<f64>,
+    /// The player's stops: lane, standing and fuel put in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stops: Vec<crate::race::Stop>,
 }
 
 /// The time at `m` metres along the lap, between the rows either side.
@@ -366,6 +371,7 @@ pub fn of(session: &str, mut rows: Vec<SheetRow>) -> Sheet {
         ideal_by_corner_s: None,
         air_c: None,
         track_c: None,
+        stops: Vec::new(),
     }
 }
 
@@ -490,6 +496,10 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
         }
         rows.push(r);
     }
+    let stops = crate::race::stops(
+        &record,
+        &data.iter().map(Option::as_ref).collect::<Vec<_>>(),
+    );
     let clean: Vec<LapData> = data
         .into_iter()
         .zip(&counts)
@@ -504,6 +514,7 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
         sheet.bend_spans = alone;
     }
     sheet.ideal_by_corner_s = ideal_by_corner(record.track.as_deref(), &clean);
+    sheet.stops = stops;
     if let Some(w) = &record.weather {
         sheet.air_c = w.air_temp_c;
         sheet.track_c = w.track_temp_c;

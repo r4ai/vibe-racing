@@ -161,6 +161,97 @@ pub fn out_lap(k: usize, pit: impl Fn(usize) -> bool) -> bool {
     k >= 2 && !pit(k) && pit(k - 1) && !pit(k - 2)
 }
 
+/// Below this speed (over a row of the lap) the car stands in the box.
+pub const STANDING_KMH: f64 = 1.0;
+
+/// A stop in the pits: what an engineer reads first after one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Stop {
+    pub in_lap: i32,
+    /// The lap after the stop's in-lap.
+    pub out_lap: Option<i32>,
+    /// Pit lane entry to exit, from the player's lane events.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane_s: Option<f64>,
+    /// Standing in the box, read off the laps' speed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub still_s: Option<f64>,
+    /// Fuel put in, read off the laps' fuel level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fuel_l: Option<f64>,
+}
+
+/// The player's stops of a run ([`in_lap`]), each with its lane time (the
+/// k-th entry and exit of the player's lane events, when there are as many
+/// as stops) and what the in-lap and an out-lap on the pit road tell of
+/// the standing and the fuel (`data`, a lap each of `r.laps`, with
+/// `fuel_l`).
+pub fn stops(r: &SessionRecord, data: &[Option<&crate::lap::LapData>]) -> Vec<Stop> {
+    let pit = |k: usize| r.laps[k].pit;
+    let ins: Vec<usize> = (0..r.laps.len()).filter(|&k| in_lap(k, pit)).collect();
+    let mut lane = Vec::new();
+    let mut entered = None;
+    for e in &r.events {
+        match &e.kind {
+            EventKind::PitEntry { is_player, .. } if *is_player => {
+                entered = Some(e.session_time_s);
+            }
+            EventKind::PitExit { is_player, .. } if *is_player => {
+                if let Some(t) = entered.take() {
+                    lane.push(e.session_time_s - t);
+                }
+            }
+            _ => {}
+        }
+    }
+    let lane_told = lane.len() == ins.len();
+    ins.iter()
+        .enumerate()
+        .map(|(j, &k)| {
+            // The in-lap, and the next one when the stop marks it too.
+            let laps: Vec<&crate::lap::LapData> = [
+                Some(k),
+                (k + 1 < r.laps.len() && pit(k + 1)).then_some(k + 1),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|i| data.get(i).copied().flatten())
+            .collect();
+            // Standing, and the fuel put in while standing (the level
+            // sloshes on the move): summed over the laps of the stop. A row
+            // stands when it goes slower than STANDING_KMH to the next: the
+            // rows of a lap only go forward, so a stop is one long row.
+            let mut still = 0.0;
+            let mut fuel = 0.0;
+            for l in &laps {
+                let level = l.channel("fuel_l");
+                for i in 0..l.distance.len() {
+                    let Some(dt) = crate::lap::row_seconds(&l.time, i) else {
+                        continue;
+                    };
+                    let Some(next) = l.distance.get(i + 1) else {
+                        continue;
+                    };
+                    if (next - l.distance[i]) / dt * 3.6 >= STANDING_KMH {
+                        continue;
+                    }
+                    still += dt;
+                    if let Some(f) = level.and_then(|f| Some(f.get(i + 1)? - f.get(i)?)) {
+                        fuel += f.max(0.0);
+                    }
+                }
+            }
+            Stop {
+                in_lap: r.laps[k].lap,
+                out_lap: r.laps.get(k + 1).map(|l| l.lap),
+                lane_s: lane_told.then(|| lane[j]),
+                still_s: (still > 0.0).then_some(still),
+                fuel_l: (fuel > 0.0).then_some(fuel),
+            }
+        })
+        .collect()
+}
+
 /// The player against car `number` of the race, on the laps both ran.
 pub fn rival(r: &SessionRecord, number: &str) -> Option<Rival> {
     let car = r.others.iter().find(|c| c.car.number == number)?;
@@ -793,6 +884,106 @@ pub(crate) mod tests {
             adjustment("boost_level", 0.25, 1.0),
             "boost_level 0.25 → 1.00"
         );
+    }
+
+    #[test]
+    fn a_stop_tells_its_lane_its_standing_and_its_fuel() {
+        use crate::lap::{LapData, Source};
+        // Rows of a lap: distance, time and fuel level.
+        let data = |n: i32, rows: &[(f64, f64, f64)]| LapData {
+            session: "s".into(),
+            lap: n,
+            time_s: None,
+            length_m: 1000.0,
+            source: Source::Lake,
+            distance: rows.iter().map(|r| r.0).collect(),
+            time: rows.iter().map(|r| r.1).collect(),
+            channels: std::collections::BTreeMap::from([(
+                "fuel_l".to_string(),
+                rows.iter().map(|r| r.2).collect(),
+            )]),
+            x: Vec::new(),
+            y: Vec::new(),
+        };
+        let mut r = record();
+        r.laps = (1..=4).map(|n| lap(n, f64::from(n) * 90.0)).collect();
+        r.laps[2].pit = true;
+        let player = |is_player| (is_player, "x".to_string());
+        let entry = |p: bool| EventKind::PitEntry {
+            car_idx: 0,
+            number: "1".into(),
+            driver: player(p).1,
+            is_player: p,
+            is_leader: false,
+        };
+        let exit = |p: bool| EventKind::PitExit {
+            car_idx: 0,
+            number: "1".into(),
+            driver: player(p).1,
+            is_player: p,
+        };
+        r.events = vec![
+            event(100.0, entry(false)),
+            event(170.0, entry(true)),
+            event(175.0, exit(false)),
+            event(211.5, exit(true)),
+        ];
+        // In at 2 and 3 on the pit road: moving, then standing 20 s (a row
+        // of the lap that goes nowhere; 0.2 m over 10 s is under 1 km/h)
+        // while 30 L go in, and a slosh on the move that is not fuel.
+        let in_lap = data(
+            2,
+            &[
+                (0.0, 0.0, 10.0),
+                (500.0, 20.0, 9.0),
+                (900.0, 40.0, 9.5),
+                (1000.0, 45.0, 9.0),
+            ],
+        );
+        let out = data(
+            3,
+            &[
+                (0.0, 0.0, 9.0),
+                (100.0, 5.0, 8.9),
+                (100.1, 15.0, 8.9),
+                (100.2, 25.0, 38.9),
+                (200.0, 30.0, 38.8),
+            ],
+        );
+        let laps = [None, Some(&in_lap), Some(&out), None];
+        let s = stops(&r, &laps);
+        assert_eq!(
+            s,
+            [Stop {
+                in_lap: 2,
+                out_lap: Some(3),
+                lane_s: Some(41.5),
+                still_s: Some(20.0),
+                fuel_l: Some(30.0),
+            }]
+        );
+        // Exactly 1 km/h over a row is moving.
+        let crawl = data(3, &[(0.0, 0.0, 9.0), (1.0, 3.6, 9.0), (2.0, 7.2, 9.0)]);
+        assert_eq!(
+            stops(&r, &[None, None, Some(&crawl), None])[0].still_s,
+            None
+        );
+        // Without the laps' data, the lane alone; a stop marked on one lap
+        // reads that lap only.
+        r.laps[2].pit = false;
+        let one = stops(&r, &[None, Some(&in_lap), Some(&out), None]);
+        assert_eq!(
+            (one[0].lane_s, one[0].still_s, one[0].fuel_l),
+            (Some(41.5), None, None)
+        );
+        assert_eq!(stops(&r, &[None, None, None, None])[0].still_s, None);
+        // Lanes not one a stop: none told.
+        r.events.pop();
+        assert_eq!(stops(&r, &[None, None, None, None])[0].lane_s, None);
+        // The stop at the last lap has no out-lap.
+        r.laps[1].pit = false;
+        r.laps[3].pit = true;
+        assert_eq!(stops(&r, &[None, None, None, None])[0].out_lap, None);
     }
 
     #[test]

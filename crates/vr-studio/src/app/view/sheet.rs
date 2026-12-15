@@ -245,7 +245,11 @@ impl App {
                 .enumerate()
                 .find(|(_, st)| split && st.first_lap == r.lap)
             {
-                rows = rows.push(stint_head(k, st));
+                rows = rows.push(stint_head(
+                    k,
+                    st,
+                    k.checked_sub(1).and_then(|j| s.stops.get(j)),
+                ));
             }
             let best = r.clean && r.time_s.is_some() && r.time_s == s.best_s;
             let dim = !r.clean;
@@ -744,8 +748,13 @@ fn column_picker<'a>(d: &ColumnDraft, corners: &[String]) -> Element<'a, Message
     .into()
 }
 
-/// A stint's figures in a line above its laps.
-fn stint_head<'a>(k: usize, st: &vr_lab::pace::Stint) -> Element<'a, Message> {
+/// A stint's figures in a line above its laps; after a stop, the stop's
+/// first: the lane, the standing and the fuel put in.
+fn stint_head<'a>(
+    k: usize,
+    st: &vr_lab::pace::Stint,
+    stop: Option<&vr_lab::race::Stop>,
+) -> Element<'a, Message> {
     let mut parts = vec![
         format!("L{}–L{}", st.first_lap, st.last_lap),
         format!("有効 {} 周", st.counted),
@@ -773,6 +782,12 @@ fn stint_head<'a>(k: usize, st: &vr_lab::pace::Stint) -> Element<'a, Message> {
                 .font(font::mono())
                 .style(muted),
         ]
+        .push(stop.and_then(stop_said).map(|t| {
+            text(t)
+                .size(scale::NOTE)
+                .font(font::mono())
+                .color(crate::palette::COLD)
+        }))
         .spacing(8)
         .align_y(Center),
     )
@@ -783,6 +798,22 @@ fn stint_head<'a>(k: usize, st: &vr_lab::pace::Stint) -> Element<'a, Message> {
         right: 6.0,
     })
     .into()
+}
+
+/// What a stop took: `ピット L9 · レーン 41.2 s · 停車 25.1 s · 給油 +36.0 L`;
+/// `None` when nothing is known of it but its lap.
+pub(super) fn stop_said(s: &vr_lab::race::Stop) -> Option<String> {
+    let mut parts = vec![format!("ピット L{}", s.in_lap)];
+    if let Some(t) = s.lane_s {
+        parts.push(format!("レーン {t:.1} s"));
+    }
+    if let Some(t) = s.still_s {
+        parts.push(format!("停車 {t:.1} s"));
+    }
+    if let Some(f) = s.fuel_l {
+        parts.push(format!("給油 +{f:.1} L"));
+    }
+    (parts.len() > 1).then(|| parts.join(" · "))
 }
 
 /// The four tyres as they sit on the car: fronts over rears, coloured cold,
@@ -1154,6 +1185,26 @@ const STINT_LINES: usize = 8;
 #[cfg(test)]
 mod tests {
     use super::{gap_color, places};
+
+    #[test]
+    fn a_stop_says_what_it_took() {
+        let mut s = vr_lab::race::Stop {
+            in_lap: 9,
+            out_lap: Some(10),
+            lane_s: None,
+            still_s: None,
+            fuel_l: None,
+        };
+        assert_eq!(super::stop_said(&s), None);
+        s.still_s = Some(25.04);
+        assert_eq!(super::stop_said(&s).unwrap(), "ピット L9 · 停車 25.0 s");
+        s.lane_s = Some(41.25);
+        s.fuel_l = Some(36.0);
+        assert_eq!(
+            super::stop_said(&s).unwrap(),
+            "ピット L9 · レーン 41.2 s · 停車 25.0 s · 給油 +36.0 L"
+        );
+    }
 
     #[test]
     fn a_loss_reddens_with_its_share_of_the_most() {

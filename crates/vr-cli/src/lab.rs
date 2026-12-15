@@ -1548,6 +1548,7 @@ mod tests {
             best_bends: Vec::new(),
             air_c: None,
             track_c: None,
+            stops: Vec::new(),
             ideal_by_corner_s: Some(89.5),
         };
         assert_eq!(
