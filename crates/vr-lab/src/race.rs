@@ -261,14 +261,10 @@ pub fn stops(r: &SessionRecord, data: &[Option<&crate::lap::LapData>]) -> Vec<St
 pub fn rival(r: &SessionRecord, number: &str) -> Option<Rival> {
     let car = r.others.iter().find(|c| c.car.number == number)?;
     let mine = crate::sheet::counts(r);
+    // Their first lap goes with mine, which never counts.
     let theirs = |k: usize| {
         let l = &car.laps[k];
-        k > 0
-            && !out_lap(k, |j| car.laps[j].pit)
-            && !l.pit
-            && !l.caution
-            && !l.invalid
-            && l.time_s.is_some()
+        !out_lap(k, |j| car.laps[j].pit) && !l.pit && !l.caution && !l.invalid && l.time_s.is_some()
     };
     let laps: Vec<RivalLap> = r
         .laps
@@ -927,10 +923,13 @@ pub(crate) mod tests {
             driver: player(p).1,
             is_player: p,
         };
+        // Another car in and out while the player is in the lane: not the
+        // player's lane time.
         r.events = vec![
-            event(100.0, entry(false)),
+            event(100.0, exit(false)),
             event(170.0, entry(true)),
-            event(175.0, exit(false)),
+            event(175.0, entry(false)),
+            event(190.0, exit(false)),
             event(211.5, exit(true)),
         ];
         // In at 2 and 3 on the pit road: moving, then standing 20 s (a row

@@ -366,6 +366,10 @@ mod tests {
         relearn("Slug Park Full", 2500.0, &read);
         assert_eq!(bends("Slug Park - Full", 2000.0), Some(&named[..]));
         assert_eq!(bends("Slug Park - Full", 2490.0), Some(&read[..]));
+        // Exactly SAME_LENGTH_M off is another layout too: the one at
+        // 2500 m stays.
+        relearn("Slug Park Full", 2500.0 + SAME_LENGTH_M, &named);
+        assert_eq!(bends("Slug Park - Full", 2500.0), Some(&read[..]));
     }
 
     #[test]

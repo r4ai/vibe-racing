@@ -377,3 +377,63 @@ fn a_corner_is_read_over_every_counted_lap() {
         t.iter().sum::<f64>() / t.len() as f64
     });
 }
+
+#[test]
+fn corners_kept_for_a_track_are_changed_and_read_again_off_a_lap() {
+    use vr_lab::track::{self, Edit, ReadOff};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = keep(dir.path());
+    const T: &str = "Edit Park";
+    let mut r = store.find(&id).unwrap();
+    r.track = Some(T.into());
+    store.save(r.clone()).unwrap();
+    let (best, _) = vr_lab::race::best_counted(&r).unwrap();
+    let other = if best == 2 { 3 } else { 2 };
+    let full = |n: i32| lap::load(&store, &id, n, &lap::Want::default()).unwrap();
+    let fastest = full(best);
+    let len = fastest.length_m;
+    let read_off = |lap: i32| {
+        Some(ReadOff {
+            session: id.clone(),
+            lap,
+        })
+    };
+    // Read off the best lap the first time a lap is loaded.
+    assert_eq!(track::kept_from(&store, T, len), read_off(best));
+    let file = store.corners_file(T, len).unwrap();
+    let kept = || track::from_lines(&std::fs::read_to_string(&file).unwrap());
+    // Named: kept, taught, still read off the best lap.
+    let named =
+        track::change(&store, T, len, &[Edit::Name("T1".into(), "Paddock".into())]).unwrap();
+    assert_eq!(named[0].name, "Paddock");
+    assert_eq!(named.len(), track::detect(&fastest).len());
+    assert_eq!(kept(), named);
+    assert_eq!(vr_engine::tracks::bends(T, len), Some(&named[..]));
+    assert_eq!(track::kept_from(&store, T, len), read_off(best));
+    // Read again off another lap: its corners, numbered again, in place.
+    let again = track::again(&store, &r, Some(other)).unwrap();
+    assert_eq!(again, track::detect(&full(other)));
+    assert_eq!(again[0].name, "T1");
+    assert_eq!(kept(), again);
+    assert_eq!(vr_engine::tracks::bends(T, len), Some(&again[..]));
+    assert_eq!(track::kept_from(&store, T, len), read_off(other));
+    // Kept under a length a few metres off: that file goes, the lap's
+    // length is written; no lap given reads the best.
+    let off = track::path(dir.path(), T, len + 10.0);
+    std::fs::rename(&file, &off).unwrap();
+    let best_again = track::again(&store, &r, None).unwrap();
+    assert_eq!(best_again, track::detect(&fastest));
+    assert!(!off.exists());
+    assert_eq!(store.corners_file(T, len), Some(file.clone()));
+    assert_eq!(track::kept_from(&store, T, len), read_off(best));
+    // The corners written in the program are not changed here.
+    let mut demo = r.clone();
+    demo.track = Some("Demo Raceway - GP".into());
+    for e in [
+        track::change(&store, "Demo Raceway - GP", len, &[]).unwrap_err(),
+        track::again(&store, &demo, None).unwrap_err(),
+    ] {
+        assert!(e.contains("written in the program"), "{e}");
+    }
+    assert_eq!(track::kept_from(&store, "Demo Raceway - GP", len), None);
+}

@@ -631,6 +631,9 @@ mod tests {
                 }
             ]
         );
+        // Never full after the last: it runs to the last point (29 of a
+        // 200 m lap of 5 m points), not past it.
+        assert_eq!(named(&[(12, 13), (18, 19)], &v, &full, 200.0)[1].to, 0.725);
         // Full at once: the corner ends where it stops turning; the second
         // runs to the last point.
         let b = named(&[(12, 13), (18, 19)], &v, &[true; 30], 100.0);
