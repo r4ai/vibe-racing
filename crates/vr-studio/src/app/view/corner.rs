@@ -203,7 +203,14 @@ impl App {
             }))
             .spacing(2);
 
-        let advice = stop_advice(z, &v.names, &v.colors);
+        // The corner's lap-to-lap spread, for what the advice is worth.
+        let noise_s = self
+            .spreads
+            .iter()
+            .find(|s| s.corner == z.corner)
+            .and_then(|s| s.time_s)
+            .map(|t| t.sd);
+        let advice = stop_advice(z, &v.names, &v.colors, noise_s);
 
         let card = |title: &'static str, body: Element<'a, Message>| {
             container(column![scale::head(title), body].spacing(8))
@@ -248,7 +255,7 @@ impl App {
             .push(
                 (1..v.names.len())
                     .any(|i| vr_lab::exit::advice(e, i).is_some())
-                    .then(|| card("次の走行で", exit_advice(e, &v.names, &v.colors))),
+                    .then(|| card("次の走行で", exit_advice(e, &v.names, &v.colors, noise_s))),
             )
             .spacing(8)
         });
@@ -723,6 +730,7 @@ pub(super) fn stop_advice<'a>(
     z: &vr_lab::brake::Zone,
     names: &[String],
     colors: &[Color],
+    noise_s: Option<f64>,
 ) -> Element<'a, Message> {
     advice_list(
         (0..names.len())
@@ -730,6 +738,7 @@ pub(super) fn stop_advice<'a>(
             .collect(),
         names,
         colors,
+        noise_s,
     )
 }
 
@@ -738,6 +747,7 @@ pub(super) fn exit_advice<'a>(
     e: &vr_lab::exit::Exit,
     names: &[String],
     colors: &[Color],
+    noise_s: Option<f64>,
 ) -> Element<'a, Message> {
     advice_list(
         (0..names.len())
@@ -745,6 +755,7 @@ pub(super) fn exit_advice<'a>(
             .collect(),
         names,
         colors,
+        noise_s,
     )
 }
 
@@ -1071,10 +1082,14 @@ pub(super) fn advice_list<'a>(
     each: Vec<Option<vr_lab::brake::Advice>>,
     names: &[String],
     colors: &[Color],
+    noise_s: Option<f64>,
 ) -> Element<'a, Message> {
     let mut advice = column![].spacing(8);
     for (i, (n, a)) in names.iter().zip(each).enumerate().skip(1) {
         if let Some(a) = a {
+            // A loss no bigger than the corner's lap-to-lap spread: said,
+            // greyed, with the spread beside it.
+            let inside = noise_s.filter(|s| a.loss_s.abs() <= *s);
             advice = advice.push(
                 row![
                     text(n.clone())
@@ -1085,11 +1100,20 @@ pub(super) fn advice_list<'a>(
                     text(format!("{} s", signed(a.loss_s)))
                         .size(scale::BODY)
                         .font(font::mono())
-                        .color(palette::gain(a.loss_s)),
+                        .color(if inside.is_some() {
+                            palette::EVEN
+                        } else {
+                            palette::gain(a.loss_s)
+                        }),
                     text(a.said)
                         .size(scale::BODY)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 ]
+                .push(inside.map(|s| {
+                    text(format!("ばらつき（σ {s:.3} s）の範囲内"))
+                        .size(scale::NOTE)
+                        .style(muted)
+                }))
                 .spacing(8)
                 .align_y(Center),
             );

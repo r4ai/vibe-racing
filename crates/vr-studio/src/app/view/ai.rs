@@ -973,7 +973,7 @@ impl App {
                         (BRAKE_STRIPS, false),
                     ),
                     stop_losses(z, &p.names),
-                    stop_advice(z, &p.names, &p.colors),
+                    stop_advice(z, &p.names, &p.colors, None),
                 ]
                 .push(missing)
                 .spacing(8)
@@ -1030,7 +1030,7 @@ impl App {
                         (EXIT_STRIPS, false),
                     ),
                     exit_losses(e, &p.names),
-                    exit_advice(e, &p.names, &p.colors),
+                    exit_advice(e, &p.names, &p.colors, None),
                 ]
                 .push(missing)
                 .spacing(8)

@@ -22,6 +22,11 @@ impl App {
         let context = vr_lab::coach::Context {
             screen: Some(self.screen_name()),
             dashboard: self.coach.board.summary(),
+            spreads: if self.sheet.as_ref().is_some_and(|s| s.session == *id) {
+                &self.spreads
+            } else {
+                &[]
+            },
             session: id,
             track: self.record.as_ref().and_then(|r| r.track.as_deref()),
             car: self.record.as_ref().and_then(|r| r.car.as_deref()),

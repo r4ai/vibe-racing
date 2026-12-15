@@ -75,6 +75,9 @@ pub struct Context<'a> {
     ///
     /// [`Board::summary`]: crate::board::Board::summary
     pub dashboard: Option<String>,
+    /// Each corner over the counted laps ([`crate::report::spreads`]):
+    /// how alike the driver takes it.
+    pub spreads: &'a [crate::report::CornerSpread],
 }
 
 /// `8 m 遅い` for metres further on, `5 m 早い` for metres sooner.
@@ -218,6 +221,7 @@ pub fn brief(c: &Context, question: &str) -> String {
     if let Some(s) = c.sheet {
         sheet(&mut out, s);
     }
+    spreads(&mut out, c.spreads);
     out.push_str(&format!("\n質問: {}\n", question.trim()));
     out
 }
@@ -254,6 +258,36 @@ fn stretches(out: &mut String, c: &Context) {
 }
 
 /// The last laps of the run sheet, a line each.
+/// Each corner's spread over the counted laps, a line a corner with two
+/// laps or more: what is consistent, what is not.
+fn spreads(out: &mut String, spreads: &[crate::report::CornerSpread]) {
+    let sd = |s: Option<crate::report::Spread>, digits: usize| {
+        s.map_or("--".into(), |s| format!("{:.digits$}", s.sd))
+    };
+    let lines: Vec<String> = spreads
+        .iter()
+        .filter(|c| c.time_s.is_some())
+        .map(|c| {
+            format!(
+                "- {} {} / {} / {} / {}",
+                c.corner,
+                sd(c.brake_on_m, 0),
+                sd(c.min_kmh, 1),
+                sd(c.pickup_m, 0),
+                sd(c.time_s, 3)
+            )
+        })
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+    out.push_str(&format!(
+        "コーナーごとのばらつき（有効 {} 周の σ: ブレーキ開始 m / 最低速度 km/h / アクセル踏み始め m / 区間 秒。差がこれ以下なら偶然の範囲）:\n{}\n",
+        spreads[0].laps,
+        lines.join("\n")
+    ));
+}
+
 fn sheet(out: &mut String, s: &Sheet) {
     let lap = |t: Option<f64>| t.map_or("--".into(), fmt_lap);
     out.push_str(&format!(
@@ -495,6 +529,7 @@ mod tests {
             rival: Some("#7 Rossi とのペース: +0.125 s/周".into()),
             screen: Some("グラフ"),
             dashboard: Some("a「T1」 · 並び a".into()),
+            spreads: &[],
         };
         let b = brief(&c, "  T1 は？ ");
         let want = "vr-studio からの相談です。\n\
@@ -588,6 +623,54 @@ mod tests {
         assert!(
             b.contains("\nピット（L22 で入る） · ロス 24.2 秒 · レーン 41.2 秒 · 停車 25.0 秒 · 給油 36.0 L\nピット（L9 で入る）\n"),
             "{b}"
+        );
+        // How alike each corner is taken: the σ of each figure; a corner
+        // with no time spread is left out.
+        let spread = |sd: f64| crate::report::Spread {
+            mean: 0.0,
+            sd,
+            best: None,
+        };
+        let spreads = [
+            crate::report::CornerSpread {
+                corner: "T1".into(),
+                laps: 5,
+                best_lap: Some(3),
+                brake_on_m: Some(spread(2.25)),
+                min_kmh: Some(spread(0.44)),
+                pickup_m: None,
+                time_s: Some(spread(0.0064)),
+            },
+            crate::report::CornerSpread {
+                corner: "T2".into(),
+                laps: 5,
+                best_lap: None,
+                brake_on_m: None,
+                min_kmh: None,
+                pickup_m: None,
+                time_s: None,
+            },
+        ];
+        let b = brief(
+            &Context {
+                spreads: &spreads,
+                ..c.clone()
+            },
+            "x",
+        );
+        assert!(
+            b.contains("\nコーナーごとのばらつき（有効 5 周の σ: ブレーキ開始 m / 最低速度 km/h / アクセル踏み始め m / 区間 秒。差がこれ以下なら偶然の範囲）:\n- T1 2 / 0.4 / -- / 0.006\n\n質問"),
+            "{b}"
+        );
+        assert!(
+            !brief(
+                &Context {
+                    spreads: &spreads[1..],
+                    ..c.clone()
+                },
+                "x"
+            )
+            .contains("ばらつき（有効")
         );
         // The reason shows when the lap drove it differently.
         let rows = [row("T1", 0.0, 0.1, 110.0)];
