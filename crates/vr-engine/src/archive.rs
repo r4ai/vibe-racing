@@ -82,7 +82,7 @@ fn slug(s: &str) -> String {
 }
 
 /// `(year, month, day, hour, minute, second)` in UTC.
-fn civil(ms: i64) -> (i64, u32, u32, u32, u32, u32) {
+pub fn civil(ms: i64) -> (i64, u32, u32, u32, u32, u32) {
     let s = ms.div_euclid(1000);
     let (days, rest) = (s.div_euclid(86_400), s.rem_euclid(86_400) as u32);
     // Howard Hinnant's days_from_civil, inverted.

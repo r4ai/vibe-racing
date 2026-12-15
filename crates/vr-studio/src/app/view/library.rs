@@ -307,6 +307,16 @@ impl App {
                 "ダッシュボード・ランシート・コーナー・レース・セットアップを 1 つの PDF に",
             )
         }));
+        // The whole session for MoTeC i2.
+        bar = bar.push(self.record.is_some().then(|| {
+            tooltip(
+                icon_button(lucide::FILE_CHART_LINE)
+                    .variant(Variant::Ghost)
+                    .size(button::Size::IconSm)
+                    .on_press(Message::ExportLd),
+                "走行全体を MoTeC 形式（.ld と周の区切りの .ldx）で保存。i2 で開けます",
+            )
+        }));
         // The laps shown, as numbers for another tool.
         bar = bar.push(self.view.is_some().then(|| {
             tooltip(

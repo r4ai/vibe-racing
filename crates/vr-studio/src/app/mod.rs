@@ -606,6 +606,9 @@ pub enum Message {
     ShowSlides(Vec<Key>, (f64, f64)),
     /// The laps shown, as CSV beside the sessions.
     ExportCsv,
+    /// The whole session as a MoTeC log, for i2.
+    ExportLd,
+    ExportedLd(Result<std::path::PathBuf, String>),
     /// A note opened to write, or put away.
     NoteOpen(bool),
     NoteTag(vr_lab::notes::Tag),
@@ -2335,6 +2338,30 @@ impl App {
                     Err(e) => self.error = Some(e),
                 }
             }
+            Message::ExportLd => {
+                let Some(r) = &self.record else {
+                    return Task::none();
+                };
+                let (store, id) = (self.store.clone(), r.id.clone());
+                let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+                return Task::perform(
+                    blocking(move || {
+                        let log = vr_lab::ld::session(&store, &id, vr_lab::ld::HZ)
+                            .map_err(|e| format!("MoTeC 形式で保存できません: {e}"))?;
+                        export::save_log(
+                            &store.dir().join(export::DIR),
+                            &export::named(&id, "motec", &stamp, "ld"),
+                            &vr_lab::ld::write(&log),
+                            &vr_lab::ld::ldx(&log),
+                        )
+                    }),
+                    Message::ExportedLd,
+                );
+            }
+            Message::ExportedLd(done) => match done {
+                Ok(path) => self.saved = Some(path),
+                Err(e) => self.error = Some(e),
+            },
             Message::Report => {
                 if self.record.is_none() || self.report.is_some() {
                     return Task::none();

@@ -35,7 +35,7 @@ mod wait;
 
 pub use advice::{Advice, MIN_LAPS as ADVICE_MIN_LAPS, Place};
 pub use api::*;
-pub use archive::{CarLaps, SessionRecord, fmt_utc};
+pub use archive::{CarLaps, SessionRecord, civil, fmt_utc};
 pub use chassis::{Chassis, Corners, Damper, Ride};
 pub use driver::{DriverParams, DriverReport, find_car};
 pub use events::*;

@@ -207,6 +207,22 @@ fn lab_commands_print_the_kept_race() {
     assert!(told.starts_with(&format!("{} (", file.display())), "{told}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), csv);
 
+    // The whole run for MoTeC i2: the log and its lap beacons beside it.
+    let ld = dir.join("run.ld");
+    let told = out(
+        dir,
+        &["motec", ID, "--hz", "10", "--out", ld.to_str().unwrap()],
+    );
+    assert!(told.starts_with(&format!("{} (", ld.display())), "{told}");
+    assert!(
+        told.ends_with(" Hz)\n") && told.contains(", 10 Hz"),
+        "{told}"
+    );
+    let bytes = std::fs::read(&ld).unwrap();
+    assert_eq!(&bytes[74..77], b"ADL");
+    let ldx = std::fs::read_to_string(dir.join("run.ldx")).unwrap();
+    assert!(ldx.contains("ClassName=\"BCN\" Name=\"Manual.1\""), "{ldx}");
+
     // By name or by key; only the groups that have one.
     assert_eq!(
         out(dir, &["channels", "速度"]),

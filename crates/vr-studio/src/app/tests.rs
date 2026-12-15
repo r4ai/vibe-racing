@@ -2227,6 +2227,14 @@ fn anything_is_reached_by_name() {
     assert_eq!(saved.parent().unwrap(), dir.path().join(export::DIR));
     let file = saved.file_name().unwrap().to_string_lossy().to_string();
     assert!(file.starts_with(&format!("{ID}-{:?}-", app.mode)), "{file}");
+    // The whole run for MoTeC i2, written off the screen's thread.
+    assert_eq!(app.update(Message::ExportLd).units(), 1);
+    let ld = dir.path().join("run.ld");
+    let _ = app.update(Message::ExportedLd(Ok(ld.clone())));
+    assert_eq!(app.saved.as_ref(), Some(&ld));
+    let _ = app.update(Message::ExportedLd(Err("full".into())));
+    assert_eq!(app.error.as_deref(), Some("full"));
+    app.error = None;
     // The laps shown as CSV, a row a metre, named by their laps.
     let _ = app.update(Message::ExportCsv);
     let saved = app.saved.clone().unwrap();

@@ -58,6 +58,15 @@ pub fn save_bytes(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, Strin
     write(dir, name, bytes).map_err(|e| format!("レポートを保存できません: {e}"))
 }
 
+/// Writes a MoTeC log to `dir/name` and its lap beacons beside it
+/// (`.ldx`).
+pub fn save_log(dir: &Path, name: &str, ld: &[u8], ldx: &str) -> Result<PathBuf, String> {
+    let fail = |e: std::io::Error| format!("MoTeC 形式で保存できません: {e}");
+    let path = write(dir, name, ld).map_err(fail)?;
+    std::fs::write(path.with_extension("ldx"), ldx).map_err(fail)?;
+    Ok(path)
+}
+
 fn write(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(name);
@@ -68,6 +77,22 @@ fn write(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_log_is_written_with_its_beacons_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = save_log(&dir.path().join(DIR), "a.ld", b"LD", "<x/>").unwrap();
+        assert_eq!(path, dir.path().join(DIR).join("a.ld"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"LD");
+        assert_eq!(
+            std::fs::read_to_string(path.with_extension("ldx")).unwrap(),
+            "<x/>"
+        );
+        let blocked = dir.path().join("file");
+        std::fs::write(&blocked, "").unwrap();
+        let e = save_log(&blocked, "a.ld", b"", "").unwrap_err();
+        assert!(e.starts_with("MoTeC 形式で保存できません: "), "{e}");
+    }
 
     #[test]
     fn a_text_is_written_where_asked() {

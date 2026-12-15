@@ -200,6 +200,18 @@ pub enum LabCmd {
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
+    /// A session as a MoTeC log for i2: every kept lap one after another
+    /// at `--hz`, in `.ld`, with the lap beacons in `.ldx` beside it.
+    Motec {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest).
+        session: String,
+        /// Samples a second.
+        #[arg(long, default_value_t = vr_lab::ld::HZ)]
+        hz: u16,
+        /// The `.ld` file to write; `<session>.ld` here without it.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
     /// The AI dashboard's answers: the catalog of panels, and a check of an
     /// answer before it is given.
     Board {
@@ -1067,6 +1079,23 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 }
                 None => print!("{text}"),
             }
+        }
+        LabCmd::Motec { session, hz, out } => {
+            let id = store.find(&session)?.id;
+            let log = vr_lab::ld::session(store, &id, hz.max(1))?;
+            let path = out.unwrap_or_else(|| std::path::PathBuf::from(format!("{id}.ld")));
+            std::fs::write(&path, vr_lab::ld::write(&log))
+                .with_context(|| format!("{}", path.display()))?;
+            let beacons = path.with_extension("ldx");
+            std::fs::write(&beacons, vr_lab::ld::ldx(&log))
+                .with_context(|| format!("{}", beacons.display()))?;
+            println!(
+                "{} ({} channels, {} laps, {} Hz)",
+                path.display(),
+                log.channels.len(),
+                log.laps.len(),
+                log.hz
+            );
         }
         LabCmd::Board {
             cmd: BoardCmd::Catalog,
