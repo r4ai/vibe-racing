@@ -1010,13 +1010,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 .collect::<anyhow::Result<Vec<_>>>()?;
             let runs: Vec<vr_lab::outing::Outing> =
                 sheets.iter().map(vr_lab::outing::outing).collect();
-            // Corners by name when every run has the same ones.
-            let corners = match sheets.split_first() {
-                Some((a, rest)) if rest.iter().all(|s| s.corner_names == a.corner_names) => {
-                    a.corner_names.clone()
-                }
-                _ => Vec::new(),
-            };
+            let corners = shared_corners(&sheets);
             let lines = vr_lab::outing::lines(&runs, &corners);
             match fmt {
                 Format::Json => {
@@ -1281,9 +1275,35 @@ fn in_common(data: &[lap::LapData]) -> anyhow::Result<compare::Overlay> {
     Ok(o)
 }
 
+/// The corners runs are compared by: their names when every run has the
+/// same ones, else none.
+fn shared_corners(sheets: &[vr_lab::Sheet]) -> Vec<String> {
+    match sheets.split_first() {
+        Some((a, rest)) if rest.iter().all(|s| s.corner_names == a.corner_names) => {
+            a.corner_names.clone()
+        }
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_are_compared_by_corner_only_when_all_name_the_same() {
+        let named = |names: &[&str]| vr_lab::Sheet {
+            corner_names: names.iter().map(|n| n.to_string()).collect(),
+            ..vr_lab::sheet::of("s", Vec::new())
+        };
+        assert!(shared_corners(&[]).is_empty());
+        assert_eq!(shared_corners(&[named(&["T1"])]), ["T1"]);
+        assert_eq!(
+            shared_corners(&[named(&["T1", "T2"]), named(&["T1", "T2"])]),
+            ["T1", "T2"]
+        );
+        assert!(shared_corners(&[named(&["T1", "T2"]), named(&["T1"])]).is_empty());
+    }
 
     #[test]
     fn two_runs_tell_a_change_of_time_or_that_it_is_inside_the_spread() {
