@@ -435,6 +435,8 @@ mod tests {
     fn values_are_read_between_rows_and_gears_step() {
         let time = [0.0, 1.0, 2.0];
         assert_eq!(at(&time, &[0.0, 10.0, 20.0], 0.5, false), 5.0);
+        // Off zero on both axes: 2 to 6 over 1 s to 3 s.
+        assert_eq!(at(&[1.0, 3.0], &[2.0, 6.0], 2.0, false), 4.0);
         assert_eq!(at(&time, &[0.0, 10.0, 20.0], 1.0, false), 10.0);
         assert_eq!(at(&time, &[2.0, 3.0, 3.0], 0.9, true), 2.0);
         assert_eq!(at(&time, &[0.0, f64::NAN, 20.0], 1.5, false), 20.0);
@@ -446,11 +448,19 @@ mod tests {
 
     #[test]
     fn laps_follow_each_other_at_the_rate() {
-        let a = lap(1, vec![0.0, 1.0], vec![0.0, 100.0], vec![1.0, 2.0]);
+        let mut a = lap(1, vec![0.0, 1.0], vec![0.0, 100.0], vec![1.0, 2.0]);
+        // Three columns: the lap's own channels are past them.
+        a.channels.insert("rpm".into(), vec![5000.0, 7000.0]);
         let mut b = lap(2, vec![0.0, 0.5], vec![f64::NAN, 50.0], vec![3.0, 3.0]);
         // A channel lap 2 does not have holds lap 1's last value.
         b.channels.remove("gear");
-        let (ch, ends) = sample(&[a, b], 4);
+        let (mut ch, ends) = sample(&[a, b], 4);
+        let rpm = ch.remove(1);
+        assert_eq!(rpm.name, "Engine RPM");
+        assert_eq!(
+            rpm.values,
+            vec![5000.0, 5500.0, 6000.0, 6500.0, 6500.0, 6500.0]
+        );
         let names: Vec<&str> = ch.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(
             names,

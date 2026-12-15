@@ -35,7 +35,7 @@ pub const SPIN_FROM_KMH: f64 = 30.0;
 pub const LIFT_FROM_PCT: f64 = 50.0;
 /// The throttle let go by this much below the highest it was, before it
 /// is back on: a press that came to nothing, the driver feeling for grip.
-pub const HUNT_PCT: f64 = 2.0;
+pub const HUNT_PCT: f64 = 3.0;
 /// Metres past the reference's full throttle where the exit speed is read.
 pub const EXIT_M: f64 = 50.0;
 /// Differences under these are the same: metres, seconds, km/h.
@@ -670,6 +670,9 @@ mod tests {
         assert_eq!(releases(&[0.0, 4.0, 0.0, 1.9, 0.0], 2.0), 1);
         assert_eq!(releases(&[4.0, f64::NAN, 1.0], 2.0), 1);
         assert_eq!(releases(&[], 2.0), 0);
+        // The rise is measured from the trough, not from zero.
+        assert_eq!(releases(&[10.0, 14.0, 11.0, 12.5, 9.0], 2.0), 1);
+        assert_eq!(releases(&[10.0, 14.0, 11.0, 13.0, 10.0], 2.0), 2);
     }
 
     fn shaped(f: impl Fn(&mut Shape)) -> Shape {

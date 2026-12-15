@@ -476,6 +476,17 @@ mod tests {
             c.iter().map(|c| c.change.as_str()).collect::<Vec<_>>(),
             ["冷間空気圧を 4.5 kPa 下げる", "冷間空気圧を 4.5 kPa 上げる"]
         );
+        // At the edge on the heat's own side: still inside.
+        l.channels.insert("lf_pressure_kpa".into(), vec![190.4; 11]);
+        l.channels.insert("rf_pressure_kpa".into(), vec![179.6; 11]);
+        let c = changes(&overall(&tyres(&[&l])));
+        assert_eq!(
+            c.iter().map(|c| c.symptom.as_str()).collect::<Vec<_>>(),
+            [
+                "中央が端より 4.0°C 熱い。温間 190 kPa は目安 180〜190 kPa の内でも、温度の分布からは空気圧が高め",
+                "中央が端より 4.0°C 冷たい。温間 180 kPa は目安 180〜190 kPa の内でも、温度の分布からは空気圧が低め",
+            ]
+        );
         // The pressure past the range the same way as the heat: both said.
         l.channels.insert("lf_pressure_kpa".into(), vec![190.6; 11]);
         l.channels.insert("rf_pressure_kpa".into(), vec![179.4; 11]);
