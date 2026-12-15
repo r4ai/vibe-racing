@@ -53,7 +53,13 @@ impl App {
         let counts = vr_lab::sheet::counts(r);
         for (k, l) in self.race_log().into_iter().enumerate() {
             let mut marks = Vec::new();
-            for (on, m) in [(l.pit, "ピット"), (l.caution, "黄旗"), (l.invalid, "無効")] {
+            // The yellow once: the flag shown says which it was.
+            let shown = l.events.iter().any(|e| e.starts_with("黄旗"));
+            for (on, m) in [
+                (l.pit, "ピット"),
+                (l.caution && !shown, "黄旗"),
+                (l.invalid, "無効"),
+            ] {
                 if on {
                     marks.push(m.to_string());
                 }
@@ -98,7 +104,16 @@ impl App {
                     l.fuel_used_l.map_or("--".into(), |f| format!("{f:.2}")),
                     56.0
                 ),
-                text(marks.join(" · ")).size(scale::BODY),
+                // A line breaks between the events, never inside one.
+                iced::widget::Row::with_children(marks.into_iter().map(|m| {
+                    text(m)
+                        .size(scale::BODY)
+                        .wrapping(iced::widget::text::Wrapping::None)
+                        .into()
+                }))
+                .spacing(12)
+                .width(Fill)
+                .wrap(),
             ]
             .spacing(8)
             .align_y(Center);

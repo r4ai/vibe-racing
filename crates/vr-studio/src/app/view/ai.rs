@@ -718,28 +718,34 @@ impl App {
             }
             Node::Callout { text: t, tone } => {
                 let said = s.text(t);
-                // Beside the analysis the newest one is pinned at the top.
+                // One thing to try is pinned at the top, the newest one or
+                // the last question's: it is not said again here.
                 let pinned = super::board::next_run(&self.coach().board, &self.coach().question);
-                if narrow && pinned.as_deref() == Some(said.as_str()) {
+                if pinned.as_deref() == Some(said.as_str()) {
                     return Space::new().into();
                 }
                 // Inside the answer's own card: a line with its mark, not a
-                // second box.
-                let (icon, body) = if tone.as_deref() == Some("warning") {
+                // second box. An older thing to try is only a quiet line.
+                let warning = tone.as_deref() == Some("warning");
+                let (icon, body) = if warning {
                     (lucide::TRIANGLE_ALERT.sized(16), said)
                 } else {
                     (
-                        lucide::FLAG.sized(16),
-                        format!("次の走行: {}", super::board::todo_text(&said)),
+                        lucide::FLAG.sized(16).style(muted),
+                        super::board::todo_text(&said),
                     )
                 };
+                let body = text(body)
+                    .size(scale::BODY)
+                    .width(Fill)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
                 row![
                     icon,
-                    text(body)
-                        .size(scale::BODY)
-                        .font(font::semibold())
-                        .width(Fill)
-                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    if warning {
+                        body.font(font::semibold())
+                    } else {
+                        body.style(muted)
+                    },
                 ]
                 .spacing(8)
                 .into()

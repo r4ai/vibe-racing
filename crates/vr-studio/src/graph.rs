@@ -233,12 +233,21 @@ pub(crate) fn tick_text(v: f64, ticks: &[f64]) -> String {
         [a, b, ..] => (b - a).abs(),
         _ => 1.0,
     };
-    let places = if step >= 1.0 {
-        0
+    // Five figures in thousands, so the column of ticks stays narrow:
+    // `10k`, `7.5k`.
+    let (v, step, k) = if ticks.iter().any(|t| t.abs() >= 10_000.0) {
+        (v / 1000.0, step / 1000.0, "k")
     } else {
-        (-step.log10()).ceil().max(0.0) as usize
+        (v, step, "")
     };
-    format!("{v:.places$}")
+    // As many places as the step has: 2.5 a step reads 7.5, not 8.
+    let places = (0..6)
+        .find(|p| {
+            let s = step * 10f64.powi(*p);
+            (s - s.round()).abs() < 1e-6
+        })
+        .unwrap_or(6) as usize;
+    format!("{v:.places$}{k}")
 }
 
 /// A tick of lap times, in seconds, as a lap time: `1:29.6`.
@@ -1354,6 +1363,13 @@ mod tests {
         assert_eq!(tick_text(2.0, &[1.0]), "2");
         assert_eq!(tick_text(2.0, &[0.0, 1.0]), "2");
         assert_eq!(tick_text(1.5, &[1.0, 1.5]), "1.5");
+        // Engine speed in thousands.
+        let rpm = [7000.0, 8000.0, 9000.0, 10_000.0];
+        assert_eq!(tick_text(10_000.0, &rpm), "10k");
+        assert_eq!(tick_text(7000.0, &rpm), "7k");
+        assert_eq!(tick_text(7500.0, &[7500.0, 10_000.0, 12_500.0]), "7.5k");
+        assert_eq!(tick_text(-10_000.0, &[-10_000.0, 0.0]), "-10k");
+        assert_eq!(tick_text(9000.0, &[8000.0, 9000.0]), "9000");
         assert_eq!(ticks((0.0, 1e9)).len(), 6);
     }
 

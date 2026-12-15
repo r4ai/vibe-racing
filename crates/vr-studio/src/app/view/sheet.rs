@@ -850,13 +850,13 @@ pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
     .spacing(4);
     if let Some(f) = p.fade_s {
         c = c.push(fact(
-            "タイヤのたれ（燃料補正後）".into(),
+            "タイヤのたれ".into(),
             format!("{} s/周", signed_to(f, 2)),
         ));
     }
     c = c.push(fact(
         if p.fade_s.is_some() {
-            "補正なし"
+            "見かけ（燃料込み）"
         } else {
             "1 周ごと（燃料の記録なし）"
         }
