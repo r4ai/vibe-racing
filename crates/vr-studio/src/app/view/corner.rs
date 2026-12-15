@@ -877,6 +877,37 @@ pub(super) fn corner_turning<'a>(
             },
         ));
     }
+    // How far the car pointed off its path: the slide behind the steering.
+    if c.slip.iter().flatten().any(Option::is_some) {
+        table = table.push(
+            row![
+                text("車体スリップ角 最大 °")
+                    .size(scale::NOTE)
+                    .style(muted)
+                    .width(Fill)
+            ]
+            .padding(iced::Padding::new(0.0).top(4)),
+        );
+        for (i, (n, l)) in names.iter().zip(&c.slip).enumerate() {
+            table = table.push(l.iter().fold(
+                row![
+                    text(n.clone())
+                        .size(scale::BODY)
+                        .color(palette::lap(colors, i))
+                        .width(110)
+                ],
+                |r, d| {
+                    r.push(
+                        text(d.map_or("--".into(), |d| format!("{d:.1}")))
+                            .size(scale::BODY)
+                            .font(font::mono())
+                            .width(Fill)
+                            .align_x(iced::alignment::Horizontal::Right),
+                    )
+                },
+            ));
+        }
+    }
     let mut out = column![table].spacing(8);
     for (i, n) in names.iter().enumerate().skip(1) {
         let shifts = vr_lab::balance::shifts(all, i);

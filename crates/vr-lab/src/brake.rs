@@ -41,12 +41,21 @@ pub const MIN_STEER_DEG: f64 = 2.0;
 /// second press.
 pub const REAPPLY_PCT: f64 = 10.0;
 
-/// The channels the brake and exit analyses read: the pedals, speed and
-/// G, steering and yaw, and each wheel's speed, load and brake pressure.
+/// The channels the brake, exit and balance analyses read: the pedals,
+/// speed and G, steering and yaw, the car's own speeds (for its slip
+/// angle), and each wheel's speed, load and brake pressure.
 pub fn reads(key: &str) -> bool {
     matches!(
         key,
-        "brake_pct" | "throttle_pct" | "speed_kmh" | "long_g" | "lat_g" | "steer_deg" | "yaw_dps"
+        "brake_pct"
+            | "throttle_pct"
+            | "speed_kmh"
+            | "long_g"
+            | "lat_g"
+            | "steer_deg"
+            | "yaw_dps"
+            | "vel_x_mps"
+            | "vel_y_mps"
     ) || crate::lap::WHEELS.iter().any(|(w, _)| {
         key.strip_prefix(w)
             .is_some_and(|rest| matches!(rest, "speed_kmh" | "load_n" | "brake_bar"))
@@ -779,6 +788,8 @@ mod tests {
             "lat_g",
             "steer_deg",
             "yaw_dps",
+            "vel_x_mps",
+            "vel_y_mps",
             "lf_speed_kmh",
             "rf_load_n",
             "lr_brake_bar",
