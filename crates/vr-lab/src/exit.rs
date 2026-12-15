@@ -33,6 +33,9 @@ pub const SPIN_FROM_KMH: f64 = 30.0;
 /// Lifts count once the throttle is this far on: less is balancing the
 /// car in the turn.
 pub const LIFT_FROM_PCT: f64 = 50.0;
+/// The throttle let go by this much below the highest it was, before it
+/// is back on: a press that came to nothing, the driver feeling for grip.
+pub const HUNT_PCT: f64 = 2.0;
 /// Metres past the reference's full throttle where the exit speed is read.
 pub const EXIT_M: f64 = 50.0;
 /// Differences under these are the same: metres, seconds, km/h.
@@ -69,6 +72,9 @@ pub struct Shape {
     pub to_full_s: Option<f64>,
     /// Lifts on the way to full and back on, once past [`LIFT_FROM_PCT`].
     pub lifts: usize,
+    /// Small presses let go before back on ([`HUNT_PCT`]), off the
+    /// brakes: feeling for the throttle at the apex.
+    pub hunts: usize,
     /// Metres with the rears spinning ([`SPIN_SLIP`]) on the throttle, from
     /// the reference's back on to [`EXIT_M`] past its full, the same
     /// metres for every lap. None where the rear wheel speeds are not
@@ -265,12 +271,14 @@ fn shape(
     let lifts = (pickup..=until)
         .find(|&i| throttle[i] >= LIFT_FROM_PCT)
         .map_or(0, |a| reapplies(&throttle[a..=until]));
+    let hunts = releases(&throttle[from.min(pickup)..pickup], HUNT_PCT);
     Some(Shape {
         pickup_m: grid[pickup],
         low_pct: throttle[low],
         full_m: full.map(|f| grid[f]),
         to_full_s: full.map(|f| time(f) - time(pickup)),
         lifts,
+        hunts,
         spin_m,
         min_kmh: speed.and_then(|v| {
             v[from..=until]
@@ -282,6 +290,32 @@ fn shape(
         exit_kmh: speed.zip(exit).map(|(v, i)| v[i]),
         end_kmh: speed.map(|v| v[end]),
     })
+}
+
+/// Times `v` fell `pct` below the highest it reached since it last rose
+/// that much off its lowest: each press let go.
+pub fn releases(v: &[f64], pct: f64) -> usize {
+    let mut count = 0;
+    let mut high = f64::NEG_INFINITY;
+    let mut low = f64::INFINITY;
+    let mut fell = false;
+    for &x in v.iter().filter(|x| x.is_finite()) {
+        if fell {
+            low = low.min(x);
+            if x >= low + pct {
+                fell = false;
+                high = x;
+            }
+        } else {
+            high = high.max(x);
+            if x <= high - pct {
+                count += 1;
+                fell = true;
+                low = x;
+            }
+        }
+    }
+    count
 }
 
 /// What a lap's throttle did against the reference's, each difference
@@ -308,6 +342,15 @@ fn differences(r: &Shape, s: &Shape) -> Vec<(&'static str, String)> {
         out.push((
             PHASES[0],
             format!("最低速度 {a:.0} km/h（基準 {b:.0} km/h）。旋回で速度を残す"),
+        ));
+    }
+    if s.hunts > r.hunts {
+        out.push((
+            PHASES[0],
+            format!(
+                "踏み始める前に {} 回アクセルを探っている（基準 {} 回）。踏むと決めたら一度で",
+                s.hunts, r.hunts
+            ),
         ));
     }
     if s.lifts > r.lifts {
@@ -469,6 +512,8 @@ mod tests {
             2,
             |i| {
                 let t = match i {
+                    // Feeling for it under the on threshold: 6 presses.
+                    112..=123 if i % 2 == 0 => 4.0,
                     0..125 => 0.0,
                     125..=130 => 10.0 * (i - 124) as f64,
                     131 => 40.0,
@@ -522,6 +567,7 @@ mod tests {
         assert_eq!(r.end_kmh, Some(speed(210)));
         let s = l.shape.as_ref().unwrap();
         assert_eq!((s.pickup_m, s.full_m, s.lifts), (125.0, Some(135.0), 1));
+        assert_eq!((r.hunts, s.hunts), (0, 6));
         assert_eq!(s.spin_m, Some(11.0), "125 to 135");
         assert_eq!(
             s.exit_kmh,
@@ -616,6 +662,16 @@ mod tests {
         assert_eq!(first(&o).spin_m, Some(0.0));
     }
 
+    #[test]
+    fn a_press_let_go_counts_once_it_falls_far_enough() {
+        assert_eq!(releases(&[0.0, 4.0, 0.0, 4.0, 0.0], 2.0), 2);
+        assert_eq!(releases(&[0.0, 4.0, 2.0, 4.0, 2.0], 2.0), 2);
+        assert_eq!(releases(&[0.0, 4.0, 2.1, 4.0, 2.1], 2.0), 0);
+        assert_eq!(releases(&[0.0, 4.0, 0.0, 1.9, 0.0], 2.0), 1);
+        assert_eq!(releases(&[4.0, f64::NAN, 1.0], 2.0), 1);
+        assert_eq!(releases(&[], 2.0), 0);
+    }
+
     fn shaped(f: impl Fn(&mut Shape)) -> Shape {
         let mut s = Shape {
             pickup_m: 100.0,
@@ -623,6 +679,7 @@ mod tests {
             full_m: Some(120.0),
             to_full_s: Some(0.5),
             lifts: 0,
+            hunts: 0,
             spin_m: Some(2.0),
             min_kmh: Some(80.0),
             exit_kmh: Some(150.0),
@@ -678,6 +735,10 @@ mod tests {
         assert_eq!(
             said(0, shaped(|s| s.to_full_s = Some(0.55))),
             "全開まで 0.55 s（基準 0.50 s）。0.50 s で全開に"
+        );
+        assert_eq!(
+            said(0, shaped(|s| s.hunts = 1)),
+            "踏み始める前に 1 回アクセルを探っている（基準 0 回）。踏むと決めたら一度で"
         );
         assert_eq!(
             said(1, shaped(|s| s.lifts = 2)),

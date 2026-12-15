@@ -145,6 +145,9 @@ mod tests {
         assert!(pdf.starts_with(b"%PDF-1.4\n"));
         assert!(pdf.ends_with(b"%%EOF\n"));
         assert!(has("/Type /Pages /Kids [3 0 R 6 0 R] /Count 2"));
+        // Each page draws its own picture through its own contents.
+        assert!(has("/XObject << /Im 5 0 R >> >> /Contents 4 0 R"));
+        assert!(has("/XObject << /Im 8 0 R >> >> /Contents 7 0 R"));
         assert!(has("/Width 2 /Height 1"));
         assert!(has("/Width 1 /Height 1"));
         // The cross-reference names where each object starts.

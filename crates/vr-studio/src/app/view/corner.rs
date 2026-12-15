@@ -994,6 +994,7 @@ pub(super) fn exit_pedal<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Elemen
         metric("全開まで", &|s| opt(s.to_full_s, &|t| format!(
             "{t:.2} s"
         ))),
+        metric("踏む前の探り", &|s| s.hunts.to_string()),
         metric("踏み直し", &|s| s.lifts.to_string()),
         metric("後輪の空転", &|s| opt(s.spin_m, &|m| format!(
             "{m:.0} m"
