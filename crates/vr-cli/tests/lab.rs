@@ -240,10 +240,11 @@ fn lab_commands_print_the_kept_race() {
     );
     let id = String::from_utf8_lossy(&imported.stdout).trim().to_string();
     let laps = out(&back, &["laps", &id]);
-    // Every lap written comes back, its time to the log's 10 Hz.
+    // Every lap written comes back, its time to the log's 10 Hz, every
+    // frame kept as a driven session's.
     assert!(
         laps.starts_with(&format!(
-            "{id} | Demo Raceway - GP\nlap 1 1:29.400 (trace)\nlap 2 1:29.600 (trace)\n"
+            "{id} | Demo Raceway - GP\nlap 1 1:29.400\nlap 2 1:29.600\n"
         )),
         "{laps}"
     );

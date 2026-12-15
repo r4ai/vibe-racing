@@ -276,6 +276,8 @@ fn laps_are_kept_next_to_their_session() {
     let id = ids[0].clone();
     assert_eq!(store.list()[0].id, id);
     assert_eq!(store.list()[0].game, "synthetic");
+    // Every frame too, in its lake, as a session driven.
+    assert!(lake::folder(dir.path(), &id).join("telemetry").is_dir());
     let laps: Vec<LapTrace> = (1..=2).map(|l| store.trace(&id, l).unwrap()).collect();
     // Again, with another time: it replaces the first.
     let again = LapTrace {

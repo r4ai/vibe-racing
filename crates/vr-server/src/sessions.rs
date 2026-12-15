@@ -327,22 +327,34 @@ pub fn is_session_file(path: &Path) -> bool {
 }
 
 /// Reads a finite source (a recorded file) to its end and keeps its
-/// sessions with their lap traces. Returns the kept ids.
+/// sessions with their lap traces and every frame in their lake, as
+/// `vr serve` keeps a session driven. Returns the kept ids.
 pub fn import_from(
     store: &SessionStore,
     source: &mut dyn TelemetrySource,
 ) -> anyhow::Result<Vec<String>> {
     let mut state = RaceState::new(source.game(), SourceKind::Replay, source.capabilities());
-    read_sessions(source, &mut state)?
-        .into_iter()
-        .map(|(r, laps)| {
-            let id = store.save(r)?;
-            for lap in &laps {
-                store.save_trace(&id, lap)?;
-            }
-            Ok(id)
-        })
-        .collect()
+    let mut lake = crate::lake::Writer::new()?;
+    let mut ids = Vec::new();
+    let mut keep = |(r, laps): ReadSession, lake: &mut crate::lake::Writer| {
+        let id = store.save(r)?;
+        for lap in &laps {
+            store.save_trace(&id, lap)?;
+        }
+        lake.flush(store.dir(), &id)?;
+        lake.seal(store.dir(), &id)?;
+        ids.push(id);
+        anyhow::Ok(())
+    };
+    drive(
+        source,
+        &mut state,
+        &mut lake,
+        |lake, f| lake.push(f),
+        |lake, t, e| lake.channels(t, &e.channels),
+        |lake, done| keep(done, lake),
+    )?;
+    Ok(ids)
 }
 
 /// Keeps the sessions of a MoTeC log (`.ld`, with the lap beacons of the
@@ -357,21 +369,52 @@ pub fn read_sessions(
     state: &mut RaceState,
 ) -> Result<Vec<ReadSession>, SourceError> {
     let mut out = Vec::new();
+    drive(
+        source,
+        state,
+        &mut out,
+        |_, _| {},
+        |_, _, _| {},
+        |out, done| {
+            out.push(done);
+            Ok(())
+        },
+    )
+    .map_err(|e| match e.downcast::<SourceError>() {
+        Ok(e) => e,
+        Err(e) => SourceError::Format(format!("{e:#}")),
+    })?;
+    Ok(out)
+}
+
+/// Runs a finite source to its end: each frame and the extras read once
+/// a minute are shown to `frame` and `extras`, each session ended, with
+/// its lap traces, to `ended`.
+fn drive<W>(
+    source: &mut dyn TelemetrySource,
+    state: &mut RaceState,
+    with: &mut W,
+    frame: impl Fn(&mut W, &vr_core::Frame),
+    extras: impl Fn(&mut W, f64, &vr_core::Extras),
+    mut ended: impl FnMut(&mut W, ReadSession) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let mut laps = Vec::new();
     let mut extras_at: Option<f64> = None;
     loop {
         match source.poll(std::time::Duration::ZERO)? {
             Poll::Frame(f) => {
                 let t = f.session.time_s;
+                frame(with, &f);
                 state.ingest(*f);
                 for r in state.take_finished() {
-                    out.push((r, std::mem::take(&mut laps)));
+                    ended(with, (r, std::mem::take(&mut laps)))?;
                 }
                 laps.extend(state.take_traces());
                 // Once a minute is enough for what changes rarely.
                 if extras_at.is_none_or(|e| !(0.0..60.0).contains(&(t - e))) {
                     extras_at = Some(t);
                     if let Some(e) = source.extras() {
+                        extras(with, t, &e);
                         state.set_extras(e);
                     }
                 }
@@ -380,6 +423,8 @@ pub fn read_sessions(
             Poll::Disconnected => break,
         }
     }
-    out.extend(SessionRecord::of(state).map(|r| (r, laps)));
-    Ok(out)
+    if let Some(r) = SessionRecord::of(state) {
+        ended(with, (r, laps))?;
+    }
+    Ok(())
 }

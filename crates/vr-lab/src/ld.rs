@@ -206,7 +206,15 @@ pub fn session(store: &SessionStore, id: &str, hz: u16) -> Result<Log> {
         .collect();
     anyhow::ensure!(!laps.is_empty(), "{} has no lap to write", record.id);
     laps.iter_mut().for_each(with_position);
-    let (channels, laps) = sample(&laps, hz);
+    let (channels, mut ends) = sample(&laps, hz);
+    // A lap the session ended in has its samples but no beacon: it was
+    // never finished, nor the fastest.
+    ends.retain(|(n, _)| {
+        record
+            .laps
+            .iter()
+            .any(|l| l.lap == *n && l.time_s.is_some())
+    });
     let head = Head {
         driver: record
             .player
@@ -224,7 +232,7 @@ pub fn session(store: &SessionStore, id: &str, hz: u16) -> Result<Log> {
         head,
         hz,
         channels,
-        laps,
+        laps: ends,
     })
 }
 

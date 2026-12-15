@@ -253,3 +253,26 @@ fn a_lap_in_the_lake_is_read_from_there_a_lap_only_traced_from_its_trace() {
     want.push((9, lap::Source::Trace));
     assert_eq!(lap::kept(&store, &id).unwrap(), want);
 }
+
+#[test]
+fn a_session_is_written_for_motec_with_a_beacon_a_finished_lap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = keep(dir.path());
+    let log = vr_lab::ld::session(&store, &id, 10).unwrap();
+    let record = store.find(&id).unwrap();
+    let finished: Vec<i32> = record
+        .laps
+        .iter()
+        .filter(|l| l.time_s.is_some())
+        .map(|l| l.lap)
+        .collect();
+    let beacons: Vec<i32> = log.laps.iter().map(|(n, _)| *n).collect();
+    assert!(!beacons.is_empty());
+    assert!(beacons.iter().all(|n| finished.contains(n)), "{beacons:?}");
+    // The lap the session ended in still has its samples, past the last
+    // beacon.
+    let samples = log.channels[0].values.len() as f64 / 10.0;
+    let last = log.laps.last().unwrap().1;
+    assert!(samples > last + 1.0, "{samples} {last}");
+    assert_eq!(log.head.venue, record.track.clone().unwrap_or_default());
+}
