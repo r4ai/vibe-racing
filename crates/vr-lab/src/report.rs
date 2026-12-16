@@ -613,6 +613,11 @@ mod tests {
         assert!((s.sd - 2.0_f64.sqrt()).abs() < 1e-12);
         let r = spread(&[Some(2.0), Some(-1.0), None, Some(5.0)], None).unwrap();
         assert_eq!((r.min, r.max), (-1.0, 5.0));
+        // The sample σ: over n − 1, 1 for 1, 2, 3.
+        assert_eq!(
+            spread(&[Some(1.0), Some(2.0), Some(3.0)], None).unwrap().sd,
+            1.0
+        );
         assert_eq!(spread(&[Some(1.0), Some(3.0)], Some(5)).unwrap().best, None);
         assert_eq!(spread(&[Some(1.0), None], None), None);
     }
