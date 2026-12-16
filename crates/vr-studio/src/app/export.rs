@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use super::*;
+
 use iced::window::Screenshot;
 
 /// The folder the pictures go to, under the sessions'.
@@ -72,6 +74,134 @@ fn write(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let path = dir.join(name);
     std::fs::write(&path, bytes)?;
     Ok(path)
+}
+
+impl App {
+    /// The laps on show as CSV in the exports folder.
+    pub(super) fn export_csv(&mut self) {
+        let Some(v) = &self.view else {
+            return;
+        };
+        let mut keys: Vec<&str> = v
+            .overlay
+            .laps
+            .iter()
+            .flat_map(|l| l.channels.keys().map(String::as_str))
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let text = vr_lab::compare::csv(&v.overlay, &v.names, &keys);
+        let session = self.record.as_ref().map_or("studio", |r| r.id.as_str());
+        let laps: Vec<String> = v.keys.iter().map(|k| format!("L{}", k.lap)).collect();
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let name = named(session, &laps.join("-"), &stamp, "csv");
+        match save_text(&self.store.dir().join(DIR), &name, &text) {
+            Ok(path) => self.saved = Some(path),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// The open run as a MoTeC log in the exports folder, off the UI thread.
+    pub(super) fn export_ld(&mut self) -> Task<Message> {
+        let Some(r) = &self.record else {
+            return Task::none();
+        };
+        let (store, id) = (self.store.clone(), r.id.clone());
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        Task::perform(
+            blocking(move || {
+                let log = vr_lab::ld::session(&store, &id, vr_lab::ld::HZ)
+                    .map_err(|e| format!("MoTeC 形式で保存できません: {e}"))?;
+                save_log(
+                    &store.dir().join(DIR),
+                    &named(&id, "motec", &stamp, "ld"),
+                    &vr_lab::ld::write(&log),
+                    &vr_lab::ld::ldx(&log),
+                )
+            }),
+            Message::ExportedLd,
+        )
+    }
+
+    /// Starts the PDF report: one page a tab, the tabs taken in turn.
+    pub(super) fn start_report(&mut self) -> Task<Message> {
+        if self.record.is_none() || self.report.is_some() {
+            return Task::none();
+        }
+        // The corner tab needs laps shown.
+        let left = REPORT_TABS
+            .into_iter()
+            .filter(|m| *m != Mode::Brakes || self.view.is_some())
+            .rev()
+            .collect();
+        self.report = Some(Report {
+            back: self.mode,
+            left,
+            pages: Vec::new(),
+        });
+        self.report_next()
+    }
+
+    /// The window as it was, kept as a PNG in the exports folder.
+    pub(super) fn keep_shot(&mut self, shot: iced::window::Screenshot) {
+        let session = self.record.as_ref().map_or("studio", |r| r.id.as_str());
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let name = name(session, &format!("{:?}", self.mode), &stamp);
+        match save(&self.store.dir().join(DIR), &name, &shot) {
+            Ok(path) => self.saved = Some(path),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// The next tab of the report shown and its picture asked for once it
+    /// is drawn; none left, the pages written as one PDF and the tab the
+    /// report began on shown again.
+    pub(super) fn report_next(&mut self) -> Task<Message> {
+        let Some(r) = &mut self.report else {
+            return Task::none();
+        };
+        if let Some(m) = r.left.pop() {
+            self.mode = m;
+            // In a block: the timer is made where the runtime runs it.
+            return Task::perform(
+                async {
+                    tokio::time::sleep(std::time::Duration::from_millis(REPORT_SETTLE_MS)).await;
+                },
+                |()| (),
+            )
+            .then(|_| iced::window::latest())
+            .and_then(iced::window::screenshot)
+            .map(Message::ReportPage);
+        }
+        let Some(r) = self.report.take() else {
+            return Task::none();
+        };
+        self.mode = r.back;
+        let pictures: Vec<crate::pdf::Picture> = r
+            .pages
+            .iter()
+            .map(|s| crate::pdf::Picture {
+                width: s.size.width,
+                height: s.size.height,
+                rgba: &s.rgba,
+            })
+            .collect();
+        if pictures.is_empty() {
+            return Task::none();
+        }
+        let session = self.record.as_ref().map_or("studio", |r| r.id.as_str());
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let name = named(session, "report", &stamp, "pdf");
+        match save_bytes(
+            &self.store.dir().join(DIR),
+            &name,
+            &crate::pdf::write(&pictures),
+        ) {
+            Ok(path) => self.saved = Some(path),
+            Err(e) => self.error = Some(e),
+        }
+        Task::none()
+    }
 }
 
 #[cfg(test)]

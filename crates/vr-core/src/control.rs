@@ -183,7 +183,6 @@ pub trait Controller: Send {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
