@@ -586,6 +586,22 @@ mod tests {
         // exactly 13 % and kept; the blip at 200 m falls back to 10 %, not
         // over 10.5.
         assert_eq!(pickup(&l, (0.0, 1.0)), Some(300.0));
+        // Dropping back to exactly half over the least is not kept.
+        set(&mut l, 5, 10.5);
+        assert_eq!(pickup(&l, (0.0, 1.0)), Some(300.0));
+        // Kept over half but never the full 5 % over: not on yet.
+        set(&mut l, 4, 10.0);
+        set(&mut l, 5, 12.0);
+        assert_eq!(pickup(&l, (0.0, 1.0)), Some(300.0));
+        set(&mut l, 4, 14.0);
+        set(&mut l, 5, 10.0);
+        // The hold is counted from the row, whatever the clock says there.
+        let time = l.time.clone();
+        for t in &mut l.time {
+            *t += 1.0;
+        }
+        assert_eq!(pickup(&l, (0.0, 1.0)), Some(300.0));
+        l.time = time;
         // Dropping back exactly the hold after: held long enough.
         set(&mut l, 8, 9.0);
         assert_eq!(pickup(&l, (0.0, 1.0)), Some(300.0));
