@@ -250,6 +250,15 @@ mod tests {
     }
 
     #[test]
+    fn a_stamp_is_the_date_and_time_in_digits() {
+        let s = stamp();
+        assert_eq!(s.len(), 15);
+        assert_eq!(&s[8..9], "-");
+        assert!(s.chars().filter(|c| *c != '-').all(|c| c.is_ascii_digit()));
+        assert!(s.starts_with("20"));
+    }
+
+    #[test]
     fn a_name_keeps_to_safe_letters() {
         assert_eq!(
             name("20261210-090000-race demo", "Board", "20261213 151200"),
