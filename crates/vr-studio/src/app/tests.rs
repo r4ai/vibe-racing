@@ -768,6 +768,12 @@ fn the_studio_follows_what_the_engineer_does() {
     assert!(app.spreads.is_empty());
     let _ = app.update(Message::Spreads(ID.into(), spreads.clone()));
     assert_eq!(app.spreads, spreads);
+    // In the brief while the sheet is this run's.
+    const SPREAD: &str = "コーナーごとのばらつき";
+    assert!(app.brief("どう？").contains(SPREAD));
+    app.sheet.as_mut().unwrap().session = "other".into();
+    assert!(!app.brief("どう？").contains(SPREAD), "another run's sheet");
+    app.sheet.as_mut().unwrap().session = ID.into();
     let _ = app.update(Message::Sheet(ID.into(), load_sheet(&app.store, ID)));
     assert!(app.spreads.is_empty());
     let _ = app.update(Message::ColumnValues(ID.into(), read(&brake)));
