@@ -35,7 +35,7 @@ mod wait;
 
 pub use advice::{Advice, MIN_LAPS as ADVICE_MIN_LAPS, Place};
 pub use api::*;
-pub use archive::{CarLaps, SessionRecord, fmt_utc};
+pub use archive::{CarLaps, SessionRecord, civil, fmt_utc};
 pub use chassis::{Chassis, Corners, Damper, Ride};
 pub use driver::{DriverParams, DriverReport, find_car};
 pub use events::*;
@@ -43,7 +43,7 @@ pub use forecast::{ForecastCar, ForecastReport};
 pub use garage::{
     Area, Change, Comparison, Experiment, Finding, SetupAnalysis, analyse, experiments, findings,
 };
-pub use gearing::{Gearing, OverRev, Shift};
+pub use gearing::{Gearing, OverRev, Shift, gearing, upshift_points};
 pub use handling::{Balance, Behaviour, HandlingLap, Phases, Tendency, Zone};
 pub use live::{
     HISTORY_DEFAULT_S, HISTORY_HZ, HISTORY_S, LIVE_KEYS, LiveHistoryParams, LiveHistoryReport,

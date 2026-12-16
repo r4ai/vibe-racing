@@ -927,6 +927,49 @@ fn sessions_can_be_managed() {
         "a = 3\n",
         "unchanged"
     );
+    // The driver's notes: added, listed in lap and track order with the
+    // numbers --remove takes, forgotten.
+    assert_eq!(stdout(&run(&disc, &["lab", "notes", "last"])), "no notes\n");
+    let kept = stdout(&run(
+        &disc,
+        &[
+            "lab",
+            "notes",
+            "last",
+            "--add",
+            "3 900 over 出口でリアが出る",
+            "--add",
+            "L2 120m アンダー",
+        ],
+    ));
+    assert_eq!(
+        kept,
+        "1 L2 120 m アンダー\n2 L3 900 m オーバー 出口でリアが出る\n"
+    );
+    let o = run(&disc, &["lab", "notes", "last", "--remove", "3"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("no note 3: there are 2"),
+        "{}",
+        stderr(&o)
+    );
+    let o = run(&disc, &["lab", "notes", "last", "--add", "3 x under"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("距離が数ではありません: x"),
+        "{}",
+        stderr(&o)
+    );
+    let kept = json(&run(
+        &disc,
+        &["lab", "notes", "last", "--remove", "1", "-f", "json"],
+    ));
+    assert_eq!(
+        kept,
+        serde_json::json!([{"lap": 3, "at_m": 900.0, "tag": "over", "text": "出口でリアが出る"}])
+    );
+    let _ = run(&disc, &["lab", "notes", "last", "--remove", "1"]);
+    assert_eq!(stdout(&run(&disc, &["lab", "notes", "last"])), "no notes\n");
     // The dashboard's answers: the catalog, and a check of an answer
     // that knows the kept expressions.
     let catalog = json(&run(&disc, &["lab", "board", "catalog"]));

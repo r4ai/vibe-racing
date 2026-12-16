@@ -63,7 +63,7 @@ pub fn corner_starts(track: Option<&str>, length_m: f64) -> Option<(Vec<String>,
 }
 
 /// The channels the sheet reads.
-pub const CHANNELS: [&str; 15] = [
+pub const CHANNELS: [&str; 21] = [
     "speed_kmh",
     "throttle_pct",
     "brake_pct",
@@ -79,7 +79,84 @@ pub const CHANNELS: [&str; 15] = [
     "rf_hot_kpa",
     "lr_hot_kpa",
     "rr_hot_kpa",
+    // Where the wheels lock or spin.
+    "lf_speed_kmh",
+    "rf_speed_kmh",
+    "lr_speed_kmh",
+    "rr_speed_kmh",
+    "yaw_dps",
+    // What a stop put in.
+    "fuel_l",
 ];
+
+/// Each wheel's tyre temperature, pressure and hot pressure channels.
+const TEMPS: [&str; 4] = ["lf_temp_m_c", "rf_temp_m_c", "lr_temp_m_c", "rr_temp_m_c"];
+const PRESSURES: [&str; 4] = [
+    "lf_pressure_kpa",
+    "rf_pressure_kpa",
+    "lr_pressure_kpa",
+    "rr_pressure_kpa",
+];
+const HOT: [&str; 4] = ["lf_hot_kpa", "rf_hot_kpa", "lr_hot_kpa", "rr_hot_kpa"];
+
+/// Metres between the points the slides are read on: one, so a point
+/// slid is a metre.
+const SLIDE_STEP_M: f64 = 1.0;
+
+/// Metres a lap slid: the fronts locked, the rears locked (both on the
+/// brake, [`crate::brake::locking`]) and the rears spinning on the
+/// throttle ([`crate::exit::spinning`]). None without wheel speeds.
+pub fn slides_m(d: &LapData) -> Option<[f64; 3]> {
+    let (_, kinds) = slid(d)?;
+    // A point a metre: the points slid are its metres.
+    Some(kinds.map(|k| k.map_or(0.0, |rows| rows.iter().filter(|r| **r).count() as f64)))
+}
+
+/// The points of the grid one kind slid on; None when not recorded.
+type Slid = Option<Vec<bool>>;
+
+/// The lap on a grid of a metre a point, and where on it each kind of
+/// [`slides_m`] slid. None without wheel speeds.
+fn slid(d: &LapData) -> Option<(Vec<f64>, [Slid; 3])> {
+    use crate::brake::{LOCK_SLIP, locking};
+    let grid = crate::compare::grid(std::slice::from_ref(d), SLIDE_STEP_M);
+    let a = crate::compare::resample(d, &grid);
+    let kinds = [
+        locking(&a, ["lf", "rf"], LOCK_SLIP),
+        locking(&a, ["lr", "rr"], LOCK_SLIP),
+        crate::exit::spinning(&a),
+    ];
+    if kinds.iter().all(Option::is_none) {
+        return None;
+    }
+    Some((grid, kinds))
+}
+
+/// The corner (of `starts`, lap fractions as [`corner_starts`] gives
+/// them) a lap slid most in, every kind together, and its metres. None
+/// when it did not slide.
+pub fn slid_most(d: &LapData, starts: &[f64]) -> Option<(usize, f64)> {
+    let (grid, kinds) = slid(d)?;
+    let mut metres = vec![0.0; starts.len()];
+    for (i, x) in grid.iter().enumerate() {
+        let any = kinds
+            .iter()
+            .flatten()
+            .any(|k| k.get(i).copied().unwrap_or(false));
+        let at = starts.partition_point(|s| *s * d.length_m <= *x);
+        if any && at > 0 {
+            metres[at - 1] += SLIDE_STEP_M;
+        }
+    }
+    metres
+        .into_iter()
+        .enumerate()
+        .filter(|(_, m)| *m > 0.0)
+        .fold(None, |best: Option<(usize, f64)>, (k, m)| match best {
+            Some((_, b)) if b >= m => best,
+            _ => Some((k, m)),
+        })
+}
 
 /// One lap of the sheet.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -114,6 +191,14 @@ pub struct SheetRow {
     /// it (hot): lf, rf, lr, rr.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pressures_kpa: Option<[f64; 4]>,
+    /// Metres the lap slid ([`slides_m`]): fronts locked, rears locked,
+    /// rears spinning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slides_m: Option<[f64; 3]>,
+    /// The corner of the sheet the lap slid most in, and its metres
+    /// ([`slid_most`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slid_most: Option<(usize, f64)>,
     pub pit: bool,
     pub invalid: bool,
     pub caution: bool,
@@ -165,6 +250,15 @@ pub struct Sheet {
     /// up: finer than the sectors, so never slower. The session's
     /// theoretical best.
     pub ideal_by_corner_s: Option<f64>,
+    /// Air and track temperature as the run ended: what a run is told
+    /// against another by, besides the setup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub air_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_c: Option<f64>,
+    /// The player's stops: lane, standing and fuel put in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stops: Vec<crate::race::Stop>,
 }
 
 /// The time at `m` metres along the lap, between the rows either side.
@@ -207,7 +301,7 @@ pub fn row(record: &LapRecord, data: Option<&LapData>, starts: &[f64]) -> SheetR
     let pedals = data.and_then(stats::pedals);
     let tyres_c = data.and_then(|d| {
         let mut out = [0.0; 4];
-        for (o, k) in out.iter_mut().zip(&CHANNELS[3..7]) {
+        for (o, k) in out.iter_mut().zip(TEMPS) {
             // As the tyres tab reads them: in the corners, on track.
             *o = crate::tyres::mean(d, d.channel(k)?)?;
         }
@@ -215,9 +309,9 @@ pub fn row(record: &LapRecord, data: Option<&LapData>, starts: &[f64]) -> SheetR
     });
     let pressures_kpa = data.and_then(|d| {
         let mut out = [0.0; 4];
-        for (k, o) in out.iter_mut().enumerate() {
+        for ((o, pressure), hot) in out.iter_mut().zip(PRESSURES).zip(HOT) {
             let read = |key: &str| crate::tyres::mean(d, d.channel(key)?);
-            *o = read(CHANNELS[7 + k]).or_else(|| read(CHANNELS[11 + k]))?;
+            *o = read(pressure).or_else(|| read(hot))?;
         }
         Some(out)
     });
@@ -236,6 +330,8 @@ pub fn row(record: &LapRecord, data: Option<&LapData>, starts: &[f64]) -> SheetR
         fuel_l: record.fuel_used_l,
         tyres_c,
         pressures_kpa,
+        slides_m: data.and_then(slides_m),
+        slid_most: None,
         pit: record.pit,
         invalid: record.invalid,
         caution: record.caution,
@@ -283,6 +379,9 @@ pub fn of(session: &str, mut rows: Vec<SheetRow>) -> Sheet {
         bend_spans: Vec::new(),
         best_bends,
         ideal_by_corner_s: None,
+        air_c: None,
+        track_c: None,
+        stops: Vec::new(),
     }
 }
 
@@ -367,7 +466,12 @@ pub fn counts(r: &vr_engine::SessionRecord) -> Vec<bool> {
     log.iter()
         .take(r.laps.len())
         .enumerate()
-        .map(|(k, l)| k > 0 && !log[k - 1].pit && l.time_s.is_some() && !l.compromised())
+        .map(|(k, l)| {
+            k > 0
+                && !crate::race::out_lap(k, |j| log[j].pit)
+                && l.time_s.is_some()
+                && !l.compromised()
+        })
         .collect()
 }
 
@@ -377,11 +481,8 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
     let record = store.find(id)?;
     let starts = starts(&record.sectors);
     let want = Want::only(&CHANNELS);
-    let data: Vec<Option<LapData>> = record
-        .laps
-        .iter()
-        .map(|l| lap::load(store, &record.id, l.lap, &want).ok())
-        .collect();
+    let numbers: Vec<i32> = record.laps.iter().map(|l| l.lap).collect();
+    let data: Vec<Option<LapData>> = lap::load_many(store, &record.id, &numbers, &want);
     let length = data.iter().flatten().map(|d| d.length_m).next();
     let corners = length.and_then(|m| corner_starts(record.track.as_deref(), m));
     let alone = length
@@ -401,8 +502,16 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
             r.bends = d
                 .as_ref()
                 .map_or_else(|| vec![None; alone.len()], |d| spans(d, &alone));
+            r.slid_most = d.as_ref().and_then(|d| slid_most(d, at));
         }
         rows.push(r);
+    }
+    let mut stops = crate::race::stops(
+        &record,
+        &data.iter().map(Option::as_ref).collect::<Vec<_>>(),
+    );
+    for s in &mut stops {
+        s.lost_s = crate::pace::stop_lost_s(&rows, s);
     }
     let clean: Vec<LapData> = data
         .into_iter()
@@ -418,6 +527,11 @@ pub fn sheet(store: &SessionStore, id: &str) -> Result<Sheet> {
         sheet.bend_spans = alone;
     }
     sheet.ideal_by_corner_s = ideal_by_corner(record.track.as_deref(), &clean);
+    sheet.stops = stops;
+    if let Some(w) = &record.weather {
+        sheet.air_c = w.air_temp_c;
+        sheet.track_c = w.track_temp_c;
+    }
     Ok(sheet)
 }
 
@@ -483,6 +597,65 @@ mod tests {
             session_time_s: 0.0,
             invalid: false,
         }
+    }
+
+    #[test]
+    fn every_tyre_channel_read_is_loaded() {
+        for k in TEMPS.iter().chain(&PRESSURES).chain(&HOT) {
+            assert!(CHANNELS.contains(k), "{k}");
+        }
+    }
+
+    #[test]
+    fn a_lap_tells_the_metres_its_wheels_slid() {
+        // No wheel speeds: nothing to tell.
+        assert_eq!(slides_m(&lap()), None);
+        // A metre a row: braking on rows 10 to 19, the fronts locked on
+        // five of them; on the throttle after 50, the rears spinning on
+        // three.
+        let n = 101;
+        let rows = |f: &dyn Fn(usize) -> f64| (0..n).map(f).collect::<Vec<f64>>();
+        let mut l = lap();
+        l.distance = rows(&|i| i as f64);
+        l.time = rows(&|i| i as f64 / 10.0);
+        l.length_m = 100.0;
+        l.channels = BTreeMap::from([
+            ("speed_kmh".into(), rows(&|_| 100.0)),
+            (
+                "brake_pct".into(),
+                rows(&|i| if (10..20).contains(&i) { 50.0 } else { 0.0 }),
+            ),
+            (
+                "throttle_pct".into(),
+                rows(&|i| if i >= 50 { 100.0 } else { 0.0 }),
+            ),
+            (
+                "lf_speed_kmh".into(),
+                rows(&|i| if (10..15).contains(&i) { 50.0 } else { 100.0 }),
+            ),
+            ("rf_speed_kmh".into(), rows(&|_| 100.0)),
+        ]);
+        // The fronts alone recorded: the rears' kinds read none.
+        assert_eq!(slides_m(&l), Some([5.0, 0.0, 0.0]));
+        let rear = rows(&|i| if (60..63).contains(&i) { 120.0 } else { 100.0 });
+        l.channels.insert("lr_speed_kmh".into(), rear.clone());
+        l.channels.insert("rr_speed_kmh".into(), rear);
+        assert_eq!(slides_m(&l), Some([5.0, 0.0, 3.0]));
+        // On the sheet's row too.
+        assert_eq!(
+            row(&record(3, Some(10.0)), Some(&l), &THIRDS).slides_m,
+            Some([5.0, 0.0, 3.0])
+        );
+        // Corners from 0, 40 and 55 m: the first slid 5 m, the third 3.
+        assert_eq!(slid_most(&l, &[0.0, 0.4, 0.55]), Some((0, 5.0)));
+        // A corner from 12 m: 2 m slid before it, 3 in it, 3 in the last.
+        assert_eq!(slid_most(&l, &[0.0, 0.12, 0.55]), Some((1, 3.0)));
+        // From 60 m: the spin falls in the last.
+        assert_eq!(slid_most(&l, &[0.0, 0.6]), Some((0, 5.0)));
+        assert_eq!(slid_most(&l, &[0.2, 0.6]), Some((1, 3.0)));
+        // Before the first corner begins: none counted.
+        assert_eq!(slid_most(&l, &[0.7]), None);
+        assert_eq!(slid_most(&lap(), &[0.0]), None);
     }
 
     #[test]

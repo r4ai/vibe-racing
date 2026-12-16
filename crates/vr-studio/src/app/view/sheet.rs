@@ -24,30 +24,58 @@ impl App {
                 .width(w)
                 .align_x(iced::alignment::Horizontal::Right)
         };
-        // Each counted lap at the last lap's fuel, beside its time: the
-        // times the pace is read from.
-        let corrected: Vec<(i32, f64)> = vr_lab::pace::pace(&s.rows)
-            .map(|p| {
-                p.laps
-                    .iter()
-                    .filter_map(|l| Some((l.lap, l.corrected_s?)))
-                    .collect()
-            })
-            .unwrap_or_default();
+        // Each counted lap at its stint's last lap's fuel, beside its time:
+        // the times the pace is read from.
+        let corrected: Vec<(i32, f64)> = vr_lab::pace::corrected(&s.rows)
+            .into_iter()
+            .flatten()
+            .collect();
         let fuel = !corrected.is_empty();
+        // The words of the longest tags, a 12 px character each.
+        let tag_w = s
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let n: usize = tags(r, vr_lab::race::out_lap(i, |j| s.rows[j].pit))
+                    .iter()
+                    .map(|t| t.chars().count() + 1)
+                    .sum();
+                n as f32 * 12.0
+            })
+            .fold(0.0, f32::max);
+        // What the driver said, on the lap it was said: a column only when
+        // anything was.
+        let noted = !self.notes.is_empty();
         let mut header = row![head("周", 44.0), head("タイム", 84.0), head("差", 64.0)]
+            .push((tag_w > 0.0).then(|| {
+                text("除外")
+                    .size(scale::NOTE)
+                    .style(muted)
+                    .width(tag_w)
+            }))
+            .push(noted.then(|| head("コメント", NOTE_W)))
             .push(fuel.then(|| {
-                // Put back to the fuel of the last lap counted.
-                let last = corrected.last().map_or(0, |(l, _)| *l);
+                // Put back to the fuel of each stint's last lap counted.
                 tooltip(
                     head("燃料補正", 84.0),
-                    format!("L{last} の燃料の重さにそろえたタイム。燃料が減って速くなる分を除き、タイヤのたれだけを見るため"),
+                    "有効周だけ、スティントの最後の有効周の燃料の重さにそろえたタイム（その周は補正なしと同じ）。燃料が減って速くなる分を除き、タイヤのたれだけを見るため",
                 )
             }))
             .spacing(8);
         // A column a corner: the lap read where it is won, without the
         // figures of the whole lap, which the sectors keep.
         let by_corner = self.corner_columns && !s.corner_names.is_empty();
+        // Where the wheels slid, when their speeds are recorded.
+        // A column a kind that slid at all: no column of zeros.
+        let slid: Vec<usize> = (0..3)
+            .filter(|&k| {
+                s.rows
+                    .iter()
+                    .any(|r| r.slides_m.is_some_and(|m| m[k] > 0.0))
+            })
+            .collect();
+        let slides = !slid.is_empty();
         // Each corner as the time behind its best, the most any counted lap
         // loses anywhere the reddest.
         let gaps = by_corner && self.corner_gaps;
@@ -112,7 +140,7 @@ impl App {
                     if alone {
                         "コーナーごとの差の合計（直線を含まない）"
                     } else {
-                        "コーナーごとの差の合計: この周のタイム − コーナー合成"
+                        "コーナーごとの差の合計: この周のタイム − 各コーナーの最速をつないだタイム"
                     },
                 ));
             }
@@ -130,10 +158,18 @@ impl App {
                 head("惰行", 56.0),
                 head("消費 L", 56.0),
                 tooltip(
-                    head("左前 右前 | 左後 右後 °C", 140.0),
-                    "トレッド中央の温度、コーナーを走っている間の平均。外側・内側はセットアップのタイヤで"
+                    head("前輪　　後輪 °C", 140.0),
+                    "前輪・後輪とも左、右の順。トレッド中央の温度、コーナーを走っている間の平均。外側・内側はセットアップのタイヤで"
                 )
             ]
+            .push(slides.then(|| {
+                tooltip(
+                    slid.iter().fold(row![].spacing(8), |r, &k| {
+                        r.push(head(["前ロック m", "後ロック m", "空転 m"][k], SLIDE_W))
+                    }),
+                    "ブレーキで前輪・後輪がロックした距離と、アクセルで後輪が空転した距離。グラフの地図の「滑り」と同じ数え方",
+                )
+            }))
             .spacing(8)
         })); // The columns added, each with its own way out.
         for (k, v) in self.column_values.iter().enumerate() {
@@ -206,13 +242,18 @@ impl App {
         let split = stints.len() > 1;
         for (i, r) in s.rows.iter().enumerate() {
             // Out of the pits: the lap left out of the pace, and why.
-            let out = i > 0 && s.rows[i - 1].pit;
+            let out = vr_lab::race::out_lap(i, |j| s.rows[j].pit);
+            let said = tags(r, out);
             if let Some((k, st)) = stints
                 .iter()
                 .enumerate()
                 .find(|(_, st)| split && st.first_lap == r.lap)
             {
-                rows = rows.push(stint_head(k, st));
+                rows = rows.push(stint_head(
+                    k,
+                    st,
+                    k.checked_sub(1).and_then(|j| s.stops.get(j)),
+                ));
             }
             let best = r.clean && r.time_s.is_some() && r.time_s == s.best_s;
             let dim = !r.clean;
@@ -239,19 +280,68 @@ impl App {
                     })
                     .width(84)
                     .align_x(iced::alignment::Horizontal::Right),
-                text(r.gap_s.filter(|_| r.clean).map_or(String::new(), |g| {
-                    if g.abs() < 0.0005 {
-                        "最速".into()
-                    } else {
-                        signed(g)
-                    }
-                }))
+                // A lap left out shows its gap too, fainter: a quicker one
+                // is not mistaken for the best.
+                text(if r.clean {
+                    r.gap_s.map_or(String::new(), |g| {
+                        if g.abs() < 0.0005 {
+                            "最速".into()
+                        } else {
+                            signed(g)
+                        }
+                    })
+                } else {
+                    r.time_s
+                        .zip(s.best_s)
+                        .map_or(String::new(), |(t, b)| signed(t - b))
+                })
                 .size(scale::BODY)
                 .font(font::mono())
-                .style(muted)
+                .color(if r.clean {
+                    crate::palette::EVEN
+                } else {
+                    paint_fade(crate::palette::EVEN, 0.5)
+                })
                 .width(64)
                 .align_x(iced::alignment::Horizontal::Right),
             ]
+            // Why the lap is left out, beside its time: seen however many
+            // columns the table runs to.
+            .push((tag_w > 0.0).then(|| {
+                text(said.join("・"))
+                    .size(scale::NOTE)
+                    .color(if r.invalid {
+                        crate::palette::LOSS
+                    } else {
+                        crate::palette::EVEN
+                    })
+                    .width(tag_w)
+                    .wrapping(iced::widget::text::Wrapping::None)
+            }))
+            .push(noted.then(|| -> Element<'_, Message> {
+                // The first note's tag, all of them on hover.
+                let said = self.lap_notes(r.lap);
+                let first = self
+                    .notes
+                    .iter()
+                    .find(|n| n.lap == r.lap)
+                    .map(|n| n.tag.label());
+                let more = said.len().saturating_sub(1);
+                let cell = text(match first {
+                    Some(t) if more > 0 => format!("{t} +{more}"),
+                    Some(t) => t.to_string(),
+                    None => String::new(),
+                })
+                .size(scale::NOTE)
+                .color(crate::palette::COLD)
+                .width(NOTE_W)
+                .wrapping(iced::widget::text::Wrapping::None);
+                if said.is_empty() {
+                    cell.into()
+                } else {
+                    tooltip(cell, said.join("\n")).into()
+                }
+            }))
             .push(fuel.then(|| {
                 text(
                     corrected
@@ -328,7 +418,26 @@ impl App {
                     .push(pct(r.braking, 56.0, dim))
                     .push(pct(r.coasting, 56.0, dim))
                     .push(num(r.fuel_l, 2, 56.0, None, dim))
-                    .push(tyres(r.tyres_c));
+                    .push(tyres(r.tyres_c))
+                    .push(slides.then(|| {
+                        let cells = slid.iter().fold(row![].spacing(8), |line, &k| {
+                            line.push(num(r.slides_m.map(|m| m[k]), 0, SLIDE_W, None, dim))
+                        });
+                        // Where it slid most, on hover; a press shows it.
+                        let most = r
+                            .slid_most
+                            .and_then(|(k, m)| Some((s.corner_names.get(k)?, m)));
+                        match (most, self.slide_stretch(s, r.lap)) {
+                            (Some((n, m)), Some(go)) => tooltip(
+                                iced::widget::mouse_area(cells)
+                                    .interaction(iced::mouse::Interaction::Pointer)
+                                    .on_press(go),
+                                format!("一番滑ったのは {n}（{m:.0} m）。押すとグラフで見る"),
+                            )
+                            .into(),
+                            _ => Element::from(cells),
+                        }
+                    }));
             }
             for v in &self.column_values {
                 let figure = v
@@ -337,24 +446,6 @@ impl App {
                     .find(|(l, _)| *l == r.lap)
                     .and_then(|(_, f)| *f);
                 line = line.push(num(figure, places(v.unit), ADDED_W, None, dim));
-            }
-            if r.first {
-                line = line.push(badge("1周目").variant(badge::Variant::Outline));
-            }
-            if out {
-                line = line.push(badge("アウト").variant(badge::Variant::Outline));
-            }
-            if r.caution {
-                line = line.push(badge("黄旗").variant(badge::Variant::Secondary));
-            }
-            if r.incident {
-                line = line.push(badge("インシデント").variant(badge::Variant::Secondary));
-            }
-            if r.pit {
-                line = line.push(badge("ピット").variant(badge::Variant::Secondary));
-            }
-            if r.invalid {
-                line = line.push(badge("無効").variant(badge::Variant::Destructive));
             }
             let on = picked.contains(&r.lap);
             rows = rows.push(
@@ -460,15 +551,19 @@ impl App {
         });
         let how = if by_corner {
             format!(
-                "数えた周から。コーナーは前のコーナーの出口からそのコーナーの出口まで（手前のブレーキングを含む）。紫は最速。平均との差は数えた周の平均 − 最速で、一番大きいコーナーを白で。ばらつき（周ごとの傾きを除いた標準偏差）は {SPREAD_LAPS} 周から。コーナー合成は各コーナーの最速の和、上の理論はコーナーと直線を分けたもっと細かい区切りの和"
+                "有効周から。コーナーは前のコーナーの出口からそのコーナーの出口まで（手前のブレーキングを含む）。紫は最速。平均との差は有効周の平均 − 最速で、一番大きいコーナーを白で。ばらつき（周ごとの傾きを除いた標準偏差）は {SPREAD_LAPS} 周から。下の「つなぐと」は各コーナーの最速の和。上の帯の理論はコーナーと手前の直線を分けた細かい区切りでつなぐので、それより速い"
             )
         } else {
             how
         };
         let summary = if by_corner {
             joined.map_or(String::new(), |j| match s.best_s {
-                Some(b) => format!("コーナー合成 {}（ベスト比 {}）", fmt_lap(j), signed(j - b)),
-                None => format!("コーナー合成 {}", fmt_lap(j)),
+                Some(b) => format!(
+                    "各コーナーの最速をつなぐと {}（ベスト比 {}）",
+                    fmt_lap(j),
+                    signed(j - b)
+                ),
+                None => format!("各コーナーの最速をつなぐと {}", fmt_lap(j)),
             })
         } else {
             match s
@@ -594,7 +689,7 @@ impl App {
 const CORNER_W: f32 = 56.0;
 /// Counted laps from which the spread of a corner is shown: fewer read as
 /// noise (three laps leave one degree of freedom).
-pub(super) const SPREAD_LAPS: usize = 5;
+pub(crate) use vr_lab::pace::SPREAD_LAPS;
 /// The color of a corner's time behind its best: from grey at none to
 /// the loss red at `most`, the most any lap loses in any corner.
 fn gap_color(gap: f64, most: f64) -> Color {
@@ -676,15 +771,20 @@ fn column_picker<'a>(d: &ColumnDraft, corners: &[String]) -> Element<'a, Message
             .size(button::Size::IconSm)
             .on_press(Message::ColumnDraft(None)),
     ]
-    .spacing(6)
+    .spacing(8)
     .align_y(Center)
     .into()
 }
 
-/// A stint's figures in a line above its laps.
-fn stint_head<'a>(k: usize, st: &vr_lab::pace::Stint) -> Element<'a, Message> {
+/// A stint's figures in a line above its laps; after a stop, the stop's
+/// first: the lane, the standing and the fuel put in.
+fn stint_head<'a>(
+    k: usize,
+    st: &vr_lab::pace::Stint,
+    stop: Option<&vr_lab::race::Stop>,
+) -> Element<'a, Message> {
     let mut parts = vec![
-        format!("L{}–L{}", st.first_lap, st.last_lap),
+        format!("L{}〜L{}", st.first_lap, st.last_lap),
         format!("有効 {} 周", st.counted),
     ];
     if let Some(b) = st.best_s {
@@ -695,12 +795,15 @@ fn stint_head<'a>(k: usize, st: &vr_lab::pace::Stint) -> Element<'a, Message> {
         parts.push(format!("中央値 {}", fmt_lap(m)));
     }
     if let Some(f) = st.fade_s {
-        parts.push(format!("劣化 {f:+.2} 秒/周"));
+        parts.push(format!("タイヤのたれ {f:+.2} s/周"));
     }
     if let Some(l) = st.fuel_l {
         parts.push(format!("消費 {l:.1} L"));
     }
-    container(
+    if let Some(l) = st.fuel_per_lap_l {
+        parts.push(format!("{l:.2} L/周"));
+    }
+    let head = container(
         row![
             text(format!("スティント {}", k + 1))
                 .size(scale::NOTE)
@@ -710,16 +813,60 @@ fn stint_head<'a>(k: usize, st: &vr_lab::pace::Stint) -> Element<'a, Message> {
                 .font(font::mono())
                 .style(muted),
         ]
-        .spacing(10)
+        .spacing(8)
         .align_y(Center),
-    )
-    .padding(iced::Padding {
-        top: if k == 0 { 2.0 } else { 10.0 },
-        bottom: 2.0,
-        left: 6.0,
-        right: 6.0,
-    })
-    .into()
+    );
+    // The stop on a line of its own between the stints it splits.
+    let said = stop.and_then(|s| stop_said(s, st.fuel_per_lap_l));
+    let head = column![]
+        .push(said.map(|t| {
+            container(
+                text(t)
+                    .size(scale::NOTE)
+                    .font(font::mono())
+                    .color(crate::palette::COLD),
+            )
+            .padding(iced::Padding {
+                top: 10.0,
+                bottom: 0.0,
+                left: 6.0,
+                right: 6.0,
+            })
+        }))
+        .push(head.padding(iced::Padding {
+            top: if k == 0 || stop.is_some() { 2.0 } else { 10.0 },
+            bottom: 2.0,
+            left: 6.0,
+            right: 6.0,
+        }));
+    head.into()
+}
+
+/// The width of the run sheet's comment column: a tag and a count.
+const NOTE_W: f32 = 84.0;
+
+/// What a stop took: `ピット L9 · レーン 41.2 s · 停車 25.1 s ·
+/// 給油 +36.0 L（追加分で 14 周） · ピットロス 24.3 s`, the laps the fuel lasts at `per_lap_l` (the
+/// stint after it); `None` when nothing is known of it but its lap.
+pub(super) fn stop_said(s: &vr_lab::race::Stop, per_lap_l: Option<f64>) -> Option<String> {
+    let mut parts = vec![format!("ピット L{}", s.in_lap)];
+    if let Some(t) = s.lane_s {
+        parts.push(format!("レーン {t:.1} s"));
+    }
+    if let Some(t) = s.still_s {
+        parts.push(format!("停車 {t:.1} s"));
+    }
+    if let Some(f) = s.fuel_l {
+        let laps = per_lap_l.filter(|l| *l > 0.0).map_or(String::new(), |l| {
+            format!("（追加分で {:.0} 周）", (f / l).floor())
+        });
+        parts.push(format!("給油 +{f:.1} L{laps}"));
+    }
+    // Last, what it all came to against a lap at pace.
+    if let Some(t) = s.lost_s {
+        parts.push(format!("ピットロス {t:.1} s"));
+    }
+    (parts.len() > 1).then(|| parts.join(" · "))
 }
 
 /// The four tyres as they sit on the car: fronts over rears, coloured cold,
@@ -747,12 +894,13 @@ pub(super) fn tyres<'a>(t: Option<[f64; 4]>) -> Element<'a, Message> {
             .width(28)
             .align_x(iced::alignment::Horizontal::Right)
     };
-    // One line, fronts | rears, so a row stays one line tall.
+    // One line, the fronts then the rears a gap apart, so a row stays one
+    // line tall.
     container(
         row![
             one(t[0]),
             one(t[1]),
-            text("|").size(scale::NOTE).style(muted),
+            Space::new().width(12),
             one(t[2]),
             one(t[3])
         ]
@@ -775,20 +923,30 @@ pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
         .align_y(Center)
     };
     // How many laps the line is drawn through: three read less than ten.
+    // Which laps: the last stint's, when the run had more than one.
+    let span = match (p.laps.first(), p.laps.last()) {
+        (Some(a), Some(b)) => format!("L{}〜L{}", a.lap, b.lap),
+        _ => String::new(),
+    };
     let mut c = column![
-        scale::head("ペース"),
-        fact("数えた周".into(), p.laps.len().to_string())
+        row![
+            scale::head("ペース"),
+            Space::new().width(Fill),
+            text(span).size(scale::NOTE).style(muted)
+        ]
+        .align_y(Center),
+        fact("有効周".into(), p.laps.len().to_string())
     ]
     .spacing(4);
     if let Some(f) = p.fade_s {
         c = c.push(fact(
-            "タイヤのたれ（燃料補正後）".into(),
+            "タイヤのたれ".into(),
             format!("{} s/周", signed_to(f, 2)),
         ));
     }
     c = c.push(fact(
         if p.fade_s.is_some() {
-            "補正なし"
+            "見かけ（燃料込み）"
         } else {
             "1 周ごと（燃料の記録なし）"
         }
@@ -802,7 +960,11 @@ pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
             format!("{s:.2} s"),
         ));
     }
-    c = c.push(fact("燃料 1 kg".into(), format!("{:.3} s", p.sec_per_kg)));
+    // In litres, as the laps' use is: a litre weighs 0.75 kg.
+    c = c.push(fact(
+        "燃料 1 L あたり".into(),
+        format!("{:.3} s", p.sec_per_kg * vr_lab::pace::FUEL_KG_PER_L),
+    ));
     // The figures above say what was read: under them, what to look at,
     // or the read itself where it asks nothing.
     vr_lab::pace::reads(p)
@@ -825,8 +987,9 @@ pub(super) fn pace_panel<'a>(p: &vr_lab::pace::Pace) -> Element<'a, Message> {
 pub(super) fn lap_times_legend<'a>(s: &Sheet) -> Element<'a, Message> {
     row![swatch(Color::from_rgb8(0xfa, 0xfa, 0xfa), "タイム")]
         .push(
-            vr_lab::pace::pace(&s.rows)
-                .is_some()
+            vr_lab::pace::corrected(&s.rows)
+                .iter()
+                .any(|c| !c.is_empty())
                 .then(|| swatch(crate::palette::DERIVED, "燃料補正")),
         )
         .push(dot(Color::from_rgb8(0xd4, 0xd4, 0xd8), "除外周"))
@@ -834,16 +997,50 @@ pub(super) fn lap_times_legend<'a>(s: &Sheet) -> Element<'a, Message> {
         .into()
 }
 
+/// Why a lap is not like the others: the words beside its time.
+fn tags(r: &vr_lab::sheet::SheetRow, out: bool) -> Vec<&'static str> {
+    [
+        (r.first, "1周目"),
+        (out, "アウト"),
+        (r.caution, "黄旗"),
+        (r.incident, "インシデント"),
+        (r.pit, "ピット"),
+        (r.invalid, "無効"),
+    ]
+    .into_iter()
+    .filter_map(|(on, t)| on.then_some(t))
+    .collect()
+}
+
 /// What a figure's chart draws: the figure of the counted laps, the
 /// others as points; the tyres a line a wheel, their other laps faint.
+/// A column of the metres slid.
+const SLIDE_W: f32 = 72.0;
+
 pub(super) fn figure_legend<'a>(plot: Plot, label: &'a str) -> Element<'a, Message> {
     if plot.by_wheel() {
         return vr_lab::lap::WHEELS
             .iter()
             .enumerate()
             .fold(row![].spacing(16), |r, (k, w)| {
-                r.push(swatch(crate::palette::LAPS[k + 1], w.1))
+                let c = crate::palette::WHEELS[k];
+                r.push(if k < 2 {
+                    swatch(c, w.1)
+                } else {
+                    dashed_swatch(c, w.1)
+                })
             })
+            // What a wheel's point is: read in the corners, as the tyres
+            // tab reads them.
+            .push(
+                text(if plot == Plot::Tyres {
+                    "トレッド中央、コーナーの平均"
+                } else {
+                    "コーナーの平均"
+                })
+                .size(scale::NOTE)
+                .style(muted),
+            )
             .push(plot.window().map(|(lo, hi)| {
                 text(format!("帯: 目安 {lo:.0}〜{hi:.0} {}", plot.unit()))
                     .size(scale::NOTE)
@@ -885,17 +1082,24 @@ pub(super) fn figure_chart<'a>(
     const fn faint(c: Color) -> Color {
         Color { a: 0.45, ..c }
     }
+    use crate::palette::WHEELS;
     static TYRES: [Color; 8] = [
-        crate::palette::LAPS[1],
-        crate::palette::LAPS[2],
-        crate::palette::LAPS[3],
-        crate::palette::LAPS[4],
-        faint(crate::palette::LAPS[1]),
-        faint(crate::palette::LAPS[2]),
-        faint(crate::palette::LAPS[3]),
-        faint(crate::palette::LAPS[4]),
+        WHEELS[0],
+        WHEELS[1],
+        WHEELS[2],
+        WHEELS[3],
+        faint(WHEELS[0]),
+        faint(WHEELS[1]),
+        faint(WHEELS[2]),
+        faint(WHEELS[3]),
     ];
     static ONE: [Color; 9] = [LIGHT; 9];
+    static WHEEL_NAMES: [&str; 4] = [
+        vr_lab::lap::WHEELS[0].1,
+        vr_lab::lap::WHEELS[1].1,
+        vr_lab::lap::WHEELS[2].1,
+        vr_lab::lap::WHEELS[3].1,
+    ];
     type Line = Vec<(f64, f64)>;
     let of = figure.of;
     let (series, joined, colors): (Vec<Line>, usize, &'static [Color]) = if figure.by_wheel {
@@ -935,10 +1139,35 @@ pub(super) fn figure_chart<'a>(
             from_zero: false,
             band: figure.band,
             span: crate::scatter::least_span(figure.unit),
+            // The rear wheels' lines, when a line a wheel.
+            dashed: if figure.by_wheel { 2..4 } else { 0..0 },
+            // A wheel's name at its line's end.
+            ends: if figure.by_wheel { &WHEEL_NAMES } else { &[] },
+            starts: Vec::new(),
+            marks: Vec::new(),
+            rules: Vec::new(),
             cache,
         })
         .width(Fill)
     })
+}
+
+/// The laps left out, each held inside `lo`〜`hi` so a slow in-lap does
+/// not flatten the run's trend, with what a lap held at the edge took
+/// written beside it: `L10 1:54.7`.
+fn held(laps: Vec<(f64, f64)>, lo: f64, hi: f64) -> (Vec<(f64, f64)>, Vec<crate::scatter::Mark>) {
+    let mut marks = Vec::new();
+    let laps = laps
+        .into_iter()
+        .map(|(l, t)| {
+            let at = (l, t.clamp(lo, hi));
+            if at.1 != t {
+                marks.push((at, format!("L{l:.0} {}", fmt_lap(t))));
+            }
+            at
+        })
+        .collect();
+    (laps, marks)
 }
 
 pub(super) fn lap_times_chart<'a>(
@@ -947,19 +1176,15 @@ pub(super) fn lap_times_chart<'a>(
     height: f32,
 ) -> Option<iced::widget::Canvas<Scatter<'a>, Message>> {
     let [clean, other] = vr_lab::sheet::trend(&s.rows);
-    // The clean laps put back to the last one's fuel: the line the tyres
-    // alone draw.
-    let corrected: Vec<(f64, f64)> = vr_lab::pace::pace(&s.rows)
-        .map(|p| {
-            p.laps
-                .iter()
-                .filter_map(|l| l.corrected_s.map(|c| (f64::from(l.lap), c)))
-                .collect()
-        })
-        .unwrap_or_default();
-    // A line a stint: a stop puts the fuel and the tyres back, so the
-    // times are not joined across it.
-    let mut series: Vec<Vec<(f64, f64)>> = vec![corrected];
+    // The clean laps put back to their stint's last lap's fuel: the line
+    // the tyres alone draw, a line a stint. A stop puts the fuel and the
+    // tyres back, so no line is joined across it.
+    let mut series: Vec<Vec<(f64, f64)>> = vr_lab::pace::corrected(&s.rows)
+        .into_iter()
+        .take(STINT_LINES)
+        .map(|c| c.into_iter().map(|(l, t)| (f64::from(l), t)).collect())
+        .collect();
+    let fuelled = series.len();
     for st in vr_lab::pace::stints(&s.rows) {
         let (first, last) = (st[0].lap, st[st.len() - 1].lap);
         let part: Vec<(f64, f64)> = clean
@@ -972,49 +1197,55 @@ pub(super) fn lap_times_chart<'a>(
         }
     }
     let joined = series.len();
-    // The laps left out sit at the edge when far off, so a slow in-lap or
-    // a quick first lap does not flatten the run's trend.
+    // The laps left out sit at the edge when far off (over half a second
+    // past the counted ones), so a slow in-lap does not flatten the run's
+    // trend; nearer, where they are.
     let (lo, hi) = series
         .iter()
         .flatten()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
             (lo.min(p.1), hi.max(p.1))
         });
-    let pad = ((hi - lo) * 0.15).max(0.05);
-    let other = if lo <= hi {
-        other
-            .into_iter()
-            .map(|(l, t)| (l, t.clamp(lo - pad, hi + pad)))
-            .collect()
+    let pad = ((hi - lo) * 0.15).max(0.5);
+    let (other, marks) = if lo <= hi {
+        held(other, lo - pad, hi + pad)
     } else {
-        other
+        (other, Vec::new())
     };
     series.push(other);
     (clean.len() > 1).then(|| {
-        // The fuel-corrected line, then the stints' (the laps left out
-        // after them take the last of these, a step dimmer).
+        // The fuel-corrected lines, then the stints' times (the laps left
+        // out after them take the last of these, a step dimmer).
         const LIGHT: Color = Color::from_rgb8(0xfa, 0xfa, 0xfa);
-        const COLORS: [Color; 9] = [
-            crate::palette::DERIVED,
-            LIGHT,
-            LIGHT,
-            LIGHT,
-            LIGHT,
-            LIGHT,
-            LIGHT,
-            LIGHT,
-            LIGHT,
-        ];
+        const COLORS: [Color; 2 * STINT_LINES + 1] = {
+            let mut c = [LIGHT; 2 * STINT_LINES + 1];
+            let mut k = 0;
+            while k < STINT_LINES {
+                c[k] = crate::palette::DERIVED;
+                k += 1;
+            }
+            c
+        };
         canvas::Canvas::new(Scatter {
             series,
-            colors: &COLORS,
+            colors: &COLORS[STINT_LINES - fuelled..],
             x: ("周".into(), ""),
             y: (String::new(), crate::scatter::LAP),
             same_scale: false,
             joined,
             from_zero: false,
             band: None,
-            span: None,
+            span: crate::scatter::least_span(crate::scatter::LAP),
+            dashed: 0..0,
+            ends: &[],
+            starts: Vec::new(),
+            marks,
+            // A stop between the stints it split, after its lap in.
+            rules: s
+                .stops
+                .iter()
+                .map(|p| (f64::from(p.in_lap) + 0.5, "ピット".to_string()))
+                .collect(),
             cache,
         })
         .width(Fill)
@@ -1022,9 +1253,68 @@ pub(super) fn lap_times_chart<'a>(
     })
 }
 
+/// Stints the lap-time chart draws a fuel-corrected line for.
+const STINT_LINES: usize = 8;
+
 #[cfg(test)]
 mod tests {
     use super::{gap_color, places};
+
+    #[test]
+    fn a_lap_held_at_the_edge_says_its_time() {
+        let (laps, marks) = super::held(vec![(9.0, 93.5), (10.0, 114.7), (11.0, 80.0)], 85.0, 95.0);
+        assert_eq!(laps, [(9.0, 93.5), (10.0, 95.0), (11.0, 85.0)]);
+        assert_eq!(
+            marks,
+            [
+                ((10.0, 95.0), "L10 1:54.700".to_string()),
+                ((11.0, 85.0), "L11 1:20.000".to_string())
+            ]
+        );
+        // On the edge itself: where it is, no words.
+        assert!(super::held(vec![(1.0, 95.0)], 85.0, 95.0).1.is_empty());
+    }
+
+    #[test]
+    fn a_stop_says_what_it_took() {
+        let mut s = vr_lab::race::Stop {
+            in_lap: 9,
+            out_lap: Some(10),
+            lane_s: None,
+            still_s: None,
+            fuel_l: None,
+            lost_s: None,
+        };
+        assert_eq!(super::stop_said(&s, None), None);
+        s.still_s = Some(25.04);
+        assert_eq!(
+            super::stop_said(&s, None).unwrap(),
+            "ピット L9 · 停車 25.0 s"
+        );
+        s.lane_s = Some(41.25);
+        s.fuel_l = Some(36.0);
+        s.lost_s = Some(24.25);
+        assert_eq!(
+            super::stop_said(&s, None).unwrap(),
+            "ピット L9 · レーン 41.2 s · 停車 25.0 s · 給油 +36.0 L · ピットロス 24.2 s"
+        );
+        // The laps the fuel lasts: whole laps, 36 / 2.5 = 14.4.
+        assert!(
+            super::stop_said(&s, Some(2.5))
+                .unwrap()
+                .contains("給油 +36.0 L（追加分で 14 周） · ")
+        );
+        assert!(
+            super::stop_said(&s, Some(2.4))
+                .unwrap()
+                .contains("（追加分で 15 周）")
+        );
+        assert!(
+            super::stop_said(&s, Some(0.0))
+                .unwrap()
+                .contains("+36.0 L · ピットロス")
+        );
+    }
 
     #[test]
     fn a_loss_reddens_with_its_share_of_the_most() {

@@ -22,6 +22,11 @@ impl App {
         let context = vr_lab::coach::Context {
             screen: Some(self.screen_name()),
             dashboard: self.coach.board.summary(),
+            spreads: if self.sheet.as_ref().is_some_and(|s| s.session == *id) {
+                &self.spreads
+            } else {
+                &[]
+            },
             session: id,
             track: self.record.as_ref().and_then(|r| r.track.as_deref()),
             car: self.record.as_ref().and_then(|r| r.car.as_deref()),
@@ -44,6 +49,44 @@ impl App {
                 }
                 _ => Vec::new(),
             },
+            runs: self
+                .outing_lines()
+                .iter()
+                .map(|l| {
+                    let p = l.places;
+                    let v = |v: Option<f64>| v.map_or("--".into(), |v| format!("{v:.p$}"));
+                    let unit = if l.unit.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}", l.unit)
+                    };
+                    // A time's change said, or that it is inside the spread.
+                    let verdict = l
+                        .verdict(0, 1)
+                        .filter(|_| l.diff(0, 1).is_some_and(|d| d != 0.0))
+                        .map_or(String::new(), |v| format!("（{}）", v.label()));
+                    format!(
+                        "{}{unit}: {} → {}{verdict}",
+                        l.label,
+                        v(l.values[0]),
+                        v(l.values[1])
+                    )
+                })
+                .collect(),
+            gearing: self.view.as_ref().and_then(|v| v.gearing.as_ref()),
+            notes: self
+                .notes
+                .iter()
+                .map(|n| n.told_in(self.place_of(n.at_m).as_deref()))
+                .collect(),
+            previous_notes: self
+                .previous_notes
+                .iter()
+                .map(|n| n.told_in(self.place_of(n.at_m).as_deref()))
+                .collect(),
+            follow_ups: self.follow_ups().iter().map(|f| f.told()).collect(),
+            targets: self.targets.clone(),
+            rival: self.rival_pace().map(|r| r.told()),
             adjustments: self.view.as_ref().map_or_else(Vec::new, |v| {
                 v.adjustments
                     .iter()
@@ -362,6 +405,10 @@ impl App {
                 &self.math,
                 &session,
                 track.as_deref(),
+                self.traces
+                    .as_ref()
+                    .filter(|(id, _)| *id == session)
+                    .map(|(_, t)| t.as_slice()),
             ) {
                 Ok(p) => {
                     self.coach.panels.insert(id, p);

@@ -10,7 +10,7 @@ use shadcn_iced::input_group::{group_icon_button, input_group};
 mod ai;
 mod corner;
 mod graphs;
-mod library;
+pub(super) mod library;
 mod race;
 mod setup;
 mod sheet;
@@ -60,7 +60,7 @@ impl App {
                     .on_submit(Message::FindGo(0)),
                 list,
             ]
-            .spacing(6),
+            .spacing(8),
         )
         .padding(8)
         .width(560)
@@ -87,6 +87,14 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        let page = self.page();
+        match self.drop {
+            None => page,
+            Some(d) => iced::widget::stack![page, drop_view(d)].into(),
+        }
+    }
+
+    fn page(&self) -> Element<'_, Message> {
         match (&self.library, &self.record, self.screen) {
             (None, _, _) => container(text("読み込み中…").style(muted))
                 .center(Fill)
@@ -114,6 +122,31 @@ impl App {
     }
 }
 
+/// Over everything while a file is held over the window or read: what
+/// letting go does.
+fn drop_view<'a>(d: super::Dropping) -> Element<'a, Message> {
+    let line: Element<'a, Message> = match d {
+        super::Dropping::Over => row![
+            lucide::FILE_DOWN.sized(20),
+            text("離すと取り込みます（MoTeC の .ld・iRacing の .ibt）").size(scale::TITLE),
+        ]
+        .spacing(8)
+        .align_y(Center)
+        .into(),
+        super::Dropping::Taking => row![spinner(), text("取り込んでいます…").size(scale::TITLE)]
+            .spacing(8)
+            .align_y(Center)
+            .into(),
+    };
+    container(line)
+        .center(Fill)
+        .style(|_: &Theme| container::Style {
+            background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.6).into()),
+            ..Default::default()
+        })
+        .into()
+}
+
 /// A number in as few characters as tell it: `273`, `89`, `-0.1`.
 fn short0(v: f64) -> String {
     let s = if v.abs() >= 10.0 {
@@ -126,6 +159,30 @@ fn short0(v: f64) -> String {
         Some(rest) if rest.chars().all(|c| c == '0' || c == '.') => rest.to_string(),
         _ => s,
     }
+}
+
+/// The order of a list of stretches, by loss or along the track: an icon
+/// beside the words, so it reads as a control and not a heading.
+fn sort_button<'a>(by_loss: bool) -> Element<'a, Message> {
+    button::Button::new(
+        row![
+            if by_loss {
+                lucide::ARROW_DOWN_WIDE_NARROW
+            } else {
+                lucide::ARROW_DOWN_NARROW_WIDE
+            }
+            .sized(14),
+            text(if by_loss { "ロス順" } else { "コース順" })
+                .size(scale::NOTE)
+                .wrapping(iced::widget::text::Wrapping::None),
+        ]
+        .spacing(4)
+        .align_y(Center),
+    )
+    .variant(Variant::Ghost)
+    .size(button::Size::Sm)
+    .on_press(Message::ByLoss(!by_loss))
+    .into()
 }
 
 fn muted(theme: &Theme) -> text::Style {
@@ -141,6 +198,15 @@ pub(super) fn local_time(ms: i64) -> String {
     chrono::Local.timestamp_millis_opt(ms).single().map_or_else(
         || vr_engine::fmt_utc(ms),
         |t| t.format("%Y-%m-%d %H:%M").to_string(),
+    )
+}
+
+/// When a run began, short: `12/11 23:40`.
+pub(crate) fn short_time(ms: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local.timestamp_millis_opt(ms).single().map_or_else(
+        || vr_engine::fmt_utc(ms),
+        |t| t.format("%m/%d %H:%M").to_string(),
     )
 }
 
@@ -162,8 +228,25 @@ pub(super) fn read_as<'a>(
 }
 
 /// A legend's entry: a short line in the series' color, then its name.
-pub(super) fn swatch<'a>(color: Color, name: &'a str) -> Element<'a, Message> {
+pub(super) fn swatch<'a>(color: Color, name: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     key(color, name, (12.0, 2.0, 0.0))
+}
+
+/// A legend's entry for a dashed line: two short dashes, then its name.
+pub(super) fn dashed_swatch<'a>(color: Color, name: &'a str) -> Element<'a, Message> {
+    let dash = move || {
+        container(Space::new().width(5).height(2)).style(move |_: &Theme| container::Style {
+            background: Some(color.into()),
+            ..Default::default()
+        })
+    };
+    row![
+        row![dash(), dash()].spacing(2),
+        text(name).size(scale::NOTE).style(muted)
+    ]
+    .spacing(8)
+    .align_y(Center)
+    .into()
 }
 
 /// A legend's dot: what a chart draws as points.
@@ -171,7 +254,11 @@ pub(super) fn dot<'a>(color: Color, name: &'a str) -> Element<'a, Message> {
     key(color, name, (6.0, 6.0, 3.0))
 }
 
-fn key<'a>(color: Color, name: &'a str, (w, h, round): (f32, f32, f32)) -> Element<'a, Message> {
+fn key<'a>(
+    color: Color,
+    name: impl text::IntoFragment<'a>,
+    (w, h, round): (f32, f32, f32),
+) -> Element<'a, Message> {
     row![
         container(Space::new().width(w).height(h)).style(move |_: &Theme| container::Style {
             background: Some(color.into()),
@@ -180,7 +267,7 @@ fn key<'a>(color: Color, name: &'a str, (w, h, round): (f32, f32, f32)) -> Eleme
         }),
         text(name).size(scale::NOTE).style(muted),
     ]
-    .spacing(6)
+    .spacing(8)
     .align_y(Center)
     .into()
 }

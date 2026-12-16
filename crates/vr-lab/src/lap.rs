@@ -2,8 +2,11 @@
 //! line: from the lake (every frame), or from the lap's trace (1000 points
 //! of a few channels) for sessions kept before the lake.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 use duckdb::Connection;
@@ -114,18 +117,63 @@ pub fn load(store: &SessionStore, id: &str, lap: i32, want: &Want) -> Result<Lap
         .find(|l| l.lap == lap)
         .and_then(|l| l.time_s);
     let lake = vr_server::lake::folder(store.dir(), &record.id).join("telemetry");
-    if let Some(mut data) = from_lake(&lake, &record.id, lap, want)? {
-        data.time_s = time_s.or(data.time_s);
-        close(&mut data);
-        return Ok(data);
-    }
-    let trace = store
-        .trace(&record.id, lap)
-        .with_context(|| format!("lap {lap} of {} was not kept", record.id))?;
-    let mut data = from_trace(&record.id, &trace);
-    data.time_s = time_s.or(Some(trace.time_s));
+    let data = match from_lake(&lake, &record.id, lap, want)? {
+        Some(mut data) => {
+            data.time_s = time_s.or(data.time_s);
+            data
+        }
+        None => {
+            let trace = store
+                .trace(&record.id, lap)
+                .with_context(|| format!("lap {lap} of {} was not kept", record.id))?;
+            let mut data = from_trace(&record.id, &trace);
+            data.time_s = time_s.or(Some(trace.time_s));
+            data
+        }
+    };
+    let mut data = data;
     close(&mut data);
+    // A track with no corners written down gets them off its best lap.
+    crate::track::learn(store, &record, &data);
     Ok(data)
+}
+
+/// [`load`] for each of `laps`, a few at a time on threads of their own:
+/// `None` where a lap cannot be read.
+pub fn load_many(
+    store: &SessionStore,
+    id: &str,
+    laps: &[i32],
+    want: &Want,
+) -> Vec<Option<LapData>> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(4)
+        .min(laps.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut out: Vec<Option<LapData>> = laps.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut got = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&lap) = laps.get(i) else {
+                            break got;
+                        };
+                        got.push((i, load(store, id, lap, want).ok()));
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            for (i, d) in w.join().unwrap_or_default() {
+                out[i] = d;
+            }
+        }
+    });
+    out
 }
 
 /// Makes the lap run from the line (0 m, 0 s) to the line (its length, its
@@ -203,19 +251,91 @@ fn columns(db: &Connection, files: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
+thread_local! {
+    /// One in-memory database a thread: opening one registers every
+    /// function DuckDB has, which takes longer than reading a lap.
+    static DB: RefCell<Option<Connection>> = const { RefCell::new(None) };
+}
+
+/// A connection to this thread's database.
+fn db() -> Result<Connection> {
+    DB.with(|d| {
+        let mut d = d.borrow_mut();
+        let open = match d.take() {
+            Some(c) => c,
+            None => Connection::open_in_memory()?,
+        };
+        let c = open.try_clone()?;
+        *d = Some(open);
+        Ok(c)
+    })
+}
+
+/// What every lap of a lake shares: its numeric columns and the length of
+/// the lap its rows tell.
+#[derive(Debug, Clone)]
+struct Shape {
+    columns: Vec<String>,
+    told: Option<f64>,
+}
+
+thread_local! {
+    /// The shapes read so far, by folder and [`stamp`]: reading them scans
+    /// the whole session, which a run sheet would otherwise do for each lap.
+    static SHAPES: RefCell<HashMap<(PathBuf, u64), Shape>> = RefCell::new(HashMap::new());
+}
+
+/// A stamp of the Parquet files in `dir` that changes when one is added
+/// or written; `None` when there are none.
+fn stamp(dir: &Path) -> Option<u64> {
+    let mut files: Vec<(String, u64, Option<SystemTime>)> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "parquet"))
+        .map(|e| {
+            let meta = e.metadata().ok();
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                meta.as_ref().map_or(0, |m| m.len()),
+                meta.and_then(|m| m.modified().ok()),
+            )
+        })
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    files.sort();
+    let mut h = std::hash::DefaultHasher::new();
+    files.hash(&mut h);
+    Some(h.finish())
+}
+
+/// The shape of the lake's files, read once for each [`stamp`].
+fn shape(db: &Connection, dir: &Path, files: &str, stamp: u64) -> Result<Shape> {
+    let key = (dir.to_path_buf(), stamp);
+    if let Some(s) = SHAPES.with(|m| m.borrow().get(&key).cloned()) {
+        return Ok(s);
+    }
+    let s = Shape {
+        columns: columns(db, files)?,
+        told: told_length(db, files),
+    };
+    SHAPES.with(|m| m.borrow_mut().insert(key, s.clone()));
+    Ok(s)
+}
+
 /// The lap from the lake, if the session's lake has rows of it.
 pub fn from_lake(dir: &Path, session: &str, lap: i32, want: &Want) -> Result<Option<LapData>> {
-    if !std::fs::read_dir(dir).is_ok_and(|mut d| {
-        d.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x == "parquet")))
-    }) {
+    let Some(stamp) = stamp(dir) else {
         return Ok(None);
-    }
-    let db = Connection::open_in_memory()?;
+    };
+    let db = db()?;
     let files = format!(
         "read_parquet('{}/*.parquet', union_by_name = true)",
         dir.to_string_lossy().replace('\'', "''")
     );
-    let have = columns(&db, &files)?;
+    let shape = shape(&db, dir, &files, stamp)?;
+    let have = &shape.columns;
     for need in ["t", "lap", "lap_m"] {
         if !have.iter().any(|h| h == need) {
             return Ok(None);
@@ -259,7 +379,7 @@ pub fn from_lake(dir: &Path, session: &str, lap: i32, want: &Want) -> Result<Opt
             .collect::<Result<Vec<f64>, _>>()
     })?;
     let rows: Vec<Vec<f64>> = rows.collect::<Result<_, _>>()?;
-    let length = length_of(&db, &files, &rows)?;
+    let length = length_of(shape.told, &rows);
     let keep = forward(&rows.iter().map(|r| r[1]).collect::<Vec<_>>(), length);
     if keep.len() < 2 {
         return Ok(None);
@@ -307,24 +427,26 @@ pub fn from_lake(dir: &Path, session: &str, lap: i32, want: &Want) -> Result<Opt
     }))
 }
 
-/// The length of the lap: from where it is told (`lap_m / lap_pct`), else
-/// the furthest the lap went.
-fn length_of(db: &Connection, files: &str, rows: &[Vec<f64>]) -> Result<f64> {
-    let told: Option<f64> = db
-        .query_row(
-            &format!(
-                "SELECT median(CAST(lap_m AS DOUBLE) / CAST(lap_pct AS DOUBLE)) FROM {files} \
-                 WHERE lap_pct > 0.2 AND lap_m IS NOT NULL"
-            ),
-            [],
-            |r| r.get(0),
-        )
-        .ok()
-        .flatten();
+/// The length of a lap the rows of the lake tell (`lap_m / lap_pct`).
+fn told_length(db: &Connection, files: &str) -> Option<f64> {
+    db.query_row(
+        &format!(
+            "SELECT median(CAST(lap_m AS DOUBLE) / CAST(lap_pct AS DOUBLE)) FROM {files} \
+             WHERE lap_pct > 0.2 AND lap_m IS NOT NULL"
+        ),
+        [],
+        |r| r.get(0),
+    )
+    .ok()
+    .flatten()
+}
+
+/// The length of the lap: from where it is told, else the furthest the lap
+/// went.
+fn length_of(told: Option<f64>, rows: &[Vec<f64>]) -> f64 {
     let furthest = rows.iter().map(|r| r[1]).fold(0.0, f64::max);
-    Ok(told
-        .filter(|l| l.is_finite() && *l > 0.0)
-        .unwrap_or(furthest))
+    told.filter(|l| l.is_finite() && *l > 0.0)
+        .unwrap_or(furthest)
 }
 
 /// The rows of a lap that go forward: from the first one in the first half
@@ -455,7 +577,7 @@ pub fn kept(store: &SessionStore, id: &str) -> Result<Vec<(i32, Source)>> {
     let mut out: Vec<(i32, Source)> = Vec::new();
     let lake = vr_server::lake::folder(store.dir(), &record.id).join("telemetry");
     if lake.is_dir() {
-        let db = Connection::open_in_memory()?;
+        let db = db()?;
         let files = format!(
             "read_parquet('{}/*.parquet', union_by_name = true)",
             lake.to_string_lossy().replace('\'', "''")
@@ -552,6 +674,36 @@ mod tests {
          (5 + 10 * i::DOUBLE) / 100 AS lap_pct, 36.0 AS speed_kmh, 90.0 AS yaw_dps, \
          i * 2.0 AS rpm, CASE WHEN i = 2 THEN NULL ELSE 50.0 END AS throttle_pct \
          FROM range(5) r(i)";
+
+    #[test]
+    fn a_file_added_to_the_lake_is_read_on_the_next_load() {
+        let dir = lake(SQUARE);
+        let one = from_lake(dir.path(), "s", 1, &Want::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(one.length_m, 100.0);
+        // Five rows of lap 2 that tell a 200 m lap outvote the three of lap 1.
+        let file = dir.path().join("b.parquet");
+        Connection::open_in_memory()
+            .unwrap()
+            .execute_batch(&format!(
+                "COPY (SELECT 200 + i::DOUBLE AS t, 2 AS lap, 50 + 10 * i::DOUBLE AS lap_m, \
+                 (50 + 10 * i::DOUBLE) / 200 AS lap_pct FROM range(5) r(i)) TO '{}' (FORMAT parquet)",
+                file.to_string_lossy()
+            ))
+            .unwrap();
+        let again = from_lake(dir.path(), "s", 1, &Want::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(again.length_m, 200.0);
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(stamp(empty.path()), None);
+        assert!(
+            from_lake(empty.path(), "s", 1, &Want::default())
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn a_lap_from_the_lake_has_the_channels_asked_for_and_its_line() {

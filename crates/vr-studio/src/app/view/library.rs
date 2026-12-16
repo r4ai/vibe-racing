@@ -53,14 +53,14 @@ impl App {
                     empty("保存したセッションがありません")
                         .icon(lucide::FOLDER_OPEN)
                         .description(
-                            "走行を残すと、ここに並びます。ゲームなしで試すには vr serve --game demo --keep-sessions",
+                            "走行を残すと、ここに並びます。MoTeC の .ld と iRacing の .ibt はこの画面に落とすと取り込めます。ゲームなしで試すには vr serve --game demo --keep-sessions",
                         ),
                 )
                 .center(Fill)
             ]
             .into();
         }
-        const W: [f32; 7] = [150.0, 200.0, 60.0, 44.0, 84.0, 84.0, 70.0];
+        const W: [f32; 8] = [150.0, 200.0, 60.0, 44.0, 84.0, 84.0, 70.0, 92.0];
         let cell = |t: String, w: f32| text(t).size(scale::BODY).width(w);
         let num = |t: String, w: f32| {
             text(t)
@@ -76,10 +76,23 @@ impl App {
             head("車", W[1]),
             head("種類", W[2]),
             head("周", W[3]).align_x(iced::alignment::Horizontal::Right),
-            head("ベスト", W[4]).align_x(iced::alignment::Horizontal::Right),
-            head("平均", W[5]).align_x(iced::alignment::Horizontal::Right),
+            tooltip(
+                head("気温/路面 °C", W[7]).align_x(iced::alignment::Horizontal::Right),
+                "走行の終わりの気温と路面温度（°C）",
+            ),
+            tooltip(
+                head("ベスト", W[4]).align_x(iced::alignment::Horizontal::Right),
+                "有効周の最速（1 周目・ピット・旗・インシデント・無効の周を除く）",
+            ),
+            tooltip(
+                head("平均", W[5]).align_x(iced::alignment::Horizontal::Right),
+                "有効周の平均",
+            ),
             head("タグ", 260.0),
-            head("容量", W[6]).align_x(iced::alignment::Horizontal::Right),
+            tooltip(
+                head("容量", W[6]).align_x(iced::alignment::Horizontal::Right),
+                "記録とテレメトリがディスクで占める大きさ",
+            ),
         ]
         .spacing(16)
         .padding([6, 20]);
@@ -93,7 +106,10 @@ impl App {
             let this_track = e.track.as_deref().unwrap_or("--");
             let is_open = open == Some(e.id.as_str());
             let when = local_time(e.started_ms);
-            let mut tags = row![].spacing(4).align_y(Center);
+            let mut tags = row![]
+                .spacing(4)
+                .align_y(Center)
+                .push(read_from(&e.game).map(|f| badge(f).variant(badge::Variant::Outline)));
             for t in &e.tags {
                 // Open, a tag says it comes off with a click; outlined, as
                 // the open row's own color is the filled badge's.
@@ -126,6 +142,7 @@ impl App {
                 cell(e.car.clone().unwrap_or_else(|| "--".into()), W[1]).style(muted),
                 cell(vr_lab::library::kind_label(e.kind).into(), W[2]).style(muted),
                 num(e.laps.to_string(), W[3]),
+                num(vr_lab::library::temps(e), W[7]).style(muted),
                 num(e.best_lap_s.map_or("--".into(), fmt_lap), W[4])
                     .color_maybe(bests.contains(&e.id.as_str()).then_some(purple)),
                 num(e.clean_lap_s.map_or("--".into(), fmt_lap), W[5]).style(muted),
@@ -165,6 +182,7 @@ impl App {
                 .padding([8, 20]),
             );
         }
+        page = page.push(self.notice_view());
         page.push(header)
             .push(separator())
             .push(scroll_area(list).height(Fill))
@@ -185,7 +203,7 @@ impl App {
                     text(k).size(scale::NOTE).style(muted),
                     text(v).size(scale::BODY).font(font::semibold()),
                 ]
-                .spacing(5)
+                .spacing(4)
                 .align_y(iced::Alignment::End),
                 tip,
             )
@@ -219,9 +237,10 @@ impl App {
                     .font(font::semibold())
                     .wrapping(iced::widget::text::Wrapping::None),
                 text(format!(
-                    "{} · {}",
+                    "{} · {}{}",
                     r.car.as_deref().unwrap_or("--"),
-                    local_time(r.started_ms)
+                    local_time(r.started_ms),
+                    read_from(&r.game).map_or(String::new(), |f| format!(" · {f} から"))
                 ))
                 .size(scale::NOTE)
                 .style(muted)
@@ -235,20 +254,20 @@ impl App {
                 // The game's own best can be a lap not counted here.
                 match (r.best_lap_s(), best) {
                     (Some(all), Some(b)) if all < b - 0.0005 => format!(
-                        "ペースに数える周の最速。1 周目・ピット・旗・インシデント・無効の周は除く。除いた周も入れると {}",
+                        "有効周の最速。1 周目・ピット・旗・インシデント・無効の周は除く。除いた周も入れると {}",
                         fmt_lap(all)
                     ),
-                    _ => "ペースに数える周の最速。1 周目・ピット・旗・インシデント・無効の周は除く".into(),
+                    _ => "有効周の最速。1 周目・ピット・旗・インシデント・無効の周は除く".into(),
                 },
             ),
             fact(
                 "理論",
                 ideal,
-                "ペースに数える周から、コーナーごとの最速をつないだ周。かっこはベストとの差".into(),
+                "有効周から、コーナーと手前の直線の区切りごとに最速をつないだ周。かっこはベストとの差".into(),
             ),
             fact("周", r.laps_completed.to_string(), "走った周".into()),
         ]
-        .spacing(14)
+        .spacing(16)
         .align_y(Center);
         if self.mode.beside() {
             // Each says what a press does: close the panel shown, or open it.
@@ -297,6 +316,36 @@ impl App {
                 None => "この画面を PNG で保存（Ctrl+S）".to_string(),
             },
         ));
+        // Every tab of the debrief as one PDF to print or send.
+        bar = bar.push(self.record.is_some().then(|| {
+            tooltip(
+                icon_button(lucide::FILE_TEXT)
+                    .variant(Variant::Ghost)
+                    .size(button::Size::IconSm)
+                    .on_press_maybe(self.report.is_none().then_some(Message::Report)),
+                "ダッシュボード・ランシート・コーナー・レース・セットアップを 1 つの PDF に",
+            )
+        }));
+        // The whole session for MoTeC i2.
+        bar = bar.push(self.record.is_some().then(|| {
+            tooltip(
+                icon_button(lucide::FILE_CHART_LINE)
+                    .variant(Variant::Ghost)
+                    .size(button::Size::IconSm)
+                    .on_press(Message::ExportLd),
+                "走行全体を MoTeC 形式（.ld と周の区切りの .ldx）で保存。i2 で開けます",
+            )
+        }));
+        // The laps shown, as numbers for another tool.
+        bar = bar.push(self.view.is_some().then(|| {
+            tooltip(
+                icon_button(lucide::FILE_SPREADSHEET)
+                    .variant(Variant::Ghost)
+                    .size(button::Size::IconSm)
+                    .on_press(Message::ExportCsv),
+                "表示中の周を CSV で保存（1 m ごと、読み込んだチャンネルと基準との差）",
+            )
+        }));
         let open = self.ai != Ai::Closed;
         bar = bar.push(
             button("AI")
@@ -360,10 +409,39 @@ impl App {
                 .padding([8, 20]),
             );
         }
+        page = page.push(self.notice_view());
         let page: Element<'a, Message> = page.push(body).into();
         match &self.find {
             Some(q) => iced::widget::stack![page, self.find_view(q)].into(),
             None => page,
         }
+    }
+}
+
+/// The logger a session was read from, where it is not a game's own feed.
+pub(in crate::app) fn read_from(game: &str) -> Option<&'static str> {
+    (game == "motec").then_some("MoTeC")
+}
+
+impl App {
+    /// What came in from the files dropped last, until put away.
+    fn notice_view(&self) -> Option<Element<'_, Message>> {
+        let n = self.notice.as_ref()?;
+        Some(
+            container(
+                row![
+                    lucide::FILE_DOWN.sized(14).style(muted),
+                    text(n.as_str()).size(scale::NOTE).width(Fill),
+                    icon_button(lucide::X)
+                        .variant(Variant::Ghost)
+                        .size(button::Size::IconSm)
+                        .on_press(Message::Notice(None)),
+                ]
+                .spacing(8)
+                .align_y(Center),
+            )
+            .padding([4, 20])
+            .into(),
+        )
     }
 }

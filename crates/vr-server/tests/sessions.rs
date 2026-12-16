@@ -263,13 +263,22 @@ fn laps_are_kept_next_to_their_session() {
         },
         0.0,
     );
-    let mut st = RaceState::new("synthetic", SourceKind::Replay, Capabilities::ALL);
-    let (r, laps) = read_sessions(&mut src, &mut st).unwrap().remove(0);
-    let id = store.save(r).unwrap();
-    assert!(store.traces(&id).is_empty());
-    for lap in &laps {
-        store.save_trace(&id, lap).unwrap();
-    }
+    // A file that is not a MoTeC log keeps nothing.
+    let bad = dir.path().join("x.ld");
+    std::fs::write(&bad, b"not a log").unwrap();
+    assert!(import_motec(&store, &bad, 60.0).is_err());
+    assert!(import_motec(&store, &dir.path().join("none.ld"), 60.0).is_err());
+    assert!(store.list().is_empty());
+    std::fs::remove_file(bad).unwrap();
+    // A recorded file comes in with its laps.
+    let ids = import_from(&store, &mut src).unwrap();
+    assert_eq!(ids.len(), 1);
+    let id = ids[0].clone();
+    assert_eq!(store.list()[0].id, id);
+    assert_eq!(store.list()[0].game, "synthetic");
+    // Every frame too, in its lake, as a session driven.
+    assert!(lake::folder(dir.path(), &id).join("telemetry").is_dir());
+    let laps: Vec<LapTrace> = (1..=2).map(|l| store.trace(&id, l).unwrap()).collect();
     // Again, with another time: it replaces the first.
     let again = LapTrace {
         time_s: 91.2345,
@@ -400,4 +409,25 @@ fn tags_are_kept_clean_and_survive_a_later_save() {
     assert_eq!(json["tags"], serde_json::json!(["new-setup", "quali"]));
     let none = store.tag(id, &[], &["new-setup", "quali"]).unwrap();
     assert!(serde_json::to_value(none).unwrap().get("tags").is_none());
+}
+
+#[test]
+fn corners_are_found_for_the_same_track_within_twenty_metres() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path());
+    let tracks = store.tracks_dir();
+    std::fs::create_dir_all(&tracks).unwrap();
+    let keep = |name: &str| std::fs::write(tracks.join(name), "T1\t0.1\t0.2\n").unwrap();
+    // Another track of the same length is not this one.
+    keep("other-park-1000.tsv");
+    assert_eq!(store.corners_file("Edit Park", 1000.0), None);
+    // Exactly the margin off is another layout; far longer, too.
+    keep("edit-park-1020.tsv");
+    keep("edit-park-5000.tsv");
+    assert_eq!(store.corners_file("Edit Park", 1000.0), None);
+    keep("edit-park-1010.tsv");
+    assert_eq!(
+        store.corners_file("Edit Park", 1000.0),
+        Some(tracks.join("edit-park-1010.tsv"))
+    );
 }

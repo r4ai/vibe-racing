@@ -35,7 +35,7 @@ pub(super) fn sheet_text(s: &vr_lab::Sheet) -> String {
         }
         let share = |v: Option<f64>| v.map_or("--".into(), |v| format!("{:.1}%", v * 100.0));
         out.push_str(&format!(
-            "lap {} {} {} | S {} | top {} min {} | full {} brake {} coast {} | fuel {} | tyres {}{}\n",
+            "lap {} {} {} | S {} | top {} min {} | full {} brake {} coast {} | fuel {} | tyres {}{}{}\n",
             r.lap,
             r.time_s.map_or("--".into(), fmt_lap),
             r.gap_s.map_or("--".into(), |g| format!("{g:+.3}")),
@@ -51,11 +51,32 @@ pub(super) fn sheet_text(s: &vr_lab::Sheet) -> String {
                 .map(|v| num(*v, 0))
                 .collect::<Vec<_>>()
                 .join("/")),
+            // Metres the fronts and rears locked and the rears spun.
+            r.slides_m.map_or(String::new(), |m| format!(
+                " | slid lock front {} rear {} spin {} m{}",
+                num(m[0], 0),
+                num(m[1], 0),
+                num(m[2], 0),
+                // The corner it slid most in.
+                r.slid_most
+                    .and_then(|(k, m)| Some((s.corner_names.get(k)?, m)))
+                    .map_or(String::new(), |(n, m)| format!(" most {n} {}", num(m, 0)))
+            )),
             if flags.is_empty() {
                 String::new()
             } else {
                 format!(" | {}", flags.join(" "))
             }
+        ));
+    }
+    for st in &s.stops {
+        out.push_str(&format!(
+            "stop in L{} | lost {} | lane {} | standing {} | fuel {}\n",
+            st.in_lap,
+            st.lost_s.map_or("--".into(), |t| format!("{t:.1} s")),
+            st.lane_s.map_or("--".into(), |t| format!("{t:.1} s")),
+            st.still_s.map_or("--".into(), |t| format!("{t:.1} s")),
+            st.fuel_l.map_or("--".into(), |f| format!("+{f:.1} L")),
         ));
     }
     let best: Vec<String> = s.best_sectors.iter().map(|v| opt(*v, 3)).collect();
@@ -85,7 +106,119 @@ pub(super) fn sheet_text(s: &vr_lab::Sheet) -> String {
     out
 }
 
-/// Columns added to the sheet, a line each: `T1 速度 最小 (km/h): 2 81 · 3 80`.
+/// Runs side by side: the sessions, then a line a figure, each run's
+/// value in order. Two runs: a time's change from the second (the older)
+/// to the first is told, or said to be inside the laps' spread.
+pub(super) fn outings_text(ids: &[String], lines: &[vr_lab::outing::Line]) -> String {
+    let mut out = format!("runs {}\n", ids.join(" | "));
+    for l in lines {
+        let values: Vec<String> = l.values.iter().map(|v| opt(*v, l.places)).collect();
+        let unit = if l.unit.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", l.unit)
+        };
+        let verdict = match l.values.len() {
+            2 => l
+                .verdict(1, 0)
+                .filter(|_| l.diff(0, 1).is_some_and(|d| d != 0.0))
+                .map_or(String::new(), |v| format!("（{}）", v.label())),
+            _ => String::new(),
+        };
+        out.push_str(&format!(
+            "{}{unit}: {}{verdict}\n",
+            l.label,
+            values.join(" | ")
+        ));
+    }
+    out
+}
+
+/// The notes numbered as `--remove` takes them, a line each.
+pub(super) fn notes_text(notes: &[vr_lab::notes::Note]) -> String {
+    if notes.is_empty() {
+        return "no notes\n".into();
+    }
+    notes
+        .iter()
+        .enumerate()
+        .map(|(k, n)| format!("{} {}\n", k + 1, n.told()))
+        .collect()
+}
+
+/// The pace against another car, then a lap a line: mine, theirs and
+/// the difference, `·` where either is no pace.
+pub(super) fn rival_text(v: &vr_lab::race::Rival) -> String {
+    let mut out = format!("{}\n", v.told());
+    for l in &v.laps {
+        let t = |t: Option<f64>| t.map_or("--".into(), fmt_lap);
+        let d = l
+            .mine_s
+            .zip(l.theirs_s)
+            .map_or("--".into(), |(m, t)| vr_lab::targets::signed(m - t));
+        let mark = if l.counted { "" } else { " ·" };
+        out.push_str(&format!(
+            "L{} {} {} {d}{mark}\n",
+            l.lap,
+            t(l.mine_s),
+            t(l.theirs_s)
+        ));
+    }
+    out
+}
+
+/// A corner a line: the laps read, then each figure as mean ±σ (best:
+/// its value on the lap fastest through the corner).
+pub(super) fn spread_text(spreads: &[vr_lab::report::CornerSpread]) -> String {
+    let mut out = String::new();
+    for c in spreads {
+        let one = |name: &str, s: Option<vr_lab::report::Spread>, digits: usize, unit: &str| {
+            s.map_or(format!("{name} --"), |s| {
+                let best = s
+                    .best
+                    .map_or(String::new(), |b| format!(" (best {b:.digits$})"));
+                format!("{name} {:.digits$} ±{:.digits$} {unit}{best}", s.mean, s.sd)
+            })
+        };
+        let best = c.best_lap.map_or("--".into(), |l| format!("L{l}"));
+        out.push_str(&format!(
+            "{} | {} laps, fastest {best} | {} | {} | {} | {}\n",
+            c.corner,
+            c.laps,
+            one("brake on", c.brake_on_m, 0, "m"),
+            one("min", c.min_kmh, 1, "km/h"),
+            one("pickup", c.pickup_m, 0, "m"),
+            one("time", c.time_s, 3, "s"),
+        ));
+    }
+    out
+}
+
+/// The targets set after a session, numbered; then how those set after
+/// the run before went, a line each.
+pub(super) fn targets_text(
+    targets: &[String],
+    before: Option<&str>,
+    follow_ups: &[vr_lab::targets::FollowUp],
+) -> String {
+    let mut out = if targets.is_empty() {
+        "no targets\n".to_string()
+    } else {
+        targets
+            .iter()
+            .enumerate()
+            .map(|(k, t)| format!("{} {t}\n", k + 1))
+            .collect()
+    };
+    if let (Some(b), false) = (before, follow_ups.is_empty()) {
+        out.push_str(&format!("set after {b}:\n"));
+        for f in follow_ups {
+            out.push_str(&format!("- {}\n", f.told()));
+        }
+    }
+    out
+}
+
 pub(super) fn columns_text(columns: &[vr_lab::report::Values]) -> String {
     columns
         .iter()
@@ -397,6 +530,31 @@ pub(super) fn brake_text(
             b.rear_lock_m,
             b.certainty
         );
+    }
+    out
+}
+
+pub(super) fn corners_text(c: &vr_lab::track::Corners) -> String {
+    let how = match (&c.file, c.read_off) {
+        (Some(f), _) => format!(
+            "read off {}, kept in {}",
+            c.read_from.as_ref().map_or("the laps".into(), |r| format!(
+                "L{} of {}",
+                r.lap, r.session
+            )),
+            f.display()
+        ),
+        (None, true) => "read off the laps".to_string(),
+        (None, false) => "written in the program".to_string(),
+    };
+    let mut out = format!(
+        "{} ({:.0} m): {} corners, {how}\n",
+        c.track,
+        c.length_m,
+        c.corners.len()
+    );
+    for k in &c.corners {
+        out += &format!("{}\t{:.0}–{:.0} m\n", k.name, k.from_m, k.to_m);
     }
     out
 }

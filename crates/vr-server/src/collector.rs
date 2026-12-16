@@ -144,6 +144,7 @@ pub fn spawn_collector(
                                 place = at;
                                 if let (Some(p), Some(s)) = (place.clone(), &cfg.sessions) {
                                     recall_pit_loss(s.clone(), p, state.clone());
+                                    recall_corners(s, &state);
                                 }
                             }
                             if let Some(store) = &cfg.sessions {
@@ -240,6 +241,21 @@ fn recall_pit_loss(store: SessionStore, place: (String, String), state: SharedSt
             st.set_prior_pit_loss(loss);
         }
     });
+}
+
+/// The corners read off the track's laps in earlier sessions, for the
+/// race engineer to name them on a track with none written.
+/// A folder read once a track: on the thread the telemetry arrives on.
+/// Whether any were.
+fn recall_corners(store: &SessionStore, state: &SharedState) -> bool {
+    let track = state.read().ok().and_then(|st| {
+        let t = st.frame()?.session.track.clone()?;
+        Some((
+            format!("{} {}", t.name, t.config.as_deref().unwrap_or_default()),
+            t.length_m?,
+        ))
+    });
+    track.is_some_and(|(name, length)| store.learn_corners(&name, length))
 }
 
 /// The lake's writer on a thread of its own, given its work in order. Dropped,
@@ -389,6 +405,42 @@ mod tests {
         vr_replay::synth_frames(Default::default(), Some(1.0))
             .pop()
             .unwrap()
+    }
+
+    #[test]
+    fn corners_kept_for_a_track_are_named_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+        let mut f = frame();
+        f.session.track = Some(vr_core::TrackInfo {
+            name: "Recall Park".into(),
+            config: Some("Full".into()),
+            length_m: Some(3604.0),
+            sectors: Vec::new(),
+        });
+        let mut st = vr_engine::RaceState::new(
+            "synthetic",
+            vr_engine::SourceKind::Synthetic,
+            vr_core::Capabilities::ALL,
+        );
+        st.ingest(f.clone());
+        let state: SharedState = std::sync::Arc::new(std::sync::RwLock::new(st));
+        assert!(!recall_corners(&store, &state), "nothing kept");
+        // Kept from a session, its name as the record has it and the
+        // length read off its laps.
+        std::fs::create_dir_all(store.tracks_dir()).unwrap();
+        std::fs::write(
+            store
+                .tracks_dir()
+                .join(vr_engine::tracks::file_name("Recall Park - Full", 3600.0)),
+            "T1\t0.1000\t0.2000\n",
+        )
+        .unwrap();
+        assert!(recall_corners(&store, &state));
+        let t = f.session.track.as_ref().unwrap();
+        let named = vr_engine::tracks::of_track(t).unwrap();
+        assert_eq!(named[0].name, "T1");
+        assert!(!recall_corners(&store, &state), "known now");
     }
 
     #[test]

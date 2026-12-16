@@ -30,6 +30,12 @@ pub struct Entry {
     pub has_lake: bool,
     /// The session's files on disk: record, laps and lake.
     pub bytes: u64,
+    /// The air and the track at the end of the run, °C: runs alike to
+    /// compare.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub air_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_c: Option<f64>,
 }
 
 impl Entry {
@@ -50,8 +56,16 @@ impl Entry {
             tags: r.tags.clone(),
             has_lake: lake.join("telemetry").is_dir(),
             bytes: size(store, &r.id),
+            air_c: r.weather.as_ref().and_then(|w| w.air_temp_c),
+            track_c: r.weather.as_ref().and_then(|w| w.track_temp_c),
         }
     }
+}
+
+/// The air and the track of a run, `22/31` (°C), `--` for one not told.
+pub fn temps(e: &Entry) -> String {
+    let c = |t: Option<f64>| t.map_or("--".into(), |t| format!("{t:.0}"));
+    format!("{}/{}", c(e.air_c), c(e.track_c))
 }
 
 /// The fastest lap that counts for pace, else the game's best.
@@ -233,7 +247,17 @@ mod tests {
             tags: tags.iter().map(|t| t.to_string()).collect(),
             has_lake: false,
             bytes: 0,
+            air_c: None,
+            track_c: None,
         }
+    }
+
+    #[test]
+    fn a_run_tells_its_air_and_track() {
+        let mut e = entry("a", "spa", "gt3", &[], None);
+        assert_eq!(temps(&e), "--/--");
+        (e.air_c, e.track_c) = (Some(21.6), Some(30.4));
+        assert_eq!(temps(&e), "22/30");
     }
 
     #[test]

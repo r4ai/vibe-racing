@@ -32,11 +32,13 @@ impl App {
             ),
             Space::new().width(Fill),
             super::board::next_run(&c.board, &c.question).map(|t| {
+                let todo = super::board::todo_text(&t);
                 row![
                     lucide::FLAG.sized(14),
-                    text(format!("次の走行: {}", super::board::todo_text(&t))).size(scale::BODY),
+                    text(format!("次の走行: {todo}")).size(scale::BODY),
+                    self.keep_target(todo),
                 ]
-                .spacing(6)
+                .spacing(8)
                 .align_y(Center)
             }),
             Space::new().width(Fill),
@@ -63,11 +65,140 @@ impl App {
         };
         column![
             container(bar).padding([2, 6]),
+            self.targets_strip().map(|t| container(t).padding([0, 10])),
             container(grid)
                 .padding(iced::Padding::new(4.0).top(0))
                 .height(Fill),
         ]
         .into()
+    }
+
+    /// A press keeps the thing to try with the run: read against the
+    /// next run of the car on the track.
+    fn keep_target<'a>(&self, todo: String) -> Element<'a, Message> {
+        if self.targets.contains(&todo) {
+            return tooltip(
+                lucide::BOOKMARK_CHECK.sized(14).style(muted),
+                "課題に残しました。次の走行で結果を出します",
+            )
+            .into();
+        }
+        tooltip(
+            icon_button(lucide::BOOKMARK_PLUS)
+                .variant(Variant::Ghost)
+                .size(button::Size::IconSm)
+                .on_press_maybe(self.record.is_some().then_some(Message::KeepTarget(todo))),
+            "課題に残す（次の走行で結果を出します）",
+        )
+        .into()
+    }
+
+    /// What was set to try last run and how it went, and what is set for
+    /// the next: a line each, none when nothing was set.
+    fn targets_strip<'a>(&self) -> Option<Element<'a, Message>> {
+        let follow = self.follow_ups();
+        if follow.is_empty() && self.targets.is_empty() {
+            return None;
+        }
+        let label = |t: &str| text(t.to_string()).size(scale::NOTE).style(muted).width(72);
+        // A line a kind, the items side by side: two lines at most.
+        let mut lines = column![].spacing(2);
+        // A press on a target: the graphs on its corner, on the lap
+        // fastest there.
+        let names = self.sheet.as_ref().map_or(&[][..], |s| &s.corner_names[..]);
+        let to_corner = |k: Option<usize>| -> Option<Message> {
+            let s = self.sheet.as_ref()?;
+            let k = k?;
+            let lap = s
+                .rows
+                .iter()
+                .filter(|r| r.clean)
+                .filter_map(|r| Some((r.lap, r.corners.get(k).copied().flatten()?)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))?
+                .0;
+            self.corner_stretch(s, lap, k, false)
+        };
+        let target = |t: &str| -> Element<'a, Message> {
+            let shown = text(t.to_string()).size(scale::BODY);
+            match to_corner(vr_lab::targets::corner_in(t, names)) {
+                Some(m) => tooltip(
+                    iced::widget::mouse_area(shown)
+                        .interaction(iced::mouse::Interaction::Pointer)
+                        .on_press(m),
+                    "押すとそのコーナーをグラフで",
+                )
+                .into(),
+                None => shown.into(),
+            }
+        };
+        let mut before = row![].spacing(24).align_y(Center);
+        for f in &follow {
+            let mut r = row![target(&f.target)].spacing(8).align_y(Center);
+            r = match (&f.corner, f.before_s.zip(f.now_s), f.verdict) {
+                // Within the spread the change says nothing: no figure.
+                (Some(c), _, Some(vr_lab::targets::Verdict::Same)) => r.push(
+                    text(format!("{c} {}", vr_lab::targets::Verdict::Same.label()))
+                        .size(scale::BODY)
+                        .style(muted),
+                ),
+                (Some(c), Some((b, n)), Some(v)) => {
+                    let d = n - b;
+                    r.push(
+                        text(format!(
+                            "{c} {} s {}",
+                            vr_lab::targets::signed(d),
+                            v.label()
+                        ))
+                        .size(scale::BODY)
+                        .color(crate::palette::gain(d)),
+                    )
+                }
+                (Some(c), ..) => r.push(
+                    text(format!("{c} の時間なし"))
+                        .size(scale::BODY)
+                        .style(muted),
+                ),
+                _ => r.push(
+                    text("コーナーの名前がないので測れません")
+                        .size(scale::BODY)
+                        .style(muted),
+                ),
+            };
+            // What the driver did there, then and now.
+            if let Some(m) = &f.moved {
+                r = r.push(text(m.clone()).size(scale::NOTE).style(muted));
+            }
+            before = before.push(r);
+        }
+        if !follow.is_empty() {
+            lines =
+                lines.push(row![label("前回の課題"), before.wrap().vertical_spacing(2)].spacing(8));
+        }
+        let mut next = row![].spacing(24).align_y(Center);
+        for (k, t) in self.targets.iter().enumerate() {
+            next = next.push(
+                row![
+                    target(t),
+                    tooltip(
+                        icon_button(lucide::X)
+                            .variant(Variant::Ghost)
+                            .size(button::Size::IconSm)
+                            .on_press(Message::DropTarget(k)),
+                        "課題から外す",
+                    ),
+                ]
+                .spacing(2)
+                .align_y(Center),
+            );
+        }
+        if !self.targets.is_empty() {
+            lines = lines.push(
+                row![label("残した課題"), next.wrap().vertical_spacing(2)]
+                    .spacing(8)
+                    .align_y(Center),
+            );
+        }
+        Some(lines.into())
     }
 
     /// One panel of the dashboard: its title to drag it by, the buttons
@@ -510,7 +641,7 @@ impl App {
                                     .style(muted)
                                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                             ]
-                            .spacing(6),
+                            .spacing(8),
                             "AI の推測。データでは確かめていません",
                         )
                     }))
@@ -537,7 +668,7 @@ impl App {
             {
                 children
                     .iter()
-                    .fold(column![].spacing(10), |col, c| {
+                    .fold(column![].spacing(8), |col, c| {
                         col.push(self.part(s, c, depth + 1, room))
                     })
                     .into()
@@ -557,12 +688,12 @@ impl App {
                 .into(),
             Node::Column { children } => children
                 .iter()
-                .fold(column![].spacing(10), |col, c| {
+                .fold(column![].spacing(8), |col, c| {
                     col.push(self.part(s, c, depth + 1, room))
                 })
                 .into(),
             Node::Card { child } => container(self.part(s, child, depth + 1, room))
-                .padding(10)
+                .padding(12)
                 .width(Fill)
                 .style(|theme: &Theme| container::Style {
                     background: Some(shadcn_iced::tokens(theme).palette.muted.into()),
@@ -587,28 +718,34 @@ impl App {
             }
             Node::Callout { text: t, tone } => {
                 let said = s.text(t);
-                // Beside the analysis the newest one is pinned at the top.
+                // One thing to try is pinned at the top, the newest one or
+                // the last question's: it is not said again here.
                 let pinned = super::board::next_run(&self.coach().board, &self.coach().question);
-                if narrow && pinned.as_deref() == Some(said.as_str()) {
+                if pinned.as_deref() == Some(said.as_str()) {
                     return Space::new().into();
                 }
                 // Inside the answer's own card: a line with its mark, not a
-                // second box.
-                let (icon, body) = if tone.as_deref() == Some("warning") {
+                // second box. An older thing to try is only a quiet line.
+                let warning = tone.as_deref() == Some("warning");
+                let (icon, body) = if warning {
                     (lucide::TRIANGLE_ALERT.sized(16), said)
                 } else {
                     (
-                        lucide::FLAG.sized(16),
-                        format!("次の走行: {}", super::board::todo_text(&said)),
+                        lucide::FLAG.sized(16).style(muted),
+                        super::board::todo_text(&said),
                     )
                 };
+                let body = text(body)
+                    .size(scale::BODY)
+                    .width(Fill)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
                 row![
                     icon,
-                    text(body)
-                        .size(scale::BODY)
-                        .font(font::semibold())
-                        .width(Fill)
-                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    if warning {
+                        body.font(font::semibold())
+                    } else {
+                        body.style(muted)
+                    },
                 ]
                 .spacing(8)
                 .into()
@@ -653,12 +790,12 @@ impl App {
                 rows,
                 source,
             } => {
-                let head = columns.iter().fold(row![].spacing(10), |r, c| {
+                let head = columns.iter().fold(row![].spacing(8), |r, c| {
                     r.push(text(c.clone()).size(scale::NOTE).style(muted).width(Fill))
                 });
                 let mut t = column![head].spacing(4);
                 for cells in s.cells(rows) {
-                    t = t.push(cells.into_iter().fold(row![].spacing(10), |r, c| {
+                    t = t.push(cells.into_iter().fold(row![].spacing(8), |r, c| {
                         r.push(text(c).size(scale::BODY).font(font::mono()).width(Fill))
                     }));
                 }
@@ -684,6 +821,8 @@ impl App {
                     cursor: p.cursor,
                     marks: &[],
                     events: &[],
+                    focus: None,
+                    notes: Vec::new(),
                     cache: &p.cache,
                     on: Box::new(move |i| Message::BoardGraph(pid.clone(), i)),
                     time: None,
@@ -712,6 +851,11 @@ impl App {
                         from_zero: false,
                         band: None,
                         span: None,
+                        dashed: 0..0,
+                        ends: &[],
+                        starts: Vec::new(),
+                        marks: Vec::new(),
+                        rules: Vec::new(),
                         cache: &p.cache,
                     })
                     .width(Fill)
@@ -730,6 +874,7 @@ impl App {
                     labels: &[],
                     stretches: std::borrow::Cow::Borrowed(&[]),
                     stretch_width: 3.0,
+                    notes: Default::default(),
                     cache: &p.cache,
                     on_pick: Box::new(move |m| {
                         Message::BoardGraph(pid.clone(), Interaction::Hover(Some(m)))
@@ -743,7 +888,7 @@ impl App {
             }),
             Node::CornerTable { .. } => lap_panel(&|p: &'a LapPanel| {
                 let mut head =
-                    row![text("コーナー").size(scale::NOTE).style(muted).width(90)].spacing(10);
+                    row![text("コーナー").size(scale::NOTE).style(muted).width(90)].spacing(8);
                 for n in p.names.iter().skip(1) {
                     head = head.push(
                         text(format!("{n}（+ 遅い）"))
@@ -757,10 +902,10 @@ impl App {
                     r.laps.iter().skip(1).map(|l| l.delta_s).fold(0.0, f64::max)
                 };
                 rows.sort_by(|a, b| loss(b).total_cmp(&loss(a)));
-                let mut t = column![head].spacing(3);
+                let mut t = column![head].spacing(4);
                 for r in rows.into_iter().take(8) {
                     let mut line =
-                        row![text(r.segment.name.clone()).size(scale::BODY).width(90)].spacing(10);
+                        row![text(r.segment.name.clone()).size(scale::BODY).width(90)].spacing(8);
                     for l in r.laps.iter().skip(1) {
                         line = line.push(
                             text(signed(l.delta_s))
@@ -778,8 +923,8 @@ impl App {
                             .on_press(Message::ShowStretch(p.keys.clone(), at)),
                     );
                 }
-                column![t, verified("損の大きい 8 区間".into())]
-                    .spacing(6)
+                column![t, verified("ロスの大きい 8 区間".into())]
+                    .spacing(8)
                     .into()
             }),
             Node::BrakeStop { corner, .. } => lap_panel(&|p: &'a LapPanel| {
@@ -793,7 +938,7 @@ impl App {
                 // Asked for a corner it cannot find: says so, shows the worst.
                 let missing = corner.as_deref().filter(|c| *c != z.corner).map(|c| {
                     text(format!(
-                        "{c} のブレーキは見つかりません。損の大きい所を出しています"
+                        "{c} のブレーキは見つかりません。ロスの大きい所を出しています"
                     ))
                     .size(scale::NOTE)
                     .style(muted)
@@ -812,7 +957,7 @@ impl App {
                         "コーナーのタブで開く",
                     ),
                 ]
-                .spacing(10)
+                .spacing(8)
                 .align_y(Center);
                 column![
                     head,
@@ -826,10 +971,10 @@ impl App {
                         &p.cache,
                         Box::new(|_| Message::BrakeGraph(Interaction::Reset)),
                         if narrow { 180.0 } else { 240.0 },
-                        BRAKE_STRIPS,
+                        (BRAKE_STRIPS, false),
                     ),
                     stop_losses(z, &p.names),
-                    stop_advice(z, &p.names, &p.colors),
+                    stop_advice(z, &p.names, &p.colors, None),
                 ]
                 .push(missing)
                 .spacing(8)
@@ -852,14 +997,14 @@ impl App {
                 let (e, plot) = &p.exits[i];
                 let missing = corner.as_deref().filter(|c| *c != e.corner).map(|c| {
                     text(format!(
-                        "{c} の立ち上がりは見つかりません。損の大きい所を出しています"
+                        "{c} の立ち上がりは見つかりません。ロスの大きい所を出しています"
                     ))
                     .size(scale::NOTE)
                     .style(muted)
                 });
                 let head = row![
                     scale::head(format!("{} 立ち上がり", e.corner)),
-                    text(format!("{:.0}–{:.0} m", e.from_m, e.to_m))
+                    text(format!("{:.0}〜{:.0} m", e.from_m, e.to_m))
                         .size(scale::NOTE)
                         .style(muted),
                     Space::new().width(Fill),
@@ -871,7 +1016,7 @@ impl App {
                         "コーナーのタブで開く",
                     ),
                 ]
-                .spacing(10)
+                .spacing(8)
                 .align_y(Center);
                 column![
                     head,
@@ -883,10 +1028,10 @@ impl App {
                         &p.cache,
                         Box::new(|_| Message::BrakeGraph(Interaction::Reset)),
                         if narrow { 180.0 } else { 240.0 },
-                        EXIT_STRIPS,
+                        (EXIT_STRIPS, false),
                     ),
                     exit_losses(e, &p.names),
-                    exit_advice(e, &p.names, &p.colors),
+                    exit_advice(e, &p.names, &p.colors, None),
                 ]
                 .push(missing)
                 .spacing(8)
@@ -908,14 +1053,14 @@ impl App {
                 };
                 let missing = corner.as_deref().filter(|c| *c != z.corner).map(|c| {
                     text(format!(
-                        "{c} は見つかりません。損の大きいコーナーを出しています"
+                        "{c} は見つかりません。ロスの大きいコーナーを出しています"
                     ))
                     .size(scale::NOTE)
                     .style(muted)
                 });
                 let head = row![
                     scale::head(format!("{} ライン", c.corner)),
-                    text(format!("{:.0}–{:.0} m", c.from_m, c.to_m))
+                    text(format!("{:.0}〜{:.0} m", c.from_m, c.to_m))
                         .size(scale::NOTE)
                         .style(muted),
                     Space::new().width(Fill),
@@ -927,7 +1072,7 @@ impl App {
                         "コーナーのタブで開く",
                     ),
                 ]
-                .spacing(10)
+                .spacing(8)
                 .align_y(Center);
                 let side = narrow;
                 let pictures: Element<'a, Message> = if side {
@@ -962,6 +1107,9 @@ impl App {
                     .spacing(8)
                     .into()
             }),
+            Node::Shifts { .. } => {
+                lap_panel(&|p: &'a LapPanel| shifts_body(p.gearing.as_ref(), &p.names, false))
+            }
             Node::TyreWindow { .. } => {
                 lap_panel(&|p: &'a LapPanel| tyre_body(&p.tyres, room.width >= 760.0))
             }
@@ -988,7 +1136,7 @@ impl App {
                 ..
             } => lap_panel(&|p: &'a LapPanel| {
                 let mut col =
-                    column![text(s.text(label)).size(scale::NOTE).style(muted)].spacing(3);
+                    column![text(s.text(label)).size(scale::NOTE).style(muted)].spacing(4);
                 for (i, m) in super::board::measured(node, p).into_iter().enumerate() {
                     let swatch = palette::lap(&p.colors, i);
                     let mut line = row![
@@ -1015,7 +1163,7 @@ impl App {
                 // its badge already says.
                 let w = (a.min(*b), a.max(*b));
                 let own = super::board::focus_of(s).is_some_and(|(_, f)| f == w);
-                col.push((!own).then(|| verified(format!("{:.0}–{:.0} m", w.0, w.1))))
+                col.push((!own).then(|| verified(format!("{:.0}〜{:.0} m", w.0, w.1))))
                     .into()
             }),
             Node::Histogram { channel, .. } => lap_panel(&|p: &'a LapPanel| {
@@ -1044,9 +1192,9 @@ impl App {
                     .size(scale::NOTE)
                     .style(muted),
                 ]
-                .spacing(3);
+                .spacing(4);
                 for (k, label) in labels.into_iter().enumerate() {
-                    let mut bars = column![].spacing(1).width(Fill);
+                    let mut bars = column![].spacing(2).width(Fill);
                     for (i, lap) in shares.iter().enumerate() {
                         let share = lap.get(k).copied().unwrap_or(0.0).clamp(0.0, 1.0);
                         let color = palette::lap(&p.colors, i);
@@ -1076,7 +1224,7 @@ impl App {
                                     .width(40)
                                     .align_x(iced::alignment::Horizontal::Right),
                             ]
-                            .spacing(6)
+                            .spacing(8)
                             .align_y(Center),
                         );
                     }
@@ -1108,7 +1256,7 @@ impl App {
                     .style(muted)
                     .into();
                 }
-                let mut t = column![].spacing(3);
+                let mut t = column![].spacing(4);
                 for r in rows {
                     let mut line = row![
                         // `リア ウイング角`: where on the car, then what,
@@ -1130,7 +1278,7 @@ impl App {
                         .size(scale::BODY)
                         .width(Fill),
                     ]
-                    .spacing(10)
+                    .spacing(8)
                     .align_y(Center);
                     if let Some(b) = r.before {
                         line = line.push(
@@ -1164,7 +1312,7 @@ impl App {
             Node::LapTimes {} => match (&self.sheet, self.coach().trends.get(&pid)) {
                 (Some(sheet), Some(cache)) => {
                     match lap_times_chart(sheet, cache, tall(200.0, 70.0)) {
-                        Some(c) => column![lap_times_legend(sheet), c].spacing(6).into(),
+                        Some(c) => column![lap_times_legend(sheet), c].spacing(8).into(),
                         None => Space::new().into(),
                     }
                 }
@@ -1254,24 +1402,22 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
     // Two laps make no spread worth reading: the column waits for a third.
     let spread = p.names.len() >= 3;
     let mut head = row![
-        container(
-            button(if by_loss { "損の順" } else { "コース順" })
-                .variant(Variant::Ghost)
-                .size(button::Size::Sm)
-                .on_press(Message::ByLoss(!by_loss)),
-        )
-        .width(names),
+        container(sort_button(by_loss)).width(names),
         text("平均ロス s")
             .size(scale::NOTE)
             .style(muted)
             .width(mean_w),
     ]
-    .spacing(2)
+    .spacing(8)
     .align_y(Center)
     .push(spread.then(|| {
         tooltip(
-            text("±σ").size(scale::NOTE).style(muted).width(36),
-            "その区間のタイムのばらつき（標準偏差）。平均ロスがこれより小さい区間は灰色: 誤差の内",
+            text("ばらつき")
+                .size(scale::NOTE)
+                .style(muted)
+                .width(48)
+                .align_x(iced::alignment::Horizontal::Right),
+            "その区間のタイムのばらつき（標準偏差 σ）。平均ロスがこれより小さい区間は灰色: 誤差の内",
         )
     }));
     if matrix {
@@ -1281,7 +1427,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
         }
     } else {
         head = head.push(tooltip(
-            text("最遅").size(scale::NOTE).style(muted),
+            text("一番遅い周").size(scale::NOTE).style(muted),
             format!(
                 "{} 周のうち、各区間で一番時間を失った周と、その区間の最速の周との差",
                 p.names.len()
@@ -1337,7 +1483,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
                         text::default
                     }),
             ]
-            .spacing(6)
+            .spacing(8)
             .align_y(Center)
             .width(mean_w),
         ]
@@ -1346,9 +1492,10 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
                 .size(scale::NOTE)
                 .font(font::mono())
                 .style(muted)
-                .width(36)
+                .width(48)
+                .align_x(iced::alignment::Horizontal::Right)
         }))
-        .spacing(2)
+        .spacing(8)
         .align_y(Center);
         if matrix {
             for v in &r.laps {
@@ -1390,18 +1537,18 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
         ));
     }
     let headline = row![
-        text(format!("理論ベストまで 平均 {total:+.3} s"))
+        text(format!("理論まで（平均の周） {total:+.3} s"))
             .size(scale::BODY)
             .font(font::semibold()),
         tooltip(
             lucide::INFO.sized(12).style(muted),
             format!(
-                "ペースに数える {} 周。各区間で一番速かった周との差。— がその区間の最速。平均の大きい順",
+                "有効周 {} 周。各区間で一番速かった周との差。— がその区間の最速。平均の大きい順",
                 p.names.len()
             ),
         ),
     ]
-    .spacing(6)
+    .spacing(8)
     .align_y(Center);
     // Where on the track: the stretches in the red of their cost; a click
     // opens the one under it.
@@ -1413,6 +1560,7 @@ fn loss_map(p: &LapPanel, width: f32, by_loss: bool, map_h: f32) -> Element<'_, 
         labels: &p.labels,
         stretches: std::borrow::Cow::Borrowed(&p.heat),
         stretch_width: 3.0,
+        notes: Default::default(),
         cache: &p.cache,
         on_pick: Box::new(move |m| {
             let at = rows

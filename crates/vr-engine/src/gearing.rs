@@ -114,12 +114,23 @@ fn usable(t: &LapTrace) -> bool {
     n == POINTS && t.gear.len() == n && t.rpm.len() == n && t.throttle.len() == n
 }
 
-/// Changes up under power: gear, revs and speed just before.
-fn upshifts(t: &LapTrace) -> Vec<(i8, f64, f64)> {
+/// The points just before each change up under power: the gear is one
+/// higher at the next.
+pub fn upshift_points(t: &LapTrace) -> Vec<usize> {
+    if !usable(t) {
+        return Vec::new();
+    }
     (0..POINTS - 1)
         .filter(|&k| {
             t.gear[k] > 0 && t.gear[k + 1] == t.gear[k] + 1 && t.throttle[k] >= UNDER_POWER
         })
+        .collect()
+}
+
+/// Changes up under power: gear, revs and speed just before.
+fn upshifts(t: &LapTrace) -> Vec<(i8, f64, f64)> {
+    upshift_points(t)
+        .into_iter()
         .map(|k| (t.gear[k], f64::from(t.rpm[k]), kmh(t, k)))
         .collect()
 }
@@ -514,6 +525,24 @@ mod tests {
             v += accel * (1.0 - (v / 70.0).powi(3)) * dt;
         }
         t
+    }
+
+    #[test]
+    fn a_change_up_is_the_point_before_the_next_gear() {
+        let t = lap(1, 175.0);
+        let k = upshift_points(&t);
+        assert_eq!(k.len(), 1);
+        assert_eq!((t.gear[k[0]], t.gear[k[0] + 1]), (2, 3));
+        // Off the throttle it is no change up under power.
+        let mut off = t.clone();
+        off.throttle[k[0]] = UNDER_POWER - 1;
+        assert!(upshift_points(&off).is_empty());
+        off.throttle[k[0]] = UNDER_POWER;
+        assert_eq!(upshift_points(&off), k);
+        // A trace cut short is not read.
+        let mut short = t;
+        short.rpm.pop();
+        assert!(upshift_points(&short).is_empty());
     }
 
     #[test]

@@ -34,7 +34,7 @@ pub struct Strip<'a> {
     pub unit: &'static str,
     /// One series per lap, on the grid; same order as the laps' colors.
     pub series: Vec<&'a [f64]>,
-    /// Fixed bounds (pedals 0–100), else from the visible values.
+    /// Fixed bounds (pedals 0〜100), else from the visible values.
     pub range: Option<(f64, f64)>,
     /// Values hold a step between rows (gear).
     pub stepped: bool,
@@ -70,6 +70,11 @@ pub struct Graph<'a, Message> {
     pub marks: &'a [(String, f64)],
     /// What the driver changed in the car and where, drawn in amber.
     pub events: &'a [(f64, String)],
+    /// The place stepped to (a slide, a change up): shaded, or a line
+    /// when it has no length, with where it stands among its kind.
+    pub focus: Option<(f64, f64, &'a str)>,
+    /// What the driver said and where ([`vr_lab::notes`]).
+    pub notes: Vec<(f64, String)>,
     pub cache: &'a Cache,
     pub on: Box<dyn Fn(Interaction) -> Message + 'a>,
     /// The reference lap's time at each distance of the grid: drawn
@@ -228,12 +233,21 @@ pub(crate) fn tick_text(v: f64, ticks: &[f64]) -> String {
         [a, b, ..] => (b - a).abs(),
         _ => 1.0,
     };
-    let places = if step >= 1.0 {
-        0
+    // Five figures in thousands, so the column of ticks stays narrow:
+    // `10k`, `7.5k`.
+    let (v, step, k) = if ticks.iter().any(|t| t.abs() >= 10_000.0) {
+        (v / 1000.0, step / 1000.0, "k")
     } else {
-        (-step.log10()).ceil().max(0.0) as usize
+        (v, step, "")
     };
-    format!("{v:.places$}")
+    // As many places as the step has: 2.5 a step reads 7.5, not 8.
+    let places = (0..6)
+        .find(|p| {
+            // Whole to a millionth: counted in millionths, none left over.
+            ((step * 10f64.powi(*p) * 1e6).round() as i64) % 1_000_000 == 0
+        })
+        .unwrap_or(6) as usize;
+    format!("{v:.places$}{k}")
 }
 
 /// A tick of lap times, in seconds, as a lap time: `1:29.6`.
@@ -457,12 +471,22 @@ fn told(v: Option<f64>, base: Option<f64>, stepped: bool) -> String {
 /// `187.4`, `0.62`, `5`: as many places as a number of that size needs.
 pub fn short(v: f64) -> String {
     let a = v.abs();
-    if a >= 100.0 {
-        format!("{v:.0}")
-    } else if a >= 10.0 {
-        format!("{v:.1}")
+    // Nothing is nothing: a pedal off reads 0, not 0.00.
+    if a == 0.0 {
+        "0".into()
     } else {
-        format!("{v:.2}")
+        let t = if a >= 100.0 {
+            format!("{v:.0}")
+        } else if a >= 10.0 {
+            format!("{v:.1}")
+        } else {
+            format!("{v:.2}")
+        };
+        // Rounded to nothing, it has no sign: not -0.00.
+        match t.strip_prefix('-') {
+            Some(u) if u.chars().all(|c| c == '0' || c == '.') => u.to_string(),
+            _ => t,
+        }
     }
 }
 
@@ -701,6 +725,58 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         crate::scale::TICK,
                     ));
                 }
+            }
+            for (at, what) in &self.notes {
+                if *at < self.window.0 || *at > self.window.1 {
+                    continue;
+                }
+                let x = axis.x(*at);
+                if let (Some(first), Some(last)) = (rects.first(), rects.last()) {
+                    let color = crate::palette::COLD;
+                    frame.stroke(
+                        &Path::line(Point::new(x, first.y), Point::new(x, last.y + last.height)),
+                        paint::dashed(
+                            Stroke::default()
+                                .with_color(paint::fade(color, 0.8))
+                                .with_width(1.0),
+                        ),
+                    );
+                    frame.fill_text(paint::text(
+                        what.clone(),
+                        Point::new(x + 3.0, first.y + 38.0),
+                        color,
+                        crate::scale::TICK,
+                    ));
+                }
+            }
+            if let (Some((from, to, what)), Some(first), Some(last)) =
+                (self.focus, rects.first(), rects.last())
+                && to >= self.window.0
+                && from <= self.window.1
+            {
+                let a = axis.x(from.max(self.window.0));
+                let b = axis.x(to.min(self.window.1));
+                let (top, bottom) = (first.y, last.y + last.height);
+                if b - a >= 2.0 {
+                    frame.fill_rectangle(
+                        Point::new(a, top),
+                        Size::new(b - a, bottom - top),
+                        paint::fade(t.foreground, 0.08),
+                    );
+                } else {
+                    frame.stroke(
+                        &Path::line(Point::new(a, top), Point::new(a, bottom)),
+                        Stroke::default()
+                            .with_color(paint::fade(t.foreground, 0.6))
+                            .with_width(1.0),
+                    );
+                }
+                frame.fill_text(paint::text(
+                    what.to_string(),
+                    Point::new(a + 4.0, top + 26.0),
+                    t.foreground,
+                    crate::scale::TICK,
+                ));
             }
             for ((strip, r), range) in self.strips.iter().zip(&rects).zip(&ranges) {
                 frame.stroke(
@@ -1028,6 +1104,13 @@ mod tests {
         assert_eq!(short(187.44), "187");
         assert_eq!(short(-12.34), "-12.3");
         assert_eq!(short(0.623), "0.62");
+        assert_eq!(short(0.0), "0");
+        assert_eq!(short(-0.0), "0");
+        assert_eq!(short(0.004), "0.00");
+        assert_eq!(short(-0.004), "0.00", "no sign on nothing");
+        assert_eq!(short(-0.006), "-0.01");
+        assert_eq!(short(-99.96), "-100.0");
+        assert_eq!(told(Some(0.004), Some(0.008), false), "0.00 +0.00");
     }
 
     #[test]
@@ -1291,6 +1374,13 @@ mod tests {
         assert_eq!(tick_text(2.0, &[1.0]), "2");
         assert_eq!(tick_text(2.0, &[0.0, 1.0]), "2");
         assert_eq!(tick_text(1.5, &[1.0, 1.5]), "1.5");
+        // Engine speed in thousands.
+        let rpm = [7000.0, 8000.0, 9000.0, 10_000.0];
+        assert_eq!(tick_text(10_000.0, &rpm), "10k");
+        assert_eq!(tick_text(7000.0, &rpm), "7k");
+        assert_eq!(tick_text(7500.0, &[7500.0, 10_000.0, 12_500.0]), "7.5k");
+        assert_eq!(tick_text(-10_000.0, &[-10_000.0, 0.0]), "-10k");
+        assert_eq!(tick_text(9000.0, &[8000.0, 9000.0]), "9000");
         assert_eq!(ticks((0.0, 1e9)).len(), 6);
     }
 
@@ -1343,6 +1433,8 @@ mod tests {
             cursor: None,
             marks: &[],
             events: &[],
+            focus: None,
+            notes: Vec::new(),
             cache: &cache,
             on: Box::new(Got::I),
             time: None,
@@ -1387,7 +1479,7 @@ mod tests {
     fn the_pointer_hovers_zooms_pans_and_resets() {
         use iced::event::Status::{Captured, Ignored};
         let cache = Cache::new();
-        // 1000 px of plot for 0–1000 m: a metre a pixel.
+        // 1000 px of plot for 0〜1000 m: a metre a pixel.
         let mut g = Graph {
             grid: &[],
             colors: &[],
@@ -1397,6 +1489,8 @@ mod tests {
             cursor: None,
             marks: &[],
             events: &[],
+            focus: None,
+            notes: Vec::new(),
             cache: &cache,
             on: Box::new(Got::I),
             time: None,

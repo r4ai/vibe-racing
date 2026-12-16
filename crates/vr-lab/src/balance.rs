@@ -95,6 +95,10 @@ pub struct CornerBalance {
     pub to_m: f64,
     /// The reference first.
     pub laps: Vec<[Option<f64>; 3]>,
+    /// Each lap's largest body slip angle in each part, degrees: how far
+    /// the car pointed off the way it went. None without the car's
+    /// sideways speed.
+    pub slip: Vec<[Option<f64>; 3]>,
 }
 
 /// A lean of the balance and the change that answers it.
@@ -223,6 +227,30 @@ fn part(l: &Aligned, i: usize) -> usize {
     }
 }
 
+/// The largest body slip angle of `l` in each part between rows `range`,
+/// degrees, fast enough to read ([`MIN_KMH`]).
+pub fn slip(l: &Aligned, range: (usize, usize)) -> [Option<f64>; 3] {
+    let mut out = [None; 3];
+    let (Some(vx), Some(vy), Some(v)) = (
+        l.channels.get("vel_x_mps"),
+        l.channels.get("vel_y_mps"),
+        l.channels.get("speed_kmh"),
+    ) else {
+        return out;
+    };
+    for i in range.0..range.1.min(v.len()) {
+        if !(v[i] >= MIN_KMH && vx[i] > 0.0) {
+            continue;
+        }
+        let b = vy[i].abs().atan2(vx[i]).to_degrees();
+        if b.is_finite() {
+            let p = &mut out[part(l, i)];
+            *p = Some(p.map_or(b, |m: f64| m.max(b)));
+        }
+    }
+    out
+}
+
 /// The speed band of `kmh`; an unknown speed counts as fast.
 fn band(kmh: f64) -> usize {
     crate::lap::speed_band(kmh).unwrap_or(2)
@@ -330,6 +358,7 @@ pub fn balance(o: &Overlay, zones: &[Zone], reference: usize) -> Option<Balance>
                             .map(|s| s.cell(PART_S).map(|c| c.per_g))
                     })
                     .collect(),
+                slip: o.laps.iter().map(|l| slip(l, range)).collect(),
             }
         })
         .collect();
@@ -553,6 +582,44 @@ mod tests {
     }
 
     #[test]
+    fn the_slip_angle_is_the_largest_of_each_part() {
+        let mut l = lap(|_, _| 5.0, 1.0);
+        assert_eq!(slip(&l, (0, 100)), [None; 3], "no sideways speed");
+        // Rows 0-24 braking, 25-49 turning, 50-74 on the power: 1°, 2°
+        // and 3° with one row each more, sideways either way.
+        let angle = |i: usize| {
+            let p = (i % 100) / 25;
+            let more = if i % 25 == 10 { 0.5 } else { 0.0 };
+            [1.0, 2.0, 3.0, 0.0][p] + more
+        };
+        let vx: Vec<f64> = l.channels["speed_kmh"].iter().map(|v| v / 3.6).collect();
+        let vy: Vec<f64> = (0..400)
+            .map(|i| {
+                let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                side * vx[i] * f64::to_radians(angle(i)).tan()
+            })
+            .collect();
+        l.channels.insert("vel_x_mps".into(), vx);
+        l.channels.insert("vel_y_mps".into(), vy);
+        let got = slip(&l, (0, 100)).map(|b| b.map(|b| (b * 1e6).round() / 1e6));
+        assert_eq!(got, [Some(1.5), Some(2.5), Some(3.5)]);
+        // Only the rows asked for.
+        assert_eq!(slip(&l, (0, 25))[1], None);
+        assert_eq!(
+            slip(&l, (0, 10))[0].map(|b| (b * 1e6).round() / 1e6),
+            Some(1.0)
+        );
+        // Too slow, or going backwards: not read.
+        l.channels.get_mut("speed_kmh").unwrap()[10] = MIN_KMH - 0.1;
+        l.channels.get_mut("vel_x_mps").unwrap()[35] = 0.0;
+        let got = slip(&l, (0, 50)).map(|b| b.map(|b| (b * 1e6).round() / 1e6));
+        assert_eq!(got, [Some(1.0), Some(2.0), None]);
+        l.channels.get_mut("speed_kmh").unwrap()[11] = MIN_KMH;
+        l.channels.get_mut("vel_y_mps").unwrap()[11] = l.channels["vel_x_mps"][11];
+        assert_eq!(slip(&l, (11, 12))[0].map(f64::round), Some(45.0));
+    }
+
+    #[test]
     fn the_fit_finds_the_gain_and_the_gradient() {
         let f = fit(&lap(|_, _| 5.0, 1.0)).unwrap();
         assert!((f.gain - 40.0).abs() < 1e-9, "{f:?}");
@@ -710,6 +777,7 @@ mod tests {
             corner: "T1".into(),
             from_m: 0.0,
             to_m: 100.0,
+            slip: vec![],
             laps: vec![
                 [Some(5.0), Some(8.0), Some(3.0)],
                 [Some(6.9), Some(9.9), None],
@@ -898,6 +966,7 @@ mod tests {
             corner: "T1".into(),
             from_m: 0.0,
             to_m: 100.0,
+            slip: vec![],
             laps: vec![
                 [Some(5.0), Some(0.5), Some(26.5)],
                 // 5 more at entry, 3.5 in the middle and out: the entry.

@@ -41,12 +41,21 @@ pub const MIN_STEER_DEG: f64 = 2.0;
 /// second press.
 pub const REAPPLY_PCT: f64 = 10.0;
 
-/// The channels the brake and exit analyses read: the pedals, speed and
-/// G, steering and yaw, and each wheel's speed, load and brake pressure.
+/// The channels the brake, exit and balance analyses read: the pedals,
+/// speed and G, steering and yaw, the car's own speeds (for its slip
+/// angle), and each wheel's speed, load and brake pressure.
 pub fn reads(key: &str) -> bool {
     matches!(
         key,
-        "brake_pct" | "throttle_pct" | "speed_kmh" | "long_g" | "lat_g" | "steer_deg" | "yaw_dps"
+        "brake_pct"
+            | "throttle_pct"
+            | "speed_kmh"
+            | "long_g"
+            | "lat_g"
+            | "steer_deg"
+            | "yaw_dps"
+            | "vel_x_mps"
+            | "vel_y_mps"
     ) || crate::lap::WHEELS.iter().any(|(w, _)| {
         key.strip_prefix(w)
             .is_some_and(|rest| matches!(rest, "speed_kmh" | "load_n" | "brake_bar"))
@@ -390,7 +399,11 @@ pub fn zones(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Zone> {
                 .find(|s| at >= s.from_m && at < s.to_m)
                 .map_or_else(
                     || format!("{at:.0} m"),
-                    |s| s.name.trim_end_matches(" 手前").to_string(),
+                    |s| {
+                        crate::compare::straight_into(&s.name)
+                            .unwrap_or(&s.name)
+                            .to_string()
+                    },
                 );
             let laps = o
                 .laps
@@ -656,6 +669,8 @@ pub const MIN_LOSS_S: f64 = 0.01;
 pub const SAME_S: f64 = 0.03;
 pub const SAME_M: f64 = 5.0;
 pub const SAME_G: f64 = 0.03;
+/// Peaks of the pedal this close are the same press.
+pub const SAME_PCT: f64 = 1.0;
 
 /// What a lap says where its pedal is the reference's.
 pub const SAME_PEDAL: &str = "踏み方は基準と同じ。差は速度かライン";
@@ -699,6 +714,12 @@ pub fn advice(z: &Zone, lap: usize) -> Option<Advice> {
             s.hold_s, r.hold_s, r.hold_s
         ),
         "保持" => match (s.hold_decel_g, r.hold_decel_g) {
+            (Some(a), Some(b)) if a < b - SAME_G && s.peak_pct < r.peak_pct - SAME_PCT => {
+                format!(
+                    "保持中の減速 {a:.2} G（基準 {b:.2} G）。ピークも {:.0} %（基準 {:.0} %）と弱い。{:.0} % まで踏む",
+                    s.peak_pct, r.peak_pct, r.peak_pct
+                )
+            }
             (Some(a), Some(b)) if a < b - SAME_G => format!(
                 "保持中の減速 {a:.2} G（基準 {b:.2} G）。踏力は同じ: 進入の速度かラインの差"
             ),
@@ -779,6 +800,8 @@ mod tests {
             "lat_g",
             "steer_deg",
             "yaw_dps",
+            "vel_x_mps",
+            "vel_y_mps",
             "lf_speed_kmh",
             "rf_load_n",
             "lr_brake_bar",
@@ -1455,6 +1478,37 @@ mod tests {
             said(part(2), shaped(|s| s.hold_decel_g = Some(1.969))),
             "保持中の減速 1.97 G（基準 2.00 G）。踏力は同じ: 進入の速度かラインの差"
         );
+        // A peak a little under the reference's is the reason, not the line.
+        let weak = |pct| {
+            said(
+                part(2),
+                shaped(|s| {
+                    s.hold_decel_g = Some(1.969);
+                    s.peak_pct = pct;
+                }),
+            )
+        };
+        assert_eq!(
+            weak(98.9),
+            "保持中の減速 1.97 G（基準 2.00 G）。ピークも 99 %（基準 100 %）と弱い。100 % まで踏む"
+        );
+        assert_eq!(
+            weak(99.0),
+            "保持中の減速 1.97 G（基準 2.00 G）。踏力は同じ: 進入の速度かラインの差"
+        );
+        // Exactly the margin less, or less than it: the same.
+        for g in [2.0 - SAME_G, 1.99] {
+            assert_eq!(
+                said(
+                    part(2),
+                    shaped(|s| {
+                        s.hold_decel_g = Some(g);
+                        s.peak_pct = 98.9;
+                    })
+                ),
+                SAME_PEDAL
+            );
+        }
         assert_eq!(
             said(
                 part(2),

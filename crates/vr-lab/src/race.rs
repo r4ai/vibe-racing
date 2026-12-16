@@ -26,6 +26,11 @@ pub struct LapLog {
     /// grew. From when each crossed the line on the same lap.
     pub ahead_s: Option<f64>,
     pub behind_s: Option<f64>,
+    /// Who those cars were: `#2 A. Senna`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behind: Option<String>,
     /// The player had an incident or went off on the lap.
     pub incident: bool,
     pub events: Vec<String>,
@@ -81,12 +86,25 @@ pub fn finish_gap(r: &SessionRecord, s: &StandingRow) -> Option<f64> {
 
 /// The best of a session's laps that count for pace ([`crate::sheet::counts`]).
 pub fn best_lap(r: &SessionRecord) -> Option<f64> {
+    best_counted(r).map(|(_, t)| t)
+}
+
+/// The lap of [`best_lap`] and its time.
+pub fn best_counted(r: &SessionRecord) -> Option<(i32, f64)> {
+    counted_laps(r)
+        .into_iter()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// The timed laps that count for pace, in order, with their times: the
+/// laps of a run worth comparing against.
+pub fn counted_laps(r: &SessionRecord) -> Vec<(i32, f64)> {
     r.laps
         .iter()
         .zip(crate::sheet::counts(r))
         .filter(|(_, counts)| *counts)
-        .filter_map(|(l, _)| l.time_s)
-        .min_by(f64::total_cmp)
+        .filter_map(|(l, _)| Some((l.lap, l.time_s?)))
+        .collect()
 }
 
 /// The lap the dashboard's `best` names: the fastest outside the pits and
@@ -99,12 +117,214 @@ pub fn best_clean(r: &SessionRecord) -> Option<i32> {
     )
 }
 
+/// One lap of the player beside the same lap of another car.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RivalLap {
+    pub lap: i32,
+    pub mine_s: Option<f64>,
+    pub theirs_s: Option<f64>,
+    /// Behind them at the line, seconds (− ahead): when each crossed it
+    /// at the end of the lap.
+    pub gap_s: f64,
+    /// Both laps are pace: the player's by [`crate::sheet::counts`], the
+    /// other's not the first, not in or out of the pits, no flag, valid.
+    pub counted: bool,
+}
+
+/// The player's pace against another car's, lap by lap.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Rival {
+    pub number: String,
+    pub driver: String,
+    pub laps: Vec<RivalLap>,
+    /// Mean of mine − theirs over the laps both counted, seconds: + slower.
+    pub pace_s: Option<f64>,
+    pub counted: usize,
+    /// Best counted lap, mine − theirs.
+    pub best_s: Option<f64>,
+}
+
+/// Whether lap `k` is a stop's in-lap, by which laps touched the pit
+/// road: the first of a run of them, not the session's first lap (out of
+/// the pits at the start). With the line in the pit lane the stop marks two
+/// laps, in and out; the stint ends after the first.
+pub fn in_lap(k: usize, pit: impl Fn(usize) -> bool) -> bool {
+    k > 0 && pit(k) && !pit(k - 1)
+}
+
+/// Whether lap `k` is the lap out of the pits that the pit road did not
+/// mark: the one after a stop marked on a single lap. Its tyres are cold
+/// and its tank full, so it is no pace. After a stop marked on two laps the
+/// second is the out-lap; after the session's first lap out of the pits
+/// the next one is not.
+pub fn out_lap(k: usize, pit: impl Fn(usize) -> bool) -> bool {
+    k >= 2 && !pit(k) && pit(k - 1) && !pit(k - 2)
+}
+
+/// Below this speed (over a row of the lap) the car stands in the box.
+pub const STANDING_KMH: f64 = 1.0;
+
+/// A stop in the pits: what an engineer reads first after one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Stop {
+    pub in_lap: i32,
+    /// The lap after the stop's in-lap.
+    pub out_lap: Option<i32>,
+    /// Pit lane entry to exit, from the player's lane events.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane_s: Option<f64>,
+    /// Standing in the box, read off the laps' speed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub still_s: Option<f64>,
+    /// Fuel put in, read off the laps' fuel level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fuel_l: Option<f64>,
+    /// What the stop cost on the clock: its in-lap and out-lap against
+    /// two laps at the stint's pace ([`crate::pace::stop_lost_s`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost_s: Option<f64>,
+}
+
+/// The player's stops of a run ([`in_lap`]), each with its lane time (the
+/// k-th entry and exit of the player's lane events, when there are as many
+/// as stops) and what the in-lap and an out-lap on the pit road tell of
+/// the standing and the fuel (`data`, a lap each of `r.laps`, with
+/// `fuel_l`).
+pub fn stops(r: &SessionRecord, data: &[Option<&crate::lap::LapData>]) -> Vec<Stop> {
+    let pit = |k: usize| r.laps[k].pit;
+    let ins: Vec<usize> = (0..r.laps.len()).filter(|&k| in_lap(k, pit)).collect();
+    let mut lane = Vec::new();
+    let mut entered = None;
+    for e in &r.events {
+        match &e.kind {
+            EventKind::PitEntry { is_player, .. } if *is_player => {
+                entered = Some(e.session_time_s);
+            }
+            EventKind::PitExit { is_player, .. } if *is_player => {
+                if let Some(t) = entered.take() {
+                    lane.push(e.session_time_s - t);
+                }
+            }
+            _ => {}
+        }
+    }
+    let lane_told = lane.len() == ins.len();
+    ins.iter()
+        .enumerate()
+        .map(|(j, &k)| {
+            // The in-lap, and the next one when the stop marks it too.
+            let laps: Vec<&crate::lap::LapData> = [
+                Some(k),
+                (k + 1 < r.laps.len() && pit(k + 1)).then_some(k + 1),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|i| data.get(i).copied().flatten())
+            .collect();
+            // Standing, and the fuel put in while standing (the level
+            // sloshes on the move): summed over the laps of the stop. A row
+            // stands when it goes slower than STANDING_KMH to the next: the
+            // rows of a lap only go forward, so a stop is one long row.
+            let mut still = 0.0;
+            let mut fuel = 0.0;
+            for l in &laps {
+                let level = l.channel("fuel_l");
+                for i in 0..l.distance.len() {
+                    let Some(dt) = crate::lap::row_seconds(&l.time, i) else {
+                        continue;
+                    };
+                    let Some(next) = l.distance.get(i + 1) else {
+                        continue;
+                    };
+                    if (next - l.distance[i]) / dt * 3.6 >= STANDING_KMH {
+                        continue;
+                    }
+                    still += dt;
+                    if let Some(f) = level.and_then(|f| Some(f.get(i + 1)? - f.get(i)?)) {
+                        fuel += f.max(0.0);
+                    }
+                }
+            }
+            Stop {
+                in_lap: r.laps[k].lap,
+                out_lap: r.laps.get(k + 1).map(|l| l.lap),
+                lane_s: lane_told.then(|| lane[j]),
+                still_s: (still > 0.0).then_some(still),
+                fuel_l: (fuel > 0.0).then_some(fuel),
+                lost_s: None,
+            }
+        })
+        .collect()
+}
+
+/// The player against car `number` of the race, on the laps both ran.
+pub fn rival(r: &SessionRecord, number: &str) -> Option<Rival> {
+    let car = r.others.iter().find(|c| c.car.number == number)?;
+    let mine = crate::sheet::counts(r);
+    // Their first lap goes with mine, which never counts.
+    let theirs = |k: usize| {
+        let l = &car.laps[k];
+        !out_lap(k, |j| car.laps[j].pit) && !l.pit && !l.caution && !l.invalid && l.time_s.is_some()
+    };
+    let laps: Vec<RivalLap> = r
+        .laps
+        .iter()
+        .zip(&mine)
+        .filter_map(|(l, &m)| {
+            let k = car.laps.iter().position(|o| o.lap == l.lap)?;
+            Some(RivalLap {
+                lap: l.lap,
+                mine_s: l.time_s,
+                theirs_s: car.laps[k].time_s,
+                gap_s: l.session_time_s - car.laps[k].session_time_s,
+                counted: theirs(k) && m,
+            })
+        })
+        .collect();
+    let diffs: Vec<f64> = laps
+        .iter()
+        .filter(|l| l.counted)
+        .filter_map(|l| Some(l.mine_s? - l.theirs_s?))
+        .collect();
+    let best = |t: &dyn Fn(&RivalLap) -> Option<f64>| {
+        laps.iter()
+            .filter(|l| l.counted)
+            .filter_map(t)
+            .min_by(f64::total_cmp)
+    };
+    let best_s = best(&|l| l.mine_s)
+        .zip(best(&|l| l.theirs_s))
+        .map(|(m, t)| m - t);
+    Some(Rival {
+        number: car.car.number.clone(),
+        driver: car.car.driver.clone(),
+        pace_s: (!diffs.is_empty()).then(|| diffs.iter().sum::<f64>() / diffs.len() as f64),
+        counted: diffs.len(),
+        best_s,
+        laps,
+    })
+}
+
+impl Rival {
+    /// As told: `#7 Rossi とのペース: +0.214 s/周（比較 12 周）· 比較周のベスト差 +0.100 s`.
+    pub fn told(&self) -> String {
+        let pace = self.pace_s.map_or("--".into(), |p| format!("{p:+.3} s/周"));
+        let best = self
+            .best_s
+            .map_or(String::new(), |b| format!("· 比較周のベスト差 {b:+.3} s"));
+        format!(
+            "#{} {} とのペース: {pace}（比較 {} 周、+ は自分が遅い）{best}",
+            self.number, self.driver, self.counted
+        )
+    }
+}
+
 /// A flag by its name on a Japanese timing screen.
 pub fn flag_name(f: Flag) -> String {
     match f {
         Flag::Green => "緑旗".into(),
         Flag::Yellow => "黄旗".into(),
-        Flag::YellowWaving => "黄旗（振動）".into(),
+        Flag::YellowWaving => "黄旗（振動表示）".into(),
         Flag::Caution => "セーフティカー".into(),
         Flag::Red => "赤旗".into(),
         Flag::Blue => "青旗".into(),
@@ -127,14 +347,14 @@ pub fn say(e: &Event) -> Option<String> {
         EventKind::PitExit { is_player, .. } if *is_player => "ピットアウト".into(),
         // The running total only once there is one beyond this.
         EventKind::Incident { added, total, .. } if added < total => {
-            format!("インシデント +{added}（計 {total}）")
+            format!("インシデント +{added}x（計 {total}x）")
         }
-        EventKind::Incident { added, .. } => format!("インシデント +{added}"),
+        EventKind::Incident { added, .. } => format!("インシデント +{added}x"),
         EventKind::FuelLow { laps } => format!("燃料 あと {laps:.1} 周"),
         EventKind::OffTrack { .. } => "コースアウト".into(),
-        EventKind::Adjustment { control, from, to } => format!("{control} {from} → {to}"),
+        EventKind::Adjustment { control, from, to } => adjustment(control, *from, *to),
         EventKind::PartDamage { part, pct, .. } => format!("損傷 {part} {pct:.0}%"),
-        EventKind::RaceStart { from, to } if from == to => format!("スタート P{from} を守る"),
+        EventKind::RaceStart { from, to } if from == to => format!("スタート P{from} キープ"),
         EventKind::RaceStart { from, to } => format!("スタート P{from} → P{to}"),
         // What decides a result, in the engine's own words.
         EventKind::Penalty { .. }
@@ -156,14 +376,18 @@ pub fn say(e: &Event) -> Option<String> {
 
 /// Seconds between the player and the car `by` places away (-1 ahead, 1
 /// behind) at the end of `lap`, positive either way.
-fn gap(r: &SessionRecord, lap: &vr_engine::LapRecord, by: i64) -> Option<f64> {
+fn gap(r: &SessionRecord, lap: &vr_engine::LapRecord, by: i64) -> Option<(f64, String)> {
     let place = i64::from(lap.position?) + by;
-    let other = r
-        .others
-        .iter()
-        .flat_map(|c| &c.laps)
-        .find(|o| o.lap == lap.lap && o.position.map(i64::from) == Some(place))?;
-    Some((lap.session_time_s - other.session_time_s).abs())
+    let (car, other) = r.others.iter().find_map(|c| {
+        c.laps
+            .iter()
+            .find(|o| o.lap == lap.lap && o.position.map(i64::from) == Some(place))
+            .map(|o| (&c.car, o))
+    })?;
+    Some((
+        (lap.session_time_s - other.session_time_s).abs(),
+        format!("#{} {}", car.number, car.driver),
+    ))
 }
 
 /// The player's laps with the events of each: an event belongs to the lap
@@ -173,18 +397,24 @@ pub fn log(r: &SessionRecord) -> Vec<LapLog> {
     let mut laps: Vec<LapLog> = r
         .laps
         .iter()
-        .map(|l| LapLog {
-            lap: l.lap,
-            time_s: l.time_s,
-            position: l.position,
-            pit: l.pit,
-            invalid: l.invalid,
-            caution: l.caution,
-            fuel_used_l: l.fuel_used_l,
-            ahead_s: gap(r, l, -1),
-            behind_s: gap(r, l, 1),
-            incident: false,
-            events: Vec::new(),
+        .map(|l| {
+            let (ahead_s, ahead) = gap(r, l, -1).unzip();
+            let (behind_s, behind) = gap(r, l, 1).unzip();
+            LapLog {
+                lap: l.lap,
+                time_s: l.time_s,
+                position: l.position,
+                pit: l.pit,
+                invalid: l.invalid,
+                caution: l.caution,
+                fuel_used_l: l.fuel_used_l,
+                ahead_s,
+                behind_s,
+                ahead,
+                behind,
+                incident: false,
+                events: Vec::new(),
+            }
         })
         .collect();
     let ends: Vec<f64> = r.laps.iter().map(|l| l.session_time_s).collect();
@@ -226,15 +456,21 @@ pub fn log(r: &SessionRecord) -> Vec<LapLog> {
     }
     for (i, m) in moved.into_iter().enumerate() {
         let Some((at, from, to)) = m else { continue };
+        let caution = laps.get(i).is_some_and(|l| l.caution);
         let into = if i < laps.len() {
             &mut laps[i].events
         } else {
             &mut running
         };
-        if from == to {
-            into.remove(at);
-        } else {
-            into[at] = format!("P{from} → P{to}");
+        match from.cmp(&to) {
+            std::cmp::Ordering::Equal => {
+                into.remove(at);
+            }
+            // A place taken on a lap under a flag may have to be given back.
+            std::cmp::Ordering::Greater if caution => {
+                into[at] = format!("P{from} → P{to}（黄旗中）");
+            }
+            _ => into[at] = format!("P{from} → P{to}"),
         }
     }
     if !running.is_empty() {
@@ -248,6 +484,8 @@ pub fn log(r: &SessionRecord) -> Vec<LapLog> {
             fuel_used_l: None,
             ahead_s: None,
             behind_s: None,
+            ahead: None,
+            behind: None,
             incident: false,
             events: running,
         });
@@ -280,10 +518,7 @@ pub fn adjustments_on(r: &SessionRecord, lap: &crate::lap::LapData) -> Vec<(f64,
             let into = a.session_time_s - start;
             let i = lap.time.partition_point(|t| *t < into);
             let m = *lap.distance.get(i).or(lap.distance.last())?;
-            // Both to the same places: 56.5 → 56.0, not 56.5 → 56.
-            let places = |v: f64| v.to_string().split_once('.').map_or(0, |(_, d)| d.len());
-            let p = places(a.from).max(places(a.to));
-            Some((m, format!("{} {:.p$} → {:.p$}", a.control, a.from, a.to)))
+            Some((m, adjustment(&a.control, a.from, a.to)))
         })
         .collect()
 }
@@ -470,29 +705,75 @@ pub fn previous(store: &SessionStore, r: &SessionRecord) -> Option<SessionRecord
     })
 }
 
+/// The run a session is compared with by default: the last before it
+/// with a setup ([`previous`]), else the last before it at all.
+pub fn last_run(store: &SessionStore, r: &SessionRecord) -> Option<SessionRecord> {
+    previous(store, r).or_else(|| {
+        runs_like(store, r)
+            .into_iter()
+            .find(|o| o.started_ms < r.started_ms)
+    })
+}
+
+/// Every other run of the same car on the same track, newest first, with
+/// or without a setup: what a run can be compared with.
+pub fn runs_like(store: &SessionStore, r: &SessionRecord) -> Vec<SessionRecord> {
+    store
+        .list()
+        .into_iter()
+        .filter(|o| o.id != r.id && o.car.is_some() && o.car == r.car && o.track == r.track)
+        .collect()
+}
+
 /// The gaps to the car ahead and the car behind over the race, as runs of
 /// (lap, seconds): whether the player closed on the one and pulled away
-/// from the other. A run ends where the position changes, as the car
-/// ahead or behind is another one then, and where a lap has no gap.
+/// from the other. A run ends where the car ahead or behind is another
+/// one (by its name, else by the player's position changing), and where a
+/// lap has no gap.
 pub fn gaps(log: &[LapLog]) -> [Vec<Vec<(f64, f64)>>; 2] {
-    let along = |gap: fn(&LapLog) -> Option<f64>| {
+    type Side = fn(&LapLog) -> (Option<f64>, Option<&str>);
+    let along = |side: Side| {
         let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
-        // The position of the lap before, where it had a gap.
-        let mut before: Option<Option<u32>> = None;
+        // Who was there on the lap before, where it had a gap.
+        let mut before = None;
         for l in log {
-            let Some(g) = gap(l) else {
+            let (Some(g), who) = side(l) else {
                 before = None;
                 continue;
             };
+            let now = Some((l.position, who));
             match runs.last_mut() {
-                Some(run) if before == Some(l.position) => run.push((f64::from(l.lap), g)),
+                Some(run) if before == now => run.push((f64::from(l.lap), g)),
                 _ => runs.push(vec![(f64::from(l.lap), g)]),
             }
-            before = Some(l.position);
+            before = now;
         }
         runs
     };
-    [along(|l| l.ahead_s), along(|l| l.behind_s)]
+    [
+        along(|l| (l.ahead_s, l.ahead.as_deref())),
+        along(|l| (l.behind_s, l.behind.as_deref())),
+    ]
+}
+
+/// A control turned in the car, for a person: `ブレーキバランス 56.5 → 56.0 %`.
+/// The ids are the same in every game; an id not known here is shown as
+/// it is.
+pub fn adjustment(control: &str, from: f64, to: f64) -> String {
+    let (name, unit) = match control {
+        "brake_bias" => ("ブレーキバランス", " %"),
+        "traction_control" => ("TC", ""),
+        "traction_control2" => ("TC2", ""),
+        "abs" => ("ABS", ""),
+        "engine_brake" => ("エンジンブレーキ", ""),
+        "anti_roll_front" => ("フロントスタビ", ""),
+        "anti_roll_rear" => ("リアスタビ", ""),
+        _ => (control, ""),
+    };
+    // Both to the same places: 56.5 → 56.0, not 56.5 → 56.
+    let places = |v: f64| v.to_string().split_once('.').map_or(0, |(_, d)| d.len());
+    let p = places(from).max(places(to));
+    format!("{name} {from:.p$} → {to:.p$}{unit}")
 }
 
 #[cfg(test)]
@@ -555,6 +836,162 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_stop_is_read_off_the_laps_on_the_pit_road() {
+        let pits = |p: &[bool]| {
+            let p = p.to_vec();
+            move |j: usize| p[j]
+        };
+        // One lap in the pits: in at 2, out at 3.
+        let one = pits(&[false, false, true, false, false]);
+        assert_eq!(
+            (0..5).map(|k| in_lap(k, &one)).collect::<Vec<_>>(),
+            [false, false, true, false, false]
+        );
+        assert_eq!(
+            (0..5).map(|k| out_lap(k, &one)).collect::<Vec<_>>(),
+            [false, false, false, true, false]
+        );
+        // Two: in at 2, the out-lap is 3 itself; 4 is pace.
+        let two = pits(&[false, false, true, true, false]);
+        assert_eq!(
+            (0..5).map(|k| in_lap(k, &two)).collect::<Vec<_>>(),
+            [false, false, true, false, false]
+        );
+        assert!((0..5).all(|k| !out_lap(k, &two)));
+        // Out of the pits at the start: no stop, and the next lap is pace.
+        let start = pits(&[true, false, false]);
+        assert!((0..3).all(|k| !in_lap(k, &start) && !out_lap(k, &start)));
+    }
+
+    #[test]
+    fn a_control_turned_reads_in_words() {
+        assert_eq!(
+            adjustment("brake_bias", 56.5, 56.0),
+            "ブレーキバランス 56.5 → 56.0 %"
+        );
+        assert_eq!(adjustment("traction_control", 3.0, 2.0), "TC 3 → 2");
+        assert_eq!(adjustment("traction_control2", 1.0, 2.0), "TC2 1 → 2");
+        assert_eq!(adjustment("abs", 4.0, 5.0), "ABS 4 → 5");
+        assert_eq!(
+            adjustment("engine_brake", 1.0, 2.0),
+            "エンジンブレーキ 1 → 2"
+        );
+        assert_eq!(
+            adjustment("anti_roll_front", 1.0, 2.0),
+            "フロントスタビ 1 → 2"
+        );
+        assert_eq!(adjustment("anti_roll_rear", 1.0, 2.0), "リアスタビ 1 → 2");
+        assert_eq!(
+            adjustment("boost_level", 0.25, 1.0),
+            "boost_level 0.25 → 1.00"
+        );
+    }
+
+    #[test]
+    fn a_stop_tells_its_lane_its_standing_and_its_fuel() {
+        use crate::lap::{LapData, Source};
+        // Rows of a lap: distance, time and fuel level.
+        let data = |n: i32, rows: &[(f64, f64, f64)]| LapData {
+            session: "s".into(),
+            lap: n,
+            time_s: None,
+            length_m: 1000.0,
+            source: Source::Lake,
+            distance: rows.iter().map(|r| r.0).collect(),
+            time: rows.iter().map(|r| r.1).collect(),
+            channels: std::collections::BTreeMap::from([(
+                "fuel_l".to_string(),
+                rows.iter().map(|r| r.2).collect(),
+            )]),
+            x: Vec::new(),
+            y: Vec::new(),
+        };
+        let mut r = record();
+        r.laps = (1..=4).map(|n| lap(n, f64::from(n) * 90.0)).collect();
+        r.laps[2].pit = true;
+        let player = |is_player| (is_player, "x".to_string());
+        let entry = |p: bool| EventKind::PitEntry {
+            car_idx: 0,
+            number: "1".into(),
+            driver: player(p).1,
+            is_player: p,
+            is_leader: false,
+        };
+        let exit = |p: bool| EventKind::PitExit {
+            car_idx: 0,
+            number: "1".into(),
+            driver: player(p).1,
+            is_player: p,
+        };
+        // Another car in and out while the player is in the lane: not the
+        // player's lane time.
+        r.events = vec![
+            event(100.0, exit(false)),
+            event(170.0, entry(true)),
+            event(175.0, entry(false)),
+            event(190.0, exit(false)),
+            event(211.5, exit(true)),
+        ];
+        // In at 2 and 3 on the pit road: moving, then standing 20 s (a row
+        // of the lap that goes nowhere; 0.2 m over 10 s is under 1 km/h)
+        // while 30 L go in, and a slosh on the move that is not fuel.
+        let in_lap = data(
+            2,
+            &[
+                (0.0, 0.0, 10.0),
+                (500.0, 20.0, 9.0),
+                (900.0, 40.0, 9.5),
+                (1000.0, 45.0, 9.0),
+            ],
+        );
+        let out = data(
+            3,
+            &[
+                (0.0, 0.0, 9.0),
+                (100.0, 5.0, 8.9),
+                (100.1, 15.0, 8.9),
+                (100.2, 25.0, 38.9),
+                (200.0, 30.0, 38.8),
+            ],
+        );
+        let laps = [None, Some(&in_lap), Some(&out), None];
+        let s = stops(&r, &laps);
+        assert_eq!(
+            s,
+            [Stop {
+                in_lap: 2,
+                out_lap: Some(3),
+                lane_s: Some(41.5),
+                still_s: Some(20.0),
+                fuel_l: Some(30.0),
+                lost_s: None,
+            }]
+        );
+        // Exactly 1 km/h over a row is moving.
+        let crawl = data(3, &[(0.0, 0.0, 9.0), (1.0, 3.6, 9.0), (2.0, 7.2, 9.0)]);
+        assert_eq!(
+            stops(&r, &[None, None, Some(&crawl), None])[0].still_s,
+            None
+        );
+        // Without the laps' data, the lane alone; a stop marked on one lap
+        // reads that lap only.
+        r.laps[2].pit = false;
+        let one = stops(&r, &[None, Some(&in_lap), Some(&out), None]);
+        assert_eq!(
+            (one[0].lane_s, one[0].still_s, one[0].fuel_l),
+            (Some(41.5), None, None)
+        );
+        assert_eq!(stops(&r, &[None, None, None, None])[0].still_s, None);
+        // Lanes not one a stop: none told.
+        r.events.pop();
+        assert_eq!(stops(&r, &[None, None, None, None])[0].lane_s, None);
+        // The stop at the last lap has no out-lap.
+        r.laps[1].pit = false;
+        r.laps[3].pit = true;
+        assert_eq!(stops(&r, &[None, None, None, None])[0].out_lap, None);
+    }
+
+    #[test]
     fn events_are_told_in_japanese_or_left_out() {
         let pit = |is_player| EventKind::PitEntry {
             car_idx: 1,
@@ -603,7 +1040,7 @@ pub(crate) mod tests {
                     total: 4,
                     limit: None,
                 },
-                Some("インシデント +2（計 4）"),
+                Some("インシデント +2x（計 4x）"),
             ),
             (
                 EventKind::Incident {
@@ -611,7 +1048,7 @@ pub(crate) mod tests {
                     total: 2,
                     limit: None,
                 },
-                Some("インシデント +2"),
+                Some("インシデント +2x"),
             ),
             (
                 EventKind::Incident {
@@ -619,7 +1056,7 @@ pub(crate) mod tests {
                     total: 3,
                     limit: None,
                 },
-                Some("インシデント +2（計 3）"),
+                Some("インシデント +2x（計 3x）"),
             ),
             (EventKind::FuelLow { laps: 2.46 }, Some("燃料 あと 2.5 周")),
             (EventKind::OffTrack { lap: Some(2) }, Some("コースアウト")),
@@ -629,7 +1066,7 @@ pub(crate) mod tests {
                     from: 56.0,
                     to: 55.5,
                 },
-                Some("brake_bias 56 → 55.5"),
+                Some("ブレーキバランス 56.0 → 55.5 %"),
             ),
             (
                 EventKind::PartDamage {
@@ -658,7 +1095,7 @@ pub(crate) mod tests {
             (EventKind::EngineStalled, Some("raw")),
             (
                 EventKind::RaceStart { from: 4, to: 4 },
-                Some("スタート P4 を守る"),
+                Some("スタート P4 キープ"),
             ),
             (
                 EventKind::RaceStart { from: 4, to: 2 },
@@ -688,7 +1125,7 @@ pub(crate) mod tests {
             names,
             [
                 "緑旗",
-                "黄旗（振動）",
+                "黄旗（振動表示）",
                 "セーフティカー",
                 "赤旗",
                 "青旗",
@@ -729,6 +1166,81 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_pace_against_another_car_is_read_on_the_laps_both_count() {
+        let mut r = record();
+        let plain = |n: i32, t: f64| LapRecord {
+            time_s: Some(t),
+            pit: false,
+            caution: false,
+            invalid: false,
+            ..lap(n, f64::from(n) * 90.0)
+        };
+        r.laps = [92.0, 90.5, 90.25, 90.5, 95.0, 90.0]
+            .iter()
+            .zip(1..)
+            .map(|(&t, n)| plain(n, t))
+            .collect();
+        r.laps[4].pit = true;
+        let mut them: Vec<LapRecord> = [91.0, 90.0, 90.5, 91.0, 90.25]
+            .iter()
+            .zip(1..)
+            .map(|(&t, n)| plain(n, t))
+            .collect();
+        them[3].invalid = true;
+        r.others = vec![vr_engine::CarLaps {
+            car: vr_engine::CarRef {
+                idx: 1,
+                number: "7".into(),
+                driver: "Rossi".into(),
+                class_name: None,
+                position: None,
+                class_position: None,
+            },
+            laps: them,
+        }];
+        assert_eq!(rival(&r, "8"), None);
+        let v = rival(&r, "7").unwrap();
+        let counted: Vec<(i32, bool)> = v.laps.iter().map(|l| (l.lap, l.counted)).collect();
+        // Lap 1 the first, lap 4 theirs invalid, lap 5 mine in the pits,
+        // lap 6 not theirs at all.
+        assert_eq!(
+            counted,
+            [(1, false), (2, true), (3, true), (4, false), (5, false)]
+        );
+        assert_eq!(
+            (v.laps[1].mine_s, v.laps[1].theirs_s),
+            (Some(90.5), Some(90.0))
+        );
+        r.laps[1].session_time_s = 181.5;
+        assert_eq!(
+            rival(&r, "7").unwrap().laps[1].gap_s,
+            1.5,
+            "behind at the line"
+        );
+        assert_eq!(
+            (v.pace_s, v.counted, v.best_s),
+            (Some(0.125), 2, Some(0.25))
+        );
+        assert_eq!(
+            v.told(),
+            "#7 Rossi とのペース: +0.125 s/周（比較 2 周、+ は自分が遅い）· 比較周のベスト差 +0.250 s"
+        );
+        // Their stop: in and out laps are not pace.
+        r.others[0].laps[1].pit = true;
+        let v = rival(&r, "7").unwrap();
+        assert_eq!((v.pace_s, v.counted, v.best_s), (None, 0, None));
+        assert_eq!(
+            v.told(),
+            "#7 Rossi とのペース: --（比較 0 周、+ は自分が遅い）"
+        );
+        // A lap without their time is not pace.
+        r.others[0].laps[1].pit = false;
+        r.others[0].laps[2].time_s = None;
+        let v = rival(&r, "7").unwrap();
+        assert_eq!((v.pace_s, v.counted), (Some(0.5), 1));
+    }
+
+    #[test]
     fn each_lap_tells_the_gaps_to_the_cars_either_side() {
         let mut r = record();
         r.laps = vec![lap(1, 100.0), lap(2, 190.0)];
@@ -758,6 +1270,10 @@ pub(crate) mod tests {
         assert_eq!((l[0].ahead_s, l[0].behind_s), (None, Some(1.0)));
         // Lap 2 in P2: 1.5 s behind P1, 2.25 s ahead of P3.
         assert_eq!((l[1].ahead_s, l[1].behind_s), (Some(1.5), Some(2.25)));
+        assert_eq!(
+            (l[1].ahead.as_deref(), l[1].behind.as_deref()),
+            (Some("#a a"), Some("#b b"))
+        );
         // The result: each car against when the leader crossed the line on
         // that car's last lap, not the game's gap as the cars stopped.
         let row = |car: &vr_engine::CarRef, me: bool, live: Option<f64>| StandingRow {
@@ -827,6 +1343,8 @@ pub(crate) mod tests {
                     position: None,
                 },
             ),
+            // Under the flag of lap 3: a place taken, to be checked.
+            event(278.0, EventKind::PositionChanged { from: 3, to: 2 }),
             event(279.0, EventKind::OffTrack { lap: None }),
             // Off after the last lap: told, on no lap of the table.
             event(285.0, EventKind::OffTrack { lap: None }),
@@ -842,7 +1360,7 @@ pub(crate) mod tests {
         assert_eq!(l.len(), 4);
         assert_eq!(l[0].events, ["緑旗", "P4 → P3"]);
         assert!(l[1].events.is_empty() && l[1].pit && !l[1].caution);
-        assert_eq!(l[2].events, ["コースアウト"]);
+        assert_eq!(l[2].events, ["P3 → P2（黄旗中）", "コースアウト"]);
         assert!(l[2].invalid && l[2].caution && l[2].incident);
         assert!(!l[0].incident && !l[0].compromised());
         assert!(l[1].compromised() && !l[1].incident);
@@ -889,6 +1407,8 @@ pub(crate) mod tests {
                 fuel_used_l: None,
                 ahead_s: None,
                 behind_s: None,
+                ahead: None,
+                behind: None,
                 incident: false,
                 events: vec!["コースアウト".into(), "チェッカー".into(), "P3 → P2".into()],
             }
@@ -914,6 +1434,8 @@ pub(crate) mod tests {
             fuel_used_l: None,
             ahead_s: ahead,
             behind_s: behind,
+            ahead: None,
+            behind: None,
             incident: false,
             events: Vec::new(),
         };
@@ -948,6 +1470,18 @@ pub(crate) mod tests {
         assert_eq!(
             gaps(&log)[1],
             [vec![(2.0, 0.5)], vec![(3.0, 0.75)], vec![(5.0, 0.25)]]
+        );
+        // In the same place, another car ahead: the cars in front swapped.
+        log[3].ahead = Some("#7 X".into());
+        log[4].ahead = Some("#7 X".into());
+        log[4].behind = Some("#9 Y".into());
+        assert_eq!(
+            gaps(&log)[0],
+            [
+                vec![(1.0, 1.5), (2.0, 1.25)],
+                vec![(3.0, 2.0)],
+                vec![(4.0, 1.0), (5.0, 0.5)]
+            ]
         );
     }
 
@@ -1126,6 +1660,12 @@ pub(crate) mod tests {
         four.laps.push(lap(4, 370.0));
         four.laps[3].time_s = Some(97.0);
         assert_eq!(best_lap(&four), Some(97.0));
+        assert_eq!(best_counted(&four), Some((4, 97.0)));
+        four.laps.push(lap(5, 460.0));
+        four.laps[4].time_s = Some(96.5);
+        assert_eq!(counted_laps(&four), [(4, 97.0), (5, 96.5)]);
+        assert_eq!(best_counted(&four), Some((5, 96.5)));
+        assert!(counted_laps(&r).is_empty());
         assert_eq!(best_clean(&r), Some(1));
         // A lap in the pits does not count either.
         r.laps[0].pit = true;
@@ -1161,6 +1701,7 @@ pub(crate) mod tests {
             run("20260104-000000-d", 4, Some("GT3"), "Monza", true),
             run("20260105-000000-e", 5, Some("GT3"), "Spa", false),
             run("20260108-000000-h", 8, None, "Spa", true),
+            run("20260110-000000-j", 10, Some("GT2"), "Spa", false),
         ] {
             store.save(r).unwrap();
         }
@@ -1171,11 +1712,37 @@ pub(crate) mod tests {
         );
         let first = run("20260101-000000-a", 1, Some("GT3"), "Spa", true);
         assert_eq!(previous(&store, &first), None, "nothing before");
+        assert_eq!(last_run(&store, &first), None);
         let nameless = run("20260109-000000-i", 9, None, "Spa", true);
         assert_eq!(
             previous(&store, &nameless),
             None,
             "an unknown car matches nothing"
         );
+        // Every run like it, before or after, with a setup or not, itself
+        // left out.
+        let like: Vec<String> = runs_like(&store, &now).into_iter().map(|r| r.id).collect();
+        assert_eq!(
+            like,
+            [
+                "20260105-000000-e",
+                "20260102-000000-b",
+                "20260101-000000-a"
+            ]
+        );
+        let ids = |r| -> Vec<String> { runs_like(&store, &r).into_iter().map(|r| r.id).collect() };
+        assert_eq!(ids(first), ["20260105-000000-e", "20260102-000000-b"]);
+        assert!(ids(nameless).is_empty());
+        // The run compared with by default: the last with a setup, else
+        // the last at all; nothing after counts.
+        let id = |r: Option<SessionRecord>| r.map(|r| r.id);
+        assert_eq!(id(last_run(&store, &now)), Some("20260102-000000-b".into()));
+        let gt2 = run("20260111-000000-k", 11, Some("GT2"), "Spa", true);
+        assert_eq!(previous(&store, &gt2), None);
+        assert_eq!(id(last_run(&store, &gt2)), Some("20260110-000000-j".into()));
+        let early = run("20260109-000000-x", 9, Some("GT2"), "Spa", true);
+        assert_eq!(last_run(&store, &early), None, "only one after it");
+        let twin = run("20260110-000000-z", 10, Some("GT2"), "Spa", true);
+        assert_eq!(last_run(&store, &twin), None, "begun with it, not before");
     }
 }

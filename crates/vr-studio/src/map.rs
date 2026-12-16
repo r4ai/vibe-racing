@@ -89,7 +89,7 @@ impl Fit {
 
 /// A channel along the lap in pieces of `step_m` for the map: each
 /// piece's from, to and its mean level between the channel's lowest and
-/// highest over the lap (0 to 1). `range` fixes the ends (pedals 0–100).
+/// highest over the lap (0 to 1). `range` fixes the ends (pedals 0〜100).
 /// Empty without two known values that differ.
 pub fn painted(
     distance: &[f64],
@@ -152,8 +152,95 @@ pub fn runs(grid: &[f64], rows: &[bool]) -> Vec<(f64, f64)> {
     out
 }
 
+/// Metres a kind must slide in a stretch to be named there: less is a
+/// wheel twitching over a kerb, not a lock or a spin to act on.
+pub const SLIDE_M: f64 = 5.0;
+
+/// Metres of `runs` inside `from..to`: a run across an edge counts only
+/// its part inside.
+pub fn metres_in(runs: &[Run], from: f64, to: f64) -> f64 {
+    runs.iter()
+        .map(|&(a, b)| (b.min(to) - a.max(from)).max(0.0))
+        .sum()
+}
+
+/// `前輪ロック 6 m · 空転 5 m`: what slid in `from..to`, a kind a part,
+/// metres rounded; [`SLIDE_M`] or more counts, so empty where nothing did
+/// worth acting on.
+pub fn slid_in(kinds: &[(&str, Option<Vec<Run>>)], from: f64, to: f64) -> String {
+    kinds
+        .iter()
+        .filter_map(|(name, runs)| {
+            let m = metres_in(runs.as_deref()?, from, to);
+            (m >= SLIDE_M).then(|| format!("{name} {m:.0} m"))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// The run after `at` (the first to start past it), else the first again:
+/// a press at a time steps through a lap's slides, round and round.
+pub fn next_run(runs: &[Run], at: f64) -> Option<Run> {
+    runs.iter()
+        .copied()
+        .find(|r| r.0 > at)
+        .or_else(|| runs.first().copied())
+}
+
+/// Where `gears` changes up from `gear` to the next, at the first point
+/// in the next gear: runs of no length, for [`next_run`] to step through.
+pub fn changes_up(grid: &[f64], gears: &[f64], gear: i8) -> Vec<Run> {
+    let g = f64::from(gear);
+    (1..grid.len().min(gears.len()))
+        .filter(|&i| gears[i - 1].round() == g && gears[i].round() == g + 1.0)
+        .map(|i| (grid[i], grid[i]))
+        .collect()
+}
+
+/// Metres after a change up read for where the revs land.
+pub const LANDING_M: f64 = 20.0;
+
+/// The revs of a change up at `at`: the highest within [`LANDING_M`]
+/// before it (the revs fall a point before the gear reads the next), and
+/// the lowest they fall to within as far after.
+pub fn change_revs(grid: &[f64], rpm: &[f64], at: f64) -> Option<(f64, f64)> {
+    let n = grid.len().min(rpm.len());
+    let i = (1..n).find(|&i| grid[i] >= at)?;
+    let before = (0..i)
+        .rev()
+        .take_while(|&j| grid[j] >= at - LANDING_M)
+        .map(|j| rpm[j])
+        .fold(rpm[i - 1], f64::max);
+    let after = (i..n)
+        .take_while(|&j| grid[j] <= at + LANDING_M)
+        .map(|j| rpm[j])
+        .fold(f64::INFINITY, f64::min);
+    Some((before, after))
+}
+
+/// Where a step stands among its kind: "空転 3 回中 2 回目・25 m".
+pub fn step_label(kind: &str, runs: &[Run], run: Run) -> String {
+    let at = runs.iter().position(|r| *r == run).map_or(0, |k| k + 1);
+    format!(
+        "{kind} {} 回中 {at} 回目・{:.0} m",
+        runs.len(),
+        run.1 - run.0
+    )
+}
+
+/// Where a change up stands among the lap's and the revs it went
+/// through: "2→3 速 5 回中 1 回目・8468→7057 rpm".
+pub fn change_label(gear: i8, runs: &[Run], run: Run, revs: Option<(f64, f64)>) -> String {
+    let at = runs.iter().position(|r| *r == run).map_or(0, |k| k + 1);
+    let head = format!("{gear}→{} 速 {} 回中 {at} 回目", gear + 1, runs.len());
+    match revs {
+        Some((from, to)) => format!("{head}・{from:.0}→{to:.0} rpm"),
+        None => head,
+    }
+}
+
 /// The kinds of [`slides`], in their order.
-pub const SLIDES: [&str; 3] = ["前ロック", "後ロック", "スピン"];
+pub const SLIDES: [&str; 3] = ["前輪ロック", "後輪ロック", "空転"];
 
 /// Where a lap's wheels slide: the fronts or the rears locking on the
 /// brake ([`vr_lab::brake::LOCK_SLIP`]), the rears spinning on the
@@ -183,6 +270,8 @@ pub struct Map<'a, Message> {
     pub stretches: std::borrow::Cow<'a, [(f64, f64, Color)]>,
     /// Their width: wider than the track for short marks (the slides).
     pub stretch_width: f32,
+    /// Where the driver said something (metres): a small ring each.
+    pub notes: std::borrow::Cow<'a, [f64]>,
     pub cache: &'a Cache,
     /// A click: the distance of the nearest point of the line.
     pub on_pick: Box<dyn Fn(f64) -> Message + 'a>,
@@ -287,15 +376,26 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
             // The start line.
             let start = fit.point(l.x[0], l.y[0]);
             f.fill(&Path::circle(start, 4.0), t.foreground);
+            // Each name outside the loop, away from the middle of the map,
+            // so it sits off the line and off the dots on it.
+            let (cx, cy) = (bounds.width / 2.0, bounds.height / 2.0);
             for (name, m) in self.labels {
                 if let Some((x, y)) = l.at(*m) {
                     let p = fit.point(x, y);
-                    f.fill_text(paint::text(
-                        name.clone(),
-                        Point::new(p.x + 6.0, p.y - 6.0),
-                        t.muted_foreground,
-                        crate::scale::TICK,
-                    ));
+                    let y = if p.y < cy { p.y - 18.0 } else { p.y + 4.0 };
+                    let label = |x| {
+                        paint::text(
+                            name.clone(),
+                            Point::new(x, y),
+                            t.muted_foreground,
+                            crate::scale::TICK,
+                        )
+                    };
+                    f.fill_text(if p.x < cx {
+                        paint::right(label(p.x - 8.0))
+                    } else {
+                        label(p.x + 8.0)
+                    });
                 }
             }
         });
@@ -317,6 +417,16 @@ impl<Message> canvas::Program<Message> for Map<'_, Message> {
                 Stroke::default()
                     .with_color(paint::fade(t.foreground, 0.5))
                     .with_width(9.0),
+            );
+        }
+        for (x, y) in self.notes.iter().filter_map(|m| l.at(*m)) {
+            let p = fit.point(x, y);
+            over.fill(&Path::circle(p, 7.5), t.background);
+            over.stroke(
+                &Path::circle(p, 6.0),
+                Stroke::default()
+                    .with_color(crate::palette::COLD)
+                    .with_width(2.5),
             );
         }
         if let Some((x, y)) = self.cursor.and_then(|m| l.at(m)) {
@@ -355,9 +465,9 @@ mod tests {
         assert_eq!(
             slides(&lap, &g),
             [
-                ("前ロック", Some(vec![(0.0, 10.0)])),
-                ("後ロック", Some(vec![(10.0, 20.0)])),
-                ("スピン", Some(vec![(30.0, 40.0)])),
+                ("前輪ロック", Some(vec![(0.0, 10.0)])),
+                ("後輪ロック", Some(vec![(10.0, 20.0)])),
+                ("空転", Some(vec![(30.0, 40.0)])),
             ]
         );
         let bare = vr_lab::Aligned {
@@ -365,6 +475,88 @@ mod tests {
             ..lap
         };
         assert_eq!(slides(&bare, &g).map(|(_, r)| r), [None, None, None]);
+    }
+
+    #[test]
+    fn a_stretch_counts_the_slides_inside_it() {
+        let runs = [(0.0, 10.0), (15.0, 25.0), (40.0, 41.0)];
+        assert_eq!(metres_in(&runs, 5.0, 20.0), 10.0);
+        assert_eq!(metres_in(&runs, 10.0, 15.0), 0.0);
+        assert_eq!(metres_in(&runs, 0.0, 100.0), 21.0);
+        let kinds = [
+            ("前輪ロック", Some(runs.to_vec())),
+            ("後輪ロック", None),
+            ("空転", Some(vec![(15.0, 20.0)])),
+        ];
+        assert_eq!(slid_in(&kinds, 5.0, 20.0), "前輪ロック 10 m · 空転 5 m");
+        assert_eq!(slid_in(&kinds, 20.0, 30.0), "前輪ロック 5 m");
+        assert_eq!(slid_in(&kinds, 15.0, 19.9), "");
+        assert_eq!(slid_in(&kinds, 30.0, 40.0), "");
+    }
+
+    #[test]
+    fn a_press_steps_to_the_next_slide_then_round() {
+        let runs = [(10.0, 20.0), (50.0, 55.0)];
+        // From the start of the lap, the first.
+        assert_eq!(next_run(&runs, f64::NEG_INFINITY), Some((10.0, 20.0)));
+        // From inside the first (where it is shown), the next.
+        assert_eq!(next_run(&runs, 15.0), Some((50.0, 55.0)));
+        // One starting just where the window is: not yet passed.
+        assert_eq!(next_run(&runs, 49.0), Some((50.0, 55.0)));
+        assert_eq!(next_run(&runs, 50.0), Some((10.0, 20.0)));
+        // Past the last: round to the first.
+        assert_eq!(next_run(&runs, 60.0), Some((10.0, 20.0)));
+        assert_eq!(next_run(&[], 0.0), None);
+    }
+
+    #[test]
+    fn a_change_up_reads_the_revs_before_and_where_they_land() {
+        let grid = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0];
+        let rpm = [8000.0, 8400.0, 7200.0, 7000.0, 6900.0, 7300.0];
+        // Changed at 20 m: 8400 before; the lowest up to 40 m is 6900.
+        assert_eq!(change_revs(&grid, &rpm, 20.0), Some((8400.0, 6900.0)));
+        // Within 20 m either side only: the peak at 10 m before a change
+        // at 30 m (the revs fell first), 50 m after it not read.
+        assert_eq!(change_revs(&grid, &rpm, 30.0), Some((8400.0, 6900.0)));
+        // 0 m is 25 m before a change at 25 m: not read.
+        let early = [9000.0, 8400.0, 7200.0, 7000.0, 6900.0, 7300.0];
+        assert_eq!(change_revs(&grid, &early, 25.0), Some((8400.0, 6900.0)));
+        assert_eq!(change_revs(&grid, &rpm, 60.0), None);
+        assert_eq!(change_revs(&grid, &rpm[..2], 20.0), None);
+        // Points 30 m apart: none within 20 m before, the point before the
+        // change read; after, only the change's own point.
+        let sparse = [10.0, 30.0, 60.0, 90.0, 120.0];
+        let fall = [9000.0, 8000.0, 7000.0, 6500.0, 5000.0];
+        assert_eq!(change_revs(&sparse, &fall, 60.0), Some((8000.0, 7000.0)));
+    }
+
+    #[test]
+    fn a_step_says_where_it_stands_among_its_kind() {
+        let runs = [(10.0, 20.0), (50.0, 75.0), (90.0, 91.0)];
+        assert_eq!(
+            step_label("空転", &runs, (50.0, 75.0)),
+            "空転 3 回中 2 回目・25 m"
+        );
+        assert_eq!(
+            change_label(2, &runs, (90.0, 91.0), Some((8468.4, 7057.0))),
+            "2→3 速 3 回中 3 回目・8468→7057 rpm"
+        );
+        assert_eq!(
+            change_label(4, &runs, (10.0, 20.0), None),
+            "4→5 速 3 回中 1 回目"
+        );
+    }
+
+    #[test]
+    fn a_change_up_is_where_the_next_gear_begins() {
+        let grid = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0];
+        let gears = [2.0, 3.0, 3.0, 2.0, 2.0, 3.0];
+        assert_eq!(changes_up(&grid, &gears, 2), [(10.0, 10.0), (50.0, 50.0)]);
+        // Down, or up two, or another gear: none.
+        assert_eq!(changes_up(&grid, &gears, 3), []);
+        assert_eq!(changes_up(&grid, &[2.0, 4.0], 2), []);
+        // Shorter gears than grid: as far as both go.
+        assert_eq!(changes_up(&grid, &[2.0, 3.0], 2), [(10.0, 10.0)]);
     }
 
     #[test]
@@ -397,7 +589,7 @@ mod tests {
         // The levels are from the lowest, wherever it is.
         let up = [10.0, 20.0, 30.0, 40.0, 50.0];
         assert_eq!(painted(&d, &up, 10.0, None), painted(&d, &v, 10.0, None));
-        // Fixed ends: 0–80 halves the levels.
+        // Fixed ends: 0〜80 halves the levels.
         assert_eq!(
             painted(&d, &v, 20.0, Some((0.0, 80.0))),
             vec![(0.0, 20.0, 0.25)]
@@ -410,7 +602,7 @@ mod tests {
             painted(&d, &gap, 5.0, None),
             vec![(0.0, 5.0, 0.125), (5.0, 10.0, 0.25), (15.0, 20.0, 1.0)]
         );
-        // A lap read from 100 m: the pieces cover 100–120 m, no more.
+        // A lap read from 100 m: the pieces cover 100〜120 m, no more.
         let late = d.map(|x| x + 100.0);
         assert_eq!(
             painted(&late, &v, 10.0, None),
@@ -518,6 +710,7 @@ mod tests {
             labels: &[],
             stretches: std::borrow::Cow::Borrowed(&[]),
             stretch_width: 3.0,
+            notes: Default::default(),
             cache: &cache,
             on_pick: Box::new(|m| m),
         };

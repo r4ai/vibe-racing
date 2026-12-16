@@ -280,7 +280,22 @@ enum Cmd {
     },
 }
 
+/// The stack the commands run on. A debug build of `vr mcp` needs more
+/// than the 1 MiB Windows gives the main thread (it overflowed there at
+/// 900 KiB on Linux), so the commands get a thread of their own.
+const STACK: usize = 16 << 20;
+
 fn main() -> ExitCode {
+    std::thread::Builder::new()
+        .name("vr".into())
+        .stack_size(STACK)
+        .spawn(command)
+        .expect("a thread for the command")
+        .join()
+        .unwrap_or(ExitCode::FAILURE)
+}
+
+fn command() -> ExitCode {
     let cli = Cli::parse();
     let verbose = matches!(cli.cmd, Cmd::Serve { .. } | Cmd::Record { .. });
     init_logging(verbose);
