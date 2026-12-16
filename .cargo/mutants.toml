@@ -256,4 +256,8 @@ exclude_re = [
     # Equality boundary on a wall-clock wait: a second click exactly 350 ms
     # after the first, to the nanosecond.
     'vr-studio/src/graph\.rs:.*replace < with <= in <impl canvas::Program<Message> for Graph<._, Message>>::update',
+    # Caught as a timeout, which the job counts as a failure: with the
+    # synthetic race's step doing nothing its clock never moves, so every
+    # test that drives a race to the flag runs forever.
+    'vr-replay/src/synth\.rs:.*replace SynthSource::step with \(\)',
 ]
