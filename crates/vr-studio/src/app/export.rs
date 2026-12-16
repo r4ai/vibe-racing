@@ -76,7 +76,17 @@ fn write(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Now, as the files of an export are stamped: `20261216-153000`.
+fn stamp() -> String {
+    chrono::Local::now().format("%Y%m%d-%H%M%S").to_string()
+}
+
 impl App {
+    /// The run an export is named after; `studio` with none open.
+    fn export_session(&self) -> &str {
+        self.record.as_ref().map_or("studio", |r| r.id.as_str())
+    }
+
     /// The laps on show as CSV in the exports folder.
     pub(super) fn export_csv(&mut self) {
         let Some(v) = &self.view else {
@@ -91,9 +101,9 @@ impl App {
         keys.sort_unstable();
         keys.dedup();
         let text = vr_lab::compare::csv(&v.overlay, &v.names, &keys);
-        let session = self.record.as_ref().map_or("studio", |r| r.id.as_str());
+        let session = self.export_session();
         let laps: Vec<String> = v.keys.iter().map(|k| format!("L{}", k.lap)).collect();
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let stamp = stamp();
         let name = named(session, &laps.join("-"), &stamp, "csv");
         match save_text(&self.store.dir().join(DIR), &name, &text) {
             Ok(path) => self.saved = Some(path),
@@ -107,7 +117,7 @@ impl App {
             return Task::none();
         };
         let (store, id) = (self.store.clone(), r.id.clone());
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let stamp = stamp();
         Task::perform(
             blocking(move || {
                 let log = vr_lab::ld::session(&store, &id, vr_lab::ld::HZ)
@@ -144,8 +154,8 @@ impl App {
 
     /// The window as it was, kept as a PNG in the exports folder.
     pub(super) fn keep_shot(&mut self, shot: iced::window::Screenshot) {
-        let session = self.record.as_ref().map_or("studio", |r| r.id.as_str());
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let session = self.export_session();
+        let stamp = stamp();
         let name = name(session, &format!("{:?}", self.mode), &stamp);
         match save(&self.store.dir().join(DIR), &name, &shot) {
             Ok(path) => self.saved = Some(path),
@@ -189,8 +199,8 @@ impl App {
         if pictures.is_empty() {
             return Task::none();
         }
-        let session = self.record.as_ref().map_or("studio", |r| r.id.as_str());
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let session = self.export_session();
+        let stamp = stamp();
         let name = named(session, "report", &stamp, "pdf");
         match save_bytes(
             &self.store.dir().join(DIR),

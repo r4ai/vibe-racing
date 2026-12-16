@@ -185,6 +185,24 @@ fn sort_button<'a>(by_loss: bool) -> Element<'a, Message> {
     .into()
 }
 
+/// A table's column name: small, quiet, set right over its figures.
+fn head_cell<'a>(t: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(t)
+        .size(scale::NOTE)
+        .style(muted)
+        .width(Fill)
+        .align_x(iced::alignment::Horizontal::Right)
+}
+
+/// A figure in a table: in the body size, digits lined up, set right.
+fn num_cell<'a>(t: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(t)
+        .size(scale::BODY)
+        .font(font::mono())
+        .width(Fill)
+        .align_x(iced::alignment::Horizontal::Right)
+}
+
 fn muted(theme: &Theme) -> text::Style {
     text::Style {
         color: Some(shadcn_iced::tokens(theme).palette.muted_foreground),

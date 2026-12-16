@@ -603,20 +603,8 @@ pub(super) fn platform_body<'a>(
             .into();
     };
     let first = if narrow { 50.0 } else { 80.0 };
-    let head = |t: &str| {
-        text(t.to_string())
-            .size(scale::NOTE)
-            .style(muted)
-            .width(Fill)
-            .align_x(iced::alignment::Horizontal::Right)
-    };
-    let cell = |t: String| {
-        text(t)
-            .size(scale::BODY)
-            .font(font::mono())
-            .width(Fill)
-            .align_x(iced::alignment::Horizontal::Right)
-    };
+    let head = |t: &str| head_cell(t.to_string());
+    let cell = |t: String| num_cell(t);
     let mut table = column![row![
         text("mm").size(scale::NOTE).style(muted).width(first),
         head("前"),
@@ -704,11 +692,7 @@ pub(super) fn platform_body<'a>(
                 .style(muted)
                 .width(Fill),
             text("0 mm/s").size(scale::NOTE).style(muted),
-            text(format!("{HIST_MMS:.0} 縮み →"))
-                .size(scale::NOTE)
-                .style(muted)
-                .width(Fill)
-                .align_x(iced::alignment::Horizontal::Right),
+            head_cell(format!("{HIST_MMS:.0} 縮み →")),
         ]
     };
     let axis = || {

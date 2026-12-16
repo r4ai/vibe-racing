@@ -112,14 +112,7 @@ impl App {
         );
 
         let parts = stop_losses(z, &v.names);
-        let cell = |t: String, color: Option<Color>| {
-            text(t)
-                .size(scale::BODY)
-                .font(font::mono())
-                .color_maybe(color)
-                .width(Fill)
-                .align_x(iced::alignment::Horizontal::Right)
-        };
+        let cell = |t: String, color: Option<Color>| num_cell(t).color_maybe(color);
         let label = |t: &str| text(t.to_string()).size(scale::BODY).width(130);
 
         // The pedal of each lap, the reference first.
@@ -144,11 +137,7 @@ impl App {
             .push((v.names.len() > 1).then(|| {
                 v.names.iter().fold(row![Space::new().width(130)], |r, n| {
                     r.push(
-                        text(n.clone())
-                            .size(scale::NOTE)
-                            .style(muted)
-                            .width(Fill)
-                            .align_x(iced::alignment::Horizontal::Right),
+                        head_cell(n.clone()),
                     )
                 })
             }))
@@ -694,14 +683,7 @@ pub(super) fn losses_table<'a>(
     (from, to): (f64, f64),
     what: &'static str,
 ) -> Element<'a, Message> {
-    let cell = |t: String, color: Color| {
-        text(t)
-            .size(scale::BODY)
-            .font(font::mono())
-            .color(color)
-            .width(Fill)
-            .align_x(iced::alignment::Horizontal::Right)
-    };
+    let cell = |t: String, color: Color| num_cell(t).color(color);
     let label = |t: &str| text(t.to_string()).size(scale::BODY).width(110);
     let mut table = column![names.iter().skip(1).fold(
         row![tooltip(
@@ -711,15 +693,7 @@ pub(super) fn losses_table<'a>(
                 .width(110),
             what,
         )],
-        |r, n| {
-            r.push(
-                text(n.clone())
-                    .size(scale::NOTE)
-                    .style(muted)
-                    .width(Fill)
-                    .align_x(iced::alignment::Horizontal::Right),
-            )
-        }
+        |r, n| { r.push(head_cell(n.clone()),) }
     )]
     .spacing(4);
     for (k, p) in parts.iter().enumerate() {
@@ -785,13 +759,7 @@ pub(super) fn balance_body<'a>(
             .style(muted)
             .into();
     };
-    let head = |t: &str| {
-        text(t.to_string())
-            .size(scale::NOTE)
-            .style(muted)
-            .width(Fill)
-            .align_x(iced::alignment::Horizontal::Right)
-    };
+    let head = |t: &str| head_cell(t.to_string());
     let first = if narrow { 80.0 } else { 110.0 };
     let mut table = column![BANDS.iter().fold(
         row![text("アンダー度 °/G").size(scale::NOTE).style(muted).width(first)],
@@ -806,13 +774,9 @@ pub(super) fn balance_body<'a>(
         table = table.push(cells.iter().fold(
             row![text(PHASES[p]).size(scale::BODY).width(first)],
             |r, c| {
-                r.push(
-                    text(c.map_or("--".into(), |c| format!("{:.1}", c.per_g)))
-                        .size(scale::BODY)
-                        .font(font::mono())
-                        .width(Fill)
-                        .align_x(iced::alignment::Horizontal::Right),
-                )
+                r.push(num_cell(
+                    c.map_or("--".into(), |c| format!("{:.1}", c.per_g)),
+                ))
             },
         ));
     }
@@ -893,20 +857,8 @@ pub(super) fn line_table<'a>(
     names: &[String],
     colors: &[Color],
 ) -> Element<'a, Message> {
-    let head = |t: &str| {
-        text(t.to_string())
-            .size(scale::NOTE)
-            .style(muted)
-            .width(Fill)
-            .align_x(iced::alignment::Horizontal::Right)
-    };
-    let cell = |t: String| {
-        text(t)
-            .size(scale::BODY)
-            .font(font::mono())
-            .width(Fill)
-            .align_x(iced::alignment::Horizontal::Right)
-    };
+    let head = |t: &str| head_cell(t.to_string());
+    let cell = |t: String| num_cell(t);
     let mut table = column![
         ["切り始め", "頂点", "最小半径", "頂点の位置"]
             .into_iter()
@@ -992,13 +944,7 @@ pub(super) fn corner_turning<'a>(
     names: &[String],
     colors: &[Color],
 ) -> Element<'a, Message> {
-    let head = |t: &str| {
-        text(t.to_string())
-            .size(scale::NOTE)
-            .style(muted)
-            .width(Fill)
-            .align_x(iced::alignment::Horizontal::Right)
-    };
+    let head = |t: &str| head_cell(t.to_string());
     let mut table = column![vr_lab::balance::PHASES.iter().fold(
         row![
             // The reference is the first row, named there.
@@ -1018,15 +964,7 @@ pub(super) fn corner_turning<'a>(
                     .color(palette::lap(colors, i))
                     .width(110)
             ],
-            |r, d| {
-                r.push(
-                    text(d.map_or("--".into(), |d| format!("{d:.1}")))
-                        .size(scale::BODY)
-                        .font(font::mono())
-                        .width(Fill)
-                        .align_x(iced::alignment::Horizontal::Right),
-                )
-            },
+            |r, d| r.push(num_cell(d.map_or("--".into(), |d| format!("{d:.1}")))),
         ));
     }
     // How far the car pointed off its path: the slide behind the steering.
@@ -1048,15 +986,7 @@ pub(super) fn corner_turning<'a>(
                         .color(palette::lap(colors, i))
                         .width(110)
                 ],
-                |r, d| {
-                    r.push(
-                        text(d.map_or("--".into(), |d| format!("{d:.1}")))
-                            .size(scale::BODY)
-                            .font(font::mono())
-                            .width(Fill)
-                            .align_x(iced::alignment::Horizontal::Right),
-                    )
-                },
+                |r, d| r.push(num_cell(d.map_or("--".into(), |d| format!("{d:.1}")))),
             ));
         }
     }
@@ -1142,13 +1072,7 @@ pub(super) const EXIT_STRIPS: [(&str, &str); 2] =
 /// The throttle of each lap out of a corner, the reference first.
 pub(super) fn exit_pedal<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Element<'a, Message> {
     let r = e.laps.first().and_then(|l| l.shape.as_ref());
-    let cell = |t: String| {
-        text(t)
-            .size(scale::BODY)
-            .font(font::mono())
-            .width(Fill)
-            .align_x(iced::alignment::Horizontal::Right)
-    };
+    let cell = |t: String| num_cell(t);
     let metric = |name: &str, f: &dyn Fn(&vr_lab::exit::Shape) -> String| {
         e.laps.iter().fold(
             row![text(name.to_string()).size(scale::BODY).width(130)],
@@ -1168,13 +1092,7 @@ pub(super) fn exit_pedal<'a>(e: &vr_lab::exit::Exit, names: &[String]) -> Elemen
     // The laps named over their columns, where there is more than one.
     let header = (names.len() > 1).then(|| {
         names.iter().fold(row![Space::new().width(130)], |r, n| {
-            r.push(
-                text(n.clone())
-                    .size(scale::NOTE)
-                    .style(muted)
-                    .width(Fill)
-                    .align_x(iced::alignment::Horizontal::Right),
-            )
+            r.push(head_cell(n.clone()))
         })
     });
     let rows = column![
