@@ -523,6 +523,12 @@ mod tests {
         );
         let ys: Vec<f32> = at.iter().map(|p| p.y).collect();
         assert_eq!(ys, [12.0, 10.0, 18.0, 32.0, 36.0]);
+        // Ending where one before starts: no row more either.
+        let at = mark_places(&[p(200.0, 10.0), p(200.0 - wide, 10.0)], area);
+        assert_eq!((at[0].y, at[1].y), (16.0, 16.0));
+        // A pixel further on, they meet.
+        let at = mark_places(&[p(200.0, 10.0), p(201.0 - wide, 10.0)], area);
+        assert_eq!(at[1].y, 30.0);
     }
 
     #[test]
