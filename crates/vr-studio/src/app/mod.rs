@@ -2429,11 +2429,11 @@ impl App {
     }
 
     /// The setup of the open session against the last run's.
-    pub fn setup_rows(&self) -> Vec<vr_lab::race::SetupRow> {
+    pub fn setup_rows(&self) -> Vec<vr_lab::setup::SetupRow> {
         let Some(now) = self.record.as_ref().and_then(|r| r.setup.as_ref()) else {
             return Vec::new();
         };
-        vr_lab::race::setup_rows(now, self.previous.as_ref().and_then(|p| p.setup.as_ref()))
+        vr_lab::setup::setup_rows(now, self.previous.as_ref().and_then(|p| p.setup.as_ref()))
     }
 
     /// The stretches in the order listed: round the lap, or by what the
@@ -2597,7 +2597,7 @@ impl App {
                 .iter()
                 .filter(|k| k.session == r.id)
                 .flat_map(|k| {
-                    vr_lab::race::adjustments_on(r, &self.data[k])
+                    vr_lab::setup::adjustments_on(r, &self.data[k])
                         .into_iter()
                         .map(move |(m, what)| (m, format!("L{} {what}", k.lap)))
                 })

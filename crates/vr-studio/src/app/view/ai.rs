@@ -1262,12 +1262,12 @@ impl App {
                         // `リア ウイング角`: where on the car, then what,
                         // the where left out when the what says it.
                         text({
-                            let what = vr_lab::race::label(&r.name);
+                            let what = vr_lab::setup::label(&r.name);
                             let at = r
                                 .group
                                 .rsplit('/')
                                 .next()
-                                .map(vr_lab::race::label)
+                                .map(vr_lab::setup::label)
                                 .unwrap_or_default();
                             if what.contains(&*at) {
                                 what.to_string()

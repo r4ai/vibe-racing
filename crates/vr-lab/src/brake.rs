@@ -629,10 +629,10 @@ pub fn try_bias(zones: &[Zone], setup_bias: Option<f64>) -> Option<BiasTrial> {
 
 /// The bias of a setup, as a front share: `56.5 %`, `56.5` and `0.565`
 /// read the same. None where the setup has no brake bias.
-pub fn setup_bias(rows: &[crate::race::SetupRow]) -> Option<f64> {
+pub fn setup_bias(rows: &[crate::setup::SetupRow]) -> Option<f64> {
     let row = rows
         .iter()
-        .find(|r| crate::race::label(&r.name) == "ブレーキバランス")?;
+        .find(|r| crate::setup::label(&r.name) == "ブレーキバランス")?;
     let num: String = row
         .value
         .chars()
@@ -1395,7 +1395,7 @@ mod tests {
 
     #[test]
     fn a_setup_bias_reads_as_a_front_share() {
-        let row = |name: &str, value: &str| crate::race::SetupRow {
+        let row = |name: &str, value: &str| crate::setup::SetupRow {
             group: "Brakes".into(),
             name: name.into(),
             value: value.into(),

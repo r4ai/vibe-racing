@@ -226,7 +226,10 @@ pub const ALIKE: f64 = 0.01;
 
 /// The setup lines a SetupDiff shows: the items that moved, or all of
 /// them with `all`. Empty for any other component.
-pub fn setup_shown(node: &Node, rows: Vec<vr_lab::race::SetupRow>) -> Vec<vr_lab::race::SetupRow> {
+pub fn setup_shown(
+    node: &Node,
+    rows: Vec<vr_lab::setup::SetupRow>,
+) -> Vec<vr_lab::setup::SetupRow> {
     match node {
         Node::SetupDiff { all } => rows
             .into_iter()
@@ -1046,7 +1049,7 @@ mod tests {
 
     #[test]
     fn a_setup_diff_shows_what_moved() {
-        let row = |name: &str, before: Option<&str>| vr_lab::race::SetupRow {
+        let row = |name: &str, before: Option<&str>| vr_lab::setup::SetupRow {
             group: "Chassis".into(),
             name: name.into(),
             value: "1".into(),
@@ -1055,7 +1058,7 @@ mod tests {
         };
         let rows = vec![row("a", None), row("b", Some("0"))];
         let node = |all: bool| Node::SetupDiff { all };
-        let names = |shown: Vec<vr_lab::race::SetupRow>| -> Vec<String> {
+        let names = |shown: Vec<vr_lab::setup::SetupRow>| -> Vec<String> {
             shown.into_iter().map(|r| r.name).collect()
         };
         assert_eq!(names(setup_shown(&node(false), rows.clone())), ["b"]);

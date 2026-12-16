@@ -118,7 +118,7 @@ impl App {
             let heading = text(if first {
                 row_.group
                     .split('/')
-                    .map(vr_lab::race::label)
+                    .map(vr_lab::setup::label)
                     .collect::<Vec<_>>()
                     .join(" / ")
             } else {
@@ -134,8 +134,8 @@ impl App {
                 // the garage knows it.
                 {
                     let (ja, en) = (
-                        vr_lab::race::label(&row_.name),
-                        vr_lab::race::words(&row_.name),
+                        vr_lab::setup::label(&row_.name),
+                        vr_lab::setup::words(&row_.name),
                     );
                     let same = ja == en;
                     let name = container(text(ja).size(scale::BODY)).width(190);
@@ -195,7 +195,7 @@ impl App {
                 text(format!(
                     "{} {}",
                     a.lap.map_or("--".into(), |l| format!("L{l}")),
-                    vr_lab::race::adjustment(&a.control, a.from, a.to)
+                    vr_lab::setup::adjustment(&a.control, a.from, a.to)
                 ))
                 .size(scale::BODY),
             );

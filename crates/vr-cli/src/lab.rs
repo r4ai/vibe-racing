@@ -852,7 +852,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             let bias = record
                 .setup
                 .as_ref()
-                .and_then(|s| vr_lab::brake::setup_bias(&vr_lab::race::setup_rows(s, None)));
+                .and_then(|s| vr_lab::brake::setup_bias(&vr_lab::setup::setup_rows(s, None)));
             #[derive(serde::Serialize)]
             struct Lap {
                 session: String,

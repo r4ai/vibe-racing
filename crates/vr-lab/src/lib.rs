@@ -24,6 +24,7 @@ pub mod pace;
 pub mod platform;
 pub mod race;
 pub mod report;
+pub mod setup;
 pub mod sheet;
 pub mod shift;
 pub mod stats;
