@@ -327,10 +327,6 @@ impl World {
         })
     }
 
-    pub fn uptime(&self) -> Duration {
-        self.started.elapsed()
-    }
-
     /// When the race is (or was) at a session time.
     pub fn instant_of(&self, session_s: f64) -> Instant {
         self.started + Duration::from_secs_f64((session_s - self.start_s).max(0.0))

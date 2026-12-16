@@ -2,6 +2,7 @@
 //! asks after a change ("did the wing help, and where?"). Each run reduced
 //! to the same few figures from its run sheet, the laps that count only.
 
+use crate::stats::mean;
 use serde::Serialize;
 
 use crate::sheet::{Sheet, SheetRow};
@@ -44,11 +45,6 @@ pub struct Outing {
     /// Fuel aboard, the mean over the counted laps: the load the pace was
     /// set with.
     pub fuel_l: Option<f64>,
-}
-
-pub(crate) fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
-    let (n, sum) = v.fold((0usize, 0.0), |(n, s), x| (n + 1, s + x));
-    (n > 0).then(|| sum / n as f64)
 }
 
 fn wheels(rows: &[&SheetRow], f: impl Fn(&SheetRow) -> Option<[f64; 4]>) -> Option<[f64; 4]> {

@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::outing::Outing;
-use crate::outing::mean;
 use crate::report::{Stat, figure, range};
 use crate::sheet::Sheet;
+use crate::stats::mean;
 
 const DIR: &str = "targets";
 

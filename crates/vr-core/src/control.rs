@@ -183,8 +183,6 @@ pub trait Controller: Send {
     }
 }
 
-/// Makes a controller for the game being read, if it takes commands.
-pub type ControllerFactory = Box<dyn Fn() -> Option<Box<dyn Controller>> + Send + Sync>;
 
 #[cfg(test)]
 mod tests {

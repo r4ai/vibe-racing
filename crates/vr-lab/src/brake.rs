@@ -488,18 +488,6 @@ pub fn pedal_by_time(
     )
 }
 
-/// The middle value; none of none.
-fn median(mut v: Vec<f64>) -> Option<f64> {
-    v.retain(|x| x.is_finite());
-    v.sort_by(f64::total_cmp);
-    let n = v.len();
-    match n {
-        0 => None,
-        _ if n % 2 == 1 => Some(v[n / 2]),
-        _ => Some((v[n / 2 - 1] + v[n / 2]) / 2.0),
-    }
-}
-
 /// The step a bias is moved by: half a point.
 pub const BIAS_STEP: f64 = 0.005;
 
@@ -566,12 +554,12 @@ pub fn try_bias(zones: &[Zone], setup_bias: Option<f64>) -> Option<BiasTrial> {
     // A share of the front, strictly between none and all: a pressure
     // channel that reads zero says nothing of the balance.
     let share = |p: &f64| *p > 0.0 && *p < 1.0;
-    let pressures = stops.iter().filter_map(|(_, s)| s.front_pressure).collect();
-    let (now, now_from) = match median(pressures).filter(share) {
+    let pressures: Vec<f64> = stops.iter().filter_map(|(_, s)| s.front_pressure).collect();
+    let (now, now_from) = match crate::stats::median(pressures).filter(share) {
         Some(p) => (p, "ブレーキ圧"),
         None => (setup_bias.filter(share)?, "セットアップ"),
     };
-    let load = median(stops.iter().filter_map(|(_, s)| s.front_load).collect());
+    let load = crate::stats::median(stops.iter().filter_map(|(_, s)| s.front_load));
     // At its limit while the other end, read too, is not.
     let alone =
         |mine: Option<f64>, other: Option<f64>| mine.is_some_and(|m| m > 0.0) && other == Some(0.0);
@@ -1289,14 +1277,6 @@ mod tests {
             Some(3.0),
             "no yaw read"
         );
-    }
-
-    #[test]
-    fn the_middle_value() {
-        assert_eq!(median(vec![5.0, 1.0, 4.0, 2.0, 3.0]), Some(3.0));
-        assert_eq!(median(vec![3.0, f64::NAN, 1.0, 2.0]), Some(2.0));
-        assert_eq!(median(vec![4.0, 1.0]), Some(2.5));
-        assert_eq!(median(vec![]), None);
     }
 
     /// A stop where the front (`f`) or the rear reaches the limit for

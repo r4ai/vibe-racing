@@ -9,6 +9,7 @@
 use vr_engine::{Gearing, LapTrace, TRACE_POINTS as POINTS};
 
 use crate::lap::LapData;
+use crate::stats::{median, quantile};
 
 /// Revs within this of where the next gear pulls harder: the change up
 /// is there. The crossing is read from pooled laps, a few bins wide.
@@ -231,27 +232,6 @@ pub fn off_usual(rpm: f64, u: &Usual) -> Option<f64> {
     (u.count >= USUAL_COUNT && d.abs() >= SAME_RPM && !inside).then_some(d)
 }
 
-/// The value a share `p` of the way up sorted `v`, between neighbours.
-fn quantile(v: &[f64], p: f64) -> f64 {
-    let pos = p * (v.len() - 1) as f64;
-    let i = pos.floor() as usize;
-    let next = v[(i + 1).min(v.len() - 1)];
-    v[i] + (next - v[i]) * (pos - i as f64)
-}
-
-fn median(v: &mut [f64]) -> Option<f64> {
-    if v.is_empty() {
-        return None;
-    }
-    v.sort_by(f64::total_cmp);
-    let n = v.len();
-    Some(if n % 2 == 1 {
-        v[n / 2]
-    } else {
-        (v[n / 2 - 1] + v[n / 2]) / 2.0
-    })
-}
-
 /// Each change up of `t`: the gear changed from, the revs before and the
 /// lowest just after in the next gear.
 fn changes(t: &LapTrace) -> Vec<(i8, f64, Option<f64>)> {
@@ -282,8 +262,8 @@ fn usual(traces: &[LapTrace]) -> Vec<Usual> {
         .into_iter()
         .filter_map(|gear| {
             let mut rpm: Vec<f64> = all.iter().filter(|c| c.0 == gear).map(|c| c.1).collect();
-            let median_rpm = median(&mut rpm)?;
-            // `median` sorted them.
+            rpm.sort_by(f64::total_cmp);
+            let median_rpm = median(rpm.iter().copied())?;
             Some(Usual {
                 gear,
                 count: rpm.len(),
@@ -305,12 +285,12 @@ fn after(t: &LapTrace) -> Vec<(i8, f64)> {
     gears
         .into_iter()
         .filter_map(|g| {
-            let mut v: Vec<f64> = all
+            let v: Vec<f64> = all
                 .iter()
                 .filter(|c| c.0 == g)
                 .filter_map(|c| c.2)
                 .collect();
-            Some((g, median(&mut v)?))
+            Some((g, median(v)?))
         })
         .collect()
 }
@@ -504,12 +484,6 @@ mod tests {
                 high_rpm: 4699.0,
             }]
         );
-        assert_eq!(median(&mut [1.0, 4.0, 2.0, 3.0]), Some(2.5));
-        assert_eq!(median(&mut []), None);
-        assert_eq!(quantile(&[1.0, 2.0, 3.0, 5.0, 9.0], 0.25), 2.0);
-        assert_eq!(quantile(&[1.0, 2.0, 3.0, 5.0, 9.0], 0.75), 5.0);
-        assert_eq!(quantile(&[0.0, 10.0], 0.25), 2.5);
-        assert_eq!(quantile(&[4.0], 0.75), 4.0);
     }
 
     #[test]

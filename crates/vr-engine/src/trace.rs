@@ -736,7 +736,7 @@ impl CornersReport {
             .filter_map(|i| {
                 // Not the mean: one spin is not a habit.
                 let losses: Vec<f64> = all.iter().map(|c| c[i].loss_s).collect();
-                crate::strategy::median(&losses)
+                crate::util::median(&losses)
             })
             .collect();
         let top = |t: &LapTrace| f64::from(t.speed.iter().copied().max().unwrap_or(0)) / 10.0;

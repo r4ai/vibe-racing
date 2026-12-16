@@ -322,11 +322,7 @@ pub fn losses(rows: &[SegmentRow]) -> Vec<Loss> {
             let laps: Vec<f64> = r.laps.iter().map(|l| l.time_s - quickest).collect();
             let n = laps.len() as f64;
             let mean_s = laps.iter().sum::<f64>() / n;
-            let spread_s = if laps.len() < 2 {
-                0.0
-            } else {
-                (laps.iter().map(|l| (l - mean_s).powi(2)).sum::<f64>() / (n - 1.0)).sqrt()
-            };
+            let spread_s = crate::stats::sample_sd(&laps, mean_s).unwrap_or(0.0);
             Loss {
                 segment: r.segment.clone(),
                 laps,

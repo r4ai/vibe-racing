@@ -299,7 +299,7 @@ pub fn spread(values: &[Option<f64>], best: Option<usize>) -> Option<Spread> {
     }
     let n = v.len() as f64;
     let mean = v.iter().sum::<f64>() / n;
-    let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
+    let sd = crate::stats::sample_sd(&v, mean)?;
     Some(Spread {
         mean,
         sd,

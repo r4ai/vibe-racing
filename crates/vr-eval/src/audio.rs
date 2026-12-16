@@ -1,7 +1,7 @@
 //! What the microphone hears: a synthesized voice, cockpit noise, the click
 //! of the button.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -252,11 +252,6 @@ fn wav_data(bytes: &[u8]) -> Result<(u32, &[u8])> {
 /// Length of a mono 16-bit WAV.
 pub fn wav_seconds(bytes: &[u8]) -> f32 {
     wav_data(bytes).map_or(0.0, |(rate, d)| d.len() as f32 / 2.0 / rate as f32)
-}
-
-/// A recording of the user instead of a synthesized voice.
-pub fn load_recording(path: &Path) -> Result<Vec<f32>> {
-    read_wav(&std::fs::read(path).with_context(|| format!("{}", path.display()))?)
 }
 
 #[cfg(test)]

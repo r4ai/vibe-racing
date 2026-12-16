@@ -277,7 +277,7 @@ pub fn pit_loss_of(r: &SessionRecord) -> Option<f64> {
         .flat_map(|s| s.stops)
         .map(|s| s.loss)
         .collect();
-    median(&losses)
+    crate::util::median(&losses)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -424,24 +424,11 @@ pub(crate) fn stint(laps: &[LapRecord], lap: i32) -> (usize, i32) {
     (s.stop_count, s.age(lap))
 }
 
-pub(crate) fn median(values: &[f64]) -> Option<f64> {
-    if values.is_empty() {
-        return None;
-    }
-    let mut v = values.to_vec();
-    v.sort_by(f64::total_cmp);
-    let n = v.len();
-    Some(if n % 2 == 1 {
-        v[n / 2]
-    } else {
-        (v[n / 2 - 1] + v[n / 2]) / 2.0
-    })
-}
-
 /// Median age and time of some laps.
 fn middle(laps: &[(i32, f64)]) -> Option<(f64, f64)> {
-    median(&laps.iter().map(|l| f64::from(l.0)).collect::<Vec<_>>())
-        .zip(median(&laps.iter().map(|l| l.1).collect::<Vec<_>>()))
+    crate::util::median(&laps.iter().map(|l| f64::from(l.0)).collect::<Vec<_>>()).zip(
+        crate::util::median(&laps.iter().map(|l| l.1).collect::<Vec<_>>()),
+    )
 }
 
 /// Laps not held up by traffic or a mistake, seen against their own trend.
@@ -453,7 +440,7 @@ fn undisturbed(laps: &[(i32, f64)]) -> Vec<(i32, f64)> {
     };
     let level = |l: &(i32, f64)| l.1 - trend * f64::from(l.0);
     let levels: Vec<f64> = laps.iter().map(level).collect();
-    let Some(m) = median(&levels) else {
+    let Some(m) = crate::util::median(&levels) else {
         return Vec::new();
     };
     laps.iter()
@@ -481,7 +468,7 @@ fn trend(laps: &[(i32, f64)]) -> Option<f64> {
             }
         }
     }
-    median(&slopes)
+    crate::util::median(&slopes)
 }
 
 impl Stints {
@@ -632,7 +619,9 @@ fn field(all: &[(usize, Stints)], except: usize) -> Field {
         .map(|(_, s)| s)
         .collect();
     let fades: Vec<f64> = others.iter().filter_map(|s| s.fade()).collect();
-    let fade = (fades.len() >= 2).then(|| median(&fades)).flatten();
+    let fade = (fades.len() >= 2)
+        .then(|| crate::util::median(&fades))
+        .flatten();
     let losses: Vec<f64> = others
         .iter()
         .flat_map(|s| &s.stops)
@@ -649,10 +638,10 @@ fn field(all: &[(usize, Stints)], except: usize) -> Field {
     }
     Field {
         fade,
-        loss: median(&losses),
+        loss: crate::util::median(&losses),
         loss_stops: losses.len(),
-        gain: median(&gains),
-        fresh: median(&unexplained).map_or(0.0, |f| f.clamp(-MAX_FRESH, MAX_FRESH)),
+        gain: crate::util::median(&gains),
+        fresh: crate::util::median(&unexplained).map_or(0.0, |f| f.clamp(-MAX_FRESH, MAX_FRESH)),
         gain_stops: gains.len(),
     }
 }
@@ -880,7 +869,8 @@ pub(crate) fn strategy(state: &RaceState, prior_loss: Option<f64>) -> StrategyRe
     });
 
     let own_losses: Vec<f64> = own.stops.iter().map(|s| s.loss).collect();
-    let (loss, loss_basis, stops) = match (median(&own_losses), field.loss, prior_loss) {
+    let (loss, loss_basis, stops) = match (crate::util::median(&own_losses), field.loss, prior_loss)
+    {
         (Some(l), _, _) => (Some(l), Basis::Own, own_losses.len()),
         (None, Some(l), _) => (Some(l), Basis::Field, field.loss_stops),
         (None, None, Some(l)) => (Some(l), Basis::Past, 0),

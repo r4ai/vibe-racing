@@ -244,10 +244,9 @@ pub fn stint_figures(rows: &[SheetRow]) -> Vec<Stint> {
     stints(rows)
         .into_iter()
         .map(|s| {
-            let mut times: Vec<f64> = counted(s).iter().filter_map(|r| r.time_s).collect();
-            times.sort_by(f64::total_cmp);
+            let times: Vec<f64> = counted(s).iter().filter_map(|r| r.time_s).collect();
             let n = times.len();
-            let median_s = (n > 0).then(|| (times[(n - 1) / 2] + times[n / 2]) / 2.0);
+            let median_s = crate::stats::median(times.iter().copied());
             let fuel: Vec<f64> = s.iter().filter_map(|r| r.fuel_l).collect();
             let per_lap: Vec<f64> = counted(s).iter().filter_map(|r| r.fuel_l).collect();
             Stint {

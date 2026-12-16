@@ -27,6 +27,38 @@ pub struct Stats {
     pub p95: f64,
 }
 
+/// The mean of `v`; none of none.
+pub fn mean(v: impl IntoIterator<Item = f64>) -> Option<f64> {
+    let (n, sum) = v
+        .into_iter()
+        .fold((0usize, 0.0), |(n, s), x| (n + 1, s + x));
+    (n > 0).then(|| sum / n as f64)
+}
+
+/// The middle value of `v`, NaN left out; between the two middle ones of
+/// an even count. None of none.
+pub fn median(v: impl IntoIterator<Item = f64>) -> Option<f64> {
+    let mut v: Vec<f64> = v.into_iter().filter(|x| x.is_finite()).collect();
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    (n > 0).then(|| (v[(n - 1) / 2] + v[n / 2]) / 2.0)
+}
+
+/// The value a share `p` of the way up sorted `v`, between neighbours.
+pub fn quantile(v: &[f64], p: f64) -> f64 {
+    let pos = p * (v.len() - 1) as f64;
+    let i = pos.floor() as usize;
+    let next = v[(i + 1).min(v.len() - 1)];
+    v[i] + (next - v[i]) * (pos - i as f64)
+}
+
+/// The sample standard deviation of `v` about `mean` (over n − 1); none
+/// under two values.
+pub fn sample_sd(v: &[f64], mean: f64) -> Option<f64> {
+    let n = v.len();
+    (n >= 2).then(|| (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1) as f64).sqrt())
+}
+
 /// The spread of `values`; none when no value is known.
 pub fn stats(values: &[f64]) -> Option<Stats> {
     let mut v: Vec<f64> = values.iter().copied().filter(|x| x.is_finite()).collect();
@@ -34,11 +66,7 @@ pub fn stats(values: &[f64]) -> Option<Stats> {
         return None;
     }
     v.sort_by(f64::total_cmp);
-    let at = |p: f64| -> f64 {
-        let i = p * (v.len() - 1) as f64;
-        let (lo, hi) = (i.floor() as usize, i.ceil() as usize);
-        v[lo] + (v[hi] - v[lo]) * (i - lo as f64)
-    };
+    let at = |p: f64| quantile(&v, p);
     Some(Stats {
         count: v.len(),
         min: v[0],
@@ -233,6 +261,28 @@ pub fn pedals(lap: &LapData) -> Option<Pedals> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_middle_value() {
+        assert_eq!(median(vec![5.0, 1.0, 4.0, 2.0, 3.0]), Some(3.0));
+        assert_eq!(median(vec![3.0, f64::NAN, 1.0, 2.0]), Some(2.0));
+        assert_eq!(median(vec![4.0, 1.0]), Some(2.5));
+        assert_eq!(median(vec![]), None);
+    }
+
+    #[test]
+    fn a_mean_a_quantile_and_a_sample_sd() {
+        assert_eq!(mean([1.0, 2.0, 6.0]), Some(3.0));
+        assert_eq!(mean([]), None);
+        let v = [1.0, 2.0, 4.0, 8.0, 9.0];
+        assert_eq!((quantile(&v, 0.0), quantile(&v, 0.25)), (1.0, 2.0));
+        assert_eq!((quantile(&v, 0.375), quantile(&v, 1.0)), (3.0, 9.0));
+        // Over n − 1: 1, 2, 3 about 2 is 1.
+        assert_eq!(sample_sd(&[1.0, 2.0, 3.0], 2.0), Some(1.0));
+        assert_eq!(sample_sd(&[1.0], 1.0), None);
+        assert_eq!(quantile(&[1.0, 2.0, 3.0, 5.0, 9.0], 0.75), 5.0);
+        assert_eq!(quantile(&[0.0, 10.0], 0.25), 2.5);
+        assert_eq!(quantile(&[4.0], 0.75), 4.0);
+    }
 
     #[test]
     fn a_value_that_swings_both_ways_is_averaged_by_its_size() {
