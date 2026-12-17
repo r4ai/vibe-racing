@@ -840,6 +840,64 @@ fn sessions_can_be_managed() {
          best 1:57.250 | best sectors -- -- -- | ideal -- | ideal by corner --\n",
         "laps without data show what their records tell"
     );
+    // A column more: a lap without data has no figure; a corner the
+    // track does not have is an error.
+    let sheet = stdout(&run(
+        &disc,
+        &["lab", "sheet", "last", "--column", "speed_kmh:min"],
+    ));
+    assert!(
+        sheet.ends_with("速度 最小 (km/h): 1 -- · 2 --\n"),
+        "{sheet}"
+    );
+    let v = json(&run(
+        &disc,
+        &[
+            "lab",
+            "sheet",
+            "last",
+            "--column",
+            "speed_kmh:max",
+            "-f",
+            "json",
+        ],
+    ));
+    assert_eq!(v["columns"][0]["label"], "速度 最大");
+    assert_eq!(v["columns"][0]["laps"][1], serde_json::json!([2, null]));
+    assert_eq!(v["rows"].as_array().map(Vec::len), Some(2));
+    let o = run(
+        &disc,
+        &["lab", "sheet", "last", "--column", "speed_kmh:min@T1"],
+    );
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("コーナー T1 はこのコースにありません"),
+        "{}",
+        stderr(&o)
+    );
+    let o = run(&disc, &["lab", "sheet", "last", "--column", "speed_kmh"]);
+    assert_eq!(o.status.code(), Some(1));
+    // The columns kept in the studio come too, once each; one of a corner
+    // this track lacks is left out.
+    std::fs::write(
+        dir.join("columns.txt"),
+        "# kept\nspeed_kmh:max\nspeed_kmh:min@T1\n",
+    )
+    .unwrap();
+    let sheet = stdout(&run(
+        &disc,
+        &["lab", "sheet", "last", "--column", "speed_kmh:max"],
+    ));
+    assert_eq!(sheet.matches("速度 最大").count(), 1, "{sheet}");
+    assert!(!sheet.contains("T1"), "{sheet}");
+    std::fs::write(dir.join("columns.txt"), "bad\n").unwrap();
+    let o = run(&disc, &["lab", "sheet", "last"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("columns.txt:1: "), "{}", stderr(&o));
+    std::fs::remove_file(dir.join("columns.txt")).unwrap();
+    // No column asked or kept: the sheet as it always is.
+    let v = json(&run(&disc, &["lab", "sheet", "last", "-f", "json"]));
+    assert_eq!(v.get("columns"), None, "{v}");
     let o = run(&disc, &["lab", "stats", "last:1", "--math", "bad"]);
     assert_eq!(o.status.code(), Some(1));
     assert!(
@@ -869,6 +927,49 @@ fn sessions_can_be_managed() {
         "a = 3\n",
         "unchanged"
     );
+    // The driver's notes: added, listed in lap and track order with the
+    // numbers --remove takes, forgotten.
+    assert_eq!(stdout(&run(&disc, &["lab", "notes", "last"])), "no notes\n");
+    let kept = stdout(&run(
+        &disc,
+        &[
+            "lab",
+            "notes",
+            "last",
+            "--add",
+            "3 900 over 出口でリアが出る",
+            "--add",
+            "L2 120m アンダー",
+        ],
+    ));
+    assert_eq!(
+        kept,
+        "1 L2 120 m アンダー\n2 L3 900 m オーバー 出口でリアが出る\n"
+    );
+    let o = run(&disc, &["lab", "notes", "last", "--remove", "3"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("no note 3: there are 2"),
+        "{}",
+        stderr(&o)
+    );
+    let o = run(&disc, &["lab", "notes", "last", "--add", "3 x under"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("距離が数ではありません: x"),
+        "{}",
+        stderr(&o)
+    );
+    let kept = json(&run(
+        &disc,
+        &["lab", "notes", "last", "--remove", "1", "-f", "json"],
+    ));
+    assert_eq!(
+        kept,
+        serde_json::json!([{"lap": 3, "at_m": 900.0, "tag": "over", "text": "出口でリアが出る"}])
+    );
+    let _ = run(&disc, &["lab", "notes", "last", "--remove", "1"]);
+    assert_eq!(stdout(&run(&disc, &["lab", "notes", "last"])), "no notes\n");
     // The dashboard's answers: the catalog, and a check of an answer
     // that knows the kept expressions.
     let catalog = json(&run(&disc, &["lab", "board", "catalog"]));

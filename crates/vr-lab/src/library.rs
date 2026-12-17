@@ -19,9 +19,10 @@ pub struct Entry {
     pub track: Option<String>,
     pub car: Option<String>,
     pub laps: usize,
+    /// The fastest lap that counts for pace ([`crate::sheet::counts`]), as
+    /// the analysis heads it; the game's best where none counts.
     pub best_lap_s: Option<f64>,
-    /// Mean of the laps that were not in the pits, off the track or under
-    /// yellow.
+    /// Mean of the laps that count for pace, the same laps.
     pub clean_lap_s: Option<f64>,
     pub note: Option<String>,
     pub tags: Vec<String>,
@@ -29,6 +30,12 @@ pub struct Entry {
     pub has_lake: bool,
     /// The session's files on disk: record, laps and lake.
     pub bytes: u64,
+    /// The air and the track at the end of the run, °C: runs alike to
+    /// compare.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub air_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_c: Option<f64>,
 }
 
 impl Entry {
@@ -43,14 +50,39 @@ impl Entry {
             track: r.track.clone(),
             car: r.car.clone(),
             laps: r.laps_completed,
-            best_lap_s: r.best_lap_s(),
-            clean_lap_s: r.avg_clean_lap_s(),
+            best_lap_s: best(r),
+            clean_lap_s: clean_mean(r),
             note: r.note.clone(),
             tags: r.tags.clone(),
             has_lake: lake.join("telemetry").is_dir(),
             bytes: size(store, &r.id),
+            air_c: r.weather.as_ref().and_then(|w| w.air_temp_c),
+            track_c: r.weather.as_ref().and_then(|w| w.track_temp_c),
         }
     }
+}
+
+/// The air and the track of a run, `22/31` (°C), `--` for one not told.
+pub fn temps(e: &Entry) -> String {
+    let c = |t: Option<f64>| t.map_or("--".into(), |t| format!("{t:.0}"));
+    format!("{}/{}", c(e.air_c), c(e.track_c))
+}
+
+/// The fastest lap that counts for pace, else the game's best.
+fn best(r: &SessionRecord) -> Option<f64> {
+    crate::race::best_lap(r).or(r.best_lap_s())
+}
+
+/// Mean of the laps that count for pace.
+fn clean_mean(r: &SessionRecord) -> Option<f64> {
+    let t: Vec<f64> = r
+        .laps
+        .iter()
+        .zip(crate::sheet::counts(r))
+        .filter(|(_, c)| *c)
+        .filter_map(|(l, _)| l.time_s)
+        .collect();
+    (!t.is_empty()).then(|| t.iter().sum::<f64>() / t.len() as f64)
 }
 
 /// What a person narrows the library to. Empty fields keep everything.
@@ -151,19 +183,19 @@ pub fn tags(entries: &[Entry]) -> Vec<(String, usize)> {
 /// looks for the record to beat. A session without a track or car has no
 /// pair to be best in.
 pub fn personal_bests(entries: &[Entry]) -> Vec<&str> {
-    let mut best: Vec<((&str, &str), f64, &str)> = Vec::new();
-    for e in entries {
-        let (Some(track), Some(car), Some(t)) = (&e.track, &e.car, e.best_lap_s) else {
-            continue;
-        };
-        let pair = (track.as_str(), car.as_str());
-        match best.iter_mut().find(|(p, _, _)| *p == pair) {
-            Some(b) if t < b.1 => *b = (pair, t, &e.id),
-            Some(_) => {}
-            None => best.push((pair, t, &e.id)),
-        }
-    }
-    best.into_iter().map(|(_, _, id)| id).collect()
+    let timed = || {
+        entries
+            .iter()
+            .filter_map(|e| match (&e.track, &e.car, e.best_lap_s) {
+                (Some(track), Some(car), Some(t)) => Some(((track, car), t, e.id.as_str())),
+                _ => None,
+            })
+    };
+    // Each that no other of its pair beats: a tie holds the record too.
+    timed()
+        .filter(|(pair, t, _)| timed().all(|(p, o, _)| p != *pair || o >= *t))
+        .map(|(_, _, id)| id)
+        .collect()
 }
 
 /// The kind of a session in the words of a Japanese paddock.
@@ -181,6 +213,24 @@ pub fn kind_label(kind: SessionKind) -> &'static str {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_list_reads_the_laps_as_the_analysis_does() {
+        use crate::race::tests::{lap, record};
+        let mut r = record();
+        r.laps = (1..=4).map(|n| lap(n, 90.0 * f64::from(n))).collect();
+        for (l, t) in r.laps.iter_mut().zip([88.0, 91.0, 90.0, 95.0]) {
+            l.time_s = Some(t);
+            (l.pit, l.caution, l.invalid) = (false, false, false);
+        }
+        // Lap 1 is the first: quickest, but not the best, nor in the mean.
+        assert_eq!(best(&r), Some(90.0));
+        assert_eq!(clean_mean(&r), Some(92.0));
+        // Nothing counts: the game's best, and no mean.
+        r.laps.truncate(1);
+        assert_eq!(best(&r), Some(88.0));
+        assert_eq!(clean_mean(&r), None);
+    }
+
     fn entry(id: &str, track: &str, car: &str, tags: &[&str], note: Option<&str>) -> Entry {
         Entry {
             id: id.into(),
@@ -197,7 +247,17 @@ mod tests {
             tags: tags.iter().map(|t| t.to_string()).collect(),
             has_lake: false,
             bytes: 0,
+            air_c: None,
+            track_c: None,
         }
+    }
+
+    #[test]
+    fn a_run_tells_its_air_and_track() {
+        let mut e = entry("a", "spa", "gt3", &[], None);
+        assert_eq!(temps(&e), "--/--");
+        (e.air_c, e.track_c) = (Some(21.6), Some(30.4));
+        assert_eq!(temps(&e), "22/30");
     }
 
     #[test]
@@ -217,7 +277,7 @@ mod tests {
                 ..timed("f", "spa", "gt3", Some(100.0))
             },
         ];
-        assert_eq!(personal_bests(&all), ["b", "d"]);
+        assert_eq!(personal_bests(&all), ["b", "c", "d"], "a tie is a best too");
     }
 
     #[test]

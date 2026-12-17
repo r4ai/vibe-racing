@@ -302,7 +302,7 @@ impl ChassisTracker {
         // One bad lap does not make a tendency.
         let usual = |f: &dyn Fn(&LapSums) -> f64| {
             let v: Vec<f64> = self.done.iter().map(f).collect();
-            crate::strategy::median(&v).unwrap_or_default()
+            crate::util::median(&v).unwrap_or_default()
         };
         let four = |f: &dyn Fn(&LapSums) -> [f64; 4]| Corners {
             lf: usual(&|l| f(l)[0]),

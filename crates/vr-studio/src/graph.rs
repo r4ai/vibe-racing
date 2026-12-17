@@ -22,6 +22,9 @@ pub enum Interaction {
     Pan(f64),
     /// Show the whole lap.
     Reset,
+    /// Take off the strip of this channel (its place in the strips' own
+    /// list of channels): a click on its name.
+    Remove(usize),
 }
 
 /// One strip: a channel of every lap.
@@ -31,7 +34,7 @@ pub struct Strip<'a> {
     pub unit: &'static str,
     /// One series per lap, on the grid; same order as the laps' colors.
     pub series: Vec<&'a [f64]>,
-    /// Fixed bounds (pedals 0–100), else from the visible values.
+    /// Fixed bounds (pedals 0〜100), else from the visible values.
     pub range: Option<(f64, f64)>,
     /// Values hold a step between rows (gear).
     pub stepped: bool,
@@ -50,6 +53,8 @@ pub struct Strip<'a> {
     /// A pedal is on from this value: where each lap puts it on is marked,
     /// with how much later or earlier than the first lap.
     pub onset: Option<f64>,
+    /// Its place in the channels drawn, for a strip that can be taken off.
+    pub channel: Option<usize>,
 }
 
 /// The graph of one view: laps' colors, the grid, the strips.
@@ -65,6 +70,11 @@ pub struct Graph<'a, Message> {
     pub marks: &'a [(String, f64)],
     /// What the driver changed in the car and where, drawn in amber.
     pub events: &'a [(f64, String)],
+    /// The place stepped to (a slide, a change up): shaded, or a line
+    /// when it has no length, with where it stands among its kind.
+    pub focus: Option<(f64, f64, &'a str)>,
+    /// What the driver said and where ([`vr_lab::notes`]).
+    pub notes: Vec<(f64, String)>,
     pub cache: &'a Cache,
     pub on: Box<dyn Fn(Interaction) -> Message + 'a>,
     /// The reference lap's time at each distance of the grid: drawn
@@ -82,6 +92,8 @@ const GAP: f32 = 6.0;
 pub struct State {
     drag: Option<(f32, (f64, f64))>,
     last_click: Option<Instant>,
+    /// The strip whose name the pointer is on, when it can be taken off.
+    over_name: Option<usize>,
 }
 
 /// Where each strip is drawn: the height less the gaps and the distances,
@@ -206,18 +218,36 @@ pub(crate) fn ticks((a, b): (f64, f64)) -> Vec<f64> {
         .collect()
 }
 
+/// The ticks of a strip: a stepped channel (a gear) has whole ones only.
+pub(crate) fn strip_ticks(range: (f64, f64), stepped: bool) -> Vec<f64> {
+    let mut t = ticks(range);
+    if stepped {
+        t.retain(|v| v.fract().abs() < 1e-9);
+    }
+    t
+}
+
 /// A tick with the places its step needs.
 pub(crate) fn tick_text(v: f64, ticks: &[f64]) -> String {
     let step = match ticks {
         [a, b, ..] => (b - a).abs(),
         _ => 1.0,
     };
-    let places = if step >= 1.0 {
-        0
+    // Five figures in thousands, so the column of ticks stays narrow:
+    // `10k`, `7.5k`.
+    let (v, step, k) = if ticks.iter().any(|t| t.abs() >= 10_000.0) {
+        (v / 1000.0, step / 1000.0, "k")
     } else {
-        (-step.log10()).ceil().max(0.0) as usize
+        (v, step, "")
     };
-    format!("{v:.places$}")
+    // As many places as the step has: 2.5 a step reads 7.5, not 8.
+    let places = (0..6)
+        .find(|p| {
+            // Whole to a millionth: counted in millionths, none left over.
+            ((step * 10f64.powi(*p) * 1e6).round() as i64) % 1_000_000 == 0
+        })
+        .unwrap_or(6) as usize;
+    format!("{v:.places$}{k}")
 }
 
 /// A tick of lap times, in seconds, as a lap time: `1:29.6`.
@@ -441,12 +471,22 @@ fn told(v: Option<f64>, base: Option<f64>, stepped: bool) -> String {
 /// `187.4`, `0.62`, `5`: as many places as a number of that size needs.
 pub fn short(v: f64) -> String {
     let a = v.abs();
-    if a >= 100.0 {
-        format!("{v:.0}")
-    } else if a >= 10.0 {
-        format!("{v:.1}")
+    // Nothing is nothing: a pedal off reads 0, not 0.00.
+    if a == 0.0 {
+        "0".into()
     } else {
-        format!("{v:.2}")
+        let t = if a >= 100.0 {
+            format!("{v:.0}")
+        } else if a >= 10.0 {
+            format!("{v:.1}")
+        } else {
+            format!("{v:.2}")
+        };
+        // Rounded to nothing, it has no sign: not -0.00.
+        match t.strip_prefix('-') {
+            Some(u) if u.chars().all(|c| c == '0' || c == '.') => u.to_string(),
+            _ => t,
+        }
     }
 }
 
@@ -483,8 +523,28 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
             return None;
         };
         let inside = cursor.position_in(bounds);
+        // The strip whose name is under the pointer, if it can go.
+        let name_at = |p: Point| {
+            let weights: Vec<f32> = self.strips.iter().map(|s| s.weight).collect();
+            let rects = strips_at(bounds.size(), &weights);
+            (p.x < LEFT)
+                .then(|| {
+                    rects
+                        .iter()
+                        .position(|r| p.y >= r.y && p.y < r.y + r.height)
+                })
+                .flatten()
+                .filter(|k| self.strips[*k].channel.is_some())
+        };
         match e {
             mouse::Event::CursorMoved { .. } => {
+                let over = inside.and_then(name_at);
+                if over != state.over_name {
+                    state.over_name = over;
+                    if state.drag.is_none() {
+                        return Some(canvas::Action::request_redraw());
+                    }
+                }
                 if let (Some((x0, window)), Some(p)) = (state.drag, cursor.position_in(bounds)) {
                     let start = Axis {
                         from: window.0,
@@ -502,6 +562,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
             }
             mouse::Event::CursorLeft => {
                 state.drag = None;
+                state.over_name = None;
                 publish(Interaction::Hover(None))
             }
             mouse::Event::WheelScrolled { delta } => {
@@ -521,6 +582,12 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 let p = inside?;
+                if let Some(c) = name_at(p).and_then(|k| self.strips[k].channel) {
+                    state.over_name = None;
+                    return Some(
+                        canvas::Action::publish((self.on)(Interaction::Remove(c))).and_capture(),
+                    );
+                }
                 let now = Instant::now();
                 if state
                     .last_click
@@ -549,6 +616,8 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
     ) -> mouse::Interaction {
         if state.drag.is_some() {
             mouse::Interaction::Grabbing
+        } else if state.over_name.is_some() {
+            mouse::Interaction::Pointer
         } else if cursor.is_over(bounds) {
             mouse::Interaction::Crosshair
         } else {
@@ -558,7 +627,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
 
     fn draw(
         &self,
-        _state: &State,
+        state: &State,
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
@@ -610,7 +679,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                 self.unit(),
                 Point::new(LEFT - 8.0, size.height - BOTTOM + 4.0),
                 t.muted_foreground,
-                11.0,
+                crate::scale::TICK,
             )));
             // Where each stretch begins.
             for (name, at) in self.marks {
@@ -632,7 +701,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         name.clone(),
                         Point::new(x + 3.0, first.y + 2.0),
                         paint::fade(t.muted_foreground, 0.7),
-                        10.0,
+                        crate::scale::TICK,
                     ));
                 }
             }
@@ -653,9 +722,61 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         what.clone(),
                         Point::new(x + 3.0, first.y + 14.0),
                         amber,
-                        10.0,
+                        crate::scale::TICK,
                     ));
                 }
+            }
+            for (at, what) in &self.notes {
+                if *at < self.window.0 || *at > self.window.1 {
+                    continue;
+                }
+                let x = axis.x(*at);
+                if let (Some(first), Some(last)) = (rects.first(), rects.last()) {
+                    let color = crate::palette::COLD;
+                    frame.stroke(
+                        &Path::line(Point::new(x, first.y), Point::new(x, last.y + last.height)),
+                        paint::dashed(
+                            Stroke::default()
+                                .with_color(paint::fade(color, 0.8))
+                                .with_width(1.0),
+                        ),
+                    );
+                    frame.fill_text(paint::text(
+                        what.clone(),
+                        Point::new(x + 3.0, first.y + 38.0),
+                        color,
+                        crate::scale::TICK,
+                    ));
+                }
+            }
+            if let (Some((from, to, what)), Some(first), Some(last)) =
+                (self.focus, rects.first(), rects.last())
+                && to >= self.window.0
+                && from <= self.window.1
+            {
+                let a = axis.x(from.max(self.window.0));
+                let b = axis.x(to.min(self.window.1));
+                let (top, bottom) = (first.y, last.y + last.height);
+                if b - a >= 2.0 {
+                    frame.fill_rectangle(
+                        Point::new(a, top),
+                        Size::new(b - a, bottom - top),
+                        paint::fade(t.foreground, 0.08),
+                    );
+                } else {
+                    frame.stroke(
+                        &Path::line(Point::new(a, top), Point::new(a, bottom)),
+                        Stroke::default()
+                            .with_color(paint::fade(t.foreground, 0.6))
+                            .with_width(1.0),
+                    );
+                }
+                frame.fill_text(paint::text(
+                    what.to_string(),
+                    Point::new(a + 4.0, top + 26.0),
+                    t.foreground,
+                    crate::scale::TICK,
+                ));
             }
             for ((strip, r), range) in self.strips.iter().zip(&rects).zip(&ranges) {
                 frame.stroke(
@@ -663,7 +784,10 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                     Stroke::default().with_color(t.border).with_width(1.0),
                 );
                 // Round values at the left, with faint lines; zero stronger.
-                let ticks = ticks(*range);
+                let ticks = strip_ticks(*range, strip.stepped);
+                // A label stays inside its strip, clear of the one before:
+                // the edge ticks of two strips would otherwise touch.
+                let mut last_label = f32::NEG_INFINITY;
                 for v in &ticks {
                     let y = y_of(r, *range, *v);
                     let strong = strip.zero && v.abs() < 1e-9;
@@ -677,11 +801,16 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                             })
                             .with_width(1.0),
                     );
+                    let at = y.clamp(r.y + 6.0, (r.y + r.height - 6.0).max(r.y + 6.0));
+                    if (at - last_label).abs() < 11.0 {
+                        continue;
+                    }
+                    last_label = at;
                     frame.fill_text(paint::middle(paint::right(paint::text(
                         tick_text(*v, &ticks),
-                        Point::new(LEFT - 6.0, y),
+                        Point::new(LEFT - 6.0, at),
                         t.muted_foreground,
-                        10.0,
+                        crate::scale::TICK,
                     ))));
                 }
                 // The name at the top left; the values under the cursor go
@@ -691,7 +820,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         strip.label.clone(),
                         Point::new(6.0, r.y + 2.0),
                         t.foreground,
-                        12.0,
+                        crate::scale::NOTE,
                     ),
                     LEFT - 46.0,
                 ));
@@ -700,13 +829,15 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         strip.unit.to_string(),
                         Point::new(6.0, r.y + 17.0),
                         t.muted_foreground,
-                        10.0,
+                        crate::scale::TICK,
                     ));
                 }
                 frame.with_clip(*r, |f| {
-                    // The reference last, on top.
-                    // The reference first and thin, the laps compared over it.
-                    for (k, series) in strip.series.iter().enumerate() {
+                    // The laps compared first, the reference last and thin
+                    // on top: where they run together it still shows.
+                    let n = strip.series.len();
+                    for k in (1..n).chain((n > 0).then_some(0)) {
+                        let series = &strip.series[k];
                         let color = self
                             .colors
                             .get(k + strip.first_color)
@@ -790,7 +921,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                                     Size::new(wide + 4.0, 13.0),
                                     paint::fade(t.background, 0.85),
                                 );
-                                frame.fill_text(paint::text(g, at, color, 10.0));
+                                frame.fill_text(paint::text(g, at, color, crate::scale::TICK));
                             }
                         }
                     }
@@ -817,7 +948,7 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                 tick(u, step),
                 Point::new(x, size.height - BOTTOM + 4.0),
                 t.muted_foreground,
-                11.0,
+                crate::scale::TICK,
             )));
         }
         if let Some(m) = self
@@ -852,7 +983,12 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                         .flatten();
                     let content = told(v, base, strip.stepped);
                     if at_y + 11.0 <= r.y + r.height {
-                        over.fill_text(paint::text(content, Point::new(6.0, at_y), color, 10.0));
+                        over.fill_text(paint::text(
+                            content,
+                            Point::new(6.0, at_y),
+                            color,
+                            crate::scale::TICK,
+                        ));
                     }
                     at_y += 12.0;
                 }
@@ -861,8 +997,26 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                 format!("{} {}", tick(axis.u(m), step / 10.0), self.unit()),
                 Point::new(x, size.height - BOTTOM + 4.0),
                 t.foreground,
-                11.0,
+                crate::scale::TICK,
             )));
+        }
+        // A strip that can go says so by its name: a faint ×, full where
+        // the pointer is (a click there takes it off).
+        for (k, r) in rects.iter().enumerate() {
+            if self.strips[k].channel.is_some() {
+                let hot = state.over_name == Some(k);
+                // Between the name and the axis's numbers, clear of both.
+                over.fill_text(paint::right(paint::text(
+                    "×",
+                    Point::new(LEFT - 40.0, r.y + 1.0),
+                    if hot {
+                        t.foreground
+                    } else {
+                        t.muted_foreground
+                    },
+                    if hot { 16.0 } else { 13.0 },
+                )));
+            }
         }
         vec![traces, over.into_geometry()]
     }
@@ -937,6 +1091,10 @@ mod tests {
         let t = ticks((-0.04, 0.19));
         assert_eq!(t, [0.0, 0.1]);
         assert_eq!(ticks((-0.31, 0.31)), [-0.2, 0.0, 0.2]);
+        // A gear from 5 to 7 is ticked at its gears, not between them.
+        assert_eq!(ticks((5.0, 7.0)), [5.0, 5.5, 6.0, 6.5, 7.0]);
+        assert_eq!(strip_ticks((5.0, 7.0), true), [5.0, 6.0, 7.0]);
+        assert_eq!(strip_ticks((5.0, 7.0), false).len(), 5);
         assert_eq!(tick_text(t[1], &t), "0.1");
         assert_eq!(tick_text(100.0, &[0.0, 50.0]), "100");
     }
@@ -946,6 +1104,13 @@ mod tests {
         assert_eq!(short(187.44), "187");
         assert_eq!(short(-12.34), "-12.3");
         assert_eq!(short(0.623), "0.62");
+        assert_eq!(short(0.0), "0");
+        assert_eq!(short(-0.0), "0");
+        assert_eq!(short(0.004), "0.00");
+        assert_eq!(short(-0.004), "0.00", "no sign on nothing");
+        assert_eq!(short(-0.006), "-0.01");
+        assert_eq!(short(-99.96), "-100.0");
+        assert_eq!(told(Some(0.004), Some(0.008), false), "0.00 +0.00");
     }
 
     #[test]
@@ -1034,6 +1199,7 @@ mod tests {
             share: None,
             weight: 1.0,
             onset: None,
+            channel: None,
         }
     }
 
@@ -1208,6 +1374,13 @@ mod tests {
         assert_eq!(tick_text(2.0, &[1.0]), "2");
         assert_eq!(tick_text(2.0, &[0.0, 1.0]), "2");
         assert_eq!(tick_text(1.5, &[1.0, 1.5]), "1.5");
+        // Engine speed in thousands.
+        let rpm = [7000.0, 8000.0, 9000.0, 10_000.0];
+        assert_eq!(tick_text(10_000.0, &rpm), "10k");
+        assert_eq!(tick_text(7000.0, &rpm), "7k");
+        assert_eq!(tick_text(7500.0, &[7500.0, 10_000.0, 12_500.0]), "7.5k");
+        assert_eq!(tick_text(-10_000.0, &[-10_000.0, 0.0]), "-10k");
+        assert_eq!(tick_text(9000.0, &[8000.0, 9000.0]), "9000");
         assert_eq!(ticks((0.0, 1e9)).len(), 6);
     }
 
@@ -1240,10 +1413,73 @@ mod tests {
     }
 
     #[test]
+    fn a_strip_that_can_go_is_taken_off_by_its_name() {
+        use iced::event::Status::{Captured, Ignored};
+        let cache = Cache::new();
+        let a = [1.0, 2.0];
+        // 300 px high: 274 px for two strips, 137 px each and 6 between.
+        let g = Graph {
+            grid: &[0.0, 1.0],
+            colors: &[],
+            names: &[],
+            strips: vec![
+                strip(vec![&a]),
+                Strip {
+                    channel: Some(3),
+                    ..strip(vec![&a])
+                },
+            ],
+            window: (0.0, 1.0),
+            cursor: None,
+            marks: &[],
+            events: &[],
+            focus: None,
+            notes: Vec::new(),
+            cache: &cache,
+            on: Box::new(Got::I),
+            time: None,
+        };
+        let mut st = State::default();
+        let moved = mouse::Event::CursorMoved {
+            position: Point::ORIGIN,
+        };
+        let press = mouse::Event::ButtonPressed(mouse::Button::Left);
+        assert_eq!(
+            act(&g, &mut st, moved, Point::new(10.0, 143.0)),
+            Some((None, Ignored))
+        );
+        assert_eq!(st.over_name, Some(1));
+        assert_eq!(
+            act(&g, &mut st, moved, Point::new(10.0, 200.0)),
+            None,
+            "the same name"
+        );
+        assert_eq!(
+            act(&g, &mut st, press, Point::new(10.0, 200.0)),
+            Some((Some(Got::I(Interaction::Remove(3))), Captured))
+        );
+        assert_eq!(st.over_name, None);
+        // The first strip stays; past the names, on the plot, too.
+        act(&g, &mut st, moved, Point::new(10.0, 50.0));
+        assert_eq!(st.over_name, None);
+        act(&g, &mut st, moved, Point::new(LEFT, 200.0));
+        assert_eq!(st.over_name, None);
+        act(&g, &mut st, moved, Point::new(10.0, 142.0));
+        assert_eq!(st.over_name, None, "between the strips");
+        act(&g, &mut st, moved, Point::new(10.0, 290.0));
+        assert_eq!(st.over_name, None, "under the strips, on the axis");
+        assert_eq!(
+            act(&g, &mut st, press, Point::new(10.0, 50.0)),
+            Some((None, Captured)),
+            "a drag, as on the plot"
+        );
+    }
+
+    #[test]
     fn the_pointer_hovers_zooms_pans_and_resets() {
         use iced::event::Status::{Captured, Ignored};
         let cache = Cache::new();
-        // 1000 px of plot for 0–1000 m: a metre a pixel.
+        // 1000 px of plot for 0〜1000 m: a metre a pixel.
         let mut g = Graph {
             grid: &[],
             colors: &[],
@@ -1253,6 +1489,8 @@ mod tests {
             cursor: None,
             marks: &[],
             events: &[],
+            focus: None,
+            notes: Vec::new(),
             cache: &cache,
             on: Box::new(Got::I),
             time: None,

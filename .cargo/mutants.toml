@@ -40,6 +40,10 @@ exclude_globs = [
 ]
 
 exclude_re = [
+    # Equivalent: vr-lab's track.rs reads the best lap for a track's corners
+    # once a process; reading it every time teaches the same corners, only
+    # slower.
+    'replace first_time -> bool with true',
     # Caught, but as a hang: stepping back over a token the parser just
     # matched reads it again forever, so the tests time out instead of
     # failing, and a timeout fails the gate.
@@ -246,7 +250,14 @@ exclude_re = [
     # the value under the cursor) are tested; the look is reviewed with the
     # screens example.
     'vr-studio/src/(graph|map|scatter)\.rs:.*(in|replace) <impl canvas::Program<Message> for (Graph|Map|Scatter)<._(, Message)?>>::(draw|mouse_interaction)',
+    # Equivalent: a tick is a whole number or at least a hundredth off one,
+    # never exactly 1e-9 away.
+    'vr-studio/src/graph\.rs:.*replace < with <= in strip_ticks',
     # Equality boundary on a wall-clock wait: a second click exactly 350 ms
     # after the first, to the nanosecond.
     'vr-studio/src/graph\.rs:.*replace < with <= in <impl canvas::Program<Message> for Graph<._, Message>>::update',
+    # Caught as a timeout, which the job counts as a failure: with the
+    # synthetic race's step doing nothing its clock never moves, so every
+    # test that drives a race to the flag runs forever.
+    'vr-replay/src/synth\.rs:.*replace SynthSource::step with \(\)',
 ]

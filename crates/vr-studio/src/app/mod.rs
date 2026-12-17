@@ -5,12 +5,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::palette;
+use crate::scale;
 use iced::widget::canvas::{self, Cache};
-use iced::widget::{Space, container, row, text};
+use iced::widget::{Space, container, pane_grid, row, text};
 use iced::{Center, Color, Element, Fill, Task, Theme};
 use shadcn_iced::button::{self, Variant};
 use shadcn_iced::prelude::*;
-use shadcn_iced::{badge, font, style};
+use shadcn_iced::{badge, font};
 use tokio::sync::mpsc::UnboundedSender;
 use vr_agent::agent::{AgentCmd, AgentEvent, ToolState, Turn};
 use vr_engine::SessionRecord;
@@ -30,10 +31,18 @@ use crate::map::{self, Map};
 
 mod ai;
 mod board;
+mod colors;
 mod corners;
+mod dash;
+mod export;
+mod find;
+mod import;
+mod notes;
 mod view;
+mod window;
 
 pub use corners::*;
+pub use import::*;
 
 pub use board::{LapPanel, PanelId};
 
@@ -44,6 +53,9 @@ pub struct Key {
     pub lap: i32,
 }
 
+/// Seconds a stretch loses or gains at which the map paints it fullest.
+pub const LOSS_FULL_S: f64 = 0.05;
+
 /// A lap in the list of the open session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LapRow {
@@ -51,6 +63,9 @@ pub struct LapRow {
     pub time_s: Option<f64>,
     pub pit: bool,
     pub invalid: bool,
+    /// Counts for pace ([`vr_lab::sheet::counts`]): the best is of these.
+    pub clean: bool,
+    pub first: bool,
 }
 
 /// Channels shown together, the way an engineer looks at one thing.
@@ -128,6 +143,8 @@ pub enum Panel {
 /// What the middle of the studio shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
+    /// Panels of the whole run at a glance, laid out by the user and the AI.
+    Board,
     /// Channels against the distance.
     Graphs,
     /// Every lap on one line.
@@ -149,15 +166,29 @@ pub enum Ai {
     #[default]
     Closed,
     /// A column on the right, beside whatever tab is open: questions and
-    /// answers as a conversation, the analysis still in view.
+    /// answers as a conversation, the analysis still in view. Its panels
+    /// go on the dashboard.
     Side,
-    /// The answers' board over the middle, laid out in two columns.
-    Full,
 }
 
 /// The id of the box the questions are typed in, focused when the AI
 /// opens.
 pub const AI_INPUT: &str = "ai-input";
+/// The scroll of the list of laps.
+pub const LAP_LIST: &str = "laps";
+
+/// How far down the list of laps to scroll, as a share of the way, for
+/// the first lap compared to show: a row `i` of `n` is in view at
+/// `i / (n - 1)` whatever the height of the list. `None` with no lap of
+/// the list compared.
+pub fn lap_list_at(laps: &[LapRow], picked: &[i32]) -> Option<f32> {
+    let i = laps.iter().position(|l| picked.contains(&l.lap))?;
+    let last = laps.len().checked_sub(1).filter(|n| *n > 0)?;
+    Some(i as f32 / last as f32)
+}
+
+/// The id of the box to go anywhere by name.
+pub const FIND_INPUT: &str = "find-input";
 
 impl Mode {
     /// The modes about the laps compared, with the lap list and the map
@@ -171,7 +202,8 @@ impl Mode {
         matches!(self, Mode::Graphs | Mode::Scatter)
     }
 
-    pub const ALL: [Mode; 6] = [
+    pub const ALL: [Mode; 7] = [
+        Mode::Board,
         Mode::Graphs,
         Mode::Sheet,
         Mode::Scatter,
@@ -182,12 +214,181 @@ impl Mode {
 
     pub fn label(self) -> &'static str {
         match self {
+            Mode::Board => "ダッシュボード",
             Mode::Graphs => "グラフ",
             Mode::Sheet => "ランシート",
             Mode::Scatter => "散布図",
             Mode::Brakes => "コーナー",
             Mode::Race => "レース",
             Mode::Setup => "セットアップ",
+        }
+    }
+}
+
+/// What the chart of the run sheet draws over the laps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Plot {
+    #[default]
+    Time,
+    MinSpeed,
+    TopSpeed,
+    Fuel,
+    FullThrottle,
+    Tyres,
+    Pressures,
+    /// Metres the wheels locked or spun, all kinds.
+    Slides,
+    /// A column added to the sheet ([`App::columns`]), by its place.
+    Column(usize),
+}
+
+impl Plot {
+    pub const ALL: [Plot; 8] = [
+        Plot::Time,
+        Plot::MinSpeed,
+        Plot::TopSpeed,
+        Plot::Fuel,
+        Plot::FullThrottle,
+        Plot::Tyres,
+        Plot::Pressures,
+        Plot::Slides,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Plot::Time => "タイム",
+            Plot::MinSpeed => "最低速度",
+            Plot::TopSpeed => "最高速度",
+            Plot::Fuel => "消費",
+            Plot::FullThrottle => "全開",
+            Plot::Tyres => "タイヤ温度",
+            Plot::Pressures => "空気圧",
+            Plot::Slides => "滑り",
+            Plot::Column(_) => "列",
+        }
+    }
+
+    pub fn unit(self) -> &'static str {
+        match self {
+            Plot::Time => "",
+            Plot::MinSpeed | Plot::TopSpeed => "km/h",
+            Plot::Fuel => "L",
+            Plot::FullThrottle => "%",
+            Plot::Tyres => "°C",
+            Plot::Pressures => "kPa",
+            Plot::Slides => "m",
+            Plot::Column(_) => "",
+        }
+    }
+
+    /// The figure of a lap, for one line (the tyres draw a line a wheel:
+    /// `wheel` picks one).
+    pub fn of(self, r: &vr_lab::sheet::SheetRow, wheel: usize) -> Option<f64> {
+        match self {
+            Plot::Time => r.time_s,
+            Plot::MinSpeed => r.min_kmh,
+            Plot::TopSpeed => r.top_kmh,
+            Plot::Fuel => r.fuel_l,
+            Plot::FullThrottle => r.full_throttle.map(|f| f * 100.0),
+            Plot::Tyres => r.tyres_c.map(|t| t[wheel.min(3)]),
+            Plot::Pressures => r.pressures_kpa.map(|p| p[wheel.min(3)]),
+            Plot::Slides => r.slides_m.map(|m| m.iter().sum()),
+            // Read off the column's own figures, not the row.
+            Plot::Column(_) => None,
+        }
+    }
+
+    /// A line a wheel, not one for the lap.
+    pub fn by_wheel(self) -> bool {
+        matches!(self, Plot::Tyres | Plot::Pressures)
+    }
+
+    /// The window to be in, shaded behind the lines: the hot pressure of
+    /// a slick.
+    pub fn window(self) -> Option<(f64, f64)> {
+        (self == Plot::Pressures).then_some(vr_lab::tyres::TARGET_KPA)
+    }
+}
+
+/// A column of the run sheet being picked: a channel, what is read of
+/// it, and over which corner (the whole lap for none).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ColumnDraft {
+    pub channel: Option<String>,
+    pub stat: vr_lab::report::Stat,
+    pub corner: Option<String>,
+}
+
+impl ColumnDraft {
+    /// The column, once a channel is picked.
+    pub fn column(&self) -> Option<vr_lab::report::Column> {
+        Some(vr_lab::report::Column {
+            channel: self.channel.clone()?,
+            stat: self.stat,
+            corner: self.corner.clone(),
+        })
+    }
+}
+
+/// What the map of the graphs is colored by: the time lost in each
+/// stretch, or a channel of the reference lap along it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Paint {
+    #[default]
+    Loss,
+    Speed,
+    Throttle,
+    Brake,
+    Gear,
+    /// Where the wheels lock on the brake or the rears spin on the throttle.
+    Slip,
+}
+
+impl Paint {
+    pub const ALL: [Paint; 6] = [
+        Paint::Loss,
+        Paint::Speed,
+        Paint::Throttle,
+        Paint::Brake,
+        Paint::Gear,
+        Paint::Slip,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Paint::Loss => "ロス",
+            Paint::Speed => "速度",
+            Paint::Throttle => "アクセル",
+            Paint::Brake => "ブレーキ",
+            Paint::Gear => "ギア",
+            Paint::Slip => "滑り",
+        }
+    }
+
+    /// The channel and its fixed ends, if any (pedals 0〜100).
+    pub fn channel(self) -> Option<(&'static str, Option<(f64, f64)>)> {
+        match self {
+            Paint::Loss | Paint::Slip => None,
+            Paint::Speed => Some(("speed_kmh", None)),
+            Paint::Throttle => Some(("throttle_pct", Some((0.0, 100.0)))),
+            Paint::Brake => Some(("brake_pct", Some((0.0, 100.0)))),
+            Paint::Gear => Some(("gear", None)),
+        }
+    }
+
+    /// The channels the paint reads, besides the speed and the pedals the
+    /// graphs always load: the slides need each wheel's speed and the yaw.
+    pub fn needs(self) -> &'static [&'static str] {
+        match self {
+            Paint::Loss | Paint::Speed | Paint::Throttle | Paint::Brake => &[],
+            Paint::Gear => &["gear"],
+            Paint::Slip => &[
+                "lf_speed_kmh",
+                "rf_speed_kmh",
+                "lr_speed_kmh",
+                "rr_speed_kmh",
+                "yaw_dps",
+            ],
         }
     }
 }
@@ -202,16 +403,20 @@ pub enum Pair {
     /// Deceleration against brake pressure, braking only: how much of the
     /// pedal turns into slowing down, and where the tyres stop giving more.
     Braking,
+    /// Revs against speed, a color a gear: each gear a line of its ratio,
+    /// its top where the driver changes up and its foot where it lands.
+    Gearing,
 }
 
 impl Pair {
-    pub const ALL: [Pair; 3] = [Pair::Grip, Pair::Steering, Pair::Braking];
+    pub const ALL: [Pair; 4] = [Pair::Grip, Pair::Steering, Pair::Braking, Pair::Gearing];
 
     pub fn label(self) -> &'static str {
         match self {
             Pair::Grip => "G-G",
             Pair::Steering => "速度と舵角",
             Pair::Braking => "ブレーキと減速G",
+            Pair::Gearing => "速度と回転数",
         }
     }
 
@@ -221,6 +426,7 @@ impl Pair {
             Pair::Grip => ("lat_g", "long_g"),
             Pair::Steering => ("speed_kmh", "steer_deg"),
             Pair::Braking => ("brake_pct", "long_g"),
+            Pair::Gearing => ("speed_kmh", "rpm"),
         }
     }
 
@@ -235,6 +441,56 @@ impl Pair {
     }
 }
 
+/// A note being written: what it is about, and the words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoteDraft {
+    pub tag: vr_lab::notes::Tag,
+    pub text: String,
+}
+
+/// Metres either side of a note shown on the graphs.
+const NOTE_AROUND: f64 = 100.0;
+
+/// The stretch of the lap a place is in: the last whose start is not
+/// past it.
+pub fn stretch_at(marks: &[(String, f64)], at: f64) -> Option<&str> {
+    marks
+        .iter()
+        .take_while(|(_, from)| *from <= at)
+        .last()
+        .map(|(n, _)| n.as_str())
+}
+
+/// How long a tab of the report is given to be drawn before its picture.
+const REPORT_SETTLE_MS: u64 = 300;
+
+/// The tabs of the debrief report, in its order.
+pub const REPORT_TABS: [Mode; 5] = [
+    Mode::Board,
+    Mode::Sheet,
+    Mode::Brakes,
+    Mode::Race,
+    Mode::Setup,
+];
+
+/// A report being taken, a tab at a time.
+#[derive(Debug, Clone)]
+pub struct Report {
+    pub back: Mode,
+    pub left: Vec<Mode>,
+    pub pages: Vec<iced::window::Screenshot>,
+}
+
+/// A place stepped to on the graphs: a slide or a change up of the laps
+/// shown then, with where it stands among its kind.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Focus {
+    pub keys: Vec<Key>,
+    pub from: f64,
+    pub to: f64,
+    pub label: String,
+}
+
 /// What is drawn: the laps on one distance and what follows from them.
 #[derive(Debug, Clone)]
 pub struct View {
@@ -247,6 +503,8 @@ pub struct View {
     pub line: map::Line,
     pub length: f64,
     pub names: Vec<String>,
+    /// Each lap's color, the same as on the board.
+    pub colors: Vec<iced::Color>,
     /// Where each named corner begins, for the graphs.
     pub marks: Vec<(String, f64)>,
     /// The middle of each named corner, for the map.
@@ -271,6 +529,9 @@ pub struct View {
     pub tyres: Vec<vr_lab::tyres::LapTyres>,
     /// Ride heights, the floor and the dampers over the laps shown.
     pub platform: Option<vr_lab::platform::Platform>,
+    /// The changes up of the first lap compared (else the reference)
+    /// against the reference's, and where the next gear pulls harder.
+    pub gearing: Option<vr_lab::shift::Shifts>,
 }
 
 #[derive(Debug, Clone)]
@@ -300,6 +561,17 @@ pub enum Message {
     /// Pointing on the brake plot: seconds from the brake point.
     BrakeGraph(Interaction),
     Sheet(String, Result<Box<Sheet>, String>),
+    /// The laps of a session kept as traces: where each gear pulls.
+    Traces(String, Arc<Vec<vr_engine::LapTrace>>),
+    /// The column being picked for the run sheet; `None` closes the picker.
+    ColumnDraft(Option<ColumnDraft>),
+    /// Adds the column picked to the run sheet.
+    AddColumn,
+    RemoveColumn(usize),
+    /// A column read off the laps of a session's sheet.
+    ColumnValues(String, Result<Box<vr_lab::report::Values>, String>),
+    /// Every corner of a session's sheet over its counted laps.
+    Spreads(String, Vec<vr_lab::report::CornerSpread>),
     MathInput(String),
     AddMath,
     RemoveMath(String),
@@ -312,13 +584,40 @@ pub enum Message {
     /// Keeps the reference lap when another session of the track opens,
     /// or lets it go.
     Pin(bool),
+    /// The best counted lap of another run of the car on the track as
+    /// the reference, beside the laps of this run shown.
+    ReferenceFrom(String),
+    /// Another lap of the run the reference is from.
+    ReferenceLap(i32),
+    /// The car of the race to compare the player's laps with, by number;
+    /// `None` lets it go.
+    Rival(Option<String>),
     /// Lists the stretches by time lost, or round the lap.
     ByLoss(bool),
+    /// What the map of the graphs is colored by.
+    Paint(Paint),
+    /// What the run sheet's chart draws.
+    Plot(Plot),
+    /// The run sheet a column a corner, not a sector.
+    CornerColumns(bool),
+    /// The corners of the run sheet as time lost to their best.
+    CornerGaps(bool),
+    /// The corner tab's traces over the metres of the track, not the time
+    /// from each lap's own brake point or pickup.
+    CornerAlong(bool),
+    /// The corners of the run sheet alone, entry to exit.
+    CornerAlone(bool),
     /// Graphs against the reference lap's time, not distance.
     TimeAxis(bool),
     Nav(Nav),
     /// The last run of the same car on the same track, for the setup.
     Previous(String, Option<Box<SessionRecord>>),
+    /// The run sheet of that run, for the session open.
+    PreviousSheet(String, Option<Box<Sheet>>),
+    /// The other runs of the car on the track, for this session.
+    RunsLike(String, Vec<SessionRecord>),
+    /// The setup tab compares with this run.
+    CompareWith(String),
     CoachInput(String),
     /// Opens the AI beside the analysis or over it, or puts it away.
     Ai(Ai),
@@ -327,6 +626,61 @@ pub enum Message {
     /// Shows these laps through this stretch in the graphs, with some of
     /// the way in and out: a corner of an answer's table.
     ShowStretch(Vec<Key>, (f64, f64)),
+    /// A lap's slides on the graphs and the map, zoomed on a stretch.
+    ShowSlides(Vec<Key>, (f64, f64)),
+    /// The laps shown, as CSV beside the sessions.
+    ExportCsv,
+    /// The whole session as a MoTeC log, for i2.
+    ExportLd,
+    ExportedLd(Result<std::path::PathBuf, String>),
+    /// A file held over the window, or taken away again.
+    Hover(bool),
+    /// A file dropped on the window, to keep as sessions.
+    Import(std::path::PathBuf),
+    /// The sessions kept from a file, and what to say of it.
+    Imported(std::path::PathBuf, Result<Taken, String>),
+    /// What was said of a file taken in, put away.
+    Notice(Option<String>),
+    /// The corners read off the track opened to name, or put away.
+    CornersOpen(bool),
+    /// A corner's name as it is being written.
+    CornerName(usize, String),
+    /// Keeps the names written for the corners read off the track.
+    CornersName,
+    /// Joins a corner read off the track with the one after it.
+    CornerJoin(usize),
+    /// The corner whose line the pointer is over in the editor, shown on
+    /// the graphs and the map.
+    CornerHover(Option<usize>),
+    /// Takes a corner read off the track out: not one.
+    CornerDrop(usize),
+    /// Reads the corners off the run's best lap again: asked first
+    /// (`false`), as the names and joins go; then done (`true`).
+    CornersAgain(bool),
+    /// The corners as they now are, or why they did not change.
+    CornersChanged(Result<(), String>),
+    /// A note opened to write, or put away.
+    NoteOpen(bool),
+    NoteTag(vr_lab::notes::Tag),
+    NoteText(String),
+    /// Keeps the note written, on the reference lap at the cursor.
+    NoteAdd,
+    NoteRemove(usize),
+    /// Keeps a thing to try next run with the open session
+    /// ([`vr_lab::targets`]).
+    KeepTarget(String),
+    /// How the brake point and the lowest speed moved at each follow-up's
+    /// corner: the session, the run compared with, a follow-up each.
+    Moves(String, String, Vec<Option<String>>),
+    DropTarget(usize),
+    /// The graphs on where a note was said.
+    ShowNote(usize),
+    /// Shows the next place the reference lap slides this way (a kind of
+    /// [`crate::map::SLIDES`]), round to the first after the last.
+    NextSlide(usize),
+    /// Shows in the graphs the next place the lap read in the setup tab
+    /// changes up from this gear, with the run up to it.
+    NextChange(i8),
     /// Shows these laps in the brake tab, at the stop for this corner.
     ShowStop(Vec<Key>, Option<String>),
     /// Opens or folds an earlier answer beside the analysis.
@@ -340,11 +694,26 @@ pub enum Message {
     BoardAction(String, String),
     /// Takes a surface off the board.
     ClosePanel(String),
-    /// Puts a surface first on the board.
-    RaisePanel(String),
     /// Puts the board back as it was before the last change.
     UndoBoard,
-    ShowLog(bool),
+    /// A panel of the dashboard picked up, moved or let go.
+    DashDrag(pane_grid::DragEvent),
+    /// A border between panels of the dashboard dragged.
+    DashResize(pane_grid::ResizeEvent),
+    /// Puts a ready-made panel on the dashboard.
+    AddPanel(vr_lab::board::Ready),
+    /// Opens (with what is typed) or closes the box to go anywhere by name.
+    Find(Option<String>),
+    /// Takes a picture of the window, to save as a PNG.
+    Snap,
+    /// The picture taken, saved.
+    Snapped(iced::window::Screenshot),
+    /// A picture of each tab of the debrief, as the pages of one PDF.
+    Report,
+    /// A page of the report taken.
+    ReportPage(iced::window::Screenshot),
+    /// Goes to the hit of the box at this place, the first on Enter.
+    FindGo(usize),
     /// Asks this question (an example on the empty board).
     AskThis(String),
     /// The board kept for a session, read when it opens.
@@ -371,6 +740,8 @@ pub enum Nav {
     Mode(Mode),
     /// Opens the AI beside the analysis, ready to type.
     Ai,
+    /// Opens the box to go anywhere by name (Ctrl+K).
+    Find,
 }
 
 /// Metres the cursor moves on an arrow, and with Shift.
@@ -408,6 +779,12 @@ impl Nav {
 fn key_pressed(e: iced::keyboard::Event) -> Option<Message> {
     match e {
         iced::keyboard::Event::KeyPressed { key, modifiers, .. } => {
+            if modifiers.command() && key.as_ref() == iced::keyboard::Key::Character("k") {
+                return Some(Message::Nav(Nav::Find));
+            }
+            if modifiers.command() && key.as_ref() == iced::keyboard::Key::Character("s") {
+                return Some(Message::Snap);
+            }
             Nav::of(&key, modifiers.shift()).map(Message::Nav)
         }
         _ => None,
@@ -441,8 +818,6 @@ pub struct Coach {
     pub input: String,
     /// What the coach would be told now is shown above the conversation.
     pub show_brief: bool,
-    /// The conversation is shown beside the board.
-    pub show_log: bool,
     /// The dashboard the answers build.
     pub board: vr_lab::board::Board,
     /// The answer coming in, as written, and how many of its messages are
@@ -485,8 +860,12 @@ pub struct App {
     tracks: HashMap<String, Option<String>>,
     channels: Vec<String>,
     preset: Option<Preset>,
+    /// The set last picked, to go back to once strips came off.
+    last_preset: Preset,
     view: Option<View>,
     window: (f64, f64),
+    /// The place last stepped to on the graphs, for the laps then shown.
+    focus: Option<Focus>,
     cursor: Option<f64>,
     graph_cache: Cache,
     map_cache: Cache,
@@ -511,15 +890,82 @@ pub struct App {
     math: Vec<Definition>,
     math_input: String,
     coach: Coach,
+    colors: colors::Colors,
     /// The last run of the open session's car on its track.
     previous: Option<SessionRecord>,
+    /// The run sheet of the previous run: each corner's best then.
+    pub previous_sheet: Option<Box<Sheet>>,
+    /// The other runs of the car on the track, newest first: what the
+    /// setup tab can compare with ([`vr_lab::race::runs_like`]).
+    pub runs_like: Vec<SessionRecord>,
+    /// The run compared with by default: the last before with a setup.
+    pub default_previous: Option<String>,
+    /// The open session's laps as traces, once read: what the shifts
+    /// are read against.
+    traces: Option<(String, Arc<Vec<vr_engine::LapTrace>>)>,
     /// A reference lap kept across sessions of its track.
     pinned: Option<Key>,
     /// The stretches by time lost instead of round the lap.
     pub by_loss: bool,
+    pub paint: Paint,
+    pub plot: Plot,
+    pub corner_columns: bool,
+    pub corner_gaps: bool,
+    pub corner_along: bool,
+    pub corner_alone: bool,
+    /// Columns added to the run sheet, kept from session to session.
+    pub columns: Vec<vr_lab::report::Column>,
+    /// Their figures for the sheet open, in the order of `columns`.
+    pub column_values: Vec<vr_lab::report::Values>,
+    /// The column being picked; `None` when the picker is closed.
+    pub column_draft: Option<ColumnDraft>,
+    /// Each corner of the sheet open over its counted laps
+    /// ([`vr_lab::report::corner_spread`]), read after the sheet.
+    pub spreads: Vec<vr_lab::report::CornerSpread>,
+    /// What the driver said about the open session ([`vr_lab::notes`]).
+    pub notes: Vec<vr_lab::notes::Note>,
+    /// A note being written, at the cursor of the graphs.
+    pub note_draft: Option<NoteDraft>,
+    /// The names of the corners read off the track, as being written.
+    pub corner_draft: Option<Vec<String>>,
+    /// Whether reading the corners again was pressed once: the next press
+    /// does it.
+    pub corners_asked: bool,
+    /// The lap the corners read off the open run's track came from.
+    pub corners_from: Option<vr_lab::track::ReadOff>,
+    /// The corner pointed at in the editor ([`Message::CornerHover`]).
+    pub corner_hover: Option<usize>,
+    /// What is set to try after the open session ([`vr_lab::targets`]).
+    pub targets: Vec<String>,
+    /// What was set after the run compared with: read against this one.
+    pub previous_targets: Vec<String>,
+    /// What the driver said in the run compared with.
+    pub previous_notes: Vec<vr_lab::notes::Note>,
+    /// The car of the race the laps are compared with, by number.
+    pub rival: Option<String>,
+    /// The follow-ups measured against a run ([`Message::Moves`]).
+    moves: Option<(String, Vec<Option<String>>)>,
     pub time_axis: bool,
     /// Where the AI is shown.
     pub ai: Ai,
+    /// The dashboard's panels as the pane grid holds them: the board's
+    /// layout, made again when that changes.
+    pub dash: Option<pane_grid::State<String>>,
+    /// What is typed in the box to go anywhere by name, while it is open.
+    pub find: Option<String>,
+    /// The last picture of the screen saved, to say where it went.
+    saved: Option<std::path::PathBuf>,
+    /// A file held over the window, or one being taken in.
+    drop: Option<Dropping>,
+    /// The files dropped that are being taken in, and the sessions kept
+    /// from those done: the first is opened once all are in.
+    taking: Vec<std::path::PathBuf>,
+    taken: Vec<String>,
+    /// What came in from the files dropped last.
+    notice: Option<String>,
+    /// The report being taken: the tab to come back to, the tabs left
+    /// and the pages so far.
+    pub report: Option<Report>,
     pub screen: Screen,
     pub order: Order,
     /// The lap list and the side panel (map, stretches) shown.
@@ -543,8 +989,8 @@ pub fn context_line(names: &[String], window: Option<(f64, f64)>, name: Option<&
     };
     match window {
         Some((a, b)) => match name {
-            Some(n) => format!("{laps} · {n} {a:.0}–{b:.0} m"),
-            None => format!("{laps} · {a:.0}–{b:.0} m"),
+            Some(n) => format!("{laps} · {n} {a:.0}〜{b:.0} m"),
+            None => format!("{laps} · {a:.0}〜{b:.0} m"),
         },
         None => format!("{laps} · 1 周全体"),
     }
@@ -552,6 +998,16 @@ pub fn context_line(names: &[String], window: Option<(f64, f64)>, name: Option<&
 
 /// Metres shown either side of a stretch picked: some of the way in and
 /// out of it.
+/// Metres shown before a change up (the pull in the gear) and after it.
+const CHANGE_BEFORE: f64 = 80.0;
+const CHANGE_AFTER: f64 = 40.0;
+
+/// A stretch with its margins either side.
+fn around((from, to): (f64, f64)) -> (f64, f64) {
+    let pad = margin(to - from);
+    (from - pad, to + pad)
+}
+
 fn margin(length: f64) -> f64 {
     (length * 0.15).max(20.0)
 }
@@ -574,8 +1030,8 @@ pub fn stretch_named<'a>(
 /// what to try.
 pub fn about_window(name: Option<&str>, (a, b): (f64, f64)) -> String {
     let at = match name {
-        Some(n) => format!("{n}（{a:.0}–{b:.0} m）"),
-        None => format!("{a:.0}–{b:.0} m の区間"),
+        Some(n) => format!("{n}（{a:.0}〜{b:.0} m）"),
+        None => format!("{a:.0}〜{b:.0} m の区間"),
     };
     format!("{at}で、基準の周との差はどこから来ている？次の走行で試すことは？")
 }
@@ -600,7 +1056,7 @@ pub fn load_lap(store: &SessionStore, key: &Key) -> Result<Arc<LapData>, String>
 }
 
 pub fn previous(store: &SessionStore, r: &SessionRecord) -> Option<Box<SessionRecord>> {
-    vr_lab::race::previous(store, r).map(Box::new)
+    vr_lab::race::last_run(store, r).map(Box::new)
 }
 
 pub fn load_sheet(store: &SessionStore, id: &str) -> Result<Box<Sheet>, String> {
@@ -615,11 +1071,226 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 impl App {
+    /// Shows corner `k` of the sheet in the graphs: `lap` over the clean
+    /// lap fastest there; the corner alone (entry to exit) with `alone`,
+    /// else from the exit before. `None` while no lap's length is known.
+    pub(super) fn corner_stretch(
+        &self,
+        s: &Sheet,
+        lap: i32,
+        k: usize,
+        alone: bool,
+    ) -> Option<Message> {
+        let length = self
+            .data
+            .iter()
+            .find(|(key, _)| key.session == s.session)
+            .map(|(_, d)| d.length_m)?;
+        let (from, to) = if alone {
+            *s.bend_spans.get(k)?
+        } else {
+            let from = *s.corner_starts.get(k)?;
+            (from, s.corner_starts.get(k + 1).copied().unwrap_or(1.0))
+        };
+        let part = |r: &vr_lab::sheet::SheetRow| {
+            if alone {
+                r.bends.clone()
+            } else {
+                r.corners.clone()
+            }
+        };
+        let best = if alone {
+            &s.best_bends
+        } else {
+            &s.best_corners
+        };
+        let best = best.get(k).copied().flatten();
+        let fastest = s
+            .rows
+            .iter()
+            .find(|r| r.clean && best.is_some() && part(r).get(k).copied().flatten() == best)
+            .map(|r| r.lap);
+        let key = |lap| Key {
+            session: s.session.clone(),
+            lap,
+        };
+        let mut keys: Vec<Key> = fastest.into_iter().map(key).collect();
+        if fastest != Some(lap) {
+            keys.push(key(lap));
+        }
+        Some(Message::ShowStretch(keys, (from * length, to * length)))
+    }
+
+    /// The note written, kept on the first lap shown of this session, at
+    /// the cursor or else the middle of the window.
+    /// The corners of the open run's track when they were read off its
+    /// laps (none written in the program): the ones the driver may name.
+    pub fn read_corners(&self) -> Option<&'static [vr_engine::tracks::Bend]> {
+        let track = self.record.as_ref()?.track.as_deref()?;
+        let length = self.view.as_ref()?.length;
+        vr_engine::tracks::read_off(track, length)
+            .then(|| vr_engine::tracks::bends(track, length))
+            .flatten()
+    }
+
+    /// The corner pointed at in the open editor.
+    pub fn corner_pointed(&self) -> Option<&'static vr_engine::tracks::Bend> {
+        self.corner_draft.as_ref()?;
+        self.read_corners()?.get(self.corner_hover?)
+    }
+
+    /// The lap of the open run the corners are read again off: the
+    /// reference of the graphs when it is one of the run's, else none (its
+    /// best).
+    pub fn corners_lap(&self) -> Option<i32> {
+        let id = &self.record.as_ref()?.id;
+        self.picked
+            .first()
+            .filter(|k| k.session == *id)
+            .map(|k| k.lap)
+    }
+
+    /// Makes `edits` to the corners read off the open run's track.
+    fn change_corners(&self, edits: &[vr_lab::track::Edit]) -> Result<(), String> {
+        let track = self.record.as_ref().and_then(|r| r.track.as_deref());
+        let (Some(track), Some(v)) = (track, &self.view) else {
+            return Ok(());
+        };
+        vr_lab::track::change(&self.store, track, v.length, edits).map(|_| ())
+    }
+
+    /// A lap as the screen names it: `L5` in this run; in another, the
+    /// run by when it began (`前回` for the last), `12/11 14:40 L3`.
+    pub fn lap_label(&self, k: &Key) -> String {
+        if self.record.as_ref().is_some_and(|r| r.id == k.session) {
+            return format!("L{}", k.lap);
+        }
+        if self.default_previous.as_deref() == Some(k.session.as_str()) {
+            return format!("前回 L{}", k.lap);
+        }
+        match self.runs_like.iter().find(|o| o.id == k.session) {
+            Some(o) => format!("{} L{}", view::short_time(o.started_ms), k.lap),
+            None => format!("{} L{}", &k.session[..8.min(k.session.len())], k.lap),
+        }
+    }
+
+    /// The player's laps against the car picked in the race.
+    pub fn rival_pace(&self) -> Option<vr_lab::race::Rival> {
+        vr_lab::race::rival(self.record.as_ref()?, self.rival.as_deref()?)
+    }
+
+    /// The laps shown as the screen names them; this run's as 今回 L3
+    /// when a lap of another run is beside them.
+    pub fn lap_names(&self, keys: &[Key]) -> Vec<String> {
+        let mine = |k: &Key| self.record.as_ref().is_some_and(|r| r.id == k.session);
+        let mixed = keys.iter().any(|k| !mine(k));
+        keys.iter()
+            .map(|k| {
+                if mixed && mine(k) {
+                    format!("今回 L{}", k.lap)
+                } else {
+                    self.lap_label(k)
+                }
+            })
+            .collect()
+    }
+
+    /// What the run compared with is called: 前回 for the last before,
+    /// else when it began (`12/10 14:40`).
+    pub fn versus(&self) -> String {
+        match (&self.previous, &self.default_previous) {
+            (Some(p), Some(d)) if p.id != *d => view::short_time(p.started_ms),
+            _ => "前回".into(),
+        }
+    }
+
+    /// The run compared with and this one, a line a figure
+    /// ([`vr_lab::outing::lines`]); empty until both sheets are read.
+    pub fn outing_lines(&self) -> Vec<vr_lab::outing::Line> {
+        let (Some(r), Some(now), Some(before)) = (&self.record, &self.sheet, &self.previous_sheet)
+        else {
+            return Vec::new();
+        };
+        if now.session != r.id {
+            return Vec::new();
+        }
+        let runs = [vr_lab::outing::outing(before), vr_lab::outing::outing(now)];
+        vr_lab::outing::lines(&runs, &[])
+    }
+
+    /// A press on a lap's slides on the sheet: that lap alone, its slides
+    /// painted, on the corner it slid most in.
+    pub(super) fn slide_stretch(&self, s: &Sheet, lap: i32) -> Option<Message> {
+        let (k, _) = s.rows.iter().find(|r| r.lap == lap)?.slid_most?;
+        let length = self
+            .data
+            .iter()
+            .find(|(key, _)| key.session == s.session)
+            .map(|(_, d)| d.length_m)?;
+        let from = *s.corner_starts.get(k)?;
+        let to = s.corner_starts.get(k + 1).copied().unwrap_or(1.0);
+        let key = Key {
+            session: s.session.clone(),
+            lap,
+        };
+        Some(Message::ShowSlides(vec![key], (from * length, to * length)))
+    }
+
+    /// Reads every corner of the sheet open over its counted laps, off the
+    /// interface's thread, each lap loaded once.
+    fn read_spreads(&self) -> Task<Message> {
+        let Some(sheet) = self.sheet.clone() else {
+            return Task::none();
+        };
+        let store = self.store.clone();
+        Task::perform(
+            blocking(move || {
+                let names: Vec<&str> = sheet.corner_names.iter().map(String::as_str).collect();
+                let spreads = vr_lab::report::spreads(&store, &sheet, &names);
+                (sheet.session, spreads)
+            }),
+            |(id, s)| Message::Spreads(id, s),
+        )
+    }
+
+    /// Reads a column off the laps of the sheet open, off the interface's
+    /// thread.
+    fn read_column(&self, c: vr_lab::report::Column) -> Task<Message> {
+        let Some(sheet) = self.sheet.clone() else {
+            return Task::none();
+        };
+        let store = self.store.clone();
+        Task::perform(
+            blocking(move || {
+                let v = vr_lab::report::column(&store, &sheet, &c)
+                    .map(Box::new)
+                    .map_err(err);
+                (sheet.session, v)
+            }),
+            |(id, v)| Message::ColumnValues(id, v),
+        )
+    }
+
+    /// The best of the session open among the laps that count for pace:
+    /// the header, the lap list and the run sheet agree.
+    pub fn best_s(&self) -> Option<f64> {
+        self.laps
+            .iter()
+            .filter(|l| l.clean)
+            .filter_map(|l| l.time_s)
+            .min_by(f64::total_cmp)
+    }
+
     pub fn new(store: SessionStore) -> Self {
         // The expressions kept from before, drawn as they were left.
         let (math, error) = match vr_lab::math::load(store.dir()) {
             Ok(m) => (m, None),
             Err(e) => (Vec::new(), Some(format!("数式: {e}"))),
+        };
+        // The columns added to the run sheet before, read again.
+        let (columns, error) = match vr_lab::report::load(store.dir()) {
+            Ok(c) => (c, error),
+            Err(e) => (Vec::new(), error.or(Some(format!("ランシートの列: {e}")))),
         };
         let channels = vr_lab::channels::DEFAULT
             .iter()
@@ -640,8 +1311,10 @@ impl App {
             tracks: HashMap::new(),
             channels,
             preset,
+            last_preset: Preset::Driver,
             view: None,
             window: (0.0, 1.0),
+            focus: None,
             cursor: None,
             graph_cache: Cache::new(),
             map_cache: Cache::new(),
@@ -655,17 +1328,51 @@ impl App {
             gaps_cache: Cache::new(),
             error,
             tag_input: String::new(),
-            mode: Mode::Graphs,
+            mode: Mode::Board,
             pair: Pair::Grip,
             sheet: None,
             math,
             math_input: String::new(),
             coach: Coach::default(),
+            colors: colors::Colors::default(),
             previous: None,
+            previous_sheet: None,
+            runs_like: Vec::new(),
+            default_previous: None,
+            traces: None,
             pinned: None,
             by_loss: true,
+            paint: Paint::default(),
+            plot: Plot::default(),
+            corner_columns: false,
+            corner_gaps: false,
+            corner_along: false,
+            corner_alone: false,
+            columns,
+            column_values: Vec::new(),
+            spreads: Vec::new(),
+            column_draft: None,
+            notes: Vec::new(),
+            note_draft: None,
+            corner_draft: None,
+            corners_asked: false,
+            corners_from: None,
+            corner_hover: None,
+            targets: Vec::new(),
+            previous_targets: Vec::new(),
+            previous_notes: Vec::new(),
+            rival: None,
+            moves: None,
             time_axis: false,
             ai: Ai::Closed,
+            dash: None,
+            find: None,
+            saved: None,
+            drop: None,
+            taking: Vec::new(),
+            taken: Vec::new(),
+            notice: None,
+            report: None,
             screen: Screen::Library,
             order: Order::Newest,
             panels: (true, true),
@@ -725,6 +1432,29 @@ impl App {
         self.loading.iter().cloned().collect()
     }
 
+    /// Scrolls the list of laps to the first lap compared of this run.
+    fn reveal_laps(&self) -> Task<Message> {
+        let Some(r) = &self.record else {
+            return Task::none();
+        };
+        let picked: Vec<i32> = self
+            .picked
+            .iter()
+            .filter(|k| k.session == r.id)
+            .map(|k| k.lap)
+            .collect();
+        match lap_list_at(&self.laps, &picked) {
+            Some(y) => iced::widget::operation::snap_to(
+                LAP_LIST,
+                iced::widget::scrollable::RelativeOffset {
+                    x: None,
+                    y: Some(y),
+                },
+            ),
+            None => Task::none(),
+        }
+    }
+
     fn load(&mut self, key: Key) -> Task<Message> {
         if self.data.contains_key(&key) || !self.loading.insert(key.clone()) {
             return Task::none();
@@ -740,6 +1470,55 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.step(message);
+        self.recolor();
+        self.sync_dash();
+        task
+    }
+
+    /// Gives each lap compared on screen its color: the tab's first, then
+    /// the board's in its panels' order. The loss map's run of laps is not
+    /// a pick, so it takes none.
+    fn recolor(&mut self) {
+        let mut ids: Vec<&PanelId> = self.coach.panels.keys().collect();
+        ids.sort();
+        let views = std::iter::once(&self.picked).chain(
+            ids.into_iter()
+                .map(|id| &self.coach.panels[id])
+                .filter(|p| !matches!(p.node, vr_lab::board::Node::LossMap { .. }))
+                .map(|p| &p.keys),
+        );
+        let mut shown: Vec<Key> = Vec::new();
+        for k in views.flat_map(|keys| keys.iter().skip(1)) {
+            if !shown.contains(k) {
+                shown.push(k.clone());
+            }
+        }
+        self.colors.assign(&shown);
+        if let Some(v) = self.view.as_mut() {
+            let c = self.colors.of(&v.keys);
+            if c != v.colors {
+                v.colors = c;
+                for cache in [
+                    &self.graph_cache,
+                    &self.scatter_cache,
+                    &self.brake_cache,
+                    &self.exit_cache,
+                ] {
+                    cache.clear();
+                }
+            }
+        }
+        for p in self.coach.panels.values_mut() {
+            let c = self.colors.of(&p.keys);
+            if c != p.colors {
+                p.colors = c;
+                p.cache.clear();
+            }
+        }
+    }
+
+    fn step(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Library(Ok(entries)) => {
                 let first = entries.first().map(|e| e.id.clone());
@@ -776,21 +1555,29 @@ impl App {
                 self.laps = r
                     .laps
                     .iter()
-                    .map(|l| LapRow {
+                    .zip(vr_lab::sheet::counts(&r))
+                    .enumerate()
+                    .map(|(k, (l, clean))| LapRow {
                         lap: l.lap,
                         time_s: l.time_s,
                         pit: l.pit,
                         invalid: l.invalid,
+                        clean,
+                        first: k == 0,
                     })
                     .collect();
                 self.tracks.insert(r.id.clone(), r.track.clone());
                 // The best lap against the next best: where the time is.
-                let mut clean: Vec<&vr_engine::LapRecord> =
-                    r.laps.iter().filter(|l| l.is_clean()).collect();
+                // A short run with fewer than two laps that count fills
+                // up with its fastest other timed laps.
+                let mut clean: Vec<&LapRow> =
+                    self.laps.iter().filter(|l| l.time_s.is_some()).collect();
                 clean.sort_by(|a, b| {
-                    a.time_s
-                        .unwrap_or(f64::MAX)
-                        .total_cmp(&b.time_s.unwrap_or(f64::MAX))
+                    b.clean.cmp(&a.clean).then(
+                        a.time_s
+                            .unwrap_or(f64::MAX)
+                            .total_cmp(&b.time_s.unwrap_or(f64::MAX)),
+                    )
                 });
                 self.picked = clean
                     .iter()
@@ -810,6 +1597,13 @@ impl App {
                     self.picked.insert(0, p.clone());
                 }
                 let id = r.id.clone();
+                self.notes = self.load_notes(&id);
+                self.note_draft = None;
+                self.targets = self.load_targets(&id);
+                self.previous_targets.clear();
+                self.previous_notes.clear();
+                self.rival = None;
+                self.moves = None;
                 self.record = Some(*r);
                 self.gaps_cache.clear();
                 // Each session has its own board.
@@ -820,7 +1614,11 @@ impl App {
                 self.view = None;
                 self.cursor = None;
                 self.sheet = None;
+                self.traces = None;
                 self.previous = None;
+                self.previous_sheet = None;
+                self.runs_like.clear();
+                self.default_previous = None;
                 let mut tasks: Vec<Task<Message>> = self
                     .picked
                     .clone()
@@ -837,6 +1635,14 @@ impl App {
                     }),
                     |(id, b)| Message::BoardKept(id, b),
                 ));
+                let (pool_store, pool_id) = (store.clone(), id.clone());
+                tasks.push(Task::perform(
+                    blocking(move || {
+                        let t = vr_lab::shift::pool(&pool_store, &pool_id);
+                        (pool_id, Arc::new(t))
+                    }),
+                    |(id, t)| Message::Traces(id, t),
+                ));
                 tasks.push(Task::perform(
                     blocking(move || {
                         let s = load_sheet(&store, &id);
@@ -846,11 +1652,18 @@ impl App {
                 ));
                 if let Some(r) = self.record.clone() {
                     let store = self.store.clone();
+                    let like = r.clone();
                     tasks.push(Task::perform(
                         blocking(move || (r.id.clone(), previous(&store, &r))),
                         |(id, p)| Message::Previous(id, p),
                     ));
+                    let store = self.store.clone();
+                    tasks.push(Task::perform(
+                        blocking(move || (like.id.clone(), vr_lab::race::runs_like(&store, &like))),
+                        |(id, runs)| Message::RunsLike(id, runs),
+                    ));
                 }
+                tasks.push(self.reveal_laps());
                 self.rebuild();
                 return Task::batch(tasks);
             }
@@ -921,7 +1734,7 @@ impl App {
                 Interaction::Hover(m) => {
                     self.cursor = m;
                     // The answers beside the graphs point at the same place.
-                    if let (Some(m), Ai::Side) = (m, self.ai) {
+                    if let (Some(m), Ai::Side, false) = (m, self.ai, self.mode == Mode::Board) {
                         for p in self.coach.panels.values_mut() {
                             if m >= p.window.0 && m <= p.window.1 {
                                 p.cursor = Some(m);
@@ -932,6 +1745,16 @@ impl App {
                 Interaction::Zoom { at, factor } => self.zoom(at, factor),
                 Interaction::Pan(dm) => self.pan(dm),
                 Interaction::Reset => self.reset(),
+                Interaction::Remove(k) => {
+                    if let Some(key) = self.channels.get(k).cloned() {
+                        let math = self.math.iter().any(|m| m.name == key);
+                        return self.update(if math {
+                            Message::RemoveMath(key)
+                        } else {
+                            Message::RemoveChannel(key)
+                        });
+                    }
+                }
             },
             Message::Pick(m) => {
                 self.cursor = Some(m);
@@ -959,6 +1782,7 @@ impl App {
             }
             Message::Preset(p) => {
                 self.preset = Some(p);
+                self.last_preset = p;
                 self.channels = p.channels().iter().map(|s| s.to_string()).collect();
                 self.rebuild();
             }
@@ -994,11 +1818,8 @@ impl App {
             Message::Tagged(Err(e)) => self.error = Some(e),
             Message::Mode(m) => {
                 self.mode = m;
-                // A tab is a look at the analysis: the board steps aside
-                // for it and stays at hand.
-                if self.ai == Ai::Full {
-                    self.ai = Ai::Side;
-                }
+                // The list is drawn anew on the graphs and corner tabs.
+                return self.reveal_laps();
             }
             Message::Ai(a) => {
                 self.ai = a;
@@ -1007,9 +1828,168 @@ impl App {
                 }
             }
             Message::OpenInGraphs(surface) => return self.open_in_graphs(&surface),
+            Message::NextSlide(kind) => self.next_slide(kind),
+            Message::NextChange(gear) => return self.next_change(gear),
             Message::ShowStretch(keys, (a, b)) => {
                 let pad = margin(b - a);
                 return self.show_in_graphs(keys, (a - pad, b + pad));
+            }
+            Message::CornerHover(k) => {
+                if self.corner_hover != k {
+                    self.corner_hover = k;
+                    self.graph_cache.clear();
+                    self.map_cache.clear();
+                }
+            }
+            Message::CornersOpen(on) => {
+                self.corners_asked = false;
+                self.corner_hover = None;
+                self.corner_draft = on
+                    .then(|| self.read_corners())
+                    .flatten()
+                    .map(|b| b.iter().map(|b| b.name.to_string()).collect());
+            }
+            Message::CornerName(k, name) => {
+                if let Some(n) = self.corner_draft.as_mut().and_then(|d| d.get_mut(k)) {
+                    *n = name;
+                }
+            }
+            Message::CornersName => {
+                let (Some(draft), Some(bends)) = (&self.corner_draft, self.read_corners()) else {
+                    return Task::none();
+                };
+                let edits: Vec<vr_lab::track::Edit> = bends
+                    .iter()
+                    .zip(draft)
+                    .filter(|(b, n)| b.name != n.trim())
+                    .map(|(b, n)| vr_lab::track::Edit::Name(b.name.into(), n.trim().into()))
+                    .collect();
+                let done = self.change_corners(&edits);
+                if done.is_ok() {
+                    self.corner_draft = None;
+                }
+                return self.update(Message::CornersChanged(done));
+            }
+            Message::CornerJoin(k) => {
+                let Some(bends) = self.read_corners() else {
+                    return Task::none();
+                };
+                let (Some(a), Some(b)) = (bends.get(k), bends.get(k + 1)) else {
+                    return Task::none();
+                };
+                let edit = vr_lab::track::Edit::Merge(a.name.into(), b.name.into());
+                let done = self.change_corners(&[edit]);
+                let now = self.read_corners().and_then(|b| b.get(k)).map(|b| b.name);
+                if let (Ok(()), Some(d), Some(now)) = (&done, &mut self.corner_draft, now) {
+                    // The names being written stay; the joined one goes,
+                    // and an untouched name becomes the joined one's.
+                    if d[k] == a.name {
+                        d[k] = now.to_string();
+                    }
+                    d.remove(k + 1);
+                }
+                return self.update(Message::CornersChanged(done));
+            }
+            Message::CornersAgain(false) => self.corners_asked = true,
+            Message::CornersAgain(true) => {
+                let Some(r) = self.record.clone() else {
+                    return Task::none();
+                };
+                self.corner_draft = None;
+                self.corners_asked = false;
+                let store = self.store.clone();
+                let lap = self.corners_lap();
+                return Task::perform(
+                    blocking(move || vr_lab::track::again(&store, &r, lap).map(|_| ())),
+                    Message::CornersChanged,
+                );
+            }
+            Message::CornerDrop(k) => {
+                let Some(b) = self.read_corners().and_then(|b| b.get(k)) else {
+                    return Task::none();
+                };
+                let done = self.change_corners(&[vr_lab::track::Edit::Drop(b.name.into())]);
+                if let (Ok(()), Some(d)) = (&done, &mut self.corner_draft) {
+                    d.remove(k);
+                }
+                return self.update(Message::CornersChanged(done));
+            }
+            Message::CornersChanged(Err(e)) => self.error = Some(e),
+            Message::CornersChanged(Ok(())) => {
+                // Every stretch and the sheet's corners are cut anew.
+                self.gaps_cache.clear();
+                self.rebuild();
+                let Some(id) = self.record.as_ref().map(|r| r.id.clone()) else {
+                    return Task::none();
+                };
+                let store = self.store.clone();
+                return Task::perform(
+                    blocking(move || {
+                        let s = load_sheet(&store, &id);
+                        (id, s)
+                    }),
+                    |(id, s)| Message::Sheet(id, s),
+                );
+            }
+            Message::NoteOpen(on) => {
+                self.note_draft = on.then(|| NoteDraft {
+                    tag: vr_lab::notes::Tag::Under,
+                    text: String::new(),
+                });
+            }
+            Message::NoteTag(tag) => {
+                if let Some(d) = &mut self.note_draft {
+                    d.tag = tag;
+                }
+            }
+            Message::NoteText(t) => {
+                if let Some(d) = &mut self.note_draft {
+                    d.text = t;
+                }
+            }
+            Message::NoteAdd => self.add_note(),
+            Message::NoteRemove(k) => {
+                if k < self.notes.len() {
+                    self.notes.remove(k);
+                    self.keep_notes();
+                }
+            }
+            Message::KeepTarget(t) => {
+                let t = t.trim().to_string();
+                if !t.is_empty() && !self.targets.contains(&t) {
+                    self.targets.push(t);
+                    self.keep_targets();
+                }
+            }
+            Message::DropTarget(k) => {
+                if k < self.targets.len() {
+                    self.targets.remove(k);
+                    self.keep_targets();
+                }
+            }
+            Message::ShowNote(k) => {
+                let (Some(n), Some(r)) = (self.notes.get(k), &self.record) else {
+                    return Task::none();
+                };
+                let key = Key {
+                    session: r.id.clone(),
+                    lap: n.lap,
+                };
+                let (at, around) = (n.at_m, (n.at_m - NOTE_AROUND, n.at_m + NOTE_AROUND));
+                let shown = self.view.as_ref().is_some_and(|v| v.keys.contains(&key));
+                let task = if shown && self.mode == Mode::Graphs {
+                    self.set_window(around.0, around.1);
+                    Task::none()
+                } else {
+                    self.show_in_graphs(vec![key], around)
+                };
+                self.cursor = Some(at);
+                return task;
+            }
+            Message::ShowSlides(keys, at) => {
+                self.paint = Paint::Slip;
+                self.map_cache.clear();
+                return self.show_in_graphs(keys, around(at));
             }
             Message::ShowStop(keys, corner) => {
                 if keys.is_empty() {
@@ -1038,13 +2018,100 @@ impl App {
                 self.pair = p;
                 self.rebuild();
             }
+            Message::Traces(id, t) => {
+                if self.record.as_ref().is_some_and(|r| r.id == id) {
+                    self.traces = Some((id, t));
+                    self.rebuild();
+                    // Shifts panels read the laps again with the session's.
+                    self.coach
+                        .panels
+                        .retain(|_, p| !matches!(p.node, vr_lab::board::Node::Shifts { .. }));
+                    return self.refresh_panels();
+                }
+            }
             Message::Sheet(id, result) => {
                 if self.record.as_ref().is_some_and(|r| r.id == id) {
                     match result {
                         Ok(s) => {
                             self.sheet = Some(*s);
                             self.trend_cache.clear();
+                            // The columns added, read again off this
+                            // session's laps; a corner this track does
+                            // not have is left out here, kept for the next.
+                            self.column_values.clear();
+                            let here = |c: &vr_lab::report::Column| {
+                                self.sheet.as_ref().is_some_and(|s| {
+                                    vr_lab::report::range(s, c.corner.as_deref()).is_some()
+                                })
+                            };
+                            let mut tasks: Vec<_> = self
+                                .columns
+                                .clone()
+                                .into_iter()
+                                .filter(here)
+                                .map(|c| self.read_column(c))
+                                .collect();
+                            tasks.push(self.measure_targets());
+                            self.spreads.clear();
+                            tasks.push(self.read_spreads());
+                            return Task::batch(tasks);
                         }
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+            }
+            Message::Spreads(id, spreads) => {
+                if self.sheet.as_ref().is_some_and(|s| s.session == id) {
+                    self.spreads = spreads;
+                }
+            }
+            Message::ColumnDraft(d) => self.column_draft = d,
+            Message::AddColumn => {
+                let Some(d) = self.column_draft.take() else {
+                    return Task::none();
+                };
+                let Some(c) = d.column() else {
+                    self.column_draft = Some(d);
+                    return Task::none();
+                };
+                if !self.columns.contains(&c) {
+                    self.columns.push(c.clone());
+                    self.keep_columns();
+                    return self.read_column(c);
+                }
+            }
+            Message::RemoveColumn(k) => {
+                if k < self.columns.len() {
+                    // The chart of that column goes back to the times; one
+                    // after it keeps its column.
+                    self.plot = match self.plot {
+                        Plot::Column(j) => match j.cmp(&k) {
+                            std::cmp::Ordering::Equal => Plot::Time,
+                            std::cmp::Ordering::Greater => Plot::Column(j - 1),
+                            std::cmp::Ordering::Less => Plot::Column(j),
+                        },
+                        p => p,
+                    };
+                    self.trend_cache.clear();
+                    let c = self.columns.remove(k);
+                    self.column_values.retain(|v| v.column != c);
+                    self.keep_columns();
+                }
+            }
+            Message::ColumnValues(id, result) => {
+                if self.sheet.as_ref().is_some_and(|s| s.session == id) {
+                    match result {
+                        Ok(v) if self.columns.contains(&v.column) => {
+                            self.column_values.retain(|o| o.column != v.column);
+                            self.column_values.push(*v);
+                            let order = |v: &vr_lab::report::Values| {
+                                self.columns.iter().position(|c| *c == v.column)
+                            };
+                            let mut values = std::mem::take(&mut self.column_values);
+                            values.sort_by_key(order);
+                            self.column_values = values;
+                        }
+                        Ok(_) => {}
                         Err(e) => self.error = Some(e),
                     }
                 }
@@ -1072,11 +2139,39 @@ impl App {
                 self.rebuild();
             }
             Message::ByLoss(on) => self.by_loss = on,
+            Message::CornerColumns(on) => self.corner_columns = on,
+            Message::CornerGaps(on) => self.corner_gaps = on,
+            Message::CornerAlong(on) => {
+                // The cursor was read on the other axis.
+                self.corner_along = on;
+                self.brake_cursor = None;
+                self.brake_cache.clear();
+                self.exit_cache.clear();
+            }
+            Message::CornerAlone(on) => self.corner_alone = on,
+            Message::Plot(p) => {
+                self.plot = p;
+                self.trend_cache.clear();
+            }
+            Message::Paint(p) => {
+                self.paint = p;
+                self.map_cache.clear();
+                // Load what it reads, where the graphs do not show it.
+                if p.needs()
+                    .iter()
+                    .any(|c| !self.channels.iter().any(|s| s == c))
+                {
+                    self.rebuild();
+                }
+            }
             Message::TimeAxis(on) => {
                 self.time_axis = on;
                 self.graph_cache.clear();
             }
             Message::ShowBrief(on) => self.coach.show_brief = on,
+            // Escape closes the box before it shows the whole lap.
+            Message::Nav(Nav::Reset) if self.find.is_some() => self.find = None,
+            Message::Nav(Nav::Find) => return self.update(Message::Find(Some(String::new()))),
             Message::Nav(nav) => return self.nav(nav),
             Message::Pin(on) => {
                 self.pinned = if on {
@@ -1092,9 +2187,98 @@ impl App {
                     self.rebuild();
                 }
             }
+            Message::Rival(number) => self.rival = number,
+            Message::ReferenceFrom(other) => {
+                let (Some(r), Some(o)) = (
+                    self.record.as_ref(),
+                    self.runs_like.iter().find(|o| o.id == other),
+                ) else {
+                    return Task::none();
+                };
+                let Some((lap, _)) = vr_lab::race::best_counted(o) else {
+                    return Task::none();
+                };
+                let id = r.id.clone();
+                // This run's laps shown stay; none, its best.
+                let mut keys = vec![Key {
+                    session: other,
+                    lap,
+                }];
+                keys.extend(self.picked.iter().filter(|k| k.session == id).cloned());
+                if keys.len() == 1 {
+                    let best =
+                        vr_lab::board::best(self.laps.iter().map(|l| (l.lap, l.time_s, l.clean)));
+                    keys.extend(best.map(|lap| Key { session: id, lap }));
+                }
+                let window = self.window;
+                return self.show_in_graphs(keys, window);
+            }
+            Message::ReferenceLap(lap) => {
+                let mine = self.record.as_ref().map(|r| r.id.clone());
+                let mut keys = self.picked.clone();
+                match keys.first_mut() {
+                    Some(k) if Some(&k.session) != mine.as_ref() => k.lap = lap,
+                    _ => return Task::none(),
+                }
+                let window = self.window;
+                return self.show_in_graphs(keys, window);
+            }
+            Message::RunsLike(id, runs) => {
+                if self.record.as_ref().is_some_and(|r| r.id == id) {
+                    // Their track known, a lap of one names its corners.
+                    for o in &runs {
+                        self.tracks.entry(o.id.clone()).or_insert(o.track.clone());
+                    }
+                    self.runs_like = runs;
+                }
+            }
+            Message::CompareWith(other) => {
+                let (Some(r), Some(p)) = (
+                    self.record.as_ref(),
+                    self.runs_like.iter().find(|o| o.id == other),
+                ) else {
+                    return Task::none();
+                };
+                let id = r.id.clone();
+                self.previous = Some(p.clone());
+                self.previous_sheet = None;
+                self.previous_targets = self.load_targets(&other);
+                self.previous_notes = self.load_notes(&other);
+                let store = self.store.clone();
+                return Task::perform(
+                    blocking(move || load_sheet(&store, &other).ok()),
+                    move |s| Message::PreviousSheet(id.clone(), s),
+                );
+            }
             Message::Previous(id, p) => {
                 if self.record.as_ref().is_some_and(|r| r.id == id) {
                     self.previous = p.map(|b| *b);
+                    self.default_previous = self.previous.as_ref().map(|p| p.id.clone());
+                    (self.previous_targets, self.previous_notes) = match &self.default_previous {
+                        Some(p) => {
+                            let p = p.clone();
+                            (self.load_targets(&p), self.load_notes(&p))
+                        }
+                        None => (Vec::new(), Vec::new()),
+                    };
+                    if let Some(before) = self.previous.as_ref().map(|p| p.id.clone()) {
+                        let store = self.store.clone();
+                        return Task::perform(
+                            blocking(move || load_sheet(&store, &before).ok()),
+                            move |s| Message::PreviousSheet(id.clone(), s),
+                        );
+                    }
+                }
+            }
+            Message::PreviousSheet(id, s) => {
+                if self.record.as_ref().is_some_and(|r| r.id == id) {
+                    self.previous_sheet = s;
+                    return self.measure_targets();
+                }
+            }
+            Message::Moves(id, before, moves) => {
+                if self.record.as_ref().is_some_and(|r| r.id == id) {
+                    self.moves = Some((before, moves));
                 }
             }
             Message::CoachInput(t) => self.coach.input = t,
@@ -1110,8 +2294,31 @@ impl App {
                 for (_, p) in self.coach.panels.iter_mut().filter(|(k, _)| k.0 == id.0) {
                     p.interact(i);
                 }
+                // On the dashboard every panel points at the same place on
+                // the lap, as one worksheet of a logger's software does.
+                if let (Interaction::Hover(Some(m)), Mode::Board) = (i, self.mode) {
+                    for (_, p) in self.coach.panels.iter_mut().filter(|(k, _)| k.0 != id.0) {
+                        if m >= p.window.0 && m <= p.window.1 {
+                            p.cursor = Some(m);
+                        }
+                    }
+                }
+                // And looks at the same stretch: a zoom, pan or reset of one
+                // panel's lap moves every panel's with it.
+                let moved = matches!(
+                    i,
+                    Interaction::Zoom { .. } | Interaction::Pan(_) | Interaction::Reset
+                );
+                let window = self.coach.panels.get(&id).map(|p| p.window);
+                if let (true, Mode::Board, Some((a, b))) = (moved, self.mode, window) {
+                    for (_, p) in self.coach.panels.iter_mut().filter(|(k, _)| k.0 != id.0) {
+                        p.set_window(a, b);
+                    }
+                }
                 // Beside the graphs, the graphs follow the answer's cursor.
-                if let (Interaction::Hover(Some(m)), Ai::Side, Some(_)) = (i, self.ai, &self.view) {
+                if let (Interaction::Hover(Some(m)), Ai::Side, Some(_), false) =
+                    (i, self.ai, &self.view, self.mode == Mode::Board)
+                {
                     self.cursor = Some(m.clamp(0.0, self.length()));
                 }
             }
@@ -1121,17 +2328,52 @@ impl App {
                     return Task::none();
                 }
                 self.remember();
-                self.coach.board.surfaces.retain(|s| s.id != surface);
+                let _ = self.coach.board.apply(vr_lab::board::Envelope {
+                    version: vr_lab::board::VERSION.into(),
+                    message: vr_lab::board::Msg::DeleteSurface(vr_lab::board::DeleteSurface {
+                        surface_id: surface,
+                    }),
+                });
                 self.keep_board();
                 return self.refresh_panels();
             }
-            Message::RaisePanel(surface) => {
-                let b = &self.coach.board.surfaces;
-                if let Some(i) = b.iter().position(|s| s.id == surface).filter(|i| *i > 0) {
-                    self.remember();
-                    let s = self.coach.board.surfaces.remove(i);
-                    self.coach.board.surfaces.insert(0, s);
-                    self.keep_board();
+            Message::DashDrag(e) => return self.dash_drag(e),
+            Message::DashResize(e) => self.dash_resize(e),
+            Message::AddPanel(r) => return self.add_panel(r),
+            Message::Snap => {
+                return iced::window::latest()
+                    .and_then(iced::window::screenshot)
+                    .map(Message::Snapped);
+            }
+            Message::ExportCsv => self.export_csv(),
+            Message::ExportLd => return self.export_ld(),
+            Message::ExportedLd(done) => match done {
+                Ok(path) => self.saved = Some(path),
+                Err(e) => self.error = Some(e),
+            },
+            Message::Notice(n) => self.notice = n,
+            Message::Hover(over) => self.drop = over.then_some(Dropping::Over),
+            Message::Import(path) => return self.take(path),
+            Message::Imported(path, done) => return self.taken_in(path, done),
+            Message::Report => return self.start_report(),
+            Message::ReportPage(shot) => {
+                if let Some(r) = &mut self.report {
+                    r.pages.push(shot);
+                }
+                return self.report_next();
+            }
+            Message::Snapped(shot) => self.keep_shot(shot),
+            Message::Find(q) => {
+                let open = self.find.is_none() && q.is_some();
+                self.find = q;
+                if open {
+                    return iced::widget::operation::focus(FIND_INPUT);
+                }
+            }
+            Message::FindGo(i) => {
+                let q = self.find.clone().unwrap_or_default();
+                if let Some(h) = self.hits(&q).into_iter().nth(i) {
+                    return self.go(h.go);
                 }
             }
             Message::UndoBoard => {
@@ -1144,10 +2386,14 @@ impl App {
                     return self.refresh_panels();
                 }
             }
-            Message::ShowLog(on) => self.coach.show_log = on,
             Message::BoardKept(id, board) => {
                 if self.record.as_ref().is_some_and(|r| r.id == id) {
-                    self.coach.board = board;
+                    // Nothing kept: the run at a glance to start from.
+                    self.coach.board = if board.surfaces.is_empty() {
+                        vr_lab::board::starter()
+                    } else {
+                        board
+                    };
                     self.coach.panels.clear();
                     return self.refresh_panels();
                 }
@@ -1183,11 +2429,11 @@ impl App {
     }
 
     /// The setup of the open session against the last run's.
-    pub fn setup_rows(&self) -> Vec<vr_lab::race::SetupRow> {
+    pub fn setup_rows(&self) -> Vec<vr_lab::setup::SetupRow> {
         let Some(now) = self.record.as_ref().and_then(|r| r.setup.as_ref()) else {
             return Vec::new();
         };
-        vr_lab::race::setup_rows(now, self.previous.as_ref().and_then(|p| p.setup.as_ref()))
+        vr_lab::setup::setup_rows(now, self.previous.as_ref().and_then(|p| p.setup.as_ref()))
     }
 
     /// The stretches in the order listed: round the lap, or by what the
@@ -1221,11 +2467,7 @@ impl App {
 
     /// What the analysis shows, by name: the tab, or the AI's board.
     pub fn screen_name(&self) -> &'static str {
-        if self.ai == Ai::Full {
-            "AI のボード"
-        } else {
-            self.mode.label()
-        }
+        self.mode.label()
     }
 
     /// Whether the window shows less than the whole lap. A window within 2 %
@@ -1241,13 +2483,12 @@ impl App {
         self.window.1 - self.window.0 < self.length() * 0.98
     }
 
-    fn set_window(&mut self, a: f64, b: f64) {
-        let len = self.length();
-        let span = (b - a).clamp(20.0, len);
-        let a = a.clamp(0.0, (len - span).max(0.0));
-        self.window = (a, a + span);
-        self.graph_cache.clear();
-        self.scatter_cache.clear();
+    /// Keeps the columns of the run sheet for the next start and for
+    /// `vr lab sheet`.
+    fn keep_columns(&mut self) {
+        if let Err(e) = vr_lab::report::save(self.store.dir(), &self.columns) {
+            self.error = Some(format!("ランシートの列を保存できません: {e}"));
+        }
     }
 
     /// Keeps the expressions for the next start and for `vr lab`.
@@ -1255,155 +2496,6 @@ impl App {
         if let Err(e) = vr_lab::math::save(self.store.dir(), &self.math) {
             self.error = Some(format!("数式を保存できません: {e}"));
         }
-    }
-
-    fn nav(&mut self, nav: Nav) -> Task<Message> {
-        let (a, b) = self.window;
-        let at = self.cursor.unwrap_or((a + b) / 2.0);
-        match nav {
-            Nav::Step(dm) => {
-                let m = (at + dm).clamp(0.0, self.length());
-                self.cursor = Some(m);
-                // Out past either edge, the window follows by as much.
-                self.pan((m - a).min(0.0) + (m - b).max(0.0));
-                self.graph_cache.clear();
-            }
-            Nav::Zoom(f) => self.zoom(at, f),
-            Nav::Reset => self.reset(),
-            Nav::Mode(m) => return self.update(Message::Mode(m)),
-            Nav::Ai => {
-                let to = if self.ai == Ai::Closed {
-                    Ai::Side
-                } else {
-                    self.ai
-                };
-                return self.update(Message::Ai(to));
-            }
-            Nav::Stretch(d) => {
-                let Some(v) = &self.view else {
-                    return Task::none();
-                };
-                let now = v
-                    .rows
-                    .iter()
-                    .position(|r| at < r.segment.to_m)
-                    .unwrap_or(v.rows.len().saturating_sub(1));
-                let Some(i) = now.checked_add_signed(d as isize) else {
-                    return Task::none();
-                };
-                if let Some(r) = v.rows.get(i) {
-                    self.cursor = Some((r.segment.from_m + r.segment.to_m) / 2.0);
-                    return self.update(Message::Segment(i));
-                }
-            }
-        }
-        Task::none()
-    }
-
-    fn zoom(&mut self, at: f64, factor: f64) {
-        let (a, b) = self.window;
-        self.set_window(at - (at - a) * factor, at + (b - at) * factor);
-    }
-
-    fn pan(&mut self, dm: f64) {
-        let (a, b) = self.window;
-        self.set_window(a + dm, b + dm);
-    }
-
-    fn reset(&mut self) {
-        let len = self.length();
-        self.window = (0.0, len);
-        self.graph_cache.clear();
-        self.scatter_cache.clear();
-    }
-
-    /// The grid rows in the window.
-    fn window_rows(&self, v: &View) -> std::ops::Range<usize> {
-        let g = &v.overlay.grid;
-        let lo = g.partition_point(|m| *m < self.window.0);
-        let hi = g.partition_point(|m| *m <= self.window.1);
-        lo..hi.max(lo)
-    }
-
-    /// Each channel's spread over the window, lap by lap, the mean weighted
-    /// by time: what the engineer reads off a stretch zoomed in on.
-    pub fn window_stats(&self) -> Vec<(String, Vec<Option<Span>>)> {
-        let Some(v) = &self.view else {
-            return Vec::new();
-        };
-        let rows = self.window_rows(v);
-        self.channels
-            .iter()
-            .map(|k| {
-                let per_lap = v
-                    .overlay
-                    .laps
-                    .iter()
-                    .map(|l| {
-                        let c = l.channels.get(k)?.get(rows.clone())?;
-                        vr_lab::stats::span(l.time.get(rows.clone())?, c)
-                    })
-                    .collect();
-                (k.clone(), per_lap)
-            })
-            .collect()
-    }
-
-    /// Each lap's time through the window.
-    pub fn window_times(&self) -> Vec<Option<f64>> {
-        let Some(v) = &self.view else {
-            return Vec::new();
-        };
-        let rows = self.window_rows(v);
-        v.overlay
-            .laps
-            .iter()
-            .map(|l| {
-                let (a, b) = (rows.start, rows.end.checked_sub(1)?);
-                (b > a).then(|| l.time[b] - l.time[a])
-            })
-            .collect()
-    }
-
-    /// The points of the pair in the window, a series per lap, at most
-    /// `max` each.
-    pub fn scatter_points(&self, max: usize) -> Vec<Vec<(f64, f64)>> {
-        let Some(v) = &self.view else {
-            return Vec::new();
-        };
-        let rows = self.window_rows(v);
-        let (kx, ky) = self.pair.keys();
-        v.overlay
-            .laps
-            .iter()
-            .map(|l| {
-                let (Some(xs), Some(ys)) = (l.channels.get(kx), l.channels.get(ky)) else {
-                    return Vec::new();
-                };
-                let all: Vec<(f64, f64)> = rows
-                    .clone()
-                    .filter_map(|i| {
-                        let (x, y) = (*xs.get(i)?, *ys.get(i)?);
-                        (x.is_finite() && y.is_finite() && self.pair.keeps(x)).then_some((x, y))
-                    })
-                    .collect();
-                if all.len() <= max || max == 0 {
-                    return all;
-                }
-                (0..max).map(|i| all[i * all.len() / max]).collect()
-            })
-            .collect()
-    }
-
-    /// The stop shown in the brake tab: the one picked, else the one the
-    /// first lap compared loses most in (the reference's first alone).
-    pub fn stop(&self) -> Option<usize> {
-        let v = self.view.as_ref()?;
-        if v.brakes.is_empty() {
-            return None;
-        }
-        self.brake_zone
-            .or_else(|| pick_stop(&v.brakes, &v.exits, self.brake_corner.as_deref()))
     }
 
     /// Puts the loaded laps on one distance again.
@@ -1426,6 +2518,10 @@ impl App {
         let mut need: Vec<&str> = self.channels.iter().map(String::as_str).collect();
         let (px, py) = self.pair.keys();
         need.extend(["speed_kmh", "brake_pct", "throttle_pct", px, py]);
+        if self.pair == Pair::Gearing {
+            need.push("gear");
+        }
+        need.extend(self.paint.needs());
         let math = vr_lab::math::reached(&need, &self.math);
         let raw = vr_lab::math::needs(&need, &math);
         let mut failed = None;
@@ -1471,50 +2567,37 @@ impl App {
         let shown: Vec<&LapData> = keys.iter().map(|k| self.data[k].as_ref()).collect();
         let tyres = vr_lab::tyres::tyres(&shown);
         let platform = vr_lab::platform::platform(&shown);
+        let pool = self
+            .traces
+            .as_ref()
+            .map(|(id, t)| (id.as_str(), t.as_slice()));
+        let gearing = vr_lab::shift::gearing(&shown, usize::from(shown.len() > 1), pool);
         let named = |r: &&SegmentRow| {
-            !r.segment.name.ends_with("手前") && r.segment.name != vr_server::lake::START_STRAIGHT
+            vr_lab::compare::straight_into(&r.segment.name).is_none()
+                && r.segment.name != vr_server::lake::START_STRAIGHT
         };
         let marks = rows
             .iter()
             .filter(named)
             .map(|r| (r.segment.name.clone(), r.segment.from_m))
             .collect();
-        let labels = rows
-            .iter()
-            .filter(named)
-            .map(|r| {
-                (
-                    r.segment.name.clone(),
-                    (r.segment.from_m + r.segment.to_m) / 2.0,
-                )
-            })
-            .collect();
+        let labels = board::corner_labels(&rows);
         let stretches = rows
             .iter()
             .filter_map(|r| {
                 let d = r.laps.get(1)?.delta_s;
-                let strength = (d.abs() / 0.05).clamp(0.25, 1.0) as f32;
+                let strength = (d.abs() / LOSS_FULL_S).clamp(0.25, 1.0) as f32;
                 let c = palette::gain(d);
                 Some((r.segment.from_m, r.segment.to_m, Color { a: strength, ..c }))
             })
             .collect();
-        let names = keys
-            .iter()
-            .map(|k| {
-                let mine = self.record.as_ref().is_some_and(|r| r.id == k.session);
-                if mine {
-                    format!("L{}", k.lap)
-                } else {
-                    format!("{} L{}", &k.session[..8.min(k.session.len())], k.lap)
-                }
-            })
-            .collect();
+        let names = self.lap_names(&keys);
         let adjustments = match &self.record {
             Some(r) => keys
                 .iter()
                 .filter(|k| k.session == r.id)
                 .flat_map(|k| {
-                    vr_lab::race::adjustments_on(r, &self.data[k])
+                    vr_lab::setup::adjustments_on(r, &self.data[k])
                         .into_iter()
                         .map(move |(m, what)| (m, format!("L{} {what}", k.lap)))
                 })
@@ -1539,6 +2622,7 @@ impl App {
             ideal,
             length,
             names,
+            colors: Vec::new(),
             marks,
             labels,
             adjustments,
@@ -1549,6 +2633,7 @@ impl App {
             lines,
             tyres,
             platform,
+            gearing,
         });
         if self
             .view
@@ -1560,11 +2645,20 @@ impl App {
         if !same {
             self.window = (0.0, length);
         }
+        // Which lap the corners read off the track came from (its file is
+        // written as the laps load).
+        let track = self.record.as_ref().and_then(|r| r.track.clone());
+        self.corners_from = track
+            .filter(|_| self.read_corners().is_some())
+            .and_then(|t| vr_lab::track::kept_from(&self.store, &t, length));
     }
 
     /// The keys pressed outside the text boxes, as moves.
     pub fn subscription(&self) -> iced::Subscription<Message> {
-        iced::keyboard::listen().filter_map(key_pressed)
+        iced::Subscription::batch([
+            iced::keyboard::listen().filter_map(key_pressed),
+            iced::window::events().filter_map(dropped),
+        ])
     }
 
     pub fn title(&self) -> String {
@@ -1596,14 +2690,7 @@ fn share(key: &str) -> Option<&'static str> {
     })
 }
 
-/// `+0.042`, `-0.010`, and `0.000` for what rounds to nothing.
-pub fn signed(d: f64) -> String {
-    if d.abs() < 0.0005 {
-        "0.000".into()
-    } else {
-        format!("{d:+.3}")
-    }
-}
+pub use crate::num::{signed, signed_to};
 
 trait CloneWithout {
     fn clone_without_channels(&self) -> LapData;

@@ -10,17 +10,31 @@ use vr_server::lake::Writer;
 
 /// Three laps of the demo race kept in `dir`; the session's id.
 fn keep(dir: &std::path::Path) -> (SessionStore, String) {
+    keep_laps(dir, 3)
+}
+
+/// `laps` laps of the demo race kept in `dir`; the session's id.
+fn keep_laps(dir: &std::path::Path, laps: i32) -> (SessionStore, String) {
+    keep_with(dir, laps, None)
+}
+
+/// `laps` laps of the demo race kept in `dir`, the player stopping in the
+/// pits on `pit`; the session's id.
+fn keep_with(dir: &std::path::Path, laps: i32, pit: Option<i32>) -> (SessionStore, String) {
     let store = SessionStore::new(dir);
     let cfg = SynthConfig {
-        laps: 4,
+        laps: laps + 1,
         cars: 2,
-        player_pit_lap: None,
+        player_pit_lap: pit,
         ..SynthConfig::demo()
     };
     let mut state = RaceState::new("synthetic", SourceKind::Synthetic, Capabilities::ALL);
     let mut lake = Writer::new().unwrap();
     let id = "20260101-000000-race-demo-raceway";
-    for (i, f) in synth_frames(cfg, Some(3.0 * 92.0)).into_iter().enumerate() {
+    for (i, f) in synth_frames(cfg, Some(f64::from(laps) * 92.0))
+        .into_iter()
+        .enumerate()
+    {
         lake.push(&f);
         state.ingest(f);
         if i % 3000 == 2999 {
@@ -100,6 +114,68 @@ fn demo_laps_are_read_from_the_lake_and_compared_corner_by_corner() {
     assert_eq!(entries.len(), 1);
     assert!(entries[0].has_lake && entries[0].bytes > 10_000);
     assert_eq!(entries[0].track.as_deref(), Some("Demo Raceway - GP"));
+    let w = store.find(&entries[0].id).unwrap().weather.unwrap();
+    assert!(w.air_temp_c.is_some() && w.track_temp_c.is_some(), "{w:?}");
+    assert_eq!(
+        (entries[0].air_c, entries[0].track_c),
+        (w.air_temp_c, w.track_temp_c)
+    );
+}
+
+#[test]
+fn a_track_with_no_corners_written_gets_them_off_its_best_lap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = keep(dir.path());
+    // The demo circuit under a name with nothing written for it.
+    let mut r = store.find(&id).unwrap();
+    r.track = Some("Nowhere Park".into());
+    store.save(r.clone()).unwrap();
+    let (best, _) = vr_lab::race::best_counted(&r).unwrap();
+    // Any lap read: the best is read for the corners and they are kept.
+    let other = if best == 2 { 3 } else { 2 };
+    let a = lap::load(&store, &id, other, &lap::Want::only(&["speed_kmh"])).unwrap();
+    let read = vr_engine::tracks::bends("Nowhere Park", a.length_m).expect("learned");
+    // Off the best lap, not the one read.
+    let fastest = lap::load(&store, &id, best, &lap::Want::default()).unwrap();
+    assert_eq!(read, vr_lab::track::detect(&fastest));
+    assert_ne!(read, vr_lab::track::detect(&a), "the laps differ");
+    let kept = vr_lab::track::path(dir.path(), "Nowhere Park", a.length_m);
+    assert_eq!(
+        vr_lab::track::from_lines(&std::fs::read_to_string(kept).unwrap()),
+        read
+    );
+    // On the corners written for the demo circuit: every one read lies on
+    // one written, and each written corner braked for is found.
+    let written = vr_engine::tracks::bends("Demo Raceway", a.length_m).unwrap();
+    assert_eq!(read.len(), written.len(), "{read:?}");
+    for b in read {
+        assert!(
+            written.iter().any(|w| b.from < w.to && w.from < b.to),
+            "{b:?} on none of {written:?}"
+        );
+    }
+    let t1 = read[0];
+    assert_eq!(t1.name, "T1");
+    assert!((t1.from - 0.185).abs() < 0.01, "{t1:?}");
+    assert!((t1.to - 0.234).abs() < 0.01, "{t1:?}");
+    // The analysis cuts the lap at them, named.
+    let segs = compare::segments(Some("Nowhere Park"), a.length_m);
+    assert!(segs.iter().any(|s| s.name == "T1"), "{segs:?}");
+    assert!(segs.iter().any(|s| s.name == "T1 手前"), "{segs:?}");
+}
+
+#[test]
+fn the_best_lap_read_without_the_yaw_is_read_again_for_the_corners() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = keep(dir.path());
+    let mut r = store.find(&id).unwrap();
+    r.track = Some("Bare Park".into());
+    store.save(r.clone()).unwrap();
+    let (best, _) = vr_lab::race::best_counted(&r).unwrap();
+    let a = lap::load(&store, &id, best, &lap::Want::only(&["speed_kmh"])).unwrap();
+    let read = vr_engine::tracks::bends("Bare Park", a.length_m).expect("learned");
+    let full = lap::load(&store, &id, best, &lap::Want::default()).unwrap();
+    assert_eq!(read, vr_lab::track::detect(&full));
 }
 
 #[test]
@@ -132,10 +208,14 @@ fn the_run_sheet_adds_the_sectors_up_to_each_lap() {
     let dir = tempfile::tempdir().unwrap();
     let (store, id) = keep(dir.path());
     let s = vr_lab::sheet::sheet(&store, &id).unwrap();
+    // The weather the run ended in, for telling runs apart.
+    let w = store.find(&id).unwrap().weather.unwrap();
+    assert!(s.air_c.is_some() && s.track_c.is_some(), "{w:?}");
+    assert_eq!((s.air_c, s.track_c), (w.air_temp_c, w.track_temp_c));
     let timed: Vec<&vr_lab::SheetRow> = s
         .rows
         .iter()
-        .filter(|r| r.clean && r.sectors.iter().all(Option::is_some))
+        .filter(|r| r.time_s.is_some() && r.sectors.iter().all(Option::is_some))
         .collect();
     assert!(timed.len() >= 2, "{:?}", s.rows);
     for r in &timed {
@@ -162,6 +242,46 @@ fn the_run_sheet_adds_the_sectors_up_to_each_lap() {
         "{corners} {ideal}"
     );
     assert!(s.rows[0].first && !s.rows[1].first);
+    // The demo's track is named: a column a corner, the lap cut at each
+    // exit, every timed lap's corners adding up to its time.
+    assert_eq!(s.corner_names.len(), 10);
+    assert_eq!(s.corner_starts.len(), 10);
+    for r in &timed {
+        let sum: f64 = r.corners.iter().flatten().sum();
+        assert!(
+            (sum - r.time_s.unwrap()).abs() < 0.005,
+            "lap {}: {sum}",
+            r.lap
+        );
+    }
+    assert!(s.best_corners.iter().all(Option::is_some));
+    // Each corner alone is no longer than its stretch from the exit
+    // before, the same where it begins at that exit (T4 after T3).
+    assert_eq!(s.bend_spans.len(), 10);
+    for r in &timed {
+        assert_eq!(r.bends.len(), 10, "lap {}", r.lap);
+        for (b, c) in r.bends.iter().zip(&r.corners) {
+            assert!(b.unwrap() <= c.unwrap() + 1e-9, "lap {}", r.lap);
+        }
+        assert!(
+            r.bends[0].unwrap() < r.corners[0].unwrap() - 1.0,
+            "T1 has a straight"
+        );
+        assert!((r.bends[3].unwrap() - r.corners[3].unwrap()).abs() < 1e-9);
+    }
+    // A column of the report: over the lap it reads as the sheet does;
+    // over T1 the slowest speed is no lower than the lap's.
+    let col =
+        |c: &str| vr_lab::report::column(&store, &s, &vr_lab::report::Column::parse(c).unwrap());
+    let top = col("speed_kmh:max").unwrap();
+    let slowest = col("speed_kmh:min@T1").unwrap();
+    assert_eq!(top.unit, "km/h");
+    assert_eq!(top.laps.len(), s.rows.len());
+    for ((r, (l, t)), (_, m)) in s.rows.iter().zip(&top.laps).zip(&slowest.laps) {
+        assert_eq!((r.lap, *t), (*l, r.top_kmh));
+        assert!(m.unwrap() >= r.min_kmh.unwrap(), "lap {l}");
+    }
+    assert!(col("speed_kmh:min@T99").is_err());
     let math = vr_lab::math::definitions(&["mps = speed_kmh / 3.6".into()]).unwrap();
     let mut l = lap::load(&store, &id, timed[0].lap, &lap::Want::only(&["speed_kmh"])).unwrap();
     vr_lab::math::apply(&mut l, &math).unwrap();
@@ -208,4 +328,139 @@ fn a_lap_in_the_lake_is_read_from_there_a_lap_only_traced_from_its_trace() {
     let mut want = lake.clone();
     want.push((9, lap::Source::Trace));
     assert_eq!(lap::kept(&store, &id).unwrap(), want);
+}
+
+#[test]
+fn a_session_is_written_for_motec_with_a_beacon_a_finished_lap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = keep(dir.path());
+    let log = vr_lab::ld::session(&store, &id, 10).unwrap();
+    let record = store.find(&id).unwrap();
+    let finished: Vec<i32> = record
+        .laps
+        .iter()
+        .filter(|l| l.time_s.is_some())
+        .map(|l| l.lap)
+        .collect();
+    let beacons: Vec<i32> = log.laps.iter().map(|(n, _)| *n).collect();
+    assert!(!beacons.is_empty());
+    assert!(beacons.iter().all(|n| finished.contains(n)), "{beacons:?}");
+    // The lap the session ended in still has its samples, past the last
+    // beacon.
+    let samples = log.channels[0].values.len() as f64 / 10.0;
+    let last = log.laps.last().unwrap().1;
+    assert!(samples > last + 1.0, "{samples} {last}");
+    assert_eq!(log.head.venue, record.track.clone().unwrap_or_default());
+}
+
+#[test]
+fn a_corner_is_read_over_every_counted_lap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = keep_laps(dir.path(), 5);
+    let s = vr_lab::sheet::sheet(&store, &id).unwrap();
+    let counted: Vec<&vr_lab::SheetRow> = s.rows.iter().filter(|r| r.clean).collect();
+    assert!(counted.len() >= 2, "{:?}", s.rows);
+    let name = s.corner_names[0].clone();
+    let c = vr_lab::report::corner_spread(&store, &s, &name).unwrap();
+    assert_eq!((c.corner.as_str(), c.laps), (name.as_str(), counted.len()));
+    // The fastest lap through it is the one with the corner's best time.
+    let best = counted
+        .iter()
+        .filter_map(|r| Some((r.lap, r.corners[0]?)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    assert_eq!(c.best_lap, Some(best.0));
+    assert_eq!(c.time_s.unwrap().best, Some(best.1));
+    // The demo car laps alike: the brake on within a few metres, the
+    // throttle back on after it, the slowest speed a corner's.
+    let brake = c.brake_on_m.unwrap();
+    let pickup = c.pickup_m.unwrap();
+    assert!(brake.sd < 5.0, "{brake:?}");
+    assert!(pickup.mean > brake.mean, "{pickup:?} {brake:?}");
+    assert!(c.min_kmh.unwrap().mean > 50.0, "{c:?}");
+    assert!(vr_lab::report::corner_spread(&store, &s, "nowhere").is_err());
+    // Every corner at once, a name the sheet lacks left out.
+    let all = vr_lab::report::spreads(&store, &s, &[name.as_str(), "nowhere", &s.corner_names[1]]);
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0], c);
+    assert_eq!(all[1].corner, s.corner_names[1]);
+    assert_eq!(all[1].time_s.unwrap().mean, {
+        let t: Vec<f64> = counted.iter().filter_map(|r| r.corners[1]).collect();
+        t.iter().sum::<f64>() / t.len() as f64
+    });
+}
+
+#[test]
+fn corners_kept_for_a_track_are_changed_and_read_again_off_a_lap() {
+    use vr_lab::track::{self, Edit, ReadOff};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = keep(dir.path());
+    const T: &str = "Edit Park";
+    let mut r = store.find(&id).unwrap();
+    r.track = Some(T.into());
+    store.save(r.clone()).unwrap();
+    let (best, _) = vr_lab::race::best_counted(&r).unwrap();
+    let other = if best == 2 { 3 } else { 2 };
+    let full = |n: i32| lap::load(&store, &id, n, &lap::Want::default()).unwrap();
+    let fastest = full(best);
+    let len = fastest.length_m;
+    let read_off = |lap: i32| {
+        Some(ReadOff {
+            session: id.clone(),
+            lap,
+        })
+    };
+    // Read off the best lap the first time a lap is loaded.
+    assert_eq!(track::kept_from(&store, T, len), read_off(best));
+    let file = store.corners_file(T, len).unwrap();
+    let kept = || track::from_lines(&std::fs::read_to_string(&file).unwrap());
+    // Named: kept, taught, still read off the best lap.
+    let named =
+        track::change(&store, T, len, &[Edit::Name("T1".into(), "Paddock".into())]).unwrap();
+    assert_eq!(named[0].name, "Paddock");
+    assert_eq!(named.len(), track::detect(&fastest).len());
+    assert_eq!(kept(), named);
+    assert_eq!(vr_engine::tracks::bends(T, len), Some(&named[..]));
+    assert_eq!(track::kept_from(&store, T, len), read_off(best));
+    // Read again off another lap: its corners, numbered again, in place.
+    let again = track::again(&store, &r, Some(other)).unwrap();
+    assert_eq!(again, track::detect(&full(other)));
+    assert_eq!(again[0].name, "T1");
+    assert_eq!(kept(), again);
+    assert_eq!(vr_engine::tracks::bends(T, len), Some(&again[..]));
+    assert_eq!(track::kept_from(&store, T, len), read_off(other));
+    // Kept under a length a few metres off: that file goes, the lap's
+    // length is written; no lap given reads the best.
+    let off = track::path(dir.path(), T, len + 10.0);
+    std::fs::rename(&file, &off).unwrap();
+    let best_again = track::again(&store, &r, None).unwrap();
+    assert_eq!(best_again, track::detect(&fastest));
+    assert!(!off.exists());
+    assert_eq!(store.corners_file(T, len), Some(file.clone()));
+    assert_eq!(track::kept_from(&store, T, len), read_off(best));
+    // The corners written in the program are not changed here.
+    let mut demo = r.clone();
+    demo.track = Some("Demo Raceway - GP".into());
+    for e in [
+        track::change(&store, "Demo Raceway - GP", len, &[]).unwrap_err(),
+        track::again(&store, &demo, None).unwrap_err(),
+    ] {
+        assert!(e.contains("written in the program"), "{e}");
+    }
+    assert_eq!(track::kept_from(&store, "Demo Raceway - GP", len), None);
+}
+
+#[test]
+fn a_stop_on_the_sheet_says_what_it_cost() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = keep_with(dir.path(), 6, Some(3));
+    let s = vr_lab::sheet::sheet(&store, &id).unwrap();
+    assert_eq!(s.stops.len(), 1, "{:?}", s.stops);
+    let stop = &s.stops[0];
+    // Lap 2 had an incident: the stint before counts none, so the stint
+    // after sets the pace.
+    let lost = stop.lost_s.expect("in and out laps timed");
+    assert_eq!(Some(lost), vr_lab::pace::stop_lost_s(&s.rows, stop));
+    // The lane and the box take far more than a lap's spread.
+    assert!(lost > 10.0, "{stop:?}");
 }

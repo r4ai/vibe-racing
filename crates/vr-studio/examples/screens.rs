@@ -15,7 +15,9 @@ use vr_engine::{RaceState, SessionRecord, SourceKind};
 use vr_replay::{SynthConfig, synth_frames};
 use vr_server::SessionStore;
 use vr_server::lake::Writer;
-use vr_studio::app::{Ai, App, Message, Mode as Show, Pair, Panel, Preset, Screen};
+use vr_studio::app::{
+    Ai, App, ColumnDraft, Message, Mode as Show, Paint, Pair, Panel, Plot, Preset, Screen,
+};
 use vr_studio::graph::Interaction;
 
 fn settings() -> iced::Settings {
@@ -29,6 +31,7 @@ fn settings() -> iced::Settings {
     iced::Settings {
         fonts,
         default_font: shadcn_iced::font::sans(),
+        default_text_size: vr_studio::scale::BODY.into(),
         ..Default::default()
     }
 }
@@ -62,7 +65,7 @@ fn keep(dir: &std::path::Path, id: &str, laps: i32, epoch_ms: i64) {
         r.adjustments = vec![vr_engine::Adjustment {
             session_time_s: start + 30.0,
             lap: Some(2),
-            control: "ブレーキバランス".into(),
+            control: "brake_bias".into(),
             from: 56.5,
             to: 56.0,
         }];
@@ -176,11 +179,39 @@ fn main() {
         id.into(),
         vr_studio::app::load_sheet(&store, id),
     ));
+    // Every corner over the counted laps, as read after the sheet.
+    let sheet = vr_studio::app::load_sheet(&store, id).unwrap();
+    let names: Vec<&str> = sheet.corner_names.iter().map(String::as_str).collect();
+    let _ = app.update(Message::Spreads(
+        id.into(),
+        vr_lab::report::spreads(&store, &sheet, &names),
+    ));
+    // Nothing kept for the session: it opens on the starter dashboard.
+    let _ = app.update(Message::BoardKept(id.into(), Default::default()));
+    settle(&mut app, &store);
+    render("dashboard", &app, &theme);
+    // Anything by name: Ctrl+K.
+    let _ = app.update(Message::Find(Some("t5".into())));
+    render("find", &app, &theme);
+    let _ = app.update(Message::Find(None));
+    let _ = app.update(Message::Mode(Show::Graphs));
     render("overview", &app, &theme);
     // The same laps against the reference lap's time.
     let _ = app.update(Message::TimeAxis(true));
     render("time-axis", &app, &theme);
     let _ = app.update(Message::TimeAxis(false));
+    // The map colored by the reference lap's speed.
+    let _ = app.update(Message::Paint(Paint::Speed));
+    render("map-speed", &app, &theme);
+    // Where its wheels lock or spin.
+    let _ = app.update(Message::Paint(Paint::Slip));
+    render("map-slides", &app, &theme);
+    // A kind of slide pressed (空転, all the demo car does): zoomed on
+    // the first of them.
+    let _ = app.update(Message::NextSlide(2));
+    render("slide-step", &app, &theme);
+    let _ = app.update(Message::Graph(Interaction::Reset));
+    let _ = app.update(Message::Paint(Paint::Loss));
 
     // A third lap, the cursor at the braking for T1, zoomed on it.
     let _ = app.update(Message::Toggle(5));
@@ -188,6 +219,32 @@ fn main() {
     let _ = app.update(Message::Segment(1));
     let _ = app.update(Message::Graph(Interaction::Hover(Some(905.0))));
     render("corner", &app, &theme);
+
+    // What the driver said, kept where it was said; a third being written.
+    use vr_lab::notes::Tag;
+    for (tag, words) in [
+        (Tag::Brake, "T1 の進入でフロントが抜ける"),
+        (Tag::Under, ""),
+    ] {
+        let _ = app.update(Message::NoteOpen(true));
+        let _ = app.update(Message::NoteTag(tag));
+        let _ = app.update(Message::NoteText(words.into()));
+        let _ = app.update(Message::NoteAdd);
+        let _ = app.update(Message::Graph(Interaction::Hover(Some(1010.0))));
+    }
+    let _ = app.update(Message::NoteOpen(true));
+    let _ = app.update(Message::NoteTag(Tag::Traction));
+    let _ = app.update(Message::NoteText("立ち上がりで踏めない".into()));
+    render("notes", &app, &theme);
+    let _ = app.update(Message::NoteOpen(false));
+    // The corner tab: what was said there, over its figures.
+    let _ = app.update(Message::Mode(Show::Brakes));
+    render("corner-notes", &app, &theme);
+    let _ = app.update(Message::Mode(Show::Graphs));
+    while !app.notes.is_empty() {
+        let _ = app.update(Message::NoteRemove(0));
+    }
+    let _ = app.update(Message::Graph(Interaction::Hover(Some(905.0))));
 
     // The graphs alone, the panels put away.
     let _ = app.update(Message::Panel(Panel::Laps));
@@ -199,6 +256,10 @@ fn main() {
     // The sessions kept, on their own screen.
     let _ = app.update(Message::Screen(Screen::Library));
     render("library", &app, &theme);
+    // A MoTeC log held over the window.
+    let _ = app.update(Message::Hover(true));
+    render("drop", &app, &theme);
+    let _ = app.update(Message::Hover(false));
     let _ = app.update(Message::Screen(Screen::Analysis));
 
     // The grip used through T1, and the brake against the speed.
@@ -206,31 +267,185 @@ fn main() {
     render("grip", &app, &theme);
     let _ = app.update(Message::Pair(Pair::Braking));
     render("braking", &app, &theme);
+    let _ = app.update(Message::Pair(Pair::Gearing));
+    render("gearing", &app, &theme);
 
     // How each lap brakes: the stop that cost the most, the pointer on
     // its shape.
     let _ = app.update(Message::Mode(Show::Brakes));
     let _ = app.update(Message::BrakeGraph(Interaction::Hover(Some(0.4))));
     render("brakes", &app, &theme);
+    // The same over the metres of the track.
+    let _ = app.update(Message::CornerAlong(true));
+    render("corner-along", &app, &theme);
+    let _ = app.update(Message::CornerAlong(false));
+    let _ = app.update(Message::BrakeGraph(Interaction::Hover(Some(0.4))));
     render_at("brakes-tall", &app, &theme, 3200.0);
 
     let _ = app.update(Message::Mode(Show::Sheet));
     render("sheet", &app, &theme);
+    // The tyre temperatures of the run, a line a wheel.
+    let _ = app.update(Message::Plot(Plot::Tyres));
+    render("sheet-tyres", &app, &theme);
+    let _ = app.update(Message::Plot(Plot::Pressures));
+    render("sheet-pressures", &app, &theme);
+    // The metres each lap slid.
+    let _ = app.update(Message::Plot(Plot::Slides));
+    render("sheet-slides", &app, &theme);
+    let _ = app.update(Message::Plot(Plot::Time));
+    // A column a corner, the best and the spread under the laps.
+    let _ = app.update(Message::CornerColumns(true));
+    render("sheet-corners", &app, &theme);
+    let _ = app.update(Message::CornerGaps(true));
+    render("sheet-corner-gaps", &app, &theme);
+    let _ = app.update(Message::CornerAlone(true));
+    render("sheet-corner-alone", &app, &theme);
+    let _ = app.update(Message::CornerAlone(false));
+    let _ = app.update(Message::CornerGaps(false));
+    let _ = app.update(Message::CornerColumns(false));
+    // Two columns added: the slowest speed in T1 and the hardest braking,
+    // the picker open for a third.
+    let sheet = vr_studio::app::load_sheet(&store, id).unwrap();
+    for c in [
+        "speed_kmh:min@T1",
+        "speed_kmh:min_at@T1",
+        "brake_pct:on_at@T1",
+    ] {
+        let c = vr_lab::report::Column::parse(c).unwrap();
+        let _ = app.update(Message::ColumnDraft(Some(ColumnDraft {
+            channel: Some(c.channel.clone()),
+            stat: c.stat,
+            corner: c.corner.clone(),
+        })));
+        let _ = app.update(Message::AddColumn);
+        let v = vr_lab::report::column(&store, &sheet, &c)
+            .map(Box::new)
+            .unwrap();
+        let _ = app.update(Message::ColumnValues(id.into(), Ok(v)));
+    }
+    let _ = app.update(Message::ColumnDraft(Some(ColumnDraft::default())));
+    render("sheet-columns", &app, &theme);
+    let _ = app.update(Message::ColumnDraft(None));
+    // The apex of T1 lap by lap, in the chart.
+    let _ = app.update(Message::Plot(Plot::Column(1)));
+    render("sheet-column-chart", &app, &theme);
+    let _ = app.update(Message::RemoveColumn(0));
+    let _ = app.update(Message::RemoveColumn(0));
+    let _ = app.update(Message::RemoveColumn(0));
+    // The same run as if the car came in at the end of lap 4: a stint
+    // each side of the stop.
+    let mut stopped = vr_studio::app::load_sheet(&store, id).unwrap();
+    stopped.rows[3].pit = true;
+    // The lap out of the pits does not count, as the rule leaves it out.
+    stopped.rows[4].clean = false;
+    let _ = app.update(Message::Sheet(id.into(), Ok(stopped)));
+    render("sheet-stints", &app, &theme);
+    let _ = app.update(Message::Sheet(
+        id.into(),
+        vr_studio::app::load_sheet(&store, id),
+    ));
     let _ = app.update(Message::Mode(Show::Race));
     render("race", &app, &theme);
+    // A car of the race pressed: its laps beside the player's.
+    let rival = vr_studio::app::open_session(&store, id)
+        .ok()
+        .and_then(|r| r.others.first().map(|c| c.car.number.clone()));
+    let _ = app.update(Message::Rival(rival));
+    render("race-rival", &app, &theme);
+    let _ = app.update(Message::Rival(None));
     // Against the run before, with the wing one click up.
     let r = vr_studio::app::open_session(&store, id).unwrap();
     let mut before = (*r).clone();
+    before.id = format!("{id}-before");
     before.started_ms -= 86_400_000;
     if let Some(s) = before.setup.as_mut() {
         s.items[4].value = "6 deg".into();
         s.items[6].value = "56.5%".into();
     }
+    // Its laps 0.18 s slower, as its sheet below says.
+    for l in &mut before.laps {
+        l.time_s = l.time_s.map(|t| t + 0.18);
+    }
+    // Kept with its laps, the traces of this one: a reference to pick.
+    store.save(before.clone()).unwrap();
+    copy_dir(
+        &store.dir().join(format!("{id}.lake")),
+        &store.dir().join(format!("{}.lake", before.id)),
+    );
+    // The runs of the car on the track it can be compared with.
+    let mut older = before.clone();
+    older.id = format!("{id}-older");
+    older.started_ms -= 86_400_000;
+    let _ = app.update(Message::RunsLike(id.into(), vec![before.clone(), older]));
     let _ = app.update(Message::Previous(id.into(), Some(Box::new(before))));
+    // That run's corners: faster into T1 and T5 with less wing, slower
+    // through the quick ones.
+    let mut then = vr_studio::app::load_sheet(&store, id).unwrap();
+    for (k, d) in [(0, 0.12), (1, -0.05), (4, 0.08), (6, -0.04), (7, -0.03)] {
+        if let Some(Some(b)) = then.best_corners.get_mut(k) {
+            *b -= d;
+        }
+        for r in &mut then.rows {
+            if let Some(Some(c)) = r.corners.get_mut(k) {
+                *c -= d;
+            }
+        }
+    }
+    // Its laps a little slower, its tyres cooler.
+    for r in &mut then.rows {
+        r.time_s = r.time_s.map(|t| t + 0.18);
+        if let Some(t) = r.tyres_c.as_mut() {
+            t.iter_mut().for_each(|c| *c -= 3.0);
+        }
+    }
+    let _ = app.update(Message::PreviousSheet(id.into(), Some(then)));
     let _ = app.update(Message::Mode(Show::Setup));
     render("setup", &app, &theme);
+    // A gear of the shifts pressed: the graphs on its first change up.
+    let _ = app.update(Message::NextChange(3));
+    render("shift-step", &app, &theme);
+    // What was set to try after that run, and what is set for the next.
+    app.previous_targets = vec![
+        "T1 のブレーキを 2 m 奥へ".into(),
+        "T2 の進入で速度を残す".into(),
+        "T4 で早めに踏む".into(),
+    ];
+    // How the braking and the lowest speed moved there (the demo's run
+    // before is this one's laps: told here).
+    let _ = app.update(Message::Moves(
+        id.into(),
+        id.into(),
+        vec![
+            Some("ブレーキ 3 m 手前・最低速度 -2 km/h".into()),
+            Some("ブレーキ 同じ・最低速度 +3 km/h".into()),
+            Some("ブレーキ 同じ・最低速度 同じ".into()),
+        ],
+    ));
+    let _ = app.update(Message::KeepTarget("T6 の立ち上がりでラインを広く".into()));
+    let _ = app.update(Message::Mode(Show::Board));
+    render("dashboard", &app, &theme);
+    // The best of the run before as the reference on the graphs, with
+    // what the driver said in that run.
+    app.previous_notes = vec![
+        vr_lab::notes::Note {
+            lap: 4,
+            at_m: 1080.0,
+            tag: Tag::Traction,
+            text: "T1 の出口で踏むと滑る".into(),
+        },
+        vr_lab::notes::Note {
+            lap: 5,
+            at_m: 1500.0,
+            tag: Tag::Under,
+            text: String::new(),
+        },
+    ];
+    let _ = app.update(Message::ReferenceFrom(format!("{id}-before")));
+    settle(&mut app, &store);
+    render("reference-run", &app, &theme);
     // The AI beside the setup: questions about the setup to start from.
     let _ = app.update(Message::Graph(Interaction::Reset));
+    let _ = app.update(Message::Mode(Show::Setup));
     let _ = app.update(Message::Ai(Ai::Side));
     render("dock-setup", &app, &theme);
     let _ = app.update(Message::Ai(Ai::Closed));
@@ -273,14 +488,13 @@ fn main() {
     }
     let _ = app.update(Message::CoachInput(question));
     let _ = app.update(Message::Ask);
-    let answer = r#"L2 は T5 のブレーキが 2 m 早く、ここで 0.040 秒失っています。
+    let answer = r#"L5 が一番失ったのは T2（L3 より 0.036 秒）。ブレーキが 2 m 早い。
 ```a2ui
-{"version":"1.0","createSurface":{"surfaceId":"t5","catalogId":"vr:telemetry/1","metadata":{"title":"T5 のブレーキング（L2 とベスト）"}}}
-{"version":"1.0","updateComponents":{"surfaceId":"t5","components":[{"id":"root","component":"Column","children":["todo","stats","graph","bottom","hist","corners","actions"]},{"id":"todo","component":"Callout","text":"次の走行: T5 のブレーキを 2 m 奥へ。減速 G は同じなので止まれます"},{"id":"stats","component":"Row","children":["loss","brake","vmin"]},{"id":"loss","component":"Measure","label":"T5 の通過時間","laps":["best","L2"],"stat":"time","window":[2400,2850]},{"id":"brake","component":"Stat","label":"ブレーキ開始","value":"2 m 早い","delta":"減速 G は同じ","source":"vr lab trace last:1 last:2 --channel brake_pct"},{"id":"vmin","component":"Measure","label":"T5 の最低速度","laps":["best","L2"],"stat":"min","channel":"speed_kmh","window":[2400,2850]},{"id":"graph","component":"LapGraph","laps":["best","L2"],"channels":["speed_kmh","brake_pct","throttle_pct"],"window":[2400,2850]},{"id":"bottom","component":"Row","children":["map","gg"]},{"id":"hist","component":"Histogram","laps":["best","L2"],"channel":"brake_pct","bins":5,"window":[2400,2850]},{"id":"corners","component":"CornerTable","laps":["best","L2","L3","L4"]},{"id":"map","component":"TrackMap","laps":["L2"],"window":[2400,2850]},{"id":"gg","component":"Scatter","laps":["best","L2"],"x":"brake_pct","y":"long_g","window":[2400,2850]},{"id":"actions","component":"Row","children":["t9","why"]},{"id":"t9","component":"Button","child":"t9_label","action":{"event":{"name":"next_corner","userMessage":"次に損の大きい T9 も見る","context":{"corner":"T9"}}}},{"id":"t9_label","component":"Text","text":"次に損の大きい T9 も見る"},{"id":"why","component":"Button","child":"why_label","action":{"event":{"name":"explain","userMessage":"なぜ早く踏むのか","context":{"corner":"T5"}}}},{"id":"why_label","component":"Text","text":"なぜ早く踏むのか"}]}}
-{"version":"1.0","updateDataModel":{"surfaceId":"t5","path":"/loss","value":"+0.040 s"}}
-{"version":"1.0","createSurface":{"surfaceId":"pace","catalogId":"vr:telemetry/1","metadata":{"title":"ペースの推移"}}}
-{"version":"1.0","updateComponents":{"surfaceId":"pace","components":[{"id":"root","component":"Column","children":["times","note","table","tyres","platform","setup"]},{"id":"platform","component":"Platform","laps":["L2","L3","L4","L5"]},{"id":"tyres","component":"TyreWindow","laps":["L2","L3","L4","L5"]},{"id":"setup","component":"SetupDiff"},{"id":"times","component":"LapTimes"},{"id":"note","component":"Text","text":"L2 から L5 まで周ごとに約 0.15 秒落ちています。推測: タイヤ温度は安定しているので、タイヤより T5 の進入（表の右列）が効いています。","variant":"caption"},{"id":"table","component":"Table","columns":["周","タイム","ベストとの差","T5 の損"],"rows":{"@path":"/rows"},"source":"vr lab sheet last"}]}}
-{"version":"1.0","updateDataModel":{"surfaceId":"pace","path":"/rows","value":[["L2","1:29.550","+0.150","+0.040"],["L3","1:29.767","+0.367","+0.052"],["L4","1:29.867","+0.467","+0.061"],["L5","1:30.000","+0.600","+0.127"]]}}
+{"version":"1.0","createSurface":{"surfaceId":"t5","catalogId":"vr:telemetry/1","metadata":{"title":"T2 のブレーキング（L5 とベスト）"}}}
+{"version":"1.0","updateComponents":{"surfaceId":"t5","components":[{"id":"root","component":"Column","children":["todo","stats","graph","bottom","hist","corners","actions"]},{"id":"todo","component":"Callout","text":"次の走行: T2 のブレーキを 2 m 奥へ"},{"id":"stats","component":"Row","children":["loss","vmin"]},{"id":"loss","component":"Measure","label":"T2 の通過時間","laps":["best","L5"],"stat":"time","window":[1275,1537]},{"id":"vmin","component":"Measure","label":"T2 の最低速度","laps":["best","L5"],"stat":"min","channel":"speed_kmh","window":[1275,1537]},{"id":"graph","component":"LapGraph","laps":["best","L5"],"channels":["speed_kmh","brake_pct","throttle_pct"],"window":[1275,1537]},{"id":"bottom","component":"Row","children":["map","gg"]},{"id":"hist","component":"Histogram","laps":["best","L5"],"channel":"brake_pct","bins":5,"window":[1275,1537]},{"id":"corners","component":"CornerTable","laps":["best","L5","L6"]},{"id":"map","component":"TrackMap","laps":["L5"],"window":[1275,1537]},{"id":"gg","component":"Scatter","laps":["best","L5"],"x":"brake_pct","y":"long_g","window":[1275,1537]},{"id":"actions","component":"Row","children":["t9","why"]},{"id":"t9","component":"Button","child":"t9_label","action":{"event":{"name":"next_corner","userMessage":"次にロスの大きい T3 も見る","context":{"corner":"T3"}}}},{"id":"t9_label","component":"Text","text":"次にロスの大きい T3 も見る"},{"id":"why","component":"Button","child":"why_label","action":{"event":{"name":"explain","userMessage":"なぜ早く踏むのか","context":{"corner":"T2"}}}},{"id":"why_label","component":"Text","text":"なぜ早く踏むのか"}]}}
+{"version":"1.0","createSurface":{"surfaceId":"pace","catalogId":"vr:telemetry/1","metadata":{"title":"ペースの落ち方"}}}
+{"version":"1.0","updateComponents":{"surfaceId":"pace","components":[{"id":"root","component":"Column","children":["note","table","platform"]},{"id":"platform","component":"Platform","laps":["L3","L5","L6"]},{"id":"note","component":"Text","text":"L3・L5・L6 で 1 周ごとに +0.15 秒悪化（燃料補正後）。推測: 後輪の中央が熱く、空気圧が高め。","variant":"caption"},{"id":"table","component":"Table","columns":["周","タイム","ベストとの差"],"rows":{"@path":"/rows"},"source":"vr lab sheet last"}]}}
+{"version":"1.0","updateDataModel":{"surfaceId":"pace","path":"/rows","value":[["L3","1:29.767","最速"],["L5","1:30.000","+0.233"],["L6","1:30.017","+0.250"]]}}
 ```
 "#;
     let answer = env("VR_SCREENS_ANSWER")
@@ -302,10 +516,11 @@ fn main() {
     render_at("dock-tall", &app, &theme, 1700.0);
     let _ = app.update(Message::Mode(Show::Sheet));
     render("dock-sheet", &app, &theme);
-    let _ = app.update(Message::Mode(Show::Graphs));
-    let _ = app.update(Message::Ai(Ai::Full));
+    let _ = app.update(Message::Mode(Show::Board));
     render("board", &app, &theme);
-    render_at("board-full", &app, &theme, 1700.0);
+    let _ = app.update(Message::Ai(Ai::Closed));
+    render("board-full", &app, &theme);
+    let _ = app.update(Message::Mode(Show::Graphs));
     // Building while the answer comes in: beside the graphs, the earlier
     // answers folded; then over the middle with the conversation.
     let _ = app.update(Message::Ai(Ai::Side));
@@ -318,25 +533,24 @@ fn main() {
         state: ToolState::Running,
     }));
     render("dock-busy", &app, &theme);
-    let _ = app.update(Message::Ai(Ai::Full));
-    let _ = app.update(Message::ShowLog(true));
+    let _ = app.update(Message::Mode(Show::Board));
     render("board-log", &app, &theme);
+    let _ = app.update(Message::Mode(Show::Graphs));
     // A brake question answered with the brake analysis' own panels.
     let _ = app.update(agent(AgentEvent::TurnEnd {
         turn: 2,
         stop: "end_turn".into(),
         usage: None,
     }));
-    let _ = app.update(Message::ShowLog(false));
     let _ = app.update(Message::Ai(Ai::Side));
     let _ = app.update(Message::CoachInput(
         "T5 のブレーキと立ち上がり、前後バランス、どこを直せばいい？".into(),
     ));
     let _ = app.update(Message::Ask);
-    let brakes = r#"T5 でピークが 5 ポイント低く、保持で 0.05 秒失っています。前輪だけが先に限界に達しています。
+    let brakes = r#"T5 は L3 より 0.008 秒遅く、差はブレーキの踏み方から。前後どちらも先に限界に達していません。
 ```a2ui
 {"version":"1.0","createSurface":{"surfaceId":"brakes","catalogId":"vr:telemetry/1","metadata":{"title":"T5 のブレーキ・立ち上がりと前後バランス"}}}
-{"version":"1.0","updateComponents":{"surfaceId":"brakes","components":[{"id":"root","component":"Column","children":["todo","stop","exit","line","turn","balance"]},{"id":"todo","component":"Callout","text":"次の走行: T5 はピークまで 98 % を踏み切る。ブレーキバランスは 0.5 % 後ろへ"},{"id":"stop","component":"BrakeStop","laps":["best","L5"],"corner":"T5"},{"id":"exit","component":"CornerExit","laps":["best","L5"],"corner":"T5"},{"id":"line","component":"CornerLine","laps":["best","L5"],"corner":"T5"},{"id":"turn","component":"Understeer","laps":["best","L2","L3","L5"]},{"id":"balance","component":"BrakeBalance","laps":["best","L2","L3","L5"]}]}}
+{"version":"1.0","updateComponents":{"surfaceId":"brakes","components":[{"id":"root","component":"Column","children":["todo","stop","exit","line","turn","balance"]},{"id":"todo","component":"Callout","text":"次の走行: T5 はピークまで踏み切る。ブレーキバランスはそのまま"},{"id":"stop","component":"BrakeStop","laps":["best","L5"],"corner":"T5"},{"id":"exit","component":"CornerExit","laps":["best","L5"],"corner":"T5"},{"id":"line","component":"CornerLine","laps":["best","L5"],"corner":"T5"},{"id":"turn","component":"Understeer","laps":["best","L2","L3","L5"]},{"id":"balance","component":"BrakeBalance","laps":["best","L2","L3","L5"]}]}}
 ```
 "#;
     let _ = app.update(agent(AgentEvent::Chunk {
@@ -352,4 +566,53 @@ fn main() {
     let _ = app.update(Message::Mode(Show::Brakes));
     render("dock-brakes", &app, &theme);
     render_at("dock-brakes-tall", &app, &theme, 3400.0);
+    // The changes up put on the dashboard from its menu.
+    let _ = app.update(Message::Ai(Ai::Closed));
+    let _ = app.update(Message::Mode(Show::Board));
+    let _ = app.update(Message::AddPanel(vr_lab::board::Ready::Shifts));
+    settle(&mut app, &store);
+    render("board-shifts", &app, &theme);
+
+    // The run written for MoTeC and taken back in, as a log from another
+    // logger would come in.
+    let other = tempfile::tempdir().unwrap();
+    let ld = other.path().join("run.ld");
+    let log =
+        vr_lab::ld::session(&store, "20261210-090000-race-demo-raceway", vr_lab::ld::HZ).unwrap();
+    std::fs::write(&ld, vr_lab::ld::write(&log)).unwrap();
+    std::fs::write(ld.with_extension("ldx"), vr_lab::ld::ldx(&log)).unwrap();
+    let back = SessionStore::new(other.path().join("store"));
+    let taken = vr_studio::app::import(&back, &ld).unwrap();
+    let ids = taken.ids.clone();
+    let mut app = App::new(back.clone());
+    let _ = app.update(Message::Library(vr_studio::app::load_library(&back)));
+    let _ = app.update(Message::Opened(vr_studio::app::open_session(
+        &back, &ids[0],
+    )));
+    // What came in is said over it, to check against the log.
+    let _ = app.update(Message::Notice(Some(taken.said)));
+    settle(&mut app, &back);
+    let _ = app.update(Message::Sheet(
+        ids[0].clone(),
+        vr_studio::app::load_sheet(&back, &ids[0]),
+    ));
+    let _ = app.update(Message::BoardKept(ids[0].clone(), Default::default()));
+    settle(&mut app, &back);
+    render("imported", &app, &theme);
+    let _ = app.update(Message::Mode(Show::Brakes));
+    settle(&mut app, &back);
+    render("imported-corner", &app, &theme);
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let to = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), to).unwrap();
+        }
+    }
 }

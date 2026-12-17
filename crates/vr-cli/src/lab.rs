@@ -80,6 +80,12 @@ pub enum LabCmd {
     Sheet {
         /// Id, the beginning of one, `last`, or a number (1 is the newest).
         session: String,
+        /// A column more, a figure of a channel a lap: `speed_kmh:min@T1`
+        /// (min, mean, max, min_at for where the lowest is, on_at for where
+        /// a pedal goes on, both metres from the line; over a corner of the
+        /// sheet, or the whole lap without `@`). Repeatable.
+        #[arg(long = "column", value_name = "CHANNEL:STAT[@CORNER]")]
+        columns: Vec<String>,
     },
     /// The pace of a run: each clean lap put back to the last one's fuel,
     /// how fast the tyres fade once the fuel is out, and how far the laps
@@ -130,6 +136,15 @@ pub enum LabCmd {
         #[arg(required = true)]
         laps: Vec<String>,
     },
+    /// The changes up of the second lap (else the first) against the
+    /// first: revs and speed in each gear, where the next gear begins to
+    /// pull harder (read off all the laps given), the limiter and changes
+    /// down past it.
+    Shifts {
+        /// `SESSION:LAP` each; the first is the reference.
+        #[arg(required = true)]
+        laps: Vec<String>,
+    },
     /// Each tyre of each lap: temperature across the tread, pressure and
     /// wear, and the pressure, camber and balance changes they ask for.
     Tyres {
@@ -160,6 +175,43 @@ pub enum LabCmd {
         #[arg(long)]
         math: Vec<String>,
     },
+    /// Runs side by side, a line a figure: counted laps, best, mean of the
+    /// best three, tyre fade, spread, each corner's mean time and the
+    /// tyres. With one run, the runs of the same car on the same track.
+    Outings {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest),
+        /// each.
+        #[arg(required = true)]
+        sessions: Vec<String>,
+    },
+    /// Laps as CSV, a row every `--step` metres: each lap's time, its time
+    /// behind the first and its channels (every one recorded, or those
+    /// named), for a spreadsheet or another analysis tool.
+    Export {
+        /// `SESSION:LAP` each; the first is the reference.
+        #[arg(required = true)]
+        laps: Vec<String>,
+        #[arg(long = "channel")]
+        channels: Vec<String>,
+        /// Metres between two rows.
+        #[arg(long, default_value_t = 1.0)]
+        step: f64,
+        /// The file to write; standard output without it.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// A session as a MoTeC log for i2: every kept lap one after another
+    /// at `--hz`, in `.ld`, with the lap beacons in `.ldx` beside it.
+    Motec {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest).
+        session: String,
+        /// Samples a second.
+        #[arg(long, default_value_t = vr_lab::ld::HZ)]
+        hz: u16,
+        /// The `.ld` file to write; `<session>.ld` here without it.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
     /// The AI dashboard's answers: the catalog of panels, and a check of an
     /// answer before it is given.
     Board {
@@ -175,6 +227,76 @@ pub enum LabCmd {
         /// Forgets the expression of this name.
         #[arg(long)]
         remove: Vec<String>,
+    },
+    /// What the driver said about a session, at a place on a lap: kept a
+    /// note a line, the same notes the studio marks on its graphs.
+    Notes {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest).
+        session: String,
+        /// Keeps a note: `LAP METRES TAG TEXT`, the tag one of under,
+        /// over, traction, brake, other (`3 1234 under 入口で逃げる`).
+        #[arg(long)]
+        add: Vec<String>,
+        /// Forgets the note of this number (1 is the first listed).
+        #[arg(long)]
+        remove: Vec<usize>,
+    },
+    /// The player's laps in a race against another car's, lap by lap,
+    /// and the pace between them on the laps both count.
+    Rival {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest).
+        session: String,
+        /// The other car's number, as the result lists it.
+        number: String,
+    },
+    /// How alike the laps that count for pace take a corner: where the
+    /// brake goes on, the slowest speed, where the throttle goes back on
+    /// and the corner's time, each as mean ± σ and on the lap fastest
+    /// through it. Every corner of the run sheet, or one.
+    Spread {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest).
+        session: String,
+        /// One corner of the sheet: `T1`.
+        #[arg(long)]
+        corner: Option<String>,
+    },
+    /// The corners of a session's track: where each runs on the lap. On a
+    /// track with none written in the program they are read off the best
+    /// lap and kept in `tracks/` of the sessions folder, where they can be
+    /// named, joined, or read again.
+    Corners {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest).
+        session: String,
+        /// Gives a corner a name: `T3=Eau Rouge`.
+        #[arg(long)]
+        name: Vec<String>,
+        /// Joins two corners one after the other: `T3+T4` (named `T3-4`).
+        #[arg(long)]
+        join: Vec<String>,
+        /// Not a corner (a lift on a straight): `T7`.
+        #[arg(long)]
+        drop: Vec<String>,
+        /// Reads the corners off this session's best lap again (or `--lap`),
+        /// in place of those kept (names given are lost).
+        #[arg(long)]
+        again: bool,
+        /// The lap `--again` reads the corners off.
+        #[arg(long, requires = "again")]
+        lap: Option<i32>,
+    },
+    /// What to try next run, kept with a session a line each; and how
+    /// what was set after the run before it went (its corner's mean time
+    /// then and now, against the corner's spread).
+    Targets {
+        /// Id, the beginning of one, `last`, or a number (1 is the newest).
+        session: String,
+        /// Keeps a target: `T2 のブレーキを 2 m 奥へ` (the corner named
+        /// is what is read next run).
+        #[arg(long)]
+        add: Vec<String>,
+        /// Forgets the target of this number (1 is the first listed).
+        #[arg(long)]
+        remove: Vec<usize>,
     },
 }
 
@@ -501,11 +623,35 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 }
             }
         }
-        LabCmd::Sheet { session } => {
+        LabCmd::Sheet { session, columns } => {
             let sheet = vr_lab::sheet::sheet(store, &session)?;
+            // The columns kept in the studio (those of a corner this track
+            // has), then those asked for.
+            let mut wanted: Vec<_> = vr_lab::report::load(store.dir())
+                .map_err(anyhow::Error::msg)?
+                .into_iter()
+                .filter(|c| vr_lab::report::range(&sheet, c.corner.as_deref()).is_some())
+                .collect();
+            for c in &columns {
+                let c = vr_lab::report::Column::parse(c)?;
+                if !wanted.contains(&c) {
+                    wanted.push(c);
+                }
+            }
+            let columns = wanted
+                .iter()
+                .map(|c| vr_lab::report::column(store, &sheet, c))
+                .collect::<anyhow::Result<Vec<_>>>()?;
             match fmt {
-                Format::Json => crate::out::json(&sheet)?,
-                Format::Text => print!("{}", sheet_text(&sheet)),
+                // The sheet as it always is, the columns asked for beside
+                // its fields.
+                Format::Json if columns.is_empty() => crate::out::json(&sheet)?,
+                Format::Json => {
+                    let mut v = serde_json::to_value(&sheet)?;
+                    v["columns"] = serde_json::to_value(&columns)?;
+                    crate::out::json(&v)?
+                }
+                Format::Text => print!("{}{}", sheet_text(&sheet), columns_text(&columns)),
             }
         }
         LabCmd::Pace { session } => {
@@ -578,6 +724,24 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             match fmt {
                 Format::Json => crate::out::json(&out)?,
                 Format::Text => print!("{}", platform_text(&p, &out.changes)),
+            }
+        }
+        LabCmd::Shifts { laps } => {
+            let data: Vec<lap::LapData> = laps
+                .iter()
+                .map(|s| load(store, s, &lap::Want::default()))
+                .collect::<anyhow::Result<_>>()?;
+            let refs: Vec<&lap::LapData> = data.iter().collect();
+            let pool = vr_lab::shift::pool(store, &data[0].session);
+            let g = vr_lab::shift::gearing(
+                &refs,
+                usize::from(refs.len() > 1),
+                Some((&data[0].session, &pool)),
+            )
+            .context("the laps have no gears and revs")?;
+            match fmt {
+                Format::Json => crate::out::json(&g)?,
+                Format::Text => print!("{}", g.to_text()),
             }
         }
         LabCmd::Tyres { laps } => {
@@ -688,7 +852,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
             let bias = record
                 .setup
                 .as_ref()
-                .and_then(|s| vr_lab::brake::setup_bias(&vr_lab::race::setup_rows(s, None)));
+                .and_then(|s| vr_lab::brake::setup_bias(&vr_lab::setup::setup_rows(s, None)));
             #[derive(serde::Serialize)]
             struct Lap {
                 session: String,
@@ -788,8 +952,8 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                             .iter()
                             .map(|l| {
                                 format!(
-                                    "{:+.3}s min {}{}{}",
-                                    l.delta_s,
+                                    "{}s min {}{}{}",
+                                    vr_lab::targets::signed(l.delta_s),
                                     l.min_kmh.map_or("--".into(), |v| num(v, 0)),
                                     moved(l.brake_m, base.brake_m, "brake"),
                                     moved(l.throttle_m, base.throttle_m, "throttle")
@@ -808,7 +972,7 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                     }
                     let behind: Vec<String> = out.delta_s[1..]
                         .iter()
-                        .map(|d| format!("{d:+.3}s"))
+                        .map(|d| format!("{}s", vr_lab::targets::signed(*d)))
                         .collect();
                     println!("total: {}", behind.join(" | "));
                     if let Some(i) = &out.ideal {
@@ -876,6 +1040,97 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                     }
                 }
             }
+        }
+        LabCmd::Outings { sessions } => {
+            let mut ids: Vec<String> = Vec::new();
+            for s in &sessions {
+                ids.push(store.find(s)?.id);
+            }
+            // One run: every run like it as well, the newest first.
+            if let [one] = ids.as_slice() {
+                let r = store.find(one)?;
+                ids.extend(vr_lab::race::runs_like(store, &r).into_iter().map(|r| r.id));
+            }
+            let sheets = ids
+                .iter()
+                .map(|id| vr_lab::sheet::sheet(store, id))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            let runs: Vec<vr_lab::outing::Outing> =
+                sheets.iter().map(vr_lab::outing::outing).collect();
+            let corners = shared_corners(&sheets);
+            let lines = vr_lab::outing::lines(&runs, &corners);
+            match fmt {
+                Format::Json => {
+                    #[derive(serde::Serialize)]
+                    struct Out<'a> {
+                        outings: &'a [vr_lab::outing::Outing],
+                        lines: &'a [vr_lab::outing::Line],
+                    }
+                    crate::out::json(&Out {
+                        outings: &runs,
+                        lines: &lines,
+                    })?
+                }
+                Format::Text => print!("{}", outings_text(&ids, &lines)),
+            }
+        }
+        LabCmd::Export {
+            laps,
+            channels,
+            step,
+            out,
+        } => {
+            let (defs, _) = math(store, &[])?;
+            let data: Vec<lap::LapData> = laps
+                .iter()
+                .map(|s| {
+                    if channels.is_empty() {
+                        load(store, s, &lap::Want::default())
+                    } else {
+                        let keys: Vec<&str> = channels.iter().map(String::as_str).collect();
+                        load_math(store, s, &keys, &defs)
+                    }
+                })
+                .collect::<anyhow::Result<_>>()?;
+            let keys: Vec<String> = if channels.is_empty() {
+                let mut all: Vec<String> = data
+                    .iter()
+                    .flat_map(|d| d.channels.keys().cloned())
+                    .collect();
+                all.sort();
+                all.dedup();
+                all
+            } else {
+                channels
+            };
+            let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+            let o = in_common(&data).map(|_| compare::overlay(&data, step.max(0.1)))?;
+            let names: Vec<String> = laps.clone();
+            let text = compare::csv(&o, &names, &keys);
+            match out {
+                Some(path) => {
+                    std::fs::write(&path, &text).with_context(|| format!("{}", path.display()))?;
+                    println!("{} ({} rows)", path.display(), o.grid.len());
+                }
+                None => print!("{text}"),
+            }
+        }
+        LabCmd::Motec { session, hz, out } => {
+            let id = store.find(&session)?.id;
+            let log = vr_lab::ld::session(store, &id, hz.max(1))?;
+            let path = out.unwrap_or_else(|| std::path::PathBuf::from(format!("{id}.ld")));
+            std::fs::write(&path, vr_lab::ld::write(&log))
+                .with_context(|| format!("{}", path.display()))?;
+            let beacons = path.with_extension("ldx");
+            std::fs::write(&beacons, vr_lab::ld::ldx(&log))
+                .with_context(|| format!("{}", beacons.display()))?;
+            println!(
+                "{} ({} channels, {} laps, {} Hz)",
+                path.display(),
+                log.channels.len(),
+                log.laps.len(),
+                log.hz
+            );
         }
         LabCmd::Board {
             cmd: BoardCmd::Catalog,
@@ -958,6 +1213,190 @@ fn dispatch(store: &SessionStore, cmd: LabCmd, fmt: Format) -> anyhow::Result<()
                 }
             }
         }
+        LabCmd::Corners {
+            session,
+            name,
+            join,
+            drop,
+            again,
+            lap: from,
+        } => {
+            use vr_lab::track::Edit;
+            let mut edits = Vec::new();
+            for s in &name {
+                let (a, b) = s
+                    .split_once('=')
+                    .context("--name takes OLD=NEW: T3=Eau Rouge")?;
+                edits.push(Edit::Name(a.trim().into(), b.trim().into()));
+            }
+            for s in &join {
+                let (a, b) = s
+                    .split_once('+')
+                    .context("--join takes FIRST+NEXT: T3+T4")?;
+                edits.push(Edit::Merge(a.trim().into(), b.trim().into()));
+            }
+            edits.extend(drop.iter().map(|d| Edit::Drop(d.trim().into())));
+            let r = store.find(&session)?;
+            let Some(track) = r.track.clone() else {
+                bail!("{} has no track named", r.id);
+            };
+            let Some((best, _)) = vr_lab::race::best_counted(&r) else {
+                bail!("{} has no lap that counts to read the track off", r.id);
+            };
+            // Reading the best lap teaches the corners, read off it the
+            // first time.
+            let want = lap::Want::only(&["speed_kmh", "yaw_dps", "throttle_pct"]);
+            let length = lap::load(store, &r.id, best, &want)?.length_m;
+            if again {
+                vr_lab::track::again(store, &r, from).map_err(anyhow::Error::msg)?;
+            }
+            if !edits.is_empty() {
+                vr_lab::track::change(store, &track, length, &edits).map_err(anyhow::Error::msg)?;
+            }
+            let bends = vr_engine::tracks::bends(&track, length).unwrap_or_default();
+            let mut c = vr_lab::track::Corners::new(
+                &track,
+                length,
+                vr_engine::tracks::read_off(&track, length),
+                store.corners_file(&track, length),
+                bends,
+            );
+            c.read_from = vr_lab::track::kept_from(store, &track, length);
+            match fmt {
+                Format::Json => crate::out::json(&c)?,
+                Format::Text => print!("{}", corners_text(&c)),
+            }
+        }
+        LabCmd::Rival { session, number } => {
+            let r = store.find(&session)?;
+            let Some(v) = vr_lab::race::rival(&r, &number) else {
+                let cars: Vec<&str> = r.others.iter().map(|c| c.car.number.as_str()).collect();
+                bail!("no car {number} in the race: there are {}", cars.join(", "));
+            };
+            match fmt {
+                Format::Json => crate::out::json(&v)?,
+                Format::Text => print!("{}", rival_text(&v)),
+            }
+        }
+        LabCmd::Spread { session, corner } => {
+            let sheet = vr_lab::sheet::sheet(store, &session)?;
+            if sheet.corner_names.is_empty() {
+                bail!("the track of {} has no corners", sheet.session);
+            }
+            let spreads = match corner {
+                Some(c) => vec![vr_lab::report::corner_spread(store, &sheet, &c)?],
+                None => {
+                    let names: Vec<&str> = sheet.corner_names.iter().map(String::as_str).collect();
+                    vr_lab::report::spreads(store, &sheet, &names)
+                }
+            };
+            match fmt {
+                Format::Json => crate::out::json(&spreads)?,
+                Format::Text => print!("{}", spread_text(&spreads)),
+            }
+        }
+        LabCmd::Targets {
+            session,
+            add,
+            remove,
+        } => {
+            let r = store.find(&session)?;
+            let mut targets =
+                vr_lab::targets::load(store.dir(), &r.id).map_err(anyhow::Error::msg)?;
+            if !add.is_empty() || !remove.is_empty() {
+                for k in &remove {
+                    if *k == 0 || *k > targets.len() {
+                        bail!("no target {k}: there are {}", targets.len());
+                    }
+                }
+                let mut k = 0;
+                targets.retain(|_| {
+                    k += 1;
+                    !remove.contains(&k)
+                });
+                targets.extend(add.iter().map(|t| t.trim().to_string()));
+                vr_lab::targets::save(store.dir(), &r.id, &targets)?;
+            }
+            // What was set after the run before, read against this one.
+            let before = vr_lab::race::last_run(store, &r);
+            let follow_ups = match &before {
+                Some(b) => {
+                    let set =
+                        vr_lab::targets::load(store.dir(), &b.id).map_err(anyhow::Error::msg)?;
+                    if set.is_empty() {
+                        Vec::new()
+                    } else {
+                        let now = vr_lab::sheet::sheet(store, &r.id)?;
+                        let then = vr_lab::sheet::sheet(store, &b.id)?;
+                        let mut f = vr_lab::targets::follow(
+                            &set,
+                            &now.corner_names,
+                            &vr_lab::outing::outing(&then),
+                            &vr_lab::outing::outing(&now),
+                            &vr_lab::pace::corner_spread(&now.rows),
+                        );
+                        let want = vr_lab::lap::Want::only(&vr_lab::targets::MEASURED);
+                        vr_lab::targets::measure(&then, &now, &mut f, |id, n| {
+                            vr_lab::lap::load(store, id, n, &want).ok()
+                        });
+                        f
+                    }
+                }
+                None => Vec::new(),
+            };
+            match fmt {
+                Format::Json => {
+                    #[derive(serde::Serialize)]
+                    struct Out<'a> {
+                        targets: &'a [String],
+                        before: Option<&'a str>,
+                        follow_ups: &'a [vr_lab::targets::FollowUp],
+                    }
+                    crate::out::json(&Out {
+                        targets: &targets,
+                        before: before.as_ref().map(|b| b.id.as_str()),
+                        follow_ups: &follow_ups,
+                    })?
+                }
+                Format::Text => print!(
+                    "{}",
+                    targets_text(
+                        &targets,
+                        before.as_ref().map(|b| b.id.as_str()),
+                        &follow_ups
+                    )
+                ),
+            }
+        }
+        LabCmd::Notes {
+            session,
+            add,
+            remove,
+        } => {
+            let id = store.find(&session)?.id;
+            let mut notes = vr_lab::notes::load(store.dir(), &id).map_err(anyhow::Error::msg)?;
+            if !add.is_empty() || !remove.is_empty() {
+                for k in &remove {
+                    if *k == 0 || *k > notes.len() {
+                        bail!("no note {k}: there are {}", notes.len());
+                    }
+                }
+                let mut k = 0;
+                notes.retain(|_| {
+                    k += 1;
+                    !remove.contains(&k)
+                });
+                for a in &add {
+                    notes.push(vr_lab::notes::Note::parse(a).map_err(anyhow::Error::msg)?);
+                }
+                vr_lab::notes::save(store.dir(), &id, &notes)?;
+                vr_lab::notes::sort(&mut notes);
+            }
+            match fmt {
+                Format::Json => crate::out::json(&notes)?,
+                Format::Text => print!("{}", notes_text(&notes)),
+            }
+        }
     }
     Ok(())
 }
@@ -971,9 +1410,69 @@ fn in_common(data: &[lap::LapData]) -> anyhow::Result<compare::Overlay> {
     Ok(o)
 }
 
+/// The corners runs are compared by: their names when every run has the
+/// same ones, else none.
+fn shared_corners(sheets: &[vr_lab::Sheet]) -> Vec<String> {
+    match sheets.split_first() {
+        Some((a, rest)) if rest.iter().all(|s| s.corner_names == a.corner_names) => {
+            a.corner_names.clone()
+        }
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_are_compared_by_corner_only_when_all_name_the_same() {
+        let named = |names: &[&str]| vr_lab::Sheet {
+            corner_names: names.iter().map(|n| n.to_string()).collect(),
+            ..vr_lab::sheet::of("s", Vec::new())
+        };
+        assert!(shared_corners(&[]).is_empty());
+        assert_eq!(shared_corners(&[named(&["T1"])]), ["T1"]);
+        assert_eq!(
+            shared_corners(&[named(&["T1", "T2"]), named(&["T1", "T2"])]),
+            ["T1", "T2"]
+        );
+        assert!(shared_corners(&[named(&["T1", "T2"]), named(&["T1"])]).is_empty());
+    }
+
+    #[test]
+    fn two_runs_tell_a_change_of_time_or_that_it_is_inside_the_spread() {
+        let line = |label: &str, values: [f64; 2], lower_better, noise| vr_lab::outing::Line {
+            label: label.into(),
+            unit: "s",
+            values: values.map(Some).to_vec(),
+            places: 3,
+            lower_better,
+            noise,
+        };
+        let lines = [
+            line("ベスト", [89.5, 90.0], true, Some(0.2)),
+            line("T1", [10.0, 10.1], true, Some(0.2)),
+            line("T2", [10.0, 10.0], true, None),
+            line("気温", [21.0, 22.0], false, None),
+        ];
+        let ids = ["now".to_string(), "then".to_string()];
+        assert_eq!(
+            outings_text(&ids, &lines),
+            "runs now | then\n\
+             ベスト s: 89.500 | 90.000（速くなった）\n\
+             T1 s: 10.000 | 10.100（ばらつきの範囲内）\n\
+             T2 s: 10.000 | 10.000\n\
+             気温 s: 21.000 | 22.000\n"
+        );
+        // More than two runs: figures only.
+        let mut three = lines[0].clone();
+        three.values.push(Some(91.0));
+        assert_eq!(
+            outings_text(&ids, &[three]),
+            "runs now | then\nベスト s: 89.500 | 90.000 | 91.000\n"
+        );
+    }
 
     #[test]
     fn laps_are_compared_over_two_metres_at_least() {
@@ -1009,6 +1508,7 @@ mod tests {
             fade_s: Some(0.12),
             spread_s: 0.04,
             sector_spread_s: vec![Some(0.011), None],
+            corner_spread_s: Vec::new(),
             sec_per_kg: 0.03,
         };
         assert_eq!(
@@ -1017,7 +1517,7 @@ mod tests {
              lap 2 1:30.500 / 4.0 / 1:30.380\n  \
              lap 3 1:30.600 / -- / --\n\
              a lap: raw +0.100 s, fuel out +0.120 s | spread 0.040 s, sectors 0.011 / --\n\
-             タイヤが 1 周 0.12 秒ずつ落ちている（燃料が減る分で 0.02 秒は隠れている） -> タイヤの窓（空気圧・キャンバー）と、立ち上がりの空転を見る\n"
+             タイヤのたれ 1 周 +0.12 秒（燃料補正後。見かけは +0.10 秒）。考えられる原因は空気圧・キャンバー・立ち上がりの空転\n"
         );
     }
 
@@ -1039,6 +1539,8 @@ mod tests {
             time_s: time,
             gap_s: time.map(|t| t - 90.0),
             sectors: vec![Some(30.0), Some(29.5), time.map(|t| t - 59.5)],
+            corners: Vec::new(),
+            bends: Vec::new(),
             top_kmh: Some(251.4),
             min_kmh: Some(78.6),
             full_throttle: Some(0.555),
@@ -1046,9 +1548,13 @@ mod tests {
             coasting: Some(0.0456),
             fuel_l: Some(2.512),
             tyres_c: Some([88.4, 90.0, 80.2, 81.0]),
+            pressures_kpa: None,
+            slides_m: None,
+            slid_most: None,
             pit,
             invalid: lap == 3,
             caution: lap == 3,
+            incident: false,
             first: lap == 2,
             clean: !pit,
         };
@@ -1058,25 +1564,65 @@ mod tests {
         bare.full_throttle = None;
         bare.braking = None;
         bare.coasting = None;
+        let mut slid = row(3, Some(91.25), true);
+        slid.slides_m = Some([1.0, 0.0, 12.4]);
         let mut s = vr_lab::Sheet {
             session: "s".into(),
-            rows: vec![row(2, Some(90.0), false), row(3, Some(91.25), true), bare],
+            rows: vec![row(2, Some(90.0), false), slid, bare],
             best_s: Some(90.0),
             sector_starts: vr_lab::sheet::THIRDS.to_vec(),
             game_sectors: false,
             best_sectors: vec![Some(30.0), Some(29.5), Some(30.5)],
             ideal_s: Some(90.0),
+            corner_names: Vec::new(),
+            corner_starts: Vec::new(),
+            best_corners: Vec::new(),
+            bend_spans: Vec::new(),
+            best_bends: Vec::new(),
+            air_c: None,
+            track_c: None,
+            stops: Vec::new(),
             ideal_by_corner_s: Some(89.5),
         };
         assert_eq!(
             sheet_text(&s),
             "s\n\
              lap 2 1:30.000 +0.000 | S 30.000 29.500 30.500 | top 251 min 79 | full 55.5% brake 12.4% coast 4.6% | fuel 2.51 | tyres 88/90/80/81 | first\n\
-             lap 3 1:31.250 +1.250 | S 30.000 29.500 31.750 | top 251 min 79 | full 55.5% brake 12.4% coast 4.6% | fuel 2.51 | tyres 88/90/80/81 | pit invalid caution\n\
+             lap 3 1:31.250 +1.250 | S 30.000 29.500 31.750 | top 251 min 79 | full 55.5% brake 12.4% coast 4.6% | fuel 2.51 | tyres 88/90/80/81 | slid lock front 1 rear 0 spin 12 m | pit invalid caution\n\
              lap 4 -- -- | S 30.000 29.500 -- | top -- min 79 | full -- brake -- coast -- | fuel 2.51 | tyres --\n\
              best 1:30.000 | best sectors 30.000 29.500 30.500 | ideal 1:30.000 | ideal by corner 1:29.500\n"
         );
         s.game_sectors = true;
         assert!(sheet_text(&s).starts_with("s | game sectors\nlap 2 "));
+        // A named track: the corners in a block of their own.
+        s.corner_names = vec!["T1".into(), "T2".into()];
+        s.best_corners = vec![Some(10.0), Some(20.0)];
+        for (r, c) in s.rows.iter_mut().zip([
+            [Some(10.0), Some(20.0)],
+            [Some(11.0), Some(21.0)],
+            [Some(10.5), None],
+        ]) {
+            r.corners = c.to_vec();
+        }
+        // The corner the lap slid most in, by its name.
+        s.rows[1].slid_most = Some((1, 9.0));
+        assert!(
+            sheet_text(&s).contains("| slid lock front 1 rear 0 spin 12 m most T2 9 | pit"),
+            "{}",
+            sheet_text(&s)
+        );
+        assert!(
+            sheet_text(&s).ends_with(
+                "ideal by corner 1:29.500\n\
+                 corners (exit to exit) T1 T2\n\
+                 lap 2 corners 10.000 20.000\n\
+                 lap 3 corners 11.000 21.000\n\
+                 lap 4 corners 10.500 --\n\
+                 best corners 10.000 20.000\n\
+                 mean loss 0.250 0.000\n"
+            ),
+            "{}",
+            sheet_text(&s)
+        );
     }
 }

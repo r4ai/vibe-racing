@@ -16,4 +16,3 @@ pub use http::*;
 pub use sessions::*;
 
 pub const DEFAULT_PORT: u16 = 47800;
-pub const API_PREFIX: &str = "/v1";

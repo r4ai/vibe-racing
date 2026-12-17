@@ -6,7 +6,7 @@ use vr_core::{CarState, Frame};
 use crate::RaceState;
 use crate::report::{LapRecord, TyreGroup};
 use crate::state::car_ref;
-use crate::strategy::median;
+use crate::util::median;
 
 /// Clean laps since the last stop that make a car's pace on its tyres.
 const PACE_LAPS: usize = 3;

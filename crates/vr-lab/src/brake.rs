@@ -41,12 +41,21 @@ pub const MIN_STEER_DEG: f64 = 2.0;
 /// second press.
 pub const REAPPLY_PCT: f64 = 10.0;
 
-/// The channels the brake and exit analyses read: the pedals, speed and
-/// G, steering and yaw, and each wheel's speed, load and brake pressure.
+/// The channels the brake, exit and balance analyses read: the pedals,
+/// speed and G, steering and yaw, the car's own speeds (for its slip
+/// angle), and each wheel's speed, load and brake pressure.
 pub fn reads(key: &str) -> bool {
     matches!(
         key,
-        "brake_pct" | "throttle_pct" | "speed_kmh" | "long_g" | "lat_g" | "steer_deg" | "yaw_dps"
+        "brake_pct"
+            | "throttle_pct"
+            | "speed_kmh"
+            | "long_g"
+            | "lat_g"
+            | "steer_deg"
+            | "yaw_dps"
+            | "vel_x_mps"
+            | "vel_y_mps"
     ) || crate::lap::WHEELS.iter().any(|(w, _)| {
         key.strip_prefix(w)
             .is_some_and(|rest| matches!(rest, "speed_kmh" | "load_n" | "brake_bar"))
@@ -207,6 +216,18 @@ pub const HALF_TRACK_M: f64 = 0.8;
 /// slower than an inside wheel would roll, on the brake. None where the
 /// axle's wheel speeds are not recorded.
 fn locked(l: &Aligned, rows: (usize, usize), axle: [&str; 2], step: f64, slip: f64) -> Option<f64> {
+    let rows_locked = locking(l, axle, slip)?;
+    let n = (rows.0..=rows.1)
+        .filter(|&i| rows_locked.get(i).copied().unwrap_or(false))
+        .count();
+    Some(n as f64 * step)
+}
+
+/// Each row of lap `l`: whether an axle's slower wheel turns `slip` slower
+/// than an inside wheel would roll, on the brake ([`PEDAL_ON_PCT`]) and
+/// over 10 km/h. None where the axle's wheel speeds, the speed or the
+/// brake are not recorded.
+pub fn locking(l: &Aligned, axle: [&str; 2], slip: f64) -> Option<Vec<bool>> {
     let speed = l.channels.get("speed_kmh")?;
     let yaw = l.channels.get("yaw_dps");
     // An inside wheel's speed with no slip: the car's, less the turn's
@@ -228,16 +249,17 @@ fn locked(l: &Aligned, rows: (usize, usize), axle: [&str; 2], step: f64, slip: f
     if wheels.is_empty() {
         return None;
     }
-    let n = (rows.0..=rows.1)
-        .filter(|&i| {
-            brake[i] >= PEDAL_ON_PCT
-                && speed[i] > 10.0
-                && wheels
-                    .iter()
-                    .any(|w| w[i].is_finite() && w[i] < rolling(i) * (1.0 - slip))
-        })
-        .count();
-    Some(n as f64 * step)
+    Some(
+        (0..speed.len().min(brake.len()))
+            .map(|i| {
+                brake[i] >= PEDAL_ON_PCT
+                    && speed[i] > 10.0
+                    && wheels
+                        .iter()
+                        .any(|w| w[i].is_finite() && w[i] < rolling(i) * (1.0 - slip))
+            })
+            .collect(),
+    )
 }
 
 /// Front share of a per-wheel channel at a row, where all four are known.
@@ -377,7 +399,11 @@ pub fn zones(o: &Overlay, segs: &[Segment], reference: usize) -> Vec<Zone> {
                 .find(|s| at >= s.from_m && at < s.to_m)
                 .map_or_else(
                     || format!("{at:.0} m"),
-                    |s| s.name.trim_end_matches(" 手前").to_string(),
+                    |s| {
+                        crate::compare::straight_into(&s.name)
+                            .unwrap_or(&s.name)
+                            .to_string()
+                    },
                 );
             let laps = o
                 .laps
@@ -462,18 +488,6 @@ pub fn pedal_by_time(
     )
 }
 
-/// The middle value; none of none.
-fn median(mut v: Vec<f64>) -> Option<f64> {
-    v.retain(|x| x.is_finite());
-    v.sort_by(f64::total_cmp);
-    let n = v.len();
-    match n {
-        0 => None,
-        _ if n % 2 == 1 => Some(v[n / 2]),
-        _ => Some((v[n / 2 - 1] + v[n / 2]) / 2.0),
-    }
-}
-
 /// The step a bias is moved by: half a point.
 pub const BIAS_STEP: f64 = 0.005;
 
@@ -540,12 +554,12 @@ pub fn try_bias(zones: &[Zone], setup_bias: Option<f64>) -> Option<BiasTrial> {
     // A share of the front, strictly between none and all: a pressure
     // channel that reads zero says nothing of the balance.
     let share = |p: &f64| *p > 0.0 && *p < 1.0;
-    let pressures = stops.iter().filter_map(|(_, s)| s.front_pressure).collect();
-    let (now, now_from) = match median(pressures).filter(share) {
+    let pressures: Vec<f64> = stops.iter().filter_map(|(_, s)| s.front_pressure).collect();
+    let (now, now_from) = match crate::stats::median(pressures).filter(share) {
         Some(p) => (p, "ブレーキ圧"),
         None => (setup_bias.filter(share)?, "セットアップ"),
     };
-    let load = median(stops.iter().filter_map(|(_, s)| s.front_load).collect());
+    let load = crate::stats::median(stops.iter().filter_map(|(_, s)| s.front_load));
     // At its limit while the other end, read too, is not.
     let alone =
         |mine: Option<f64>, other: Option<f64>| mine.is_some_and(|m| m > 0.0) && other == Some(0.0);
@@ -615,10 +629,10 @@ pub fn try_bias(zones: &[Zone], setup_bias: Option<f64>) -> Option<BiasTrial> {
 
 /// The bias of a setup, as a front share: `56.5 %`, `56.5` and `0.565`
 /// read the same. None where the setup has no brake bias.
-pub fn setup_bias(rows: &[crate::race::SetupRow]) -> Option<f64> {
+pub fn setup_bias(rows: &[crate::setup::SetupRow]) -> Option<f64> {
     let row = rows
         .iter()
-        .find(|r| crate::race::label(&r.name) == "ブレーキバランス")?;
+        .find(|r| crate::setup::label(&r.name) == "ブレーキバランス")?;
     let num: String = row
         .value
         .chars()
@@ -643,6 +657,8 @@ pub const MIN_LOSS_S: f64 = 0.01;
 pub const SAME_S: f64 = 0.03;
 pub const SAME_M: f64 = 5.0;
 pub const SAME_G: f64 = 0.03;
+/// Peaks of the pedal this close are the same press.
+pub const SAME_PCT: f64 = 1.0;
 
 /// What a lap says where its pedal is the reference's.
 pub const SAME_PEDAL: &str = "踏み方は基準と同じ。差は速度かライン";
@@ -686,6 +702,12 @@ pub fn advice(z: &Zone, lap: usize) -> Option<Advice> {
             s.hold_s, r.hold_s, r.hold_s
         ),
         "保持" => match (s.hold_decel_g, r.hold_decel_g) {
+            (Some(a), Some(b)) if a < b - SAME_G && s.peak_pct < r.peak_pct - SAME_PCT => {
+                format!(
+                    "保持中の減速 {a:.2} G（基準 {b:.2} G）。ピークも {:.0} %（基準 {:.0} %）と弱い。{:.0} % まで踏む",
+                    s.peak_pct, r.peak_pct, r.peak_pct
+                )
+            }
             (Some(a), Some(b)) if a < b - SAME_G => format!(
                 "保持中の減速 {a:.2} G（基準 {b:.2} G）。踏力は同じ: 進入の速度かラインの差"
             ),
@@ -766,6 +788,8 @@ mod tests {
             "lat_g",
             "steer_deg",
             "yaw_dps",
+            "vel_x_mps",
+            "vel_y_mps",
             "lf_speed_kmh",
             "rf_load_n",
             "lr_brake_bar",
@@ -1255,14 +1279,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_middle_value() {
-        assert_eq!(median(vec![5.0, 1.0, 4.0, 2.0, 3.0]), Some(3.0));
-        assert_eq!(median(vec![3.0, f64::NAN, 1.0, 2.0]), Some(2.0));
-        assert_eq!(median(vec![4.0, 1.0]), Some(2.5));
-        assert_eq!(median(vec![]), None);
-    }
-
     /// A stop where the front (`f`) or the rear reaches the limit for
     /// `m` metres.
     fn slips(f: f64, r: f64) -> Shape {
@@ -1379,7 +1395,7 @@ mod tests {
 
     #[test]
     fn a_setup_bias_reads_as_a_front_share() {
-        let row = |name: &str, value: &str| crate::race::SetupRow {
+        let row = |name: &str, value: &str| crate::setup::SetupRow {
             group: "Brakes".into(),
             name: name.into(),
             value: value.into(),
@@ -1442,6 +1458,37 @@ mod tests {
             said(part(2), shaped(|s| s.hold_decel_g = Some(1.969))),
             "保持中の減速 1.97 G（基準 2.00 G）。踏力は同じ: 進入の速度かラインの差"
         );
+        // A peak a little under the reference's is the reason, not the line.
+        let weak = |pct| {
+            said(
+                part(2),
+                shaped(|s| {
+                    s.hold_decel_g = Some(1.969);
+                    s.peak_pct = pct;
+                }),
+            )
+        };
+        assert_eq!(
+            weak(98.9),
+            "保持中の減速 1.97 G（基準 2.00 G）。ピークも 99 %（基準 100 %）と弱い。100 % まで踏む"
+        );
+        assert_eq!(
+            weak(99.0),
+            "保持中の減速 1.97 G（基準 2.00 G）。踏力は同じ: 進入の速度かラインの差"
+        );
+        // Exactly the margin less, or less than it: the same.
+        for g in [2.0 - SAME_G, 1.99] {
+            assert_eq!(
+                said(
+                    part(2),
+                    shaped(|s| {
+                        s.hold_decel_g = Some(g);
+                        s.peak_pct = 98.9;
+                    })
+                ),
+                SAME_PEDAL
+            );
+        }
         assert_eq!(
             said(
                 part(2),
@@ -1494,5 +1541,43 @@ mod tests {
         none.laps[1].shape = None;
         assert_eq!(advice(&none, 1), None);
         assert_eq!(advice(&none, 2), None);
+    }
+
+    fn rows_of(cols: &[(&str, Vec<f64>)]) -> Aligned {
+        Aligned {
+            session: "s".into(),
+            lap: 1,
+            time_s: None,
+            time: (0..cols[0].1.len()).map(|i| i as f64 * 0.1).collect(),
+            channels: cols
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn each_row_says_whether_an_axle_locks() {
+        // 100 km/h straight on the brake: rolling 100, LOCK_SLIP 20 % is
+        // under 80. 79.9 locks, 80 does not; off the brake or at 10 km/h
+        // nothing does.
+        let l = rows_of(&[
+            ("speed_kmh", vec![100.0, 100.0, 100.0, 10.0, 100.0]),
+            (
+                "brake_pct",
+                vec![50.0, 50.0, PEDAL_ON_PCT - 0.1, 50.0, PEDAL_ON_PCT],
+            ),
+            ("lf_speed_kmh", vec![79.9, 80.0, 50.0, 1.0, 79.0]),
+            ("rf_speed_kmh", vec![100.0; 5]),
+        ]);
+        assert_eq!(
+            locking(&l, ["lf", "rf"], LOCK_SLIP),
+            Some(vec![true, false, false, false, true])
+        );
+        assert_eq!(locking(&l, ["lr", "rr"], LOCK_SLIP), None);
+        let no_brake = rows_of(&[("speed_kmh", vec![100.0]), ("lf_speed_kmh", vec![1.0])]);
+        assert_eq!(locking(&no_brake, ["lf", "rf"], LOCK_SLIP), None);
+        let no_speed = rows_of(&[("brake_pct", vec![100.0]), ("lf_speed_kmh", vec![1.0])]);
+        assert_eq!(locking(&no_speed, ["lf", "rf"], LOCK_SLIP), None);
     }
 }

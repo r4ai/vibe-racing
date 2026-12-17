@@ -8,6 +8,7 @@
 //! the laps are pooled, so the crossing is an estimate to try, and the time a
 //! change up takes is not in it.
 
+use crate::util::median;
 use serde::{Deserialize, Serialize};
 
 use crate::trace::{LapTrace, POINTS};
@@ -96,38 +97,36 @@ fn kmh(t: &LapTrace, k: usize) -> f64 {
     f64::from(t.speed[k.min(POINTS - 1)]) / 10.0
 }
 
-fn median(v: &mut [f64]) -> Option<f64> {
-    if v.is_empty() {
-        return None;
-    }
-    v.sort_by(f64::total_cmp);
-    let n = v.len();
-    Some(if n % 2 == 1 {
-        v[n / 2]
-    } else {
-        (v[n / 2 - 1] + v[n / 2]) / 2.0
-    })
-}
-
 fn usable(t: &LapTrace) -> bool {
     let n = t.speed.len();
     n == POINTS && t.gear.len() == n && t.rpm.len() == n && t.throttle.len() == n
 }
 
-/// Changes up under power: gear, revs and speed just before.
-fn upshifts(t: &LapTrace) -> Vec<(i8, f64, f64)> {
+/// The points just before each change up under power: the gear is one
+/// higher at the next.
+pub fn upshift_points(t: &LapTrace) -> Vec<usize> {
+    if !usable(t) {
+        return Vec::new();
+    }
     (0..POINTS - 1)
         .filter(|&k| {
             t.gear[k] > 0 && t.gear[k + 1] == t.gear[k] + 1 && t.throttle[k] >= UNDER_POWER
         })
+        .collect()
+}
+
+/// Changes up under power: gear, revs and speed just before.
+fn upshifts(t: &LapTrace) -> Vec<(i8, f64, f64)> {
+    upshift_points(t)
+        .into_iter()
         .map(|k| (t.gear[k], f64::from(t.rpm[k]), kmh(t, k)))
         .collect()
 }
 
 fn of_gear(shifts: &[(i8, f64, f64)], gear: i8) -> Option<(f64, f64)> {
-    let mut rpm: Vec<f64> = shifts.iter().filter(|s| s.0 == gear).map(|s| s.1).collect();
-    let mut speed: Vec<f64> = shifts.iter().filter(|s| s.0 == gear).map(|s| s.2).collect();
-    Some((median(&mut rpm)?, median(&mut speed)?))
+    let rpm: Vec<f64> = shifts.iter().filter(|s| s.0 == gear).map(|s| s.1).collect();
+    let speed: Vec<f64> = shifts.iter().filter(|s| s.0 == gear).map(|s| s.2).collect();
+    Some((median(&rpm)?, median(&speed)?))
 }
 
 /// Speed and pull, m/s², between each two points of a lap at full throttle
@@ -181,16 +180,16 @@ fn pull(laps: &[&LapTrace], gear: i8) -> Vec<(i64, f64, f64)> {
             if v.len() < SAMPLES || laps.len() < BIN_LAPS {
                 return None;
             }
-            let mut per_lap: Vec<f64> = laps
+            let per_lap: Vec<f64> = laps
                 .into_iter()
                 .filter_map(|n| {
-                    let mut a: Vec<f64> = v.iter().filter(|s| s.0 == n).map(|s| s.1).collect();
-                    median(&mut a)
+                    let a: Vec<f64> = v.iter().filter(|s| s.0 == n).map(|s| s.1).collect();
+                    median(&a)
                 })
                 .collect();
-            let m = median(&mut per_lap)?;
-            let mut off: Vec<f64> = per_lap.iter().map(|x| (x - m).abs()).collect();
-            let se = median(&mut off)? * MAD_SD / (per_lap.len() as f64).sqrt();
+            let m = median(&per_lap)?;
+            let off: Vec<f64> = per_lap.iter().map(|x| (x - m).abs()).collect();
+            let se = median(&off)? * MAD_SD / (per_lap.len() as f64).sqrt();
             Some((bin, m, se))
         })
         .collect()
@@ -242,7 +241,7 @@ fn cross(both: &[(i64, f64, f64, f64)]) -> Option<f64> {
 
 /// Revs per km/h in a gear, from the laps.
 fn ratio(laps: &[&LapTrace], gear: i8) -> Option<f64> {
-    let mut r: Vec<f64> = laps
+    let r: Vec<f64> = laps
         .iter()
         .flat_map(|t| {
             (0..POINTS)
@@ -250,7 +249,7 @@ fn ratio(laps: &[&LapTrace], gear: i8) -> Option<f64> {
                 .map(move |k| f64::from(t.rpm[k]) / kmh(t, k))
         })
         .collect();
-    median(&mut r)
+    median(&r)
 }
 
 /// The same gear for a few points around `k`.
@@ -297,8 +296,8 @@ fn clips(t: &LapTrace) -> Vec<(usize, usize, f64)> {
             continue;
         };
         if end - k >= CLIP_POINTS && cut(k, end) == Some(true) {
-            let mut at: Vec<f64> = (k..end).map(|i| f64::from(t.rpm[i])).collect();
-            out.push((k, end, median(&mut at).unwrap_or(rpm)));
+            let at: Vec<f64> = (k..end).map(|i| f64::from(t.rpm[i])).collect();
+            out.push((k, end, median(&at).unwrap_or(rpm)));
             from = end;
         }
     }
@@ -317,7 +316,7 @@ fn limiter(laps: &[&LapTrace]) -> Option<f64> {
     if cut.len() < CUTS {
         return None;
     }
-    median(&mut cut.concat())
+    median(&cut.concat())
 }
 
 /// Changes down that sent the revs past the limiter.
@@ -517,6 +516,24 @@ mod tests {
     }
 
     #[test]
+    fn a_change_up_is_the_point_before_the_next_gear() {
+        let t = lap(1, 175.0);
+        let k = upshift_points(&t);
+        assert_eq!(k.len(), 1);
+        assert_eq!((t.gear[k[0]], t.gear[k[0] + 1]), (2, 3));
+        // Off the throttle it is no change up under power.
+        let mut off = t.clone();
+        off.throttle[k[0]] = UNDER_POWER - 1;
+        assert!(upshift_points(&off).is_empty());
+        off.throttle[k[0]] = UNDER_POWER;
+        assert_eq!(upshift_points(&off), k);
+        // A trace cut short is not read.
+        let mut short = t;
+        short.rpm.pop();
+        assert!(upshift_points(&short).is_empty());
+    }
+
+    #[test]
     fn the_best_change_up_is_where_the_next_gear_pulls_harder() {
         // Some laps change up late, some early: both gears are seen at speed.
         let laps = vec![lap(1, 175.0), lap(2, 130.0), lap(3, 175.0), lap(4, 130.0)];
@@ -634,9 +651,9 @@ mod tests {
         let t = built(100, |k| (100.0 + k as f64 * 0.1, 2, 5000.0));
         assert_eq!(kmh(&t, POINTS), kmh(&t, POINTS - 1));
         assert_eq!(kmh(&t, POINTS), 199.9);
-        assert_eq!(median(&mut [4.0, 1.0, 3.0, 2.0]), Some(2.5));
-        assert_eq!(median(&mut [3.0, 1.0, 2.0]), Some(2.0));
-        assert_eq!(median(&mut []), None);
+        assert_eq!(median(&[4.0, 1.0, 3.0, 2.0]), Some(2.5));
+        assert_eq!(median(&[3.0, 1.0, 2.0]), Some(2.0));
+        assert_eq!(median(&[]), None);
         assert!(usable(&t));
         let short = |f: fn(&mut LapTrace)| {
             let mut s = t.clone();

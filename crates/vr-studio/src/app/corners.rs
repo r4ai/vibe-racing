@@ -11,6 +11,45 @@ pub struct BrakePlot {
     pub grid: Vec<f64>,
     pub brake: Vec<Vec<f64>>,
     pub decel: Vec<Vec<f64>>,
+    /// The same over the metres of the track, where the laps line up by
+    /// place (as i2 overlays them) and not by their own brake point.
+    pub along: Option<Box<BrakePlot>>,
+}
+
+/// Metres drawn before a stop's or an exit's own stretch on the track.
+pub const ALONG_BEFORE_M: f64 = 30.0;
+
+/// The earliest of the laps' points (a brake point, a pickup), else
+/// `or`: the metres before it are of nothing to compare.
+pub(crate) fn earliest(at: impl Iterator<Item = Option<f64>>, or: f64) -> f64 {
+    at.flatten().reduce(f64::min).unwrap_or(or)
+}
+
+/// A channel of a plot and how its values are turned to be drawn.
+pub type Read = (&'static str, fn(f64) -> f64);
+
+/// Each lap's `key` over the metres `from`..`to` of `o` (with
+/// [`ALONG_BEFORE_M`] before), changed by `f`; the grid in metres.
+pub fn along(o: &Overlay, (from, to): (f64, f64), keys: [Read; 2]) -> BrakePlot {
+    let at: Vec<usize> = (0..o.grid.len())
+        .filter(|&i| o.grid[i] >= from - ALONG_BEFORE_M && o.grid[i] <= to)
+        .collect();
+    let read = |(key, f): Read| -> Vec<Vec<f64>> {
+        o.laps
+            .iter()
+            .map(|l| {
+                at.iter()
+                    .map(|&i| l.channels.get(key).map_or(f64::NAN, |v| f(v[i])))
+                    .collect()
+            })
+            .collect()
+    };
+    BrakePlot {
+        grid: at.iter().map(|&i| o.grid[i]).collect(),
+        brake: read(keys[0]),
+        decel: read(keys[1]),
+        along: None,
+    }
 }
 
 /// Seconds between two points of a brake plot.
@@ -107,21 +146,32 @@ pub fn exit_plot(o: &Overlay, e: &vr_lab::exit::Exit) -> BrakePlot {
         grid,
         brake: throttle,
         decel: speed,
+        along: Some(Box::new(along(
+            o,
+            (
+                earliest(
+                    e.laps.iter().map(|l| Some(l.shape.as_ref()?.pickup_m)),
+                    e.from_m,
+                ),
+                e.to_m,
+            ),
+            [("throttle_pct", |v| v), ("speed_kmh", |v| v)],
+        ))),
     }
 }
 
-/// The stop for `corner`, else the corner the first lap compared loses
-/// most in, its stop and exit together (the first of equals; the
-/// reference's first alone).
+/// The stop for `corner`, else the one in the corner the first lap
+/// compared loses most in (the first of equals; the reference's first
+/// alone).
 pub fn pick_stop(
     stops: &[(vr_lab::brake::Zone, BrakePlot)],
-    exits: &[(vr_lab::exit::Exit, BrakePlot)],
+    rows: &[SegmentRow],
     corner: Option<&str>,
 ) -> Option<usize> {
     if let Some(i) = corner.and_then(|c| stops.iter().position(|(z, _)| z.corner == c)) {
         return Some(i);
     }
-    let loss = |i: usize| corner_loss(&stops[i].0, exits).unwrap_or(0.0);
+    let loss = |i: usize| corner_loss(rows, &stops[i].0.corner).unwrap_or(0.0);
     (0..stops.len()).max_by(|&a, &b| loss(a).total_cmp(&loss(b)).then(b.cmp(&a)))
 }
 
@@ -143,17 +193,35 @@ pub fn line_of<'a>(
     lines.iter().find(|c| c.corner == z.corner)
 }
 
-/// What the first lap compared loses through a corner: its stop and the
-/// exit after it. None where only the reference is shown.
-pub fn corner_loss(
-    z: &vr_lab::brake::Zone,
-    exits: &[(vr_lab::exit::Exit, BrakePlot)],
-) -> Option<f64> {
-    let stop = z.laps.get(1)?.total_s;
-    let exit = exit_of(z, exits)
-        .and_then(|(e, _)| e.laps.get(1))
-        .map_or(0.0, |l| l.total_s);
-    Some(stop + exit)
+/// What the first lap compared loses in a named corner: the same
+/// stretch, and so the same number, as the graphs and the board give it.
+/// None where only the reference is shown or the corner has no stretch.
+pub fn corner_loss(rows: &[SegmentRow], corner: &str) -> Option<f64> {
+    rows.iter()
+        .find(|r| r.segment.name == corner)
+        .and_then(|r| r.laps.get(1))
+        .map(|l| l.delta_s)
+}
+
+/// The corner's stretch, its slowest point and what the first lap
+/// compared lost over all of it: the number the list and the graphs give;
+/// the stop and the exit below are parts of it.
+pub fn corner_head(z: &vr_lab::brake::Zone, rows: &[SegmentRow], names: &[String]) -> String {
+    let kmh = |k: Option<f64>| k.map_or("--".into(), |k| format!("{k:.0} km/h"));
+    let Some(r) = rows.iter().find(|r| r.segment.name == z.corner) else {
+        return format!("{:.0}〜{:.0} m · 最低 {}", z.from_m, z.to_m, kmh(z.min_kmh));
+    };
+    // The slowest point of the whole stretch, as the graphs list it; the
+    // stop's own where the stretch was read without the speed.
+    let slowest = kmh(r.laps.first().and_then(|l| l.min_kmh).or(z.min_kmh));
+    let lost = match (names.get(1), corner_loss(rows, &z.corner)) {
+        (Some(n), Some(d)) => format!(" · {n} {}", signed(d)),
+        _ => String::new(),
+    };
+    format!(
+        "{:.0}〜{:.0} m · 最低 {slowest}{lost}",
+        r.segment.from_m, r.segment.to_m
+    )
 }
 
 /// The plot of a stop: from [`PLOT_BEFORE`] ahead of each lap's brake
@@ -189,5 +257,20 @@ pub fn brake_plot(o: &Overlay, z: &vr_lab::brake::Zone) -> BrakePlot {
         brake.push(read("brake_pct"));
         decel.push(read("long_g").into_iter().map(|g| -g).collect());
     }
-    BrakePlot { grid, brake, decel }
+    BrakePlot {
+        grid,
+        brake,
+        decel,
+        along: Some(Box::new(along(
+            o,
+            (
+                earliest(
+                    z.laps.iter().map(|l| Some(l.shape.as_ref()?.onset_m)),
+                    z.from_m,
+                ),
+                z.to_m,
+            ),
+            [("brake_pct", |v| v), ("long_g", |g| -g)],
+        ))),
+    }
 }

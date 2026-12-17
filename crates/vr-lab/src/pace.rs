@@ -48,6 +48,10 @@ pub struct Pace {
     pub spread_s: f64,
     /// Spread of each sector's times around its own line.
     pub sector_spread_s: Vec<Option<f64>>,
+    /// The same for each corner ([`SheetRow::corners`]); empty on a track
+    /// without named corners.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub corner_spread_s: Vec<Option<f64>>,
     /// The time a kilogram costs on this lap length.
     pub sec_per_kg: f64,
 }
@@ -87,26 +91,57 @@ pub fn off_line(points: &[(f64, f64)]) -> Option<f64> {
     Some((ss / (points.len() - 2) as f64).sqrt())
 }
 
-/// The stints of a session: its rows cut after each pit lap, where the
-/// car may have been refuelled and given new tyres.
+/// The stints of a session: its rows cut after each stop's in-lap
+/// ([`in_lap`]), where the car may have been refuelled and given new tyres.
+///
+/// [`in_lap`]: crate::race::in_lap
 pub fn stints(rows: &[SheetRow]) -> Vec<&[SheetRow]> {
-    rows.split_inclusive(|r| r.pit).collect()
+    let mut out = Vec::new();
+    let mut from = 0;
+    for k in 0..rows.len() {
+        if crate::race::in_lap(k, |j| rows[j].pit) {
+            out.push(&rows[from..=k]);
+            from = k + 1;
+        }
+    }
+    if from < rows.len() {
+        out.push(&rows[from..]);
+    }
+    out
+}
+
+/// Counted laps it takes before a corner's spread is read as one.
+pub const SPREAD_LAPS: usize = 5;
+
+/// How far each corner's times stray over the counted laps, from
+/// [`SPREAD_LAPS`] of them on; empty with fewer.
+pub fn corner_spread(rows: &[SheetRow]) -> Vec<Option<f64>> {
+    pace(rows)
+        .filter(|p| p.laps.len() >= SPREAD_LAPS)
+        .map(|p| p.corner_spread_s)
+        .unwrap_or_default()
 }
 
 /// The pace of the last stint with [`MIN_LAPS`] clean laps (not the first
 /// of the session): fuel and tyres only run on within a stint. `None`
 /// when no stint has so many.
 pub fn pace(rows: &[SheetRow]) -> Option<Pace> {
-    let clean = |s: &[SheetRow]| -> Vec<usize> {
-        (0..s.len())
-            .filter(|&i| s[i].clean && !s[i].first && s[i].time_s.is_some())
-            .collect()
-    };
-    let rows = stints(rows)
-        .into_iter()
-        .rev()
-        .find(|s| clean(s).len() >= MIN_LAPS)?;
-    let used: Vec<&SheetRow> = clean(rows).into_iter().map(|i| &rows[i]).collect();
+    stints(rows).into_iter().rev().find_map(stint_pace)
+}
+
+/// The laps of a stint that count for pace.
+fn counted(rows: &[SheetRow]) -> Vec<&SheetRow> {
+    rows.iter()
+        .filter(|r| r.clean && !r.first && r.time_s.is_some())
+        .collect()
+}
+
+/// The pace of one stint; `None` under [`MIN_LAPS`] clean laps.
+pub fn stint_pace(rows: &[SheetRow]) -> Option<Pace> {
+    let used = counted(rows);
+    if used.len() < MIN_LAPS {
+        return None;
+    }
     let last = used[used.len() - 1].lap;
     let mean_s = used.iter().filter_map(|r| r.time_s).sum::<f64>() / used.len() as f64;
     let sec_per_kg = SEC_PER_KG_PER_MIN * mean_s / 60.0;
@@ -138,24 +173,107 @@ pub fn pace(rows: &[SheetRow]) -> Option<Pace> {
     let (raw_slope_s, _) = line(&raw)?;
     let fade_s = corrected.as_deref().and_then(line).map(|(a, _)| a);
     let spread_s = off_line(&raw)?;
-    let sectors = used.iter().map(|r| r.sectors.len()).min().unwrap_or(0);
-    let sector_spread_s = (0..sectors)
-        .map(|i| {
-            let points: Option<Vec<(f64, f64)>> = used
-                .iter()
-                .map(|r| r.sectors[i].map(|s| (f64::from(r.lap), s)))
-                .collect();
-            off_line(&points?)
-        })
-        .collect();
+    let sector_spread_s = spreads(&used, |r| &r.sectors);
+    let corner_spread_s = spreads(&used, |r| &r.corners);
     Some(Pace {
         laps,
         raw_slope_s,
         fade_s,
         spread_s,
         sector_spread_s,
+        corner_spread_s,
         sec_per_kg,
     })
+}
+
+/// The spread of each column of `parts` around its own line over the
+/// laps; a column a lap has no time in has none.
+fn spreads(used: &[&SheetRow], parts: impl Fn(&SheetRow) -> &[Option<f64>]) -> Vec<Option<f64>> {
+    let n = used.iter().map(|r| parts(r).len()).min().unwrap_or(0);
+    (0..n)
+        .map(|i| {
+            let points: Option<Vec<(f64, f64)>> = used
+                .iter()
+                .map(|r| parts(r)[i].map(|s| (f64::from(r.lap), s)))
+                .collect();
+            off_line(&points?)
+        })
+        .collect()
+}
+
+/// Each stint's counted laps put back to its last lap's fuel
+/// ([`stint_pace`]), lap and time: none for a stint under [`MIN_LAPS`].
+pub fn corrected(rows: &[SheetRow]) -> Vec<Vec<(i32, f64)>> {
+    stints(rows)
+        .into_iter()
+        .map(|s| {
+            stint_pace(s)
+                .map(|p| {
+                    p.laps
+                        .iter()
+                        .filter_map(|l| Some((l.lap, l.corrected_s?)))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// One stint in figures, from its laps that count for pace.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Stint {
+    pub first_lap: i32,
+    pub last_lap: i32,
+    /// Laps that count for pace.
+    pub counted: usize,
+    pub best_s: Option<f64>,
+    pub median_s: Option<f64>,
+    /// Seconds a lap the fuel-corrected times move by: the tyres
+    /// ([`Pace::fade_s`]); `None` under [`MIN_LAPS`] laps.
+    pub fade_s: Option<f64>,
+    /// Fuel the stint's laps took, every lap; `None` when none says.
+    pub fuel_l: Option<f64>,
+    /// Fuel a counted lap of the stint takes, on average: the laps a tank
+    /// lasts at race pace. `None` when no counted lap says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fuel_per_lap_l: Option<f64>,
+}
+
+/// Each stint of the session in figures, in order.
+pub fn stint_figures(rows: &[SheetRow]) -> Vec<Stint> {
+    stints(rows)
+        .into_iter()
+        .map(|s| {
+            let times: Vec<f64> = counted(s).iter().filter_map(|r| r.time_s).collect();
+            let n = times.len();
+            let median_s = crate::stats::median(times.iter().copied());
+            let fuel: Vec<f64> = s.iter().filter_map(|r| r.fuel_l).collect();
+            let per_lap: Vec<f64> = counted(s).iter().filter_map(|r| r.fuel_l).collect();
+            Stint {
+                first_lap: s[0].lap,
+                last_lap: s[s.len() - 1].lap,
+                counted: n,
+                best_s: times.first().copied(),
+                median_s,
+                fade_s: stint_pace(s).and_then(|p| p.fade_s),
+                fuel_l: (!fuel.is_empty()).then(|| fuel.iter().sum()),
+                fuel_per_lap_l: (!per_lap.is_empty())
+                    .then(|| per_lap.iter().sum::<f64>() / per_lap.len() as f64),
+            }
+        })
+        .collect()
+}
+
+/// What a stop cost on the clock: its in-lap and out-lap against two laps
+/// at the median pace of the stint it ended, or of the stint after it when
+/// that one counted no lap. `None` when either lap has no time or neither
+/// stint counted a lap.
+pub fn stop_lost_s(rows: &[SheetRow], stop: &crate::race::Stop) -> Option<f64> {
+    let time = |lap: i32| rows.iter().find(|r| r.lap == lap)?.time_s;
+    let stints = stint_figures(rows);
+    let k = stints.iter().position(|s| s.last_lap == stop.in_lap)?;
+    let pace = stints[k].median_s.or_else(|| stints.get(k + 1)?.median_s)?;
+    Some(time(stop.in_lap)? + time(stop.out_lap?)? - 2.0 * pace)
 }
 
 /// The sector (from 0) whose times stray most, with its spread.
@@ -168,24 +286,29 @@ pub fn loosest(p: &Pace) -> Option<(usize, f64)> {
 }
 
 /// What the pace says, worst first: the fade of the tyres, then the
-/// driver's spread.
-pub fn notes(p: &Pace) -> Vec<String> {
+/// driver's spread. Each is what was read and, where there is one, what
+/// to look at for it.
+pub fn reads(p: &Pace) -> Vec<(String, Option<&'static str>)> {
     let mut out = Vec::new();
     if let Some(f) = p.fade_s {
         if f >= FADE_S {
-            // Hidden when it shows as at least 0.01 s.
-            let hidden = if ((f - p.raw_slope_s) * 100.0).round() >= 1.0 {
-                format!("（燃料が減る分で {:.2} 秒は隠れている）", f - p.raw_slope_s)
+            // The lap times alone, when the fuel hides at least 0.01 s.
+            let seen = if ((f - p.raw_slope_s) * 100.0).round() >= 1.0 {
+                format!("。見かけは +{:.2} 秒", p.raw_slope_s.max(0.0))
             } else {
                 String::new()
             };
-            out.push(format!(
-                "タイヤが 1 周 {f:.2} 秒ずつ落ちている{hidden} -> タイヤの窓（空気圧・キャンバー）と、立ち上がりの空転を見る"
+            out.push((
+                format!("タイヤのたれ 1 周 +{f:.2} 秒（燃料補正後{seen}）"),
+                Some("考えられる原因は空気圧・キャンバー・立ち上がりの空転"),
             ));
         } else if f <= -FADE_S {
-            out.push(format!(
-                "燃料を除いても 1 周 {:.2} 秒ずつ速くなっている: タイヤか路面が良くなっている、またはドライバーが慣れてきた",
-                -f
+            out.push((
+                format!(
+                    "燃料補正後も 1 周 {:.2} 秒ずつ速くなる。路面かタイヤが良くなったか、ドライバーが慣れた",
+                    -f
+                ),
+                None,
             ));
         }
     }
@@ -193,12 +316,23 @@ pub fn notes(p: &Pace) -> Vec<String> {
         let sector = loosest(p).map_or(String::new(), |(i, s)| {
             format!("。一番ばらつくのは S{}（{s:.2} 秒）", i + 1)
         });
-        out.push(format!(
-            "周ごとのばらつき {:.2} 秒{sector} -> その区間のブレーキと立ち上がりを周ごとに重ねて見る",
-            p.spread_s
+        out.push((
+            format!("周ごとのばらつき {:.2} 秒{sector}", p.spread_s),
+            Some("その区間のブレーキと立ち上がりを周ごとに重ねる"),
         ));
     }
     out
+}
+
+/// [`reads`] as sentences: what was read, then what to look at.
+pub fn notes(p: &Pace) -> Vec<String> {
+    reads(p)
+        .into_iter()
+        .map(|(read, ask)| match ask {
+            Some(a) => format!("{read}。{a}"),
+            None => read,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -211,6 +345,8 @@ mod tests {
             time_s: Some(time),
             gap_s: None,
             sectors: vec![Some(time / 2.0), Some(time / 2.0)],
+            corners: Vec::new(),
+            bends: Vec::new(),
             top_kmh: None,
             min_kmh: None,
             full_throttle: None,
@@ -218,9 +354,13 @@ mod tests {
             coasting: None,
             fuel_l: fuel,
             tyres_c: None,
+            pressures_kpa: None,
+            slides_m: None,
+            slid_most: None,
             pit: false,
             invalid: false,
             caution: false,
+            incident: false,
             first: lap == 1,
             clean: true,
         }
@@ -276,6 +416,39 @@ mod tests {
     }
 
     #[test]
+    fn each_corner_has_its_spread_as_each_sector() {
+        let mut rows: Vec<SheetRow> = (1..=5).map(|l| row(l, 60.0, Some(2.0))).collect();
+        let second = [30.0, 30.2, 30.0, 30.4];
+        for (r, b) in rows[1..].iter_mut().zip(second) {
+            r.corners = vec![Some(30.0), Some(b)];
+        }
+        // The first lap is no pace: its corners are not read.
+        rows[0].corners = vec![None];
+        let p = pace(&rows).unwrap();
+        let points = |v: [f64; 4]| -> Vec<(f64, f64)> { (2..).map(f64::from).zip(v).collect() };
+        assert_eq!(
+            p.corner_spread_s,
+            vec![off_line(&points([30.0; 4])), off_line(&points(second))]
+        );
+        assert!(p.corner_spread_s[1].unwrap() > 0.1);
+        // A counted lap without a time there: no spread for that corner.
+        rows[3].corners[1] = None;
+        assert_eq!(pace(&rows).unwrap().corner_spread_s[1], None);
+        // Without corners, none.
+        assert!(pace(&rows[..1]).is_none());
+        let plain: Vec<SheetRow> = (1..=5).map(|l| row(l, 60.0, Some(2.0))).collect();
+        assert!(pace(&plain).unwrap().corner_spread_s.is_empty());
+        // Read from five counted laps on.
+        let mut more = rows.clone();
+        more[3].corners[1] = Some(30.4);
+        assert_eq!(corner_spread(&more[..5]), vec![None; 0], "four counted");
+        more.push(row(6, 60.0, Some(2.0)));
+        more[5].corners = vec![Some(30.0), Some(30.0)];
+        assert_eq!(corner_spread(&more), pace(&more).unwrap().corner_spread_s);
+        assert_eq!(corner_spread(&more).len(), 2);
+    }
+
+    #[test]
     fn a_stop_ends_a_stint() {
         let pitted = |n: i32, pit: i32| {
             let mut rows: Vec<SheetRow> = (1..=n).map(|l| row(l, 60.0, Some(2.0))).collect();
@@ -298,6 +471,140 @@ mod tests {
                 .collect::<Vec<_>>(),
             [5, 2]
         );
+        // A stop on two laps, in and out: one cut, after the in-lap.
+        let mut two = pitted(8, 4);
+        two[4].pit = true;
+        assert_eq!(
+            stints(&two).iter().map(|s| s.len()).collect::<Vec<_>>(),
+            [4, 4]
+        );
+        // Out of the pits at the start, and a stop at the last lap.
+        let mut ends = pitted(4, 4);
+        ends[0].pit = true;
+        assert_eq!(
+            stints(&ends).iter().map(|s| s.len()).collect::<Vec<_>>(),
+            [4]
+        );
+        assert!(stints(&[]).is_empty());
+    }
+
+    #[test]
+    fn every_stint_is_put_back_to_its_own_fuel() {
+        let mut rows: Vec<SheetRow> = (1..=12).map(|l| row(l, 60.0, Some(2.0))).collect();
+        rows[5].pit = true;
+        rows[5].clean = false;
+        let c = corrected(&rows);
+        assert_eq!(c.len(), 2);
+        let laps = |k: usize| c[k].iter().map(|p| p.0).collect::<Vec<_>>();
+        // The first lap is not pace, nor the stop's.
+        assert_eq!(laps(0), [2, 3, 4, 5]);
+        assert_eq!(laps(1), [7, 8, 9, 10, 11, 12]);
+        // Each at the fuel of its own last lap: the last as it was.
+        assert_eq!(c[0].last(), Some(&(5, 60.0)));
+        assert_eq!(c[1].last(), Some(&(12, 60.0)));
+        // Heavier before: as fast at the last lap's fuel would be quicker.
+        assert_eq!(c[0][0], (2, 59.901));
+        assert_eq!(c[1][0], (7, 59.835));
+        // A stint under the laps it takes is left empty.
+        assert_eq!(corrected(&rows[..3]), vec![Vec::<(i32, f64)>::new()]);
+    }
+
+    #[test]
+    fn each_stint_in_figures() {
+        // Laps 1-4 then in at 4; 5-9 after, lap 7 under a flag.
+        let mut rows: Vec<SheetRow> = (1..=9)
+            .map(|l| row(l, 60.0 + 0.1 * f64::from(l), Some(2.0)))
+            .collect();
+        rows[3].pit = true;
+        rows[3].clean = false;
+        rows[6].clean = false;
+        rows[4].fuel_l = None;
+        let s = stint_figures(&rows);
+        assert_eq!(s.len(), 2);
+        // Lap 1 is the first, lap 4 the stop: laps 2 and 3, too few for a fade.
+        assert_eq!((s[0].first_lap, s[0].last_lap, s[0].counted), (1, 4, 2));
+        assert_eq!(s[0].best_s, Some(60.2));
+        assert!((s[0].median_s.unwrap() - 60.25).abs() < 1e-12);
+        assert_eq!(s[0].fade_s, None);
+        assert_eq!(s[0].fuel_l, Some(8.0));
+        // Laps 5, 6, 8, 9: an odd count's middle is one lap, an even's two.
+        assert_eq!((s[1].first_lap, s[1].last_lap, s[1].counted), (5, 9, 4));
+        assert_eq!(s[1].best_s, Some(60.5));
+        assert!((s[1].median_s.unwrap() - 60.7).abs() < 1e-12);
+        assert_eq!(s[1].fade_s, None, "lap 5 has no fuel figure");
+        assert_eq!(s[1].fuel_l, Some(8.0));
+        rows[4].fuel_l = Some(2.0);
+        rows[5].clean = false;
+        let s = stint_figures(&rows);
+        assert!((s[1].median_s.unwrap() - 60.8).abs() < 1e-12);
+        let fade = stint_pace(&rows[4..]).unwrap().fade_s;
+        assert!(fade.unwrap() > 0.1);
+        assert_eq!(s[1].fade_s, fade);
+        assert_eq!(s[1].fuel_l, Some(10.0));
+        let none: Vec<SheetRow> = (1..=2).map(|l| row(l, 60.0, None)).collect();
+        let s = stint_figures(&none);
+        assert_eq!(
+            (s[0].counted, s[0].median_s, s[0].fuel_l),
+            (1, Some(60.0), None)
+        );
+        // A stint of its first lap alone counts none: no best, no middle.
+        let s = stint_figures(&none[..1]);
+        assert_eq!((s[0].counted, s[0].best_s, s[0].median_s), (0, None, None));
+        assert_eq!(s[0].fuel_per_lap_l, None);
+    }
+
+    #[test]
+    fn a_stint_takes_its_counted_laps_fuel_on_average() {
+        // Laps 2 and 3 count: 2.0 and 3.0 L. The first and the stop's lap
+        // (5.0 L each) do not.
+        let mut rows: Vec<SheetRow> = (1..=4).map(|l| row(l, 60.0, Some(5.0))).collect();
+        rows[1].fuel_l = Some(2.0);
+        rows[2].fuel_l = Some(3.0);
+        rows[3].pit = true;
+        rows[3].clean = false;
+        assert_eq!(stint_figures(&rows)[0].fuel_per_lap_l, Some(2.5));
+        rows[2].fuel_l = None;
+        assert_eq!(stint_figures(&rows)[0].fuel_per_lap_l, Some(2.0));
+    }
+
+    #[test]
+    fn a_stop_costs_its_in_and_out_lap_over_two_at_the_stints_pace() {
+        // Laps 2-4 at 60.0, 60.5 and 61.0 (middle 60.5); in at 5 (80.0),
+        // out at 6 (75.0).
+        let times = [60.0, 60.0, 60.5, 61.0, 80.0, 75.0, 60.0];
+        let mut rows: Vec<SheetRow> = (1..=7)
+            .map(|l| row(l, times[(l - 1) as usize], Some(2.0)))
+            .collect();
+        rows[4].pit = true;
+        rows[4].clean = false;
+        rows[5].clean = false;
+        let mut stop = crate::race::Stop {
+            in_lap: 5,
+            out_lap: Some(6),
+            lane_s: None,
+            still_s: None,
+            fuel_l: None,
+            lost_s: None,
+        };
+        assert_eq!(stop_lost_s(&rows, &stop), Some(80.0 + 75.0 - 121.0));
+        // No lap counted before it: the pace of the stint after (lap 7,
+        // 60.0 s).
+        let mut first = rows.clone();
+        for r in &mut first[..4] {
+            r.clean = false;
+        }
+        assert_eq!(stop_lost_s(&first, &stop), Some(80.0 + 75.0 - 120.0));
+        first[6].clean = false;
+        assert_eq!(stop_lost_s(&first, &stop), None);
+        // No out-lap yet, or no time on it: not known.
+        rows[5].time_s = None;
+        assert_eq!(stop_lost_s(&rows, &stop), None);
+        stop.out_lap = None;
+        assert_eq!(stop_lost_s(&rows, &stop), None);
+        // A lap that ends no stint: none.
+        stop.in_lap = 3;
+        stop.out_lap = Some(4);
+        assert_eq!(stop_lost_s(&rows, &stop), None);
     }
 
     #[test]
@@ -325,27 +632,28 @@ mod tests {
             fade_s: Some(FADE_S),
             spread_s: SPREAD_S,
             sector_spread_s: vec![Some(0.1), None, Some(0.25)],
+            corner_spread_s: Vec::new(),
             sec_per_kg: 0.03,
         };
         assert_eq!(loosest(&p), Some((2, 0.25)));
         assert_eq!(
             notes(&p),
             vec![
-                "タイヤが 1 周 0.05 秒ずつ落ちている（燃料が減る分で 0.03 秒は隠れている） -> タイヤの窓（空気圧・キャンバー）と、立ち上がりの空転を見る",
-                "周ごとのばらつき 0.30 秒。一番ばらつくのは S3（0.25 秒） -> その区間のブレーキと立ち上がりを周ごとに重ねて見る",
+                "タイヤのたれ 1 周 +0.05 秒（燃料補正後。見かけは +0.02 秒）。考えられる原因は空気圧・キャンバー・立ち上がりの空転",
+                "周ごとのばらつき 0.30 秒。一番ばらつくのは S3（0.25 秒）。その区間のブレーキと立ち上がりを周ごとに重ねる",
             ]
         );
-        // 0.006 s shows as 0.01, 0.004 s as nothing.
+        // A hidden 0.006 s shows as 0.01, 0.004 s as nothing.
         p.raw_slope_s = FADE_S - 0.006;
-        assert!(notes(&p)[0].contains("（燃料が減る分で 0.01 秒は隠れている）"));
+        assert!(notes(&p)[0].contains("（燃料補正後。見かけは +0.04 秒）"));
         p.raw_slope_s = FADE_S - 0.004;
-        assert!(notes(&p)[0].starts_with("タイヤが 1 周 0.05 秒ずつ落ちている ->"));
+        assert!(notes(&p)[0].starts_with("タイヤのたれ 1 周 +0.05 秒（燃料補正後）。"));
         p.fade_s = Some(-FADE_S);
         p.spread_s = SPREAD_S - 0.001;
         assert_eq!(
             notes(&p),
             vec![
-                "燃料を除いても 1 周 0.05 秒ずつ速くなっている: タイヤか路面が良くなっている、またはドライバーが慣れてきた"
+                "燃料補正後も 1 周 0.05 秒ずつ速くなる。路面かタイヤが良くなったか、ドライバーが慣れた"
             ]
         );
         p.fade_s = Some(FADE_S - 0.001);

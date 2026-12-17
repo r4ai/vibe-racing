@@ -9,7 +9,7 @@ use vr_core::{CarState, Frame, SessionKind};
 use crate::RaceState;
 use crate::render::{car_label, fmt_lap, meta_line, pos_label};
 use crate::report::{CarRef, GapMode, LapRecord, Meta};
-use crate::strategy::median;
+use crate::util::median;
 
 /// Laps that make the pace of a car, and how many it takes at least.
 const PACE_LAPS: usize = 4;

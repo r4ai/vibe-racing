@@ -17,7 +17,13 @@ vr-engine.workspace = true
 vr-lab.workspace = true
 vr-server.workspace = true
 anyhow.workspace = true
+# Already in the build through arrow, with the clock: dates in local time.
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 clap.workspace = true
+# Already in the build through iced: the screen saved as a picture.
+png = "0.18.1"
+# Already in the build through png and duckdb: the report pages deflated.
+flate2 = "1.1.11"
 serde_json.workspace = true
 tokio.workspace = true
 agent-client-protocol = { version = "5.4.0", features = ["process"] }

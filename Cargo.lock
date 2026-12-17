@@ -7088,9 +7088,12 @@ version = "0.2.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
+ "chrono",
  "clap",
+ "flate2",
  "iced",
  "iced_test",
+ "png 0.18.1",
  "serde_json",
  "shadcn-iced",
  "tempfile",

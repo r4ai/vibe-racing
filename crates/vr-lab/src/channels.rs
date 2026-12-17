@@ -9,7 +9,7 @@ use serde::Serialize;
 pub struct ChannelInfo {
     /// The column in the lake: `speed_kmh`, `lf_temp_m_c`.
     pub key: String,
-    /// For a person: `速度`, `左前 タイヤ温度（中）`.
+    /// For a person: `速度`, `左前 温度 中`.
     pub label: String,
     pub unit: &'static str,
     pub group: Group,
@@ -101,9 +101,9 @@ fn wheel(rest: &str) -> Option<(&'static str, Group)> {
         "travel_mm" => ("ストローク", Group::Suspension),
         "load_n" => ("荷重", Group::Suspension),
         "camber_deg" => ("キャンバー", Group::Suspension),
-        "temp_o_c" => ("タイヤ温度（外）", Group::Tyres),
-        "temp_m_c" => ("タイヤ温度（中）", Group::Tyres),
-        "temp_i_c" => ("タイヤ温度（内）", Group::Tyres),
+        "temp_o_c" => ("温度 外", Group::Tyres),
+        "temp_m_c" => ("温度 中", Group::Tyres),
+        "temp_i_c" => ("温度 内", Group::Tyres),
         "core_c" => ("タイヤ内部温度", Group::Tyres),
         "hot_kpa" => ("空気圧（走行後）", Group::Tyres),
         "cold_kpa" => ("空気圧（冷間）", Group::Tyres),
@@ -154,6 +154,12 @@ fn car(key: &str) -> Option<(&'static str, Group)> {
     })
 }
 
+/// A value whose sign is a side (left or right), not more or less: its
+/// size is what an average of it means.
+pub fn sided(key: &str) -> bool {
+    matches!(key, "steer_deg" | "lat_g" | "yaw_dps" | "vel_y_mps")
+}
+
 /// What a column is.
 pub fn info(key: &str) -> ChannelInfo {
     let (label, group) = crate::lap::WHEELS
@@ -202,6 +208,13 @@ pub const DEFAULT: [&str; 6] = [
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_side_is_not_a_level() {
+        assert!(sided("steer_deg") && sided("lat_g") && sided("yaw_dps") && sided("vel_y_mps"));
+        assert!(!sided("long_g") && !sided("speed_kmh"));
+    }
+
     use super::*;
 
     #[test]
@@ -214,7 +227,7 @@ mod tests {
         let t = info("rf_temp_m_c");
         assert_eq!(
             (t.label.as_str(), t.unit, t.group),
-            ("右前 タイヤ温度（中）", "°C", Group::Tyres)
+            ("右前 温度 中", "°C", Group::Tyres)
         );
         let d = info("lr_shock_mps");
         assert_eq!(
