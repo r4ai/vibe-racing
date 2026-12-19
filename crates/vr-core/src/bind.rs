@@ -445,6 +445,38 @@ pub fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// The short id a device gets when a game brings it in: what it is
+/// (`wheel`, `pedals`, `shifter`, `handbrake`, `box`), so inputs read
+/// `wheel:6`; a device that says none of that keeps its name's slug.
+pub fn kind_id(name: &str) -> String {
+    let n = name.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
+    if has(&["pedal"]) {
+        "pedals".into()
+    } else if has(&["shifter", "sequential", "h-pattern"]) {
+        "shifter".into()
+    } else if has(&["handbrake", "hand brake"]) {
+        "handbrake".into()
+    } else if has(&["button box", "buttonbox"]) {
+        "box".into()
+    } else if has(&[
+        "wheel",
+        "base",
+        "rim",
+        "simucube",
+        "fanatec",
+        "moza",
+        "simagic",
+        "thrustmaster",
+        "logitech",
+        "asetek",
+    ]) {
+        "wheel".into()
+    } else {
+        slug(name)
+    }
+}
+
 /// A short device id made from a product name (`Simucube 2 Pro` →
 /// `simucube-2-pro`).
 pub fn slug(name: &str) -> String {
@@ -577,7 +609,7 @@ impl Profile {
             if let Some(first) = used.insert(input, *action) {
                 out.push(Problem {
                     what: action.id().into(),
-                    why: format!("{input} は {} にも割り当て済み", first.id()),
+                    why: format!("{input} は {} にも割り当て済み", first.label()),
                 });
             }
         }
@@ -603,7 +635,7 @@ impl Profile {
             }
             return d.id.clone();
         }
-        let base = slug(name);
+        let base = kind_id(name);
         let id = std::iter::once(base.clone())
             .chain((2..=self.devices.len() + 1).map(|n| format!("{base}-{n}")))
             .find(|id| self.device(id).is_none())
@@ -991,7 +1023,10 @@ mod tests {
             got,
             vec![
                 ("wheel".into(), "同じ ID のデバイスが 2 つ".into()),
-                ("tc_up".into(), "wheel:6 は gear_up にも割り当て済み".into()),
+                (
+                    "tc_up".into(),
+                    "wheel:6 は シフトアップ にも割り当て済み".into()
+                ),
                 (
                     "abs_up".into(),
                     "デバイス `box` がプロファイルに無い".into()
@@ -1033,15 +1068,15 @@ mod tests {
         assert_eq!(p.adopt(" simucube 2 pro ", None, None), "wheel");
         assert_eq!(
             p.adopt("Simucube 2 Pro", Some(Usb { vid: 1, pid: 2 }), None),
-            "simucube-2-pro"
+            "wheel-2"
         );
         assert_eq!(
             p.adopt("Simucube 2 Pro!", Some(Usb { vid: 1, pid: 3 }), None),
-            "simucube-2-pro-2"
+            "wheel-3"
         );
         assert_eq!(
             p.adopt("Simucube 2 Pro?", Some(Usb { vid: 1, pid: 4 }), None),
-            "simucube-2-pro-3"
+            "wheel-4"
         );
         assert_eq!(p.devices.len(), 4);
         let mut same = Profile::default();
@@ -1053,6 +1088,41 @@ mod tests {
         assert_eq!(q.devices[0].usb, None);
         q.adopt("Heusinkveld Pedals", Some(Usb { vid: 9, pid: 9 }), None);
         assert_eq!(q.devices[0].usb, Some(Usb { vid: 9, pid: 9 }));
+    }
+
+    #[test]
+    fn devices_are_named_by_what_they_are() {
+        let ids: Vec<String> = [
+            "Simucube 2 Pro",
+            "FANATEC Podium Wheel Base DD1",
+            "Heusinkveld Sim Pedals Sprint",
+            "Fanatec ClubSport Pedals V3",
+            "Fanatec ClubSport Shifter SQ",
+            "Heusinkveld Handbrake",
+            "Button Box",
+            "Logitech G29",
+            "Generic HID",
+        ]
+        .iter()
+        .map(|n| kind_id(n))
+        .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "wheel",
+                "wheel",
+                "pedals",
+                "pedals",
+                "shifter",
+                "handbrake",
+                "box",
+                "wheel",
+                "generic-hid"
+            ]
+        );
+        let mut p = Profile::default();
+        assert_eq!(p.adopt("Simucube 2 Pro", None, None), "wheel");
+        assert_eq!(p.adopt("Moza R9", None, None), "wheel-2");
     }
 
     #[test]

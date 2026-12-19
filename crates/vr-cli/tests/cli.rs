@@ -1528,7 +1528,7 @@ fn one_button_profile_goes_into_every_game() {
     let imported = json(&o);
     assert_eq!(
         imported["profile"]["buttons"],
-        serde_json::json!({"gear_up": "simucube-2-pro:5", "gear_down": "simucube-2-pro:6", "horn": "simucube-2-pro:10"})
+        serde_json::json!({"gear_up": "wheel:5", "gear_down": "wheel:6", "horn": "wheel:10"})
     );
     assert_eq!(imported["skipped"], serde_json::json!([]));
     let o = bind(p, &["import", "ac", "--profile", "gt3"]);
@@ -1541,8 +1541,7 @@ fn one_button_profile_goes_into_every_game() {
     let o = bind(p, &["import", "ac", "--profile", "gt3", "--force"]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert!(
-        stdout(&o)
-            .starts_with("プロファイル gt3\nデバイス simucube-2-pro: Simucube 2 Pro [16D0:0D60]\n"),
+        stdout(&o).starts_with("プロファイル gt3\nデバイス wheel: Simucube 2 Pro [16D0:0D60]\n"),
         "{}",
         stdout(&o)
     );
@@ -1551,9 +1550,9 @@ fn one_button_profile_goes_into_every_game() {
     assert!(stderr(&o).contains("iRacing の割り当てはファイルから読めない"));
 
     // Then a few more.
-    let o = bind(p, &["set", "tc_up", "simucube-2-pro:7", "--profile", "gt3"]);
+    let o = bind(p, &["set", "tc_up", "wheel:7", "--profile", "gt3"]);
     assert!(
-        stdout(&o).contains("  tc_up            simucube-2-pro:7 TC +\n"),
+        stdout(&o).contains("  tc_up            wheel:7        TC +\n"),
         "{}",
         stdout(&o)
     );
@@ -1636,13 +1635,13 @@ fn one_button_profile_goes_into_every_game() {
     assert_eq!(dry[0]["written"], false);
     assert_eq!(
         dry[0]["changes"],
-        serde_json::json!([{"what": "tc_up", "from": null, "to": "simucube-2-pro:7"}])
+        serde_json::json!([{"what": "tc_up", "from": null, "to": "wheel:7"}])
     );
     assert_eq!(std::fs::read_to_string(&ac).unwrap(), ac_text);
     assert_eq!(std::fs::read(&acc).unwrap(), bytes);
     let o = bind(p, &["apply", "--profile", "gt3", "--dry-run"]);
     assert!(
-        stdout(&o).contains("Assetto Corsa: 1 件書き換える予定\n  tc_up なし → simucube-2-pro:7\n"),
+        stdout(&o).contains("Assetto Corsa: 1 件書き換える予定\n  tc_up なし → wheel:7\n"),
         "{}",
         stdout(&o)
     );

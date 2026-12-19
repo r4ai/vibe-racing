@@ -504,15 +504,15 @@ mod tests {
         assert_eq!(p.name, "GT3");
         assert_eq!(
             serde_json::to_string(&p.devices).unwrap(),
-            r#"[{"id":"simucube-2-pro","name":"Simucube 2 Pro","usb":"16D0:0D60"},{"id":"button-box","name":"Button Box","usb":"5678:1234"}]"#
+            r#"[{"id":"wheel","name":"Simucube 2 Pro","usb":"16D0:0D60"},{"id":"box","name":"Button Box","usb":"5678:1234"}]"#
         );
         assert_eq!(
             serde_json::to_string(&p.buttons).unwrap(),
-            r#"{"gear_up":"simucube-2-pro:5","gear_down":"simucube-2-pro:6","tc_up":"key:T","abs_up":"key:A","horn":"button-box:3"}"#
+            r#"{"gear_up":"wheel:5","gear_down":"wheel:6","tc_up":"key:T","abs_up":"key:A","horn":"box:3"}"#
         );
         assert_eq!(
             serde_json::to_string(&p.axes).unwrap(),
-            r#"{"steer":"simucube-2-pro:x"}"#
+            r#"{"steer":"wheel:x"}"#
         );
         assert_eq!(
             r.skipped,

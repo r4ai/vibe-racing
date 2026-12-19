@@ -14,23 +14,29 @@ flowchart LR
     ACC["vr-acc::bindings<br/>controls.json"]
     Guide["手順<br/>EVO・iRacing・F1 25"]
     CLI["vr bind<br/>（CLI・MCP）"]
+    Studio["解析アプリ<br/>ボタン割り当て画面"]
+    Bind["vr-bind<br/>保存・取り込み・書き込み"]
 
-    Game1 -->|import| CLI
-    CLI <--> Profile
-    CLI --> AC
-    CLI --> ACC
-    CLI --> Guide
+    Game1 -->|import| Bind
+    CLI --> Bind
+    Studio --> Bind
+    Bind <--> Profile
+    Bind --> AC
+    Bind --> ACC
+    Bind --> Guide
     AC --> Core
     ACC --> Core
     Guide --> Core
 ```
 
-| 層       | 置き場所                                                         | 役割                                                             |
-| -------- | ---------------------------------------------------------------- | ---------------------------------------------------------------- |
-| モデル   | `vr-core::bind`                                                  | 操作（`Action`・`Axis`）、入力、デバイス、問題の検出、文字コード |
-| アダプタ | `vr-ac::bindings`・`vr-acc::bindings`                            | ゲームのファイルの読み書き。ゲーム固有の名前はここだけ           |
-| 手順     | `vr-ac::bindings::evo_menu`・`vr-iracing`・`vr-f1` の `bindings` | 書けないゲームのメニュー名                                       |
-| 入口     | `vr-cli::bind`（`vr bind`、`vr mcp` の `bind_*`）                | プロファイルの保存、バックアップ、書き込み、出力                 |
+| 層       | 置き場所                                                         | 役割                                                                   |
+| -------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| モデル   | `vr-core::bind`                                                  | 操作（`Action`・`Axis`）、入力、デバイス、問題の検出、文字コード       |
+| アダプタ | `vr-ac::bindings`・`vr-acc::bindings`                            | ゲームのファイルの読み書き。ゲーム固有の名前はここだけ                 |
+| 手順     | `vr-ac::bindings::evo_menu`・`vr-iracing`・`vr-f1` の `bindings` | 書けないゲームのメニュー名                                             |
+| 共有     | `vr-bind`                                                        | プロファイルの保存、取り込み、バックアップ、書き込み、ゲームごとの有無 |
+| 入口     | `vr-cli::bind`（`vr bind`、`vr mcp` の `bind_*`）                | 引数と出力                                                             |
+| 画面     | `vr-studio` の `app/controls.rs`                                 | 表で編集、書き込む前に変わる件数、手で設定するゲームの手順             |
 
 ## プロファイル
 
@@ -50,6 +56,13 @@ flowchart LR
 - **ボタン番号は 1 から**: Windows の「USB ゲーム コントローラー」画面と同じ。ファイルの DirectInput 番号（0 から）への変換はアダプタ
 - **入力は文字列**: `wheel:6`・`wheel:hat1:up`・`key:Ctrl+T`・`pedals:z`。CLI でもエージェントでも 1 語で書ける
 - **キー名**: `vr control` の `keys` と同じ（`vr-core::keys`）
+- **デバイス ID は種類で**: 取り込むと製品名から `wheel`・`pedals`・`shifter`・`handbrake`・`box` を付ける（2 台目は `wheel-2`）。入力を短く書けるように。どれにも当たらない製品は名前の slug
+
+## 画面
+
+解析アプリのセッション一覧の「ボタン割り当て」から開く。操作をグループ（ハンドル・ペダル、シフト、電子制御…）ごとに 1 行で並べ、行を押すと入力を書き換える。右端の印はその操作があるゲーム。
+右の欄は書き込んだら何件変わるかをゲームごとに常に出す（書き込む前の確認を別の画面にしない）。手で設定するゲームは「手順」でメニュー名と押すボタンを開く。
+プロファイルに無いデバイスの入力は確定しない（打ち間違いでどのゲームにも効かない割り当てを残さない）。押して覚える入力（DirectInput の読み取り）はまだ無い
 
 ## ゲームごとの対応
 

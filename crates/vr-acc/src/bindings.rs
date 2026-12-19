@@ -655,15 +655,15 @@ mod tests {
         let p = r.profile;
         assert_eq!(
             serde_json::to_string(&p.devices).unwrap(),
-            r#"[{"id":"simucube-2-pro","name":"Simucube 2 Pro","usb":"16D0:0D60","instance":"{23AE8D30-908A-11EA-8002-444553540000}"},{"id":"dsd-p-series-controller","name":"DSD P-Series Controller","usb":"04D8:8A3D","instance":"{4632D8D0-FE8E-11EA-8001-444553540000}"}]"#
+            r#"[{"id":"wheel","name":"Simucube 2 Pro","usb":"16D0:0D60","instance":"{23AE8D30-908A-11EA-8002-444553540000}"},{"id":"dsd-p-series-controller","name":"DSD P-Series Controller","usb":"04D8:8A3D","instance":"{4632D8D0-FE8E-11EA-8001-444553540000}"}]"#
         );
         assert_eq!(
             serde_json::to_string(&p.buttons).unwrap(),
-            r#"{"gear_up":"simucube-2-pro:5","gear_down":"simucube-2-pro:6","tc_up":"dsd-p-series-controller:7","abs_up":"key:Shift+A","bias_front":"simucube-2-pro:hat1:up","pit_limiter":"dsd-p-series-controller:20","starter":"key:S","camera":"dsd-p-series-controller:8","pause":"simucube-2-pro:12"}"#
+            r#"{"gear_up":"wheel:5","gear_down":"wheel:6","tc_up":"dsd-p-series-controller:7","abs_up":"key:Shift+A","bias_front":"wheel:hat1:up","pit_limiter":"dsd-p-series-controller:20","starter":"key:S","camera":"dsd-p-series-controller:8","pause":"wheel:12"}"#
         );
         assert_eq!(
             serde_json::to_string(&p.axes).unwrap(),
-            r#"{"steer":"simucube-2-pro:x","brake":"dsd-p-series-controller:y"}"#
+            r#"{"steer":"wheel:x","brake":"dsd-p-series-controller:y"}"#
         );
         assert!(r.skipped.is_empty());
         assert_eq!(p.name, "GT3");
@@ -722,22 +722,19 @@ mod tests {
         );
         let back = read(&out.text, "x").unwrap().profile;
         let b = |a| back.buttons.get(&a).map(|i| i.to_string());
-        assert_eq!(b(Action::TcUp).as_deref(), Some("simucube-2-pro:8"));
+        assert_eq!(b(Action::TcUp).as_deref(), Some("wheel:8"));
         assert_eq!(
             b(Action::AbsUp).as_deref(),
             Some("dsd-p-series-controller:8")
         );
         assert_eq!(b(Action::Camera), None);
-        assert_eq!(
-            b(Action::Wipers).as_deref(),
-            Some("simucube-2-pro:hat1:down")
-        );
+        assert_eq!(b(Action::Wipers).as_deref(), Some("wheel:hat1:down"));
         assert_eq!(b(Action::Starter).as_deref(), Some("key:Ctrl+F5"));
         assert_eq!(
             b(Action::AbsUp).as_deref(),
             Some("dsd-p-series-controller:8")
         );
-        assert_eq!(back.axes[&Axis::Brake].to_string(), "simucube-2-pro:y");
+        assert_eq!(back.axes[&Axis::Brake].to_string(), "wheel:y");
         // An entry that does nothing any more is dropped; one with another
         // use stays.
         let root: Value = serde_json::from_str(&out.text).unwrap();

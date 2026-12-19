@@ -37,6 +37,11 @@ impl App {
                 .variant(Variant::Ghost)
                 .size(button::Size::Icon)
                 .on_press(Message::Refresh),
+            button("ボタン割り当て")
+                .icon(lucide::GAMEPAD_2)
+                .variant(Variant::Outline)
+                .size(button::Size::Sm)
+                .on_press(Message::Screen(Screen::Controls)),
         ]
         .spacing(12)
         .align_y(Center);

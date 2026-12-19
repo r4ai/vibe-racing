@@ -135,6 +135,45 @@ fn settle(app: &mut App, store: &SessionStore) {
     }
 }
 
+/// Assetto Corsa set up with a wheel and pedals, as the game writes it.
+const AC_CONTROLS: &str = "[HEADER]\nINPUT_METHOD=WHEEL\n[CONTROLLERS]\nCON0=FANATEC Podium Wheel Base DD1\nPGUID0=00060EB7-0000-0000-0000-504944564944\nCON1=Sim Pedals Sprint\nPGUID1=100130B7-0000-0000-0000-504944564944\n[STEER]\nJOY=0\nAXLE=0\n[THROTTLE]\nJOY=1\nAXLE=1\n[BRAKES]\nJOY=1\nAXLE=2\n[CLUTCH]\nJOY=1\nAXLE=0\n[GEARUP]\nJOY=0\nBUTTON=4\n[GEARDN]\nJOY=0\nBUTTON=5\n[TCUP]\nJOY=0\nBUTTON=10\n[TCDN]\nJOY=0\nBUTTON=11\n[ABSUP]\nJOY=0\nBUTTON=12\n[ABSDN]\nJOY=0\nBUTTON=13\n[BALANCEUP]\nJOY=0\nBUTTON=14\n[BALANCEDN]\nJOY=0\nBUTTON=15\n[ACTION_HEADLIGHTS]\nJOY=0\nBUTTON=2\n[ACTION_HEADLIGHTS_FLASH]\nJOY=0\nBUTTON=3\n[GLANCELEFT]\nJOY=0\nBUTTON=20\n[GLANCERIGHT]\nJOY=0\nBUTTON=21\n";
+
+/// The button assignments: taken from Assetto Corsa, one button moved, one
+/// put on a button already in use, a typo refused, and iRacing's steps
+/// opened.
+fn controls(store: &SessionStore, theme: &Theme) {
+    use vr_studio::app::controls::{Msg, What};
+    let dir = tempfile::tempdir().unwrap();
+    let docs = dir.path().join("Documents");
+    let ac = docs.join("Assetto Corsa").join("cfg");
+    std::fs::create_dir_all(&ac).unwrap();
+    std::fs::write(ac.join("controls.ini"), AC_CONTROLS).unwrap();
+    let mut app = App::new(store.clone()).with_bindings(dir.path().join("bindings"), docs);
+    let _ = app.update(Message::Library(vr_studio::app::load_library(store)));
+    let _ = app.update(Message::Screen(Screen::Controls));
+    let _ = app.update(Message::Controls(Msg::Import(
+        vr_studio::app::controls::Game::Ac,
+    )));
+    for (what, input) in [
+        (What::Action(vr_bind::Action::GearUp), "wheel:7"),
+        (What::Action(vr_bind::Action::PitLimiter), "wheel:9"),
+        (What::Action(vr_bind::Action::Horn), "wheel:6"),
+    ] {
+        let _ = app.update(Message::Controls(Msg::Edit(what)));
+        let _ = app.update(Message::Controls(Msg::Type(input.into())));
+        let _ = app.update(Message::Controls(Msg::Commit));
+    }
+    let _ = app.update(Message::Controls(Msg::Steps(Some(
+        vr_studio::app::controls::Game::Iracing,
+    ))));
+    let _ = app.update(Message::Controls(Msg::Edit(What::Action(
+        vr_bind::Action::TcCutUp,
+    ))));
+    let _ = app.update(Message::Controls(Msg::Type("whel:8".into())));
+    let _ = app.update(Message::Controls(Msg::Commit));
+    render("controls", &app, theme);
+}
+
 fn main() {
     let theme = shadcn_iced::theme::zinc(Mode::Dark).build();
     // To try a real agent on the demo: `VR_SCREENS_DIR` keeps the demo
@@ -260,6 +299,7 @@ fn main() {
     let _ = app.update(Message::Hover(true));
     render("drop", &app, &theme);
     let _ = app.update(Message::Hover(false));
+    controls(&store, &theme);
     let _ = app.update(Message::Screen(Screen::Analysis));
 
     // The grip used through T1, and the brake against the speed.

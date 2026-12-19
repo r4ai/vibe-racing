@@ -8,6 +8,7 @@ use crate::scatter::Scatter;
 use shadcn_iced::input_group::{group_icon_button, input_group};
 
 mod ai;
+mod controls;
 mod corner;
 mod graphs;
 pub(super) mod library;
@@ -96,6 +97,7 @@ impl App {
 
     fn page(&self) -> Element<'_, Message> {
         match (&self.library, &self.record, self.screen) {
+            (_, _, Screen::Controls) => self.controls_view(),
             (None, _, _) => container(text("読み込み中…").style(muted))
                 .center(Fill)
                 .into(),

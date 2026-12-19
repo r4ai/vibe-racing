@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 vr-agent.workspace = true
+vr-bind.workspace = true
 vr-engine.workspace = true
 vr-lab.workspace = true
 vr-server.workspace = true
