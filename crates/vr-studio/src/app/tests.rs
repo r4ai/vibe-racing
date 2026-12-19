@@ -3642,7 +3642,7 @@ fn the_driver_names_the_corners_read_off_the_track() {
 
 #[test]
 fn the_button_screen_opens_once_and_keeps_what_was_typed() {
-    use controls::{Msg, What};
+    use controls::{Control, Msg};
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::new(SessionStore::new(dir.path()))
         .with_bindings(dir.path().join("bindings"), dir.path().join("docs"));
@@ -3652,7 +3652,7 @@ fn the_button_screen_opens_once_and_keeps_what_was_typed() {
     assert!(app.controls.is_none());
     let _ = app.update(Message::Screen(Screen::Controls));
     assert_eq!(app.screen, Screen::Controls);
-    let up = What::Action(vr_bind::Action::GearUp);
+    let up = Control::Action(vr_bind::Action::GearUp);
     let _ = app.update(Message::Controls(Msg::Edit(up)));
     let _ = app.update(Message::Controls(Msg::Type("key:F5".into())));
     let _ = app.update(Message::Screen(Screen::Library));

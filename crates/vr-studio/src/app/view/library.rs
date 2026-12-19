@@ -30,9 +30,10 @@ impl App {
                 .label(Order::Newest, "新しい順")
                 .label(Order::Track, "コース・車ごと"),
             container(
-                input("コース・車・タグ・日付で絞り込む", &self.filter).on_input(Message::Filter)
+                input("絞り込む（コース・車・タグ・日付）", &self.filter).on_input(Message::Filter)
             )
-            .width(320),
+            .width(Fill)
+            .max_width(320),
             icon_button(lucide::REFRESH_CW)
                 .variant(Variant::Ghost)
                 .size(button::Size::Icon)

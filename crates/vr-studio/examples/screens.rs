@@ -106,7 +106,10 @@ fn render(name: &str, app: &App, theme: &Theme) {
 
 /// A taller window, to see a whole board at once.
 fn render_at(name: &str, app: &App, theme: &Theme, height: f32) {
-    let size = Size::new(1440.0, height);
+    render_size(name, app, theme, Size::new(1440.0, height));
+}
+
+fn render_size(name: &str, app: &App, theme: &Theme, size: Size) {
     let mut ui = Simulator::with_size(settings(), size, app.view());
     redraw(&mut ui);
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -138,40 +141,66 @@ fn settle(app: &mut App, store: &SessionStore) {
 /// Assetto Corsa set up with a wheel and pedals, as the game writes it.
 const AC_CONTROLS: &str = "[HEADER]\nINPUT_METHOD=WHEEL\n[CONTROLLERS]\nCON0=FANATEC Podium Wheel Base DD1\nPGUID0=00060EB7-0000-0000-0000-504944564944\nCON1=Sim Pedals Sprint\nPGUID1=100130B7-0000-0000-0000-504944564944\n[STEER]\nJOY=0\nAXLE=0\n[THROTTLE]\nJOY=1\nAXLE=1\n[BRAKES]\nJOY=1\nAXLE=2\n[CLUTCH]\nJOY=1\nAXLE=0\n[GEARUP]\nJOY=0\nBUTTON=4\n[GEARDN]\nJOY=0\nBUTTON=5\n[TCUP]\nJOY=0\nBUTTON=10\n[TCDN]\nJOY=0\nBUTTON=11\n[ABSUP]\nJOY=0\nBUTTON=12\n[ABSDN]\nJOY=0\nBUTTON=13\n[BALANCEUP]\nJOY=0\nBUTTON=14\n[BALANCEDN]\nJOY=0\nBUTTON=15\n[ACTION_HEADLIGHTS]\nJOY=0\nBUTTON=2\n[ACTION_HEADLIGHTS_FLASH]\nJOY=0\nBUTTON=3\n[GLANCELEFT]\nJOY=0\nBUTTON=20\n[GLANCERIGHT]\nJOY=0\nBUTTON=21\n";
 
-/// The button assignments: taken from Assetto Corsa, one button moved, one
-/// put on a button already in use, a typo refused, and iRacing's steps
-/// opened.
+/// ACC set up with the same wheel and pedals (`productId` holds the
+/// product GUID's first 32 bits, in decimal).
+const ACC_CONTROLS: &str = r#"{"commandDevices":[{"productName":"FANATEC Podium Wheel Base DD1","productId":"396983-0-0-00807368867368","raceCommandAxisList":[{"axisIndex":0,"axisCode":"Steer","minRange":0,"maxRange":1,"isCombined":false}],"raceCommandButtonList":[{"buttonIndex":4,"powIndex":-1,"powValue":-1,"instantActionCode":"GearUp"},{"buttonIndex":5,"powIndex":-1,"powValue":-1,"instantActionCode":"GearDown"},{"buttonIndex":10,"powIndex":-1,"powValue":-1,"instantActionCode":"IncreaseTC"}]},{"productName":"Sim Pedals Sprint","productId":"268513463-0-0-00807368867368","raceCommandAxisList":[{"axisIndex":1,"axisCode":"Gas","minRange":0,"maxRange":1,"isCombined":false},{"axisIndex":2,"axisCode":"Brake","minRange":0,"maxRange":1,"isCombined":false}],"raceCommandButtonList":[]}]}"#;
+
+/// The button screen at the window sizes a PC shows it at.
+const SIZES: [(f32, f32); 4] = [
+    (1024.0, 640.0),
+    (1280.0, 720.0),
+    (1440.0, 900.0),
+    (2560.0, 1440.0),
+];
+
+fn render_sizes(name: &str, app: &App, theme: &Theme) {
+    for (w, h) in SIZES {
+        render_size(&format!("{name}-{w}"), app, theme, Size::new(w, h));
+    }
+}
+
+/// The button assignments: nothing kept yet; ACC refused; taken from Assetto Corsa
+/// with one button moved, one put on a button already in use, a typo
+/// refused and iRacing's steps opened; then written into AC and ACC.
 fn controls(store: &SessionStore, theme: &Theme) {
-    use vr_studio::app::controls::{Msg, What};
+    use vr_studio::app::controls::{Control, Game, Msg};
     let dir = tempfile::tempdir().unwrap();
     let docs = dir.path().join("Documents");
     let ac = docs.join("Assetto Corsa").join("cfg");
     std::fs::create_dir_all(&ac).unwrap();
     std::fs::write(ac.join("controls.ini"), AC_CONTROLS).unwrap();
-    let mut app = App::new(store.clone()).with_bindings(dir.path().join("bindings"), docs);
+    let mut app = App::new(store.clone()).with_bindings(dir.path().join("bindings"), docs.clone());
     let _ = app.update(Message::Library(vr_studio::app::load_library(store)));
     let _ = app.update(Message::Screen(Screen::Controls));
-    let _ = app.update(Message::Controls(Msg::Import(
-        vr_studio::app::controls::Game::Ac,
-    )));
+    render_sizes("controls-empty", &app, theme);
+    // ACC asked for before it ever saved its controls.
+    let _ = app.update(Message::Controls(Msg::Import(Game::Acc)));
+    render_size("controls-refused", &app, theme, Size::new(1440.0, 900.0));
+    let _ = app.update(Message::Controls(Msg::Import(Game::Ac)));
+    let acc = docs.join("Assetto Corsa Competizione").join("Config");
+    std::fs::create_dir_all(&acc).unwrap();
+    std::fs::write(acc.join("controls.json"), ACC_CONTROLS).unwrap();
     for (what, input) in [
-        (What::Action(vr_bind::Action::GearUp), "wheel:7"),
-        (What::Action(vr_bind::Action::PitLimiter), "wheel:9"),
-        (What::Action(vr_bind::Action::Horn), "wheel:6"),
+        (Control::Action(vr_bind::Action::GearUp), "wheel:7"),
+        (Control::Action(vr_bind::Action::PitLimiter), "wheel:9"),
+        (Control::Action(vr_bind::Action::Horn), "wheel:6"),
     ] {
         let _ = app.update(Message::Controls(Msg::Edit(what)));
         let _ = app.update(Message::Controls(Msg::Type(input.into())));
         let _ = app.update(Message::Controls(Msg::Commit));
     }
-    let _ = app.update(Message::Controls(Msg::Steps(Some(
-        vr_studio::app::controls::Game::Iracing,
-    ))));
-    let _ = app.update(Message::Controls(Msg::Edit(What::Action(
+    let _ = app.update(Message::Controls(Msg::Steps(Some(Game::Iracing))));
+    let _ = app.update(Message::Controls(Msg::Edit(Control::Action(
         vr_bind::Action::TcCutUp,
     ))));
     let _ = app.update(Message::Controls(Msg::Type("whel:8".into())));
     let _ = app.update(Message::Controls(Msg::Commit));
     render("controls", &app, theme);
+    render_sizes("controls", &app, theme);
+    let _ = app.update(Message::Controls(Msg::Cancel));
+    let _ = app.update(Message::Controls(Msg::Steps(None)));
+    let _ = app.update(Message::Controls(Msg::Write));
+    render_sizes("controls-written", &app, theme);
 }
 
 fn main() {
@@ -188,6 +217,11 @@ fn main() {
     }
     let dir = kept.as_deref().unwrap_or(temp.path());
     let store = SessionStore::new(dir);
+    // `VR_SCREENS_ONLY=controls` draws only the button screen.
+    if env("VR_SCREENS_ONLY").is_some_and(|v| v == "controls") {
+        controls(&store, &theme);
+        return;
+    }
 
     let mut empty = App::new(store.clone());
     let _ = empty.update(Message::Library(Ok(Vec::new())));
@@ -295,6 +329,7 @@ fn main() {
     // The sessions kept, on their own screen.
     let _ = app.update(Message::Screen(Screen::Library));
     render("library", &app, &theme);
+    render_size("library-1024", &app, &theme, Size::new(1024.0, 640.0));
     // A MoTeC log held over the window.
     let _ = app.update(Message::Hover(true));
     render("drop", &app, &theme);

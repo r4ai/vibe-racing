@@ -2,15 +2,38 @@
 //! each game has, and beside it what a write would do to each game.
 
 use super::*;
-use crate::app::controls::{self, Controls, Mark, Msg, Tone, What, short};
+use crate::app::controls::{self, Control, Controls, Mark, Msg, Tone, short};
 use iced::widget::column;
 use vr_bind::{Axis, GROUPS, Game};
 
 /// The width of a game's mark on the table.
 const MARK: f32 = 40.0;
-/// The widths of the table's name and input columns.
-const NAME: f32 = 170.0;
-const VALUE: f32 = 300.0;
+/// Height of a row, so rows with and without a clear button line up.
+const ROW: f32 = 36.0;
+/// The width of the table's name column, and the least and most its input
+/// column takes (it gives way on a narrow window).
+const NAME: f32 = 160.0;
+const VALUE: (f32, f32) = (160.0, 300.0);
+/// The least and most the side column takes.
+const SIDE: (f32, f32) = (340.0, 520.0);
+/// The widest the screen's content grows; past it, it stays centred.
+const WIDEST: f32 = 1600.0;
+/// The width of a change's name in the side column.
+const CHANGE: f32 = 150.0;
+/// The table's padding and the scroll bar, beside its columns.
+const TABLE_EDGES: f32 = 64.0;
+
+/// The widths of the side column and the input column in a window `width`
+/// wide.
+fn widths(width: f32) -> (f32, f32, f32) {
+    let content = width.min(WIDEST);
+    let side = (content * 0.36).clamp(SIDE.0, SIDE.1);
+    let value = (content - side - NAME - MARK * 5.0 - TABLE_EDGES).clamp(VALUE.0, VALUE.1);
+    // Shrink to what the columns take, so a wide window shows no gap
+    // between the table and the side panel.
+    let used = (NAME + value + MARK * 5.0 + TABLE_EDGES + side).min(width);
+    (used, side, value)
+}
 
 /// A game's mark for a row: there and as the profile says, changed by the
 /// next write (amber), set by hand (hollow), or not in the game.
@@ -60,28 +83,46 @@ impl App {
                 .center(Fill)
                 .into();
         };
-        column![
-            self.controls_bar(c),
-            separator(),
-            row![
-                scroll_area(container(controls_table(c)).padding([12, 20])).width(Fill),
-                container(scroll_area(container(controls_side(c)).padding([12, 16])))
-                    .width(420)
-                    .height(Fill)
-                    .style(|theme: &Theme| {
-                        let t = shadcn_iced::tokens(theme).palette;
-                        container::Style {
-                            border: iced::Border {
-                                color: t.border,
-                                width: 1.0,
-                                radius: 0.0.into(),
-                            },
-                            ..Default::default()
-                        }
-                    }),
-            ]
-            .height(Fill)
-        ]
+        iced::widget::responsive(move |size| {
+            let (content, side, value) = widths(size.width);
+            let alert_line = c.error.as_ref().map(|e| {
+                container(
+                    alert("できませんでした")
+                        .icon(lucide::CIRCLE_ALERT)
+                        .description(e.clone())
+                        .variant(shadcn_iced::alert::Variant::Destructive),
+                )
+                .padding([8, 20])
+            });
+            let mut body = column![self.controls_bar(c), separator()];
+            if let Some(a) = alert_line {
+                body = body.push(a);
+            }
+            let body = body
+                .push(
+                    row![
+                        scroll_area(container(controls_table(c, value)).padding([12, 20]))
+                            .width(Fill),
+                        container(scroll_area(container(controls_side(c)).padding([12, 16])))
+                            .width(side)
+                            .height(Fill)
+                            .style(|theme: &Theme| {
+                                let t = shadcn_iced::tokens(theme).palette;
+                                container::Style {
+                                    border: iced::Border {
+                                        color: t.border,
+                                        width: 1.0,
+                                        radius: 0.0.into(),
+                                    },
+                                    ..Default::default()
+                                }
+                            }),
+                    ]
+                    .height(Fill),
+                )
+                .width(content);
+            container(body).center_x(Fill).into()
+        })
         .into()
     }
 
@@ -129,7 +170,7 @@ impl App {
 
 /// The actions and axes, by group, with their inputs and the games that
 /// have each.
-fn controls_table(c: &Controls) -> Element<'_, Message> {
+fn controls_table(c: &Controls, value: f32) -> Element<'_, Message> {
     let marks = Game::ALL.into_iter().fold(row![], |r, g| {
         r.push(
             container(text(short(g)).size(scale::NOTE).style(muted))
@@ -147,13 +188,15 @@ fn controls_table(c: &Controls) -> Element<'_, Message> {
         )
     });
     let mut table = column![
-        devices,
+        devices.wrap(),
         row![
             text("操作").size(scale::NOTE).style(muted).width(NAME),
-            text("割り当て（例 wheel:6・key:F5）")
-                .size(scale::NOTE)
-                .style(muted)
-                .width(VALUE),
+            container(
+                text("割り当て（例 wheel:6・key:F5）")
+                    .size(scale::NOTE)
+                    .style(muted)
+            )
+            .width(value),
             marks,
         ]
         .align_y(Center)
@@ -162,12 +205,15 @@ fn controls_table(c: &Controls) -> Element<'_, Message> {
     .spacing(2);
     let groups = std::iter::once((
         "ハンドル・ペダル",
-        Axis::ALL.iter().map(|a| What::Axis(*a)).collect::<Vec<_>>(),
+        Axis::ALL
+            .iter()
+            .map(|a| Control::Axis(*a))
+            .collect::<Vec<_>>(),
     ))
     .chain(
         GROUPS
             .iter()
-            .map(|(name, acts)| (*name, acts.iter().map(|a| What::Action(*a)).collect())),
+            .map(|(name, acts)| (*name, acts.iter().map(|a| Control::Action(*a)).collect())),
     );
     for (name, whats) in groups {
         let mut head = row![scale::head(name)].spacing(12).align_y(Center);
@@ -181,13 +227,13 @@ fn controls_table(c: &Controls) -> Element<'_, Message> {
         table =
             table.push(container(head).padding(iced::Padding::new(0.0).top(10).bottom(2).left(8)));
         for w in whats {
-            table = table.push(control_row(c, w));
+            table = table.push(control_row(c, w, value));
         }
     }
     table.into()
 }
 
-fn control_row(c: &Controls, w: What) -> Element<'_, Message> {
+fn control_row(c: &Controls, w: Control, value_width: f32) -> Element<'_, Message> {
     let editing = c.edit.as_ref().filter(|e| e.what == w);
     let cell: Element<'_, Message> = match editing {
         Some(e) => {
@@ -250,6 +296,7 @@ fn control_row(c: &Controls, w: What) -> Element<'_, Message> {
                     })
                     .on_press(msg(Msg::Edit(w))),
             ]
+            .height(ROW)
             .align_y(Center);
             if value.is_some() {
                 r = r.push(tooltip(
@@ -277,7 +324,7 @@ fn control_row(c: &Controls, w: What) -> Element<'_, Message> {
         .fold(row![], |r, g| r.push(mark_view(c.mark(w, g))));
     row![
         text(w.label()).size(scale::BODY).width(NAME),
-        container(cell).width(VALUE),
+        container(cell).width(value_width),
         marks,
     ]
     .align_y(Center)
@@ -321,7 +368,7 @@ fn controls_side(c: &Controls) -> Element<'_, Message> {
                     row![
                         text(controls::label_of(&ch.what))
                             .size(scale::NOTE)
-                            .width(150),
+                            .width(CHANGE),
                         text(format!(
                             "{} → {}",
                             ch.from.as_deref().unwrap_or("なし"),
@@ -394,16 +441,10 @@ fn controls_side(c: &Controls) -> Element<'_, Message> {
         );
     }
     let problems = c.profile.problems();
-    let notes = c
-        .error
+    let notes = problems
         .iter()
-        .map(|e| (e.clone(), Tone::Wrong))
-        .chain(
-            problems
-                .iter()
-                .filter(|q| c.profile.device(&q.what).is_some())
-                .map(|q| (format!("{}: {}", q.what, q.why), Tone::Wrong)),
-        )
+        .filter(|q| c.profile.device(&q.what).is_some())
+        .map(|q| (format!("{}: {}", q.what, q.why), Tone::Wrong))
         .chain(c.skipped.iter().map(|s| {
             (
                 format!("取り込まなかった {}: {}", s.what, s.why),
@@ -418,4 +459,21 @@ fn controls_side(c: &Controls) -> Element<'_, Message> {
         }
     }
     side.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_columns_give_way_on_a_narrow_window() {
+        let round = |(a, b, c): (f32, f32, f32)| {
+            let r = |x: f32| (x * 100.0).round() / 100.0;
+            (r(a), r(b), r(c))
+        };
+        assert_eq!(round(widths(1024.0)), (1024.0, 368.64, 231.36));
+        assert_eq!(round(widths(1440.0)), (1242.4, 518.4, 300.0));
+        assert_eq!(round(widths(2560.0)), (1244.0, 520.0, 300.0));
+        assert_eq!(round(widths(700.0)), (700.0, 340.0, 160.0));
+    }
 }

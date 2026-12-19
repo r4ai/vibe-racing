@@ -5,42 +5,11 @@
 
 use std::path::PathBuf;
 
-pub use vr_bind::Game;
-use vr_bind::{Action, Axis, GameResult, Profile, Skipped};
+pub use vr_bind::{Control, Game};
+use vr_bind::{GameResult, Profile, Skipped};
 
 /// The line an input is typed on.
 pub const INPUT: &str = "controls-input";
-
-/// What can be assigned: a button action or an axis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum What {
-    Action(Action),
-    Axis(Axis),
-}
-
-impl What {
-    pub fn id(self) -> &'static str {
-        match self {
-            What::Action(a) => a.id(),
-            What::Axis(a) => a.id(),
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            What::Action(a) => a.label(),
-            What::Axis(a) => a.label(),
-        }
-    }
-
-    /// Whether `game` has it at all.
-    pub fn in_game(self, game: Game) -> bool {
-        match self {
-            What::Action(a) => game.has(a),
-            What::Axis(a) => game.has_axis(a),
-        }
-    }
-}
 
 /// How a game's line reads: fine, waiting for a write, or wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,12 +35,12 @@ pub enum Msg {
     /// Opens another profile kept (or a new one by that name).
     Profile(String),
     /// Starts typing the input of one action or axis.
-    Edit(What),
+    Edit(Control),
     Type(String),
     /// Keeps what was typed (an empty line unbinds).
     Commit,
     Cancel,
-    Clear(What),
+    Clear(Control),
     /// Makes the profile from a game already set up.
     Import(Game),
     /// Writes the profile into every game whose file is there.
@@ -106,18 +75,14 @@ pub fn short(g: Game) -> &'static str {
 
 /// How a change's subject reads: the action's or axis's name, else the
 /// game's own name for it.
-pub fn label_of(id: &str) -> String {
-    Action::from_id(id)
-        .map(Action::label)
-        .or_else(|| Axis::from_id(id).map(Axis::label))
-        .unwrap_or(id)
-        .to_string()
+pub fn label_of(id: &str) -> &str {
+    Control::from_id(id).map_or(id, |c| c.label())
 }
 
 /// The line being typed, and why it was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
-    pub what: What,
+    pub what: Control,
     pub text: String,
     pub error: Option<String>,
 }
@@ -198,14 +163,11 @@ impl Controls {
     }
 
     /// The input of `what` in the profile, as typed.
-    pub fn input(&self, what: What) -> Option<String> {
-        match what {
-            What::Action(a) => self.profile.buttons.get(&a).map(ToString::to_string),
-            What::Axis(a) => self.profile.axes.get(&a).map(ToString::to_string),
-        }
+    pub fn input(&self, what: Control) -> Option<String> {
+        what.input(&self.profile)
     }
 
-    pub fn mark(&self, what: What, game: Game) -> Mark {
+    pub fn mark(&self, what: Control, game: Game) -> Mark {
         if !what.in_game(game) {
             return Mark::Absent;
         }
@@ -218,7 +180,7 @@ impl Controls {
 
     /// What is wrong with the input of `what` (it does two things, its
     /// device is not in the profile).
-    pub fn problem(&self, what: What) -> Option<String> {
+    pub fn problem(&self, what: Control) -> Option<String> {
         self.profile
             .problems()
             .into_iter()
@@ -345,6 +307,7 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vr_bind::{Action, Axis};
 
     const AC: &str = "[HEADER]\nINPUT_METHOD=WHEEL\n[CONTROLLERS]\nCON0=Wheel\nPGUID0=0D6016D0-0000-0000-0000-504944564944\n[GEARUP]\nJOY=0\nBUTTON=4\n[STEER]\nJOY=0\nAXLE=0\n";
 
@@ -376,19 +339,19 @@ mod tests {
         c.update(Msg::Import(Game::Ac));
         assert_eq!(c.names, vec!["default".to_string()]);
         assert_eq!(
-            c.input(What::Action(Action::GearUp)).as_deref(),
+            c.input(Control::Action(Action::GearUp)).as_deref(),
             Some("wheel:5")
         );
         assert_eq!(c.pending(), 0);
 
-        c.update(Msg::Edit(What::Action(Action::GearUp)));
+        c.update(Msg::Edit(Control::Action(Action::GearUp)));
         assert_eq!(c.edit.as_ref().unwrap().text, "wheel:5");
         c.update(Msg::Type("wheel:0".into()));
         c.update(Msg::Commit);
         let e = c.edit.clone().unwrap();
         assert!(e.error.is_some(), "button 0 is refused");
         assert_eq!(
-            c.input(What::Action(Action::GearUp)).as_deref(),
+            c.input(Control::Action(Action::GearUp)).as_deref(),
             Some("wheel:5")
         );
 
@@ -403,7 +366,7 @@ mod tests {
         c.update(Msg::Commit);
         assert_eq!(c.edit, None);
         assert_eq!(
-            c.input(What::Action(Action::GearUp)).as_deref(),
+            c.input(Control::Action(Action::GearUp)).as_deref(),
             Some("wheel:6")
         );
         assert_eq!(c.pending(), 1);
@@ -430,14 +393,14 @@ mod tests {
     fn an_empty_line_or_the_clear_button_unbinds() {
         let (_dir, mut c) = setup();
         c.update(Msg::Import(Game::Ac));
-        let steer = What::Axis(Axis::Steer);
+        let steer = Control::Axis(Axis::Steer);
         assert_eq!(c.input(steer).as_deref(), Some("wheel:x"));
         c.update(Msg::Edit(steer));
         c.update(Msg::Type(String::new()));
         c.update(Msg::Commit);
         assert_eq!(c.input(steer), None);
-        c.update(Msg::Clear(What::Action(Action::GearUp)));
-        assert_eq!(c.input(What::Action(Action::GearUp)), None);
+        c.update(Msg::Clear(Control::Action(Action::GearUp)));
+        assert_eq!(c.input(Control::Action(Action::GearUp)), None);
         assert!(c.profile.buttons.is_empty());
         c.update(Msg::Edit(steer));
         c.update(Msg::Cancel);
@@ -466,7 +429,7 @@ mod tests {
         c.update(Msg::Profile("gt3".into()));
         assert_eq!(c.profile.name, "gt3");
         assert!(c.profile.buttons.is_empty());
-        c.update(Msg::Edit(What::Action(Action::TcUp)));
+        c.update(Msg::Edit(Control::Action(Action::TcUp)));
         c.update(Msg::Type("wheel:3".into()));
         c.update(Msg::Commit);
         assert_eq!(
@@ -478,7 +441,7 @@ mod tests {
         assert_eq!(c.names, vec!["default".to_string(), "gt3".to_string()]);
         c.update(Msg::Profile("default".into()));
         assert_eq!(
-            c.input(What::Action(Action::GearUp)).as_deref(),
+            c.input(Control::Action(Action::GearUp)).as_deref(),
             Some("wheel:5")
         );
         c.update(Msg::Profile("../x".into()));
@@ -514,7 +477,7 @@ mod tests {
             line(&c, Game::Iracing),
             ("手で設定 · 2 項目".to_string(), Tone::Quiet)
         );
-        c.update(Msg::Edit(What::Action(Action::GearUp)));
+        c.update(Msg::Edit(Control::Action(Action::GearUp)));
         c.update(Msg::Type("wheel:6".into()));
         c.update(Msg::Commit);
         assert_eq!(
@@ -535,38 +498,33 @@ mod tests {
     fn marks_say_what_each_game_makes_of_a_row() {
         let (_dir, mut c) = setup();
         c.update(Msg::Import(Game::Ac));
-        let up = What::Action(Action::GearUp);
+        let up = Control::Action(Action::GearUp);
         assert_eq!(c.mark(up, Game::Ac), Mark::Same);
         assert_eq!(c.mark(up, Game::Iracing), Mark::ByHand);
-        assert_eq!(c.mark(What::Action(Action::Wipers), Game::Ac), Mark::Absent);
+        assert_eq!(
+            c.mark(Control::Action(Action::Wipers), Game::Ac),
+            Mark::Absent
+        );
         assert_eq!(c.write_label(), "書き込む");
         c.update(Msg::Edit(up));
         c.update(Msg::Type("wheel:6".into()));
         c.update(Msg::Commit);
         assert_eq!(c.mark(up, Game::Ac), Mark::Changes);
-        assert_eq!(c.mark(What::Axis(Axis::Steer), Game::Ac), Mark::Same);
+        assert_eq!(c.mark(Control::Axis(Axis::Steer), Game::Ac), Mark::Same);
         assert_eq!(c.targets(), vec![Game::Ac]);
         assert_eq!(c.write_label(), "AC に 1 件書き込む");
         assert_eq!(c.problem(up), None);
-        c.update(Msg::Edit(What::Action(Action::Horn)));
+        c.update(Msg::Edit(Control::Action(Action::Horn)));
         c.update(Msg::Type("wheel:6".into()));
         c.update(Msg::Commit);
         assert_eq!(
-            c.problem(What::Action(Action::Horn)).as_deref(),
+            c.problem(Control::Action(Action::Horn)).as_deref(),
             Some("wheel:6 は シフトアップ にも割り当て済み")
         );
     }
 
     #[test]
-    fn what_each_game_has() {
-        assert!(What::Axis(Axis::Handbrake).in_game(Game::Acc));
-        assert!(!What::Axis(Axis::Handbrake).in_game(Game::F1));
-        assert!(What::Axis(Axis::Steer).in_game(Game::F1));
-        assert!(What::Action(Action::GearUp).in_game(Game::Ac));
-        assert!(!What::Action(Action::Wipers).in_game(Game::Ac));
-        assert_eq!(What::Axis(Axis::Brake).id(), "brake");
-        assert_eq!(What::Action(Action::GearUp).label(), "シフトアップ");
-        assert_eq!(What::Axis(Axis::Brake).label(), "ブレーキ");
+    fn names_read_as_the_driver_knows_them() {
         assert_eq!(label_of("gear_up"), "シフトアップ");
         assert_eq!(label_of("brake"), "ブレーキ");
         assert_eq!(label_of("HORN"), "HORN");

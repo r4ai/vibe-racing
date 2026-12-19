@@ -114,6 +114,52 @@ impl Game {
     }
 }
 
+/// Something a profile assigns: a button action or an axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Control {
+    Action(Action),
+    Axis(Axis),
+}
+
+impl Control {
+    /// The action or axis by its id (`gear_up`, `steer`).
+    pub fn from_id(id: &str) -> Option<Control> {
+        Action::from_id(id)
+            .map(Control::Action)
+            .or_else(|| Axis::from_id(id).map(Control::Axis))
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Control::Action(a) => a.id(),
+            Control::Axis(a) => a.id(),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Control::Action(a) => a.label(),
+            Control::Axis(a) => a.label(),
+        }
+    }
+
+    /// Whether `game` has it at all.
+    pub fn in_game(self, game: Game) -> bool {
+        match self {
+            Control::Action(a) => game.has(a),
+            Control::Axis(a) => game.has_axis(a),
+        }
+    }
+
+    /// Its input in `p`, as typed (`wheel:6`).
+    pub fn input(self, p: &Profile) -> Option<String> {
+        match self {
+            Control::Action(a) => p.buttons.get(&a).map(ToString::to_string),
+            Control::Axis(a) => p.axes.get(&a).map(ToString::to_string),
+        }
+    }
+}
+
 /// The actions in the groups a driver looks for them in.
 pub const GROUPS: [(&str, &[Action]); 6] = [
     ("シフト", &[Action::GearUp, Action::GearDown]),
@@ -347,12 +393,13 @@ pub fn apply_one(
         return r;
     };
     let run = || -> anyhow::Result<(bind::Applied, Option<PathBuf>, bool)> {
-        let bytes = std::fs::read(&path).with_context(|| {
-            format!(
+        let bytes = std::fs::read(&path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => anyhow::anyhow!(
                 "{} が無い（{} を一度起動して操作設定を保存すると作られる）",
                 path.display(),
                 game.title()
-            )
+            ),
+            _ => anyhow::Error::new(e).context(path.display().to_string()),
         })?;
         let (text, enc) = bind::decode(&bytes).map_err(anyhow::Error::msg)?;
         let out = game.apply(&text, p)?;
@@ -385,27 +432,30 @@ pub fn apply_one(
 
 /// Sets `what` (an action or axis id) to `input` in a profile.
 pub fn set(p: &mut Profile, what: &str, input: &str) -> anyhow::Result<()> {
-    if let Some(a) = Action::from_id(what) {
-        let i: Input = input.parse().map_err(anyhow::Error::msg)?;
-        p.buttons.insert(a, i);
-    } else if let Some(a) = Axis::from_id(what) {
-        let i: AxisInput = input.parse().map_err(anyhow::Error::msg)?;
-        p.axes.insert(a, i);
-    } else {
-        bail!("`{what}` は操作の名前ではない（vr bind show で一覧）");
+    match control(what)? {
+        Control::Action(a) => {
+            let i: Input = input.parse().map_err(anyhow::Error::msg)?;
+            p.buttons.insert(a, i);
+        }
+        Control::Axis(a) => {
+            let i: AxisInput = input.parse().map_err(anyhow::Error::msg)?;
+            p.axes.insert(a, i);
+        }
     }
     Ok(())
 }
 
 /// Leaves `what` unbound; whether it was bound.
 pub fn unset(p: &mut Profile, what: &str) -> anyhow::Result<bool> {
-    if let Some(a) = Action::from_id(what) {
-        Ok(p.buttons.remove(&a).is_some())
-    } else if let Some(a) = Axis::from_id(what) {
-        Ok(p.axes.remove(&a).is_some())
-    } else {
-        bail!("`{what}` は操作の名前ではない（vr bind show で一覧）")
-    }
+    Ok(match control(what)? {
+        Control::Action(a) => p.buttons.remove(&a).is_some(),
+        Control::Axis(a) => p.axes.remove(&a).is_some(),
+    })
+}
+
+fn control(id: &str) -> anyhow::Result<Control> {
+    Control::from_id(id)
+        .with_context(|| format!("`{id}` は操作の名前ではない（vr bind show で一覧）"))
 }
 
 /// Adds a device, or renames one (and gives it a USB id when `usb` is
@@ -525,6 +575,39 @@ mod tests {
     }
 
     #[test]
+    fn controls_are_actions_and_axes() {
+        assert_eq!(
+            Control::from_id("gear_up"),
+            Some(Control::Action(Action::GearUp))
+        );
+        assert_eq!(Control::from_id("steer"), Some(Control::Axis(Axis::Steer)));
+        assert_eq!(Control::from_id("warp"), None);
+        assert!(Control::Axis(Axis::Handbrake).in_game(Game::Acc));
+        assert!(!Control::Axis(Axis::Handbrake).in_game(Game::F1));
+        assert!(Control::Action(Action::GearUp).in_game(Game::Ac));
+        assert!(!Control::Action(Action::Wipers).in_game(Game::Ac));
+        assert_eq!(Control::Axis(Axis::Brake).id(), "brake");
+        assert_eq!(Control::Action(Action::GearUp).id(), "gear_up");
+        assert_eq!(Control::Action(Action::GearUp).label(), "シフトアップ");
+        assert_eq!(Control::Axis(Axis::Brake).label(), "ブレーキ");
+        let p = profile();
+        assert_eq!(
+            Control::Action(Action::GearUp).input(&p).as_deref(),
+            Some("wheel:6")
+        );
+        assert_eq!(
+            Control::Axis(Axis::Steer).input(&p).as_deref(),
+            Some("wheel:x")
+        );
+        assert_eq!(Control::Axis(Axis::Brake).input(&p), None);
+        let e = unset(&mut profile(), "warp").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "`warp` は操作の名前ではない（vr bind show で一覧）"
+        );
+    }
+
+    #[test]
     fn devices_are_added_and_renamed() {
         let mut p = profile();
         set_device(&mut p, "pedals", "Pedals", Some("1DD2:1000")).unwrap();
@@ -583,9 +666,17 @@ mod tests {
         let r = apply_one(Game::Acc, &profile(), None, dir.path(), false);
         let e = r.error.clone().unwrap();
         assert!(
-            e.contains("Assetto Corsa Competizione を一度起動して操作設定を保存すると作られる"),
+            e.ends_with(
+                "が無い（Assetto Corsa Competizione を一度起動して操作設定を保存すると作られる）"
+            ),
             "{e}"
         );
+        let dir_as_file = Game::Ac.file(dir.path()).unwrap();
+        std::fs::create_dir_all(&dir_as_file).unwrap();
+        let r = apply_one(Game::Ac, &profile(), None, dir.path(), false);
+        let e = r.error.unwrap();
+        assert!(e.starts_with(&dir_as_file.display().to_string()), "{e}");
+        assert!(!e.contains("一度起動"), "{e}");
         assert!(!r.written);
     }
 
