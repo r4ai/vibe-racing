@@ -145,6 +145,11 @@ impl App {
         let n = c.pending();
         let write = button(c.write_label())
             .icon(lucide::DOWNLOAD)
+            .variant(if n > 0 {
+                Variant::Default
+            } else {
+                Variant::Outline
+            })
             .size(button::Size::Sm)
             .on_press_maybe((n > 0).then(|| msg(Msg::Write)));
         container(

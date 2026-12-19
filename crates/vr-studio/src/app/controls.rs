@@ -201,7 +201,7 @@ impl Controls {
     pub fn write_label(&self) -> String {
         let games = self.targets();
         if games.is_empty() {
-            return "書き込む".into();
+            return "変更なし".into();
         }
         let names: Vec<&str> = games.into_iter().map(short).collect();
         format!("{} に {} 件書き込む", names.join("・"), self.pending())
@@ -505,7 +505,7 @@ mod tests {
             c.mark(Control::Action(Action::Wipers), Game::Ac),
             Mark::Absent
         );
-        assert_eq!(c.write_label(), "書き込む");
+        assert_eq!(c.write_label(), "変更なし");
         c.update(Msg::Edit(up));
         c.update(Msg::Type("wheel:6".into()));
         c.update(Msg::Commit);

@@ -347,9 +347,21 @@ pub fn import(
     let path = file
         .or_else(|| game.file(documents))
         .with_context(|| format!("{} の割り当てはファイルから読めない", game.title()))?;
-    let bytes = std::fs::read(&path).with_context(|| path.display().to_string())?;
+    let bytes = read_file(game, &path)?;
     let (text, _) = bind::decode(&bytes).map_err(anyhow::Error::msg)?;
     game.read(&text, name)
+}
+
+/// A game's controls file, or what to do when the game has not made it yet.
+fn read_file(game: Game, path: &Path) -> anyhow::Result<Vec<u8>> {
+    std::fs::read(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => anyhow::anyhow!(
+            "{} が無い（{} を一度起動して操作設定を保存すると作られる）",
+            path.display(),
+            game.title()
+        ),
+        _ => anyhow::Error::new(e).context(path.display().to_string()),
+    })
 }
 
 /// One game's answer to `apply`.
@@ -393,14 +405,7 @@ pub fn apply_one(
         return r;
     };
     let run = || -> anyhow::Result<(bind::Applied, Option<PathBuf>, bool)> {
-        let bytes = std::fs::read(&path).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => anyhow::anyhow!(
-                "{} が無い（{} を一度起動して操作設定を保存すると作られる）",
-                path.display(),
-                game.title()
-            ),
-            _ => anyhow::Error::new(e).context(path.display().to_string()),
-        })?;
+        let bytes = read_file(game, &path)?;
         let (text, enc) = bind::decode(&bytes).map_err(anyhow::Error::msg)?;
         let out = game.apply(&text, p)?;
         if dry_run || out.changes.is_empty() {
@@ -732,7 +737,15 @@ mod tests {
         let r = import(Game::Ac, None, dir.path(), "mine").unwrap();
         assert_eq!(r.profile.name, "mine");
         assert_eq!(r.profile.buttons[&Action::GearUp].to_string(), "wheel:5");
-        assert!(import(Game::Acc, None, dir.path(), "mine").is_err());
+        let missing = Game::Acc.file(dir.path()).unwrap();
+        let e = import(Game::Acc, None, dir.path(), "mine").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{} が無い（Assetto Corsa Competizione を一度起動して操作設定を保存すると作られる）",
+                missing.display()
+            )
+        );
         let e = import(Game::Iracing, None, dir.path(), "mine").unwrap_err();
         assert_eq!(e.to_string(), "iRacing の割り当てはファイルから読めない");
     }
