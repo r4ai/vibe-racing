@@ -10,6 +10,7 @@
 //! plain byte slices so it is testable on any OS; only [`pages`] touches the
 //! Win32 API.
 
+pub mod bindings;
 mod convert;
 pub mod layout;
 pub mod pages;

@@ -26,6 +26,7 @@ vr-lfs = { path = "crates/vr-lfs" }
 vr-server = { path = "crates/vr-server" }
 vr-lab = { path = "crates/vr-lab" }
 vr-agent = { path = "crates/vr-agent" }
+vr-bind = { path = "crates/vr-bind" }
 
 anyhow = "1.0.98"
 thiserror = "2.0.17"

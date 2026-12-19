@@ -114,6 +114,10 @@ description: シムレース走行中のドライバーの無線（「前との�
 - 燃料が少し足りないときは、`vr fuel` の `save_target_l`（給油を 1 回減らせる 1 周の量）を目標として伝える（「1 周 2.2 リッターに抑えればピット無しで届く」）。1 割を超える節約は勧めない
 - 給油量は `vr fuel` の `add_with_margin_l`（完走に必要な量）を基準にする。「最後まで」「完走分」は `vr control pit fuel --to-finish` がその量をそのまま入れる（計算して数字を渡さなくてよい）
 
+## ボタン割り当て（「割り当てを揃えて」「新しいハンコン」）
+
+`vr bind` で 1 つのプロファイルを全ゲームへ書く。手順と書式は [references/bindings.md](references/bindings.md)。
+
 ## 調査（「調べて」「分析して」「なぜ」）
 
 1. 行動が変わる判断軸を決め、仮説を 2〜3 個立てる
@@ -128,4 +132,5 @@ description: シムレース走行中のドライバーの無線（「前との�
 - レース戦略・ピット判断: [references/strategy.md](references/strategy.md)
 - 挙動診断・車内調整・セットアップ: [references/setup.md](references/setup.md)
 - コマンド・JSON・HTTP API 仕様: [references/commands.md](references/commands.md)
+- ボタン割り当て: [references/bindings.md](references/bindings.md)
 - レース・テレメトリ用語集: [references/glossary.md](references/glossary.md)

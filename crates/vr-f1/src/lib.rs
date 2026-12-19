@@ -9,6 +9,7 @@
 //! See `docs/data.md` for every value and where it goes. The parsing works
 //! on byte slices, so it runs and is tested on any OS.
 
+pub mod bindings;
 mod convert;
 #[doc(hidden)]
 pub mod fake;

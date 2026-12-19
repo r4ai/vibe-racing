@@ -32,6 +32,7 @@ use crate::map::{self, Map};
 mod ai;
 mod board;
 mod colors;
+pub mod controls;
 mod corners;
 mod dash;
 mod export;
@@ -116,12 +117,13 @@ impl Preset {
     }
 }
 
-/// The two screens: the sessions kept, and one session's analysis, which
-/// has the whole window to itself.
+/// The screens: the sessions kept, one session's analysis, which has the
+/// whole window to itself, and the button assignments for the games.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Library,
     Analysis,
+    Controls,
 }
 
 /// How the sessions are listed: newest first, or by track and car with the
@@ -538,6 +540,8 @@ pub struct View {
 pub enum Message {
     Library(Result<Vec<Entry>, String>),
     Screen(Screen),
+    /// On the button-assignment screen.
+    Controls(controls::Msg),
     Order(Order),
     /// Shows or hides a panel beside the analysis.
     Panel(Panel),
@@ -967,6 +971,10 @@ pub struct App {
     /// and the pages so far.
     pub report: Option<Report>,
     pub screen: Screen,
+    /// The button assignments, read when their screen first opens.
+    pub controls: Option<controls::Controls>,
+    /// Where the profiles are kept and the games keep their controls.
+    bindings: (std::path::PathBuf, std::path::PathBuf),
     pub order: Order,
     /// The lap list and the side panel (map, stretches) shown.
     pub panels: (bool, bool),
@@ -1374,9 +1382,21 @@ impl App {
             notice: None,
             report: None,
             screen: Screen::Library,
+            controls: None,
+            bindings: (vr_bind::store(), vr_bind::documents()),
             order: Order::Newest,
             panels: (true, true),
         }
+    }
+
+    /// Profiles kept in `store`, games' controls under `documents`.
+    pub fn with_bindings(
+        mut self,
+        store: std::path::PathBuf,
+        documents: std::path::PathBuf,
+    ) -> Self {
+        self.bindings = (store, documents);
+        self
     }
 
     /// The agent the coach asks.
@@ -1537,7 +1557,22 @@ impl App {
             // Nothing to analyse before a session is opened.
             Message::Screen(Screen::Analysis)
                 if self.record.is_none() && self.opening.is_none() => {}
-            Message::Screen(screen) => self.screen = screen,
+            Message::Screen(screen) => {
+                if screen == Screen::Controls && self.controls.is_none() {
+                    let (store, docs) = self.bindings.clone();
+                    self.controls = Some(controls::Controls::open(store, docs));
+                }
+                self.screen = screen;
+            }
+            Message::Controls(m) => {
+                let focus = matches!(m, controls::Msg::Edit(_));
+                if let Some(c) = &mut self.controls {
+                    c.update(m);
+                }
+                if focus {
+                    return iced::widget::operation::focus(controls::INPUT);
+                }
+            }
             Message::Order(order) => self.order = order,
             Message::Panel(Panel::Laps) => self.panels.0 = !self.panels.0,
             Message::Panel(Panel::Side) => self.panels.1 = !self.panels.1,

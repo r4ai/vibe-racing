@@ -11,6 +11,7 @@
 //! plain byte slices and a loopback socket, so it is testable on any OS; only
 //! [`vr_core::shm::Mapped`] touches the Win32 API.
 
+pub mod bindings;
 pub mod broadcast;
 mod convert;
 pub mod layout;

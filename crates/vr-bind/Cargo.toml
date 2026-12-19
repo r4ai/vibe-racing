@@ -1,0 +1,30 @@
+[package]
+name = "vr-bind"
+description = "Button-assignment profiles kept once and written into every game, for vibe-racing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# `Game` as a command-line value, for `vr bind`.
+clap = ["dep:clap"]
+
+[dependencies]
+vr-core.workspace = true
+vr-ac.workspace = true
+vr-acc.workspace = true
+vr-f1.workspace = true
+vr-iracing.workspace = true
+anyhow.workspace = true
+clap = { workspace = true, optional = true }
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -30,13 +30,19 @@ impl App {
                 .label(Order::Newest, "新しい順")
                 .label(Order::Track, "コース・車ごと"),
             container(
-                input("コース・車・タグ・日付で絞り込む", &self.filter).on_input(Message::Filter)
+                input("絞り込む（コース・車・タグ・日付）", &self.filter).on_input(Message::Filter)
             )
-            .width(320),
+            .width(Fill)
+            .max_width(320),
             icon_button(lucide::REFRESH_CW)
                 .variant(Variant::Ghost)
                 .size(button::Size::Icon)
                 .on_press(Message::Refresh),
+            button("ボタン割り当て")
+                .icon(lucide::GAMEPAD_2)
+                .variant(Variant::Outline)
+                .size(button::Size::Sm)
+                .on_press(Message::Screen(Screen::Controls)),
         ]
         .spacing(12)
         .align_y(Center);

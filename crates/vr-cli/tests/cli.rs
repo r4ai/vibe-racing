@@ -1447,3 +1447,256 @@ fn wait_for_a_value_an_event_or_the_time() {
     let o = run(&disc, &["wait", "--when", "lap", "--game", "synthetic"]);
     assert!(stderr(&o).contains("no comparison"), "{}", stderr(&o));
 }
+
+/// `vr bind` with its profiles and the games' Documents in a temp dir.
+fn bind(d: &Path, args: &[&str]) -> Output {
+    let mut c = vr(&d.join("server.json"));
+    c.env("VR_BINDINGS", d.join("bindings"))
+        .env("VR_DOCUMENTS", d.join("docs"))
+        .arg("bind")
+        .args(args);
+    c.output().expect("run vr")
+}
+
+#[test]
+fn one_button_profile_goes_into_every_game() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let ac = p.join("docs/Assetto Corsa/cfg/controls.ini");
+    let acc = p.join("docs/Assetto Corsa Competizione/Config/controls.json");
+    std::fs::create_dir_all(ac.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(acc.parent().unwrap()).unwrap();
+    let ac_text = "[HEADER]\r\nINPUT_METHOD=WHEEL\r\n[CONTROLLERS]\r\nCON0=Simucube 2 Pro\r\nPGUID0=0D6016D0-0000-0000-0000-504944564944\r\n[STEER]\r\nJOY=0\r\nAXLE=0\r\n[GEARUP]\r\nJOY=0\r\nBUTTON=4\r\n[GEARDN]\r\nJOY=0\r\nBUTTON=5\r\n[ACTION_HORN]\r\nJOY=0\r\nBUTTON=9\r\n";
+    std::fs::write(&ac, ac_text).unwrap();
+    let acc_json = serde_json::json!({
+        "commandDevices": [{
+            "productName": "Simucube 2 Pro",
+            "productId": "224401104-0-0-00807368867368",
+            "instanceGuid": "{23AE8D30-908A-11EA-8002-444553540000}",
+            "raceCommandButtonList": [],
+            "raceCommandAxisList": []
+        }]
+    });
+    // Kunos writes its JSON as UTF-16.
+    let mut bytes = vec![0xFF, 0xFE];
+    for u in acc_json.to_string().encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    std::fs::write(&acc, &bytes).unwrap();
+
+    let o = bind(p, &["show", "--profile", "gt3"]);
+    assert_eq!(o.status.code(), Some(4), "{}", stderr(&o));
+    assert_eq!(stderr(&o), "プロファイル gt3 が無い\n");
+    let o = bind(p, &["list"]);
+    assert_eq!(stdout(&o), "プロファイルなし\n");
+    let o = bind(p, &["apply", "--profile", "gt3"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("プロファイル gt3 が無い（vr bind import か vr bind set で作る）"));
+
+    let games = json(&bind(p, &["games", "-f", "json"]));
+    let rows: Vec<(String, String, bool)> = games
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            (
+                g["game"].as_str().unwrap().to_string(),
+                g["mode"].as_str().unwrap().to_string(),
+                g["found"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("ac".into(), "write".into(), true),
+            ("acc".into(), "write".into(), true),
+            ("evo".into(), "guide".into(), false),
+            ("iracing".into(), "guide".into(), false),
+            ("f1".into(), "guide".into(), false),
+        ]
+    );
+    let text = stdout(&bind(p, &["games"]));
+    assert!(text.starts_with("ac       Assetto Corsa"), "{text}");
+    assert!(
+        text.contains("iracing  iRacing                      手順を表示\n"),
+        "{text}"
+    );
+
+    // From the game already set up.
+    let o = bind(p, &["import", "ac", "--profile", "gt3", "-f", "json"]);
+    let imported = json(&o);
+    assert_eq!(
+        imported["profile"]["buttons"],
+        serde_json::json!({"gear_up": "wheel:5", "gear_down": "wheel:6", "horn": "wheel:10"})
+    );
+    assert_eq!(imported["skipped"], serde_json::json!([]));
+    let o = bind(p, &["import", "ac", "--profile", "gt3"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("プロファイル gt3 はもうある"),
+        "{}",
+        stderr(&o)
+    );
+    let o = bind(p, &["import", "ac", "--profile", "gt3", "--force"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stdout(&o).starts_with("プロファイル gt3\nデバイス wheel: Simucube 2 Pro [16D0:0D60]\n"),
+        "{}",
+        stdout(&o)
+    );
+    let o = bind(p, &["import", "iracing", "--profile", "x"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("iRacing の割り当てはファイルから読めない"));
+
+    // Then a few more.
+    let o = bind(p, &["set", "tc_up", "wheel:7", "--profile", "gt3"]);
+    assert!(
+        stdout(&o).contains("  tc_up            wheel:7        TC +\n"),
+        "{}",
+        stdout(&o)
+    );
+    let o = bind(p, &["set", "tc_up", "wheel:0", "--profile", "gt3"]);
+    assert_eq!(o.status.code(), Some(1));
+    let o = bind(p, &["unset", "horn", "--profile", "gt3", "-f", "json"]);
+    assert_eq!(json(&o)["buttons"].get("horn"), None);
+    let o = bind(p, &["unset", "horn", "--profile", "nobody"]);
+    assert_eq!(o.status.code(), Some(1));
+    let o = bind(
+        p,
+        &[
+            "device",
+            "box",
+            "--name",
+            "DSD",
+            "--usb",
+            "04D8:8A3D",
+            "--profile",
+            "gt3",
+            "-f",
+            "json",
+        ],
+    );
+    assert_eq!(
+        json(&o)["devices"][1],
+        serde_json::json!({"id": "box", "name": "DSD", "usb": "04D8:8A3D"})
+    );
+    let o = bind(
+        p,
+        &[
+            "device",
+            "box",
+            "--name",
+            "DSD Box",
+            "--profile",
+            "gt3",
+            "-f",
+            "json",
+        ],
+    );
+    assert_eq!(
+        json(&o)["devices"][1],
+        serde_json::json!({"id": "box", "name": "DSD Box", "usb": "04D8:8A3D"})
+    );
+    let o = bind(p, &["device", "a b", "--name", "x", "--profile", "gt3"]);
+    assert_eq!(o.status.code(), Some(1));
+    let o = bind(
+        p,
+        &[
+            "device",
+            "box",
+            "--name",
+            "x",
+            "--usb",
+            "nope",
+            "--profile",
+            "gt3",
+        ],
+    );
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(stdout(&bind(p, &["list"])), "gt3\n");
+    assert_eq!(
+        json(&bind(p, &["list", "-f", "json"])),
+        serde_json::json!(["gt3"])
+    );
+    let kept: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(p.join("bindings/gt3.json")).unwrap()).unwrap();
+    assert_eq!(
+        json(&bind(p, &["show", "--profile", "gt3", "-f", "json"])),
+        kept
+    );
+    assert!(stdout(&bind(p, &["show", "--profile", "gt3"])).starts_with("プロファイル gt3\n"));
+
+    // A look first: nothing is written.
+    let dry = json(&bind(
+        p,
+        &["apply", "--profile", "gt3", "--dry-run", "-f", "json"],
+    ));
+    assert_eq!(dry[0]["written"], false);
+    assert_eq!(
+        dry[0]["changes"],
+        serde_json::json!([{"what": "tc_up", "from": null, "to": "wheel:7"}])
+    );
+    assert_eq!(std::fs::read_to_string(&ac).unwrap(), ac_text);
+    assert_eq!(std::fs::read(&acc).unwrap(), bytes);
+    let o = bind(p, &["apply", "--profile", "gt3", "--dry-run"]);
+    assert!(
+        stdout(&o).contains("Assetto Corsa: 1 件書き換える予定\n  tc_up なし → wheel:7\n"),
+        "{}",
+        stdout(&o)
+    );
+
+    // Then every game.
+    let done = json(&bind(p, &["apply", "--profile", "gt3", "-f", "json"]));
+    assert_eq!(done[0]["written"], true);
+    assert_eq!(done[1]["written"], true);
+    assert_eq!(
+        done[1]["changes"].as_array().unwrap().len(),
+        4,
+        "{}",
+        done[1]
+    );
+    assert_eq!(done[2]["steps"][0]["menu"], "Steering");
+    assert_eq!(
+        done[3]["steps"][1],
+        serde_json::json!({"what": "gear_up", "menu": "Shift Up", "press": "Simucube 2 Pro のボタン 5"})
+    );
+    assert_eq!(done[4]["file"], serde_json::Value::Null);
+    let backup = done[0]["backup"].as_str().unwrap();
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), ac_text);
+    assert!(
+        std::fs::read_to_string(&ac)
+            .unwrap()
+            .contains("[TCUP]\r\nJOY=0\r\nBUTTON=6\r\n")
+    );
+    let written = std::fs::read(&acc).unwrap();
+    assert_eq!(&written[..2], &[0xFF, 0xFE], "stays UTF-16");
+    let o = bind(p, &["apply", "ac", "acc", "--profile", "gt3"]);
+    assert_eq!(
+        stdout(&o),
+        "Assetto Corsa: 変更なし\nAssetto Corsa Competizione: 変更なし\n"
+    );
+    let o = bind(
+        p,
+        &["apply", "ac", "acc", "--profile", "gt3", "--file", "x.ini"],
+    );
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("--file はゲームを 1 つだけ指定したとき"));
+    let other = p.join("other.ini");
+    std::fs::write(&other, ac_text).unwrap();
+    let one = json(&bind(
+        p,
+        &[
+            "apply",
+            "ac",
+            "--profile",
+            "gt3",
+            "--file",
+            other.to_str().unwrap(),
+            "-f",
+            "json",
+        ],
+    ));
+    assert_eq!(one.as_array().unwrap().len(), 1);
+    assert_eq!(one[0]["written"], true);
+}

@@ -22,6 +22,13 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("vr-r3e", &["vr-core"]),
     ("vr-rf2", &["vr-core"]),
     ("vr-replay", &["vr-core"]),
+    // Button profiles, written into each game through its adapter: the
+    // one place that names the games' controls files, for `vr bind` and the
+    // studio alike.
+    (
+        "vr-bind",
+        &["vr-ac", "vr-acc", "vr-core", "vr-f1", "vr-iracing"],
+    ),
     // The analysis layer never depends on input adapters.
     ("vr-engine", &["vr-core"]),
     ("vr-server", &["vr-core", "vr-engine", "vr-replay"]),
@@ -33,6 +40,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "vr-ams2",
             "vr-ac",
             "vr-acc",
+            "vr-bind",
             "vr-core",
             "vr-dirt",
             "vr-f1",
@@ -50,7 +58,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     // The studio reads kept sessions through the analysis library.
     (
         "vr-studio",
-        &["vr-agent", "vr-engine", "vr-lab", "vr-server"],
+        &["vr-agent", "vr-bind", "vr-engine", "vr-lab", "vr-server"],
     ),
     // The session with the agent; the agent runs `vr` itself.
     ("vr-agent", &[]),
