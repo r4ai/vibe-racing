@@ -3639,3 +3639,24 @@ fn the_driver_names_the_corners_read_off_the_track() {
     assert_eq!((app.corner_hover, app.corner_pointed()), (None, None));
     assert_eq!((app.corner_draft.clone(), app.corners_asked), (None, false));
 }
+
+#[test]
+fn the_button_screen_opens_once_and_keeps_what_was_typed() {
+    use controls::{Msg, What};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(SessionStore::new(dir.path()))
+        .with_bindings(dir.path().join("bindings"), dir.path().join("docs"));
+    let _ = app.update(Message::Screen(Screen::Library));
+    assert!(app.controls.is_none(), "read only when its screen opens");
+    let _ = app.update(Message::Controls(Msg::Steps(None)));
+    assert!(app.controls.is_none());
+    let _ = app.update(Message::Screen(Screen::Controls));
+    assert_eq!(app.screen, Screen::Controls);
+    let up = What::Action(vr_bind::Action::GearUp);
+    let _ = app.update(Message::Controls(Msg::Edit(up)));
+    let _ = app.update(Message::Controls(Msg::Type("key:F5".into())));
+    let _ = app.update(Message::Screen(Screen::Library));
+    let _ = app.update(Message::Screen(Screen::Controls));
+    let c = app.controls.as_ref().unwrap();
+    assert_eq!(c.edit.as_ref().unwrap().text, "key:F5", "not read again");
+}
