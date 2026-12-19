@@ -12,6 +12,7 @@
 //! The parsing here works on plain byte slices so it is testable on any OS;
 //! only [`shm`] touches the Win32 API.
 
+pub mod bindings;
 mod control;
 mod convert;
 mod ibt;

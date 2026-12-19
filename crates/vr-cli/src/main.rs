@@ -1,5 +1,6 @@
 //! `vr` — race-engineer telemetry CLI for AI agents.
 
+mod bind;
 mod client;
 mod control;
 mod doctor;
@@ -264,6 +265,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: control::ControlCmd,
     },
+    /// One set of button assignments for every game: keep it as a profile,
+    /// import it from a game already set up, write it into the others.
+    Bind {
+        #[command(subcommand)]
+        cmd: bind::BindCmd,
+    },
     /// Diagnose game connection, server and skill installation.
     Doctor,
     /// Serve every question as a tool of an MCP server on stdin/stdout
@@ -476,6 +483,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         } => wait(&cli.src, server, fmt, Wait::new(event, when), timeout),
         Cmd::Live { hz: Some(hz), .. } => live(&cli.src, server, hz),
         Cmd::Doctor => doctor::run(server, fmt),
+        Cmd::Bind { cmd } => bind::run(cmd, fmt),
         Cmd::Control { cmd } => control::run(cmd, &cli.src, server, fmt),
         Cmd::Rival { car, off } => {
             let Some(c) = client::find_server(server) else {
