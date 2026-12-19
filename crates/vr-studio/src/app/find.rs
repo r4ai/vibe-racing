@@ -29,6 +29,15 @@ pub struct Hit {
     pub go: Go,
 }
 
+/// The displayed results stay mounted through the dialog's exit animation.
+/// Select from this snapshot even if more telemetry arrived since typing.
+#[derive(Default)]
+pub(super) struct Menu {
+    pub open: bool,
+    pub query: String,
+    pub hits: Vec<Hit>,
+}
+
 /// How many lines the list shows.
 pub const SHOWN: usize = 8;
 
@@ -106,7 +115,7 @@ impl App {
 
     /// Goes where the hit says, and closes the box.
     pub(super) fn go(&mut self, go: Go) -> Task<Message> {
-        self.find = None;
+        self.find.open = false;
         match go {
             Go::Tab(m) => self.update(Message::Mode(m)),
             Go::Lap(n) => {

@@ -651,13 +651,9 @@ mod tests {
         assert_eq!(first(&o).full_m, Some(135.0));
         // Under the speed the wheels say little: no spin.
         let mut o = overlay();
-        for v in o.laps[1].channels.get_mut("speed_kmh").unwrap() {
-            *v = 29.0;
-        }
+        o.laps[1].channels.get_mut("speed_kmh").unwrap().fill(29.0);
         for w in ["lr_speed_kmh", "rr_speed_kmh"] {
-            for v in o.laps[1].channels.get_mut(w).unwrap() {
-                *v = 40.0;
-            }
+            o.laps[1].channels.get_mut(w).unwrap().fill(40.0);
         }
         assert_eq!(first(&o).spin_m, Some(0.0));
     }

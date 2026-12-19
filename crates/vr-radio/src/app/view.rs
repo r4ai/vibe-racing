@@ -94,17 +94,20 @@ impl App {
                 },
                 ..Default::default()
             }),
-            muted(agent, 13.0),
+            muted(agent.clone(), 13.0)
+                .width(Length::Fill)
+                .wrapping(text::Wrapping::None),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
 
-        let settings = container(
+        let settings = container(tooltip(
             icon_button(lucide::SETTINGS)
                 .variant(button::Variant::Ghost)
                 .size(button::Size::IconSm)
                 .on_press(Message::Settings(true)),
-        )
+            "設定",
+        ))
         .width(chrome::TOOLS)
         .center_x(chrome::TOOLS);
 
@@ -117,8 +120,7 @@ impl App {
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-            status,
-            space::horizontal(),
+            tooltip(status.width(Length::Fill).clip(true), agent),
             settings,
         ]
         .spacing(16)

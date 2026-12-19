@@ -102,6 +102,12 @@ fn redraw(ui: &mut Simulator<'_, Message>) {
 
 fn render(name: &str, app: &App, theme: &Theme) {
     render_at(name, app, theme, 900.0);
+    if matches!(
+        name,
+        "overview" | "find" | "dock" | "sheet" | "setup" | "race" | "dashboard" | "brakes" | "grip"
+    ) {
+        render_size(&format!("{name}-min"), app, theme, Size::new(1100.0, 640.0));
+    }
 }
 
 /// A taller window, to see a whole board at once.

@@ -1631,7 +1631,7 @@ fn the_coach_is_told_what_is_on_screen_and_answers_in_turn() {
     assert!(app.outing_lines().is_empty());
     assert_eq!(
         app.versus(),
-        super::view::short_time(app.previous.as_ref().unwrap().started_ms),
+        short_time(app.previous.as_ref().unwrap().started_ms),
         "not the last before: when it began"
     );
     app.default_previous = Some("earlier".into());
@@ -2238,6 +2238,83 @@ fn the_ai_is_told_the_laps_and_the_stretch_in_a_line() {
     assert_eq!(stretch_named(spans, (69.0, 331.0)), None);
 }
 
+fn sample_record() -> SessionRecord {
+    let mut frame = synth_frames(SynthConfig::demo(), Some(0.0)).pop().unwrap();
+    frame.session.time_s = 60.0;
+    let mut state = RaceState::new("synthetic", SourceKind::Synthetic, Capabilities::ALL);
+    state.ingest(frame);
+    SessionRecord::of(&state).unwrap()
+}
+
+#[test]
+fn session_labels_use_the_same_local_minute() {
+    use chrono::TimeZone;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(SessionStore::new(dir.path()));
+    let mut record = sample_record();
+    record.started_ms = chrono::Local
+        .with_ymd_and_hms(2026, 12, 11, 12, 40, 55)
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(local_time(record.started_ms), "2026-12-11 12:40");
+    app.default_previous = Some(record.id.clone());
+    app.previous = Some(record.clone());
+    assert_eq!(app.versus(), "前回");
+    app.default_previous = Some("other".into());
+    assert_eq!(app.versus(), "12/11 12:40");
+    let lap = Key {
+        session: record.id.clone(),
+        lap: 4,
+    };
+    app.runs_like.push(record);
+    assert_eq!(app.lap_label(&lap), "12/11 12:40 L4");
+    assert_eq!(read_from("motec"), Some("MoTeC"));
+    assert_eq!(read_from("demo"), None);
+}
+
+#[test]
+fn search_takes_the_keyboard_at_minimum_window_size() {
+    use iced::keyboard::key::Named;
+    use iced_test::simulator::Simulator;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(SessionStore::new(dir.path()));
+    app.record = Some(sample_record());
+    let _ = app.update(Message::Nav(Nav::Find));
+    assert!(!app.find.open);
+    let _ = app.update(Message::Screen(Screen::Analysis));
+    let _ = app.update(Message::Nav(Nav::Find));
+    assert!(app.find.open);
+    let _ = app.update(Message::Nav(Nav::Mode(Mode::Race)));
+    assert_eq!(app.mode, Mode::Board);
+    app.window = (0.2, 0.5);
+    let _ = app.update(Message::Nav(Nav::Reset));
+    assert!(!app.find.open);
+    assert_eq!(app.window, (0.2, 0.5));
+    let _ = app.update(Message::Nav(Nav::Reset));
+    assert_eq!(app.window, (0.0, 1.0));
+    let _ = app.update(Message::Nav(Nav::Find));
+    let mut ui = Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(1100., 640.),
+        app.find_dialog(Space::new().into()),
+    );
+    let _ = ui.simulate([iced::Event::Window(iced::window::Event::RedrawRequested(
+        iced::time::Instant::now(),
+    ))]);
+    ui.tap_key(Named::ArrowDown);
+    ui.tap_key(Named::Enter);
+    let selection = ui
+        .into_messages()
+        .find(|m| matches!(m, Message::FindGo(_)))
+        .unwrap();
+    assert!(matches!(selection, Message::FindGo(1)));
+    let _ = app.update(selection);
+    assert_eq!(app.mode, Mode::Graphs);
+    assert!(!app.find.open);
+    let _ = app.update(Message::FindGo(0));
+    assert_eq!(app.mode, Mode::Graphs);
+}
+
 #[test]
 fn anything_is_reached_by_name() {
     let dir = tempfile::tempdir().unwrap();
@@ -2259,10 +2336,11 @@ fn anything_is_reached_by_name() {
         repeat: false,
     };
     let m = key_pressed(ctrl_k).unwrap();
-    assert_eq!(app.update(m).units(), 1, "the box takes the keys");
-    assert_eq!(app.find.as_deref(), Some(""));
+    let _ = app.update(m);
+    assert!(app.find.open);
+    assert_eq!(app.find.query, "");
     let _ = app.update(Message::Nav(Nav::Reset));
-    assert_eq!(app.find, None);
+    assert!(!app.find.open);
     // Ctrl+S takes a picture of the window; once taken it is saved beside
     // the sessions, named by the session and the tab.
     let ctrl_s = iced::keyboard::Event::KeyPressed {
@@ -2344,7 +2422,8 @@ fn anything_is_reached_by_name() {
     assert_eq!(hits[at].kind, "区間");
     assert_eq!(hits.last().unwrap().go, find::Go::Ask("t5".into()));
     let _ = app.update(Message::FindGo(at));
-    assert_eq!((app.mode, app.find.as_deref()), (Mode::Graphs, None));
+    assert_eq!(app.mode, Mode::Graphs);
+    assert!(!app.find.open);
     assert!(app.zoomed());
     // A channel by its key or its words goes on the graphs.
     let _ = app.update(Message::Find(Some("ステア".into())));
@@ -2387,15 +2466,26 @@ fn anything_is_reached_by_name() {
     let _ = app.update(Message::FindGo(t));
     assert_eq!(app.mode, Mode::Board);
     assert!(app.coach().board.surface("tyres").is_some());
-    // Opening takes the typing; typing on keeps it where it is.
+    // Keep the closing dialog stable, but ignore late selections.
+    let _ = app.update(Message::Find(Some("グラフ".into())));
     let _ = app.update(Message::Find(None));
-    assert_eq!(app.update(Message::Find(Some(String::new()))).units(), 1);
-    assert_eq!(app.update(Message::Find(Some("x".into()))).units(), 0);
-    assert_eq!(app.update(Message::Find(None)).units(), 0);
+    assert!(!app.find.open);
+    assert_eq!(app.find.query, "グラフ");
+    assert_eq!(app.find.hits[0].go, find::Go::Tab(Mode::Graphs));
+    let _ = app.update(Message::FindGo(0));
+    assert_eq!(app.mode, Mode::Board);
+    let mode = app.mode;
     // A click outside the list goes nowhere.
     let _ = app.update(Message::Find(Some("x".into())));
     let _ = app.update(Message::FindGo(usize::MAX));
-    assert_eq!(app.find.as_deref(), Some("x"));
+    let _ = app.update(Message::Nav(Nav::Mode(Mode::Race)));
+    assert_eq!(app.mode, mode);
+    assert!(app.find.open);
+    assert_eq!(app.find.query, "x");
+    let _ = app.update(Message::Screen(Screen::Library));
+    let _ = app.update(Message::Nav(Nav::Find));
+    assert!(!app.find.open);
+    let _ = app.update(Message::Screen(Screen::Analysis));
     // The debrief as one PDF: each tab shown in turn, its picture a page,
     // then back where it began.
     let _ = app.update(Message::Find(None));
@@ -3277,7 +3367,7 @@ fn the_best_of_another_run_is_the_reference() {
     assert_eq!(app.picked, want);
     // Named by when the run began; the last run as 前回.
     let v = app.view.clone().unwrap();
-    let when = format!("{} L{lap}", super::view::short_time(older.started_ms));
+    let when = format!("{} L{lap}", short_time(older.started_ms));
     assert_eq!(v.names[0], when);
     assert_eq!(v.names[1], format!("今回 L{}", mine[0].lap));
     let alone: Vec<String> = mine.iter().map(|k| format!("L{}", k.lap)).collect();
@@ -3369,11 +3459,8 @@ fn a_motec_log_dropped_on_the_window_comes_in_as_sessions() {
     assert_eq!(into.list().len(), 1);
     assert_eq!(into.list()[0].laps_completed, 3);
     // Said where it came from, in the list and over the session.
-    assert_eq!(
-        view::library::read_from(&into.list()[0].game),
-        Some("MoTeC")
-    );
-    assert_eq!(view::library::read_from("demo"), None);
+    assert_eq!(read_from(&into.list()[0].game), Some("MoTeC"));
+    assert_eq!(read_from("demo"), None);
     // Once kept, the list is read again and the newest opened.
     let _ = app.update(Message::Imported(ld.clone(), Ok(taken.clone())));
     assert_eq!(app.drop, None);

@@ -199,3 +199,8 @@ impl App {
         ])
     }
 }
+
+/// The logger a session was read from, where it is not a game's own feed.
+pub(super) fn read_from(game: &str) -> Option<&'static str> {
+    (game == "motec").then_some("MoTeC")
+}
