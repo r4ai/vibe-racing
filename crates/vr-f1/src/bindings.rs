@@ -45,4 +45,43 @@ mod tests {
         assert_eq!(axis_menu(Axis::Handbrake), None);
         assert_eq!(axis_menu(Axis::Throttle), Some("Accelerate"));
     }
+
+    #[test]
+    fn every_menu_name() {
+        let named: Vec<(Action, &str)> = Action::ALL
+            .into_iter()
+            .filter_map(|a| Some((a, menu(a)?)))
+            .collect();
+        assert_eq!(
+            named,
+            vec![
+                (Action::GearUp, "Gear Up"),
+                (Action::GearDown, "Gear Down"),
+                (Action::BiasFront, "Brake Bias (forward)"),
+                (Action::BiasRear, "Brake Bias (rearward)"),
+                (Action::PitLimiter, "Pit Limiter"),
+                (Action::Drs, "DRS"),
+                (Action::Kers, "Overtake"),
+                (Action::LookLeft, "Look Left"),
+                (Action::LookRight, "Look Right"),
+                (Action::LookBack, "Look Back"),
+                (Action::Camera, "Change Camera"),
+                (Action::MfdNext, "MFD Next"),
+                (Action::MfdPrev, "MFD Previous"),
+                (Action::Pause, "Pause"),
+            ]
+        );
+        let axes: Vec<(Axis, Option<&str>)> =
+            Axis::ALL.into_iter().map(|a| (a, axis_menu(a))).collect();
+        assert_eq!(
+            axes,
+            vec![
+                (Axis::Steer, Some("Steer")),
+                (Axis::Throttle, Some("Accelerate")),
+                (Axis::Brake, Some("Brake")),
+                (Axis::Clutch, Some("Clutch")),
+                (Axis::Handbrake, None),
+            ]
+        );
+    }
 }

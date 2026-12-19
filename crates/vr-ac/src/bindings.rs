@@ -22,7 +22,7 @@ pub fn controls_path(documents: &Path) -> PathBuf {
 }
 
 /// The section of each action Assetto Corsa has.
-fn section(a: Action) -> Option<&'static str> {
+pub fn section(a: Action) -> Option<&'static str> {
     Some(match a {
         Action::GearUp => "GEARUP",
         Action::GearDown => "GEARDN",

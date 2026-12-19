@@ -145,7 +145,7 @@ flowchart LR
 | セッション     | `%LOCALAPPDATA%\vibe-racing\sessions\<id>.json.zst`<br/>（`VR_SESSIONS` で上書き）                                                                                                                                                                               | `vr serve` が 30 秒ごと・終了時・切断時に保存                                                                                                                                 |
 | 周の波形       | 同じ場所の `<id>.laps\`（1 周 1 ファイル、zstd で約 13 KB）                                                                                                                                                                                                      | 周の終わりに保存。距離で 1000 点に揃える                                                                                                                                      |
 | 走行の全記録   | 同じ場所の `<id>.lake\`（Parquet。`telemetry` 自車の毎フレームの全項目、`cars` 全車 10 Hz、`conditions` 天候とセッション 1 Hz、`channels` ゲームの全変数 1 Hz、`controls` 車内設定の変更、`corners` 周ごとのコーナー、`crossings` 全車が各コーナーに入った時刻） | `vr serve` が 5 秒ごと・周の終わり・切断時に書き足す（表ごとに 64 個たまった小さなファイルは 1 つにまとめ、セッションの終わりに表ごとに 1 つへ封印する）。読むのは `vr query` |
-| ボタン割り当て | `%LOCALAPPDATA%\vibe-racing\bindings\<名前>.json`（`VR_BINDINGS` で上書き）。各ゲームの操作設定ファイルへ書き込む（[bindings.md](bindings.md)）                                                                                                                  | `vr bind`。書き込み前に元のファイルを `.bak` で残す                                                                                                                           |
+| ボタン割り当て | `%LOCALAPPDATA%\vibe-racing\bindings\<名前>.json`（`VR_BINDINGS` で上書き）。各ゲームの操作設定ファイルへ書き込む（[bindings.md](bindings.md)）                                                                                                                  | `vr bind` と解析アプリの「操作」画面（`vr-bind`）。書き込み前に元のファイルを `.bak` で残す                                                                                                                           |
 
 `vr query` は、保存したファイルを埋め込みの DuckDB で読む（[`lake`](../crates/vr-server/src/lake/mod.rs)）。別のサーバーは置かない。
 Parquet は一度書いたら変えないファイルを足していく。書き途中は別名で書いて名前を変えるので、読み手が半端なファイルを見ることはない。
@@ -203,6 +203,13 @@ flowchart BT
     cli --> rf2
     cli --> replay
     cli --> core
+    bind[vr-bind] --> assetto
+    bind --> acc
+    bind --> iracing
+    bind --> f1
+    bind --> core
+    cli --> bind
+    studio --> bind
     studio[vr-studio] --> lab
     studio --> server
     studio --> engine
@@ -214,6 +221,7 @@ flowchart BT
 - `vr-lab` は保存済みセッションの解析。ネイティブ解析アプリと `vr lab` が同じ数値を使う
 - `vr-studio` は `vr-lab` の上の画面だけ。計算を持たない。`vr-server` はセッションの保存先（`SessionStore`）に使う
 - `vr-agent` はエージェント（Claude Code など）との ACP セッションと権限の自動応答。無線と解析アプリの AI ダッシュボードが同じものを使う。workspace の他の crate に依存しない
+- `vr-bind` はボタン割り当てのプロファイルの保存と、各ゲームの操作設定ファイルへの書き込み。`vr bind` と解析アプリの「操作」画面が同じものを使う。テレメトリは扱わないので、解析アプリがアダプタに触れるのはこの crate 経由だけ
 - `vr-radio` は `vr-agent` だけに依存する。テレメトリはエージェントが `vr` で取得
 - 許可する依存は [`crates/vr-cli/tests/architecture.rs`](../crates/vr-cli/tests/architecture.rs) が `cargo metadata` で検査（dev-dependencies は対象外）
 
@@ -255,6 +263,7 @@ flowchart BT
 | 配信   | [`crates/vr-server`](../crates/vr-server)                                 | コレクター、HTTP・SSE、discovery、セッションの保存                                                                                                                                         | 低       |
 | 配信   | [`crates/vr-server/src/lake`](../crates/vr-server/src/lake)               | 走行の全記録（Parquet）と SQL の問い合わせ（`vr query`、DuckDB）                                                                                                                           | 中       |
 | 配信   | [`crates/vr-server/src/control.rs`](../crates/vr-server/src/control.rs)   | ゲームへの指示の権限（`control.json`）、キー操作での設定変更、セットアップファイルを車のフォルダへ、`POST /v1/control`                                                                     | 中       |
+| 設定   | [`crates/vr-bind`](../crates/vr-bind)                                     | ボタン割り当てのプロファイル（保存・取り込み・各ゲームへの書き込み、手順の表示）                                                                                                             | 中       |
 | 解析   | [`crates/vr-lab`](../crates/vr-lab)                                       | 保存済みセッションの解析: ライブラリ（タグ・容量）、周の全チャンネルを距離で揃える、区間ごとの差と理論ベスト、統計・ヒストグラム・散布図                                                   | 中       |
 | 画面   | [`crates/vr-studio`](../crates/vr-studio)                                 | 解析アプリ（iced・shadcn-iced）: セッション一覧、周の重ね描き・デルタ・走行ライン・区間表                                                                                                  | 高       |
 | 入力   | [`crates/vr-iracing/src/control.rs`](../crates/vr-iracing/src/control.rs) | iRacing のブロードキャストメッセージ（ピット指示・マクロ・記録）、車のセットアップフォルダ                                                                                                 | 中       |

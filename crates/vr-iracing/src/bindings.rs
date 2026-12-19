@@ -54,4 +54,55 @@ mod tests {
         assert_eq!(menu(Action::Horn), None);
         assert_eq!(axis_menu(Axis::Clutch), Some("Clutch"));
     }
+
+    #[test]
+    fn every_menu_name() {
+        let named: Vec<(Action, &str)> = Action::ALL
+            .into_iter()
+            .filter_map(|a| Some((a, menu(a)?)))
+            .collect();
+        assert_eq!(
+            named,
+            vec![
+                (Action::GearUp, "Shift Up"),
+                (Action::GearDown, "Shift Down"),
+                (Action::TcUp, "Traction Control (increase)"),
+                (Action::TcDown, "Traction Control (decrease)"),
+                (Action::AbsUp, "ABS (increase)"),
+                (Action::AbsDown, "ABS (decrease)"),
+                (Action::BiasFront, "Brake Bias (increase)"),
+                (Action::BiasRear, "Brake Bias (decrease)"),
+                (Action::EngineMapUp, "Engine Map / Fuel Mixture (increase)"),
+                (
+                    Action::EngineMapDown,
+                    "Engine Map / Fuel Mixture (decrease)"
+                ),
+                (Action::PitLimiter, "Pit Speed Limiter"),
+                (Action::Ignition, "Ignition"),
+                (Action::Starter, "Starter"),
+                (Action::Headlights, "Headlights"),
+                (Action::FlashLights, "Headlight Flash"),
+                (Action::Wipers, "Windshield Wipers"),
+                (Action::Drs, "DRS"),
+                (Action::LookLeft, "Look Left"),
+                (Action::LookRight, "Look Right"),
+                (Action::Camera, "Cycle Camera"),
+                (Action::MfdNext, "Black Box (next)"),
+                (Action::MfdPrev, "Black Box (previous)"),
+                (Action::Pause, "Pause"),
+            ]
+        );
+        let axes: Vec<(Axis, Option<&str>)> =
+            Axis::ALL.into_iter().map(|a| (a, axis_menu(a))).collect();
+        assert_eq!(
+            axes,
+            vec![
+                (Axis::Steer, Some("Steering")),
+                (Axis::Throttle, Some("Throttle")),
+                (Axis::Brake, Some("Brake")),
+                (Axis::Clutch, Some("Clutch")),
+                (Axis::Handbrake, Some("Handbrake")),
+            ]
+        );
+    }
 }

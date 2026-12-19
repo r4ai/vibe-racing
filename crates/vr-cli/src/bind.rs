@@ -4,94 +4,18 @@
 //! user's Documents); each game's adapter reads and writes its own controls file,
 //! and the games whose files cannot be written get the steps to do by hand.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, bail};
-use clap::{Subcommand, ValueEnum};
-use serde::Serialize;
-use vr_core::bind::{
-    self, Action, Axis, AxisInput, Change, Device, GuideStep, Input, Profile, Skipped, Usb,
+use clap::Subcommand;
+use vr_bind::{
+    Game, GameResult, apply_one, documents, games, import, load, load_or_new, names, save, set,
+    set_device, store, unset,
 };
+use vr_core::bind::{Action, Axis, Profile};
 
 use crate::{EXIT_NOT_FOUND, Format};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Game {
-    /// Assetto Corsa (`cfg\controls.ini`).
-    Ac,
-    /// Assetto Corsa Competizione (`Config\controls.json`).
-    Acc,
-    /// Assetto Corsa EVO (by hand).
-    Evo,
-    /// iRacing (by hand: `controls.cfg` is binary).
-    Iracing,
-    /// F1 25 (by hand: the save is encrypted).
-    F1,
-}
-
-impl Game {
-    const ALL: [Game; 5] = [Game::Ac, Game::Acc, Game::Evo, Game::Iracing, Game::F1];
-
-    fn id(self) -> &'static str {
-        match self {
-            Game::Ac => "ac",
-            Game::Acc => "acc",
-            Game::Evo => "evo",
-            Game::Iracing => "iracing",
-            Game::F1 => "f1",
-        }
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Game::Ac => "Assetto Corsa",
-            Game::Acc => "Assetto Corsa Competizione",
-            Game::Evo => "Assetto Corsa EVO",
-            Game::Iracing => "iRacing",
-            Game::F1 => "F1 25",
-        }
-    }
-
-    /// The controls file, for the games whose file is written.
-    fn file(self, documents: &Path) -> Option<PathBuf> {
-        match self {
-            Game::Ac => Some(vr_ac::bindings::controls_path(documents)),
-            Game::Acc => Some(vr_acc::bindings::controls_path(documents)),
-            _ => None,
-        }
-    }
-
-    fn guide(self, p: &Profile) -> (Vec<GuideStep>, Vec<Skipped>) {
-        match self {
-            Game::Evo => bind::guide(p, vr_ac::bindings::evo_menu, vr_ac::bindings::evo_axis_menu),
-            Game::Iracing => bind::guide(
-                p,
-                vr_iracing::bindings::menu,
-                vr_iracing::bindings::axis_menu,
-            ),
-            Game::F1 => bind::guide(p, vr_f1::bindings::menu, vr_f1::bindings::axis_menu),
-            Game::Ac | Game::Acc => (vec![], vec![]),
-        }
-    }
-
-    fn read(self, text: &str, name: &str) -> anyhow::Result<bind::Read> {
-        Ok(match self {
-            Game::Ac => vr_ac::bindings::read(text, name),
-            Game::Acc => vr_acc::bindings::read(text, name).map_err(anyhow::Error::msg)?,
-            _ => bail!("{} の割り当てはファイルから読めない", self.title()),
-        })
-    }
-
-    fn apply(self, text: &str, p: &Profile) -> anyhow::Result<bind::Applied> {
-        Ok(match self {
-            Game::Ac => vr_ac::bindings::apply(text, p),
-            Game::Acc => vr_acc::bindings::apply(text, p).map_err(anyhow::Error::msg)?,
-            _ => bail!("{} の割り当てはファイルに書けない", self.title()),
-        })
-    }
-}
 
 #[derive(Debug, Subcommand)]
 pub enum BindCmd {
@@ -163,178 +87,6 @@ pub enum BindCmd {
     },
 }
 
-/// Where profiles are kept.
-pub fn store() -> PathBuf {
-    std::env::var_os("VR_BINDINGS").map_or_else(
-        || {
-            dirs::data_local_dir()
-                .unwrap_or_else(std::env::temp_dir)
-                .join("vibe-racing")
-                .join("bindings")
-        },
-        PathBuf::from,
-    )
-}
-
-/// The user's Documents, where the games keep their controls
-/// (`VR_DOCUMENTS` overrides).
-fn documents() -> PathBuf {
-    std::env::var_os("VR_DOCUMENTS")
-        .map(PathBuf::from)
-        .or_else(dirs::document_dir)
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
-fn profile_path(store: &Path, name: &str) -> anyhow::Result<PathBuf> {
-    if !bind::valid_id(name) {
-        bail!("プロファイル名 `{name}` は英数字・- ・_ だけで");
-    }
-    Ok(store.join(format!("{name}.json")))
-}
-
-pub fn load(store: &Path, name: &str) -> anyhow::Result<Option<Profile>> {
-    let path = profile_path(store, name)?;
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Ok(Some(
-            serde_json::from_str(&text).with_context(|| path.display().to_string())?,
-        )),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| path.display().to_string()),
-    }
-}
-
-pub fn save(store: &Path, p: &Profile) -> anyhow::Result<PathBuf> {
-    let path = profile_path(store, &p.name)?;
-    std::fs::create_dir_all(store)?;
-    write_atomic(
-        &path,
-        format!("{}\n", serde_json::to_string_pretty(p)?).as_bytes(),
-    )?;
-    Ok(path)
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let tmp = path.with_extension("vr-tmp");
-    std::fs::write(&tmp, bytes).with_context(|| tmp.display().to_string())?;
-    std::fs::rename(&tmp, path).with_context(|| path.display().to_string())?;
-    Ok(())
-}
-
-fn names(store: &Path) -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir(store)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let p = e.path();
-            (p.extension()? == "json").then(|| p.file_stem()?.to_str().map(str::to_string))?
-        })
-        .collect();
-    out.sort();
-    out
-}
-
-/// One game's answer to `apply`.
-#[derive(Debug, Serialize)]
-pub struct GameResult {
-    pub game: Game,
-    /// The controls file (none: set by hand).
-    pub file: Option<PathBuf>,
-    /// Whether the file was written.
-    pub written: bool,
-    /// The copy kept of the file as it was.
-    pub backup: Option<PathBuf>,
-    pub changes: Vec<Change>,
-    pub skipped: Vec<Skipped>,
-    /// For games set by hand: what to press where.
-    pub steps: Vec<GuideStep>,
-    /// Why nothing could be done (the file is missing, unreadable...).
-    pub error: Option<String>,
-}
-
-/// Writes (or with `dry_run` only works out) a profile into one game.
-pub fn apply_one(
-    game: Game,
-    p: &Profile,
-    file: Option<PathBuf>,
-    documents: &Path,
-    dry_run: bool,
-) -> GameResult {
-    let mut r = GameResult {
-        game,
-        file: file.or_else(|| game.file(documents)),
-        written: false,
-        backup: None,
-        changes: vec![],
-        skipped: vec![],
-        steps: vec![],
-        error: None,
-    };
-    let Some(path) = r.file.clone() else {
-        (r.steps, r.skipped) = game.guide(p);
-        return r;
-    };
-    let run = || -> anyhow::Result<(bind::Applied, Option<PathBuf>, bool)> {
-        let bytes = std::fs::read(&path).with_context(|| {
-            format!(
-                "{} が無い（{} を一度起動して操作設定を保存すると作られる）",
-                path.display(),
-                game.title()
-            )
-        })?;
-        let (text, enc) = bind::decode(&bytes).map_err(anyhow::Error::msg)?;
-        let out = game.apply(&text, p)?;
-        if dry_run || out.changes.is_empty() {
-            return Ok((out, None, false));
-        }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("controls");
-        let backup = path.with_file_name(format!("{name}.vr-{stamp}.bak"));
-        std::fs::copy(&path, &backup).with_context(|| backup.display().to_string())?;
-        write_atomic(&path, &bind::encode(&out.text, enc))?;
-        Ok((out, Some(backup), true))
-    };
-    match run() {
-        Ok((out, backup, written)) => {
-            r.changes = out.changes;
-            r.skipped = out.skipped;
-            r.backup = backup;
-            r.written = written;
-        }
-        Err(e) => r.error = Some(format!("{e:#}")),
-    }
-    r
-}
-
-/// Sets `what` (an action or axis id) to `input` in a profile.
-pub fn set(p: &mut Profile, what: &str, input: &str) -> anyhow::Result<()> {
-    if let Some(a) = Action::from_id(what) {
-        let i: Input = input.parse().map_err(anyhow::Error::msg)?;
-        p.buttons.insert(a, i);
-    } else if let Some(a) = Axis::from_id(what) {
-        let i: AxisInput = input.parse().map_err(anyhow::Error::msg)?;
-        p.axes.insert(a, i);
-    } else {
-        bail!("`{what}` は操作の名前ではない（vr bind show で一覧）");
-    }
-    Ok(())
-}
-
-pub fn unset(p: &mut Profile, what: &str) -> anyhow::Result<bool> {
-    if let Some(a) = Action::from_id(what) {
-        Ok(p.buttons.remove(&a).is_some())
-    } else if let Some(a) = Axis::from_id(what) {
-        Ok(p.axes.remove(&a).is_some())
-    } else {
-        bail!("`{what}` は操作の名前ではない（vr bind show で一覧）")
-    }
-}
-
 /// A profile as the driver reads it.
 pub fn render(p: &Profile) -> String {
     let mut out = format!("プロファイル {}\n", p.name);
@@ -397,16 +149,6 @@ fn render_result(r: &GameResult, dry_run: bool) -> String {
     out
 }
 
-#[derive(Serialize)]
-struct GameRow {
-    game: Game,
-    title: &'static str,
-    /// `write`: `apply` writes the file; `guide`: steps by hand.
-    mode: &'static str,
-    file: Option<PathBuf>,
-    found: bool,
-}
-
 pub fn run(cmd: BindCmd, fmt: Format) -> anyhow::Result<ExitCode> {
     let store = store();
     let docs = documents();
@@ -414,12 +156,6 @@ pub fn run(cmd: BindCmd, fmt: Format) -> anyhow::Result<ExitCode> {
         load(&store, name)?.with_context(|| {
             format!("プロファイル {name} が無い（vr bind import か vr bind set で作る）")
         })
-    };
-    let fresh = |name: &str| -> anyhow::Result<Profile> {
-        Ok(load(&store, name)?.unwrap_or_else(|| Profile {
-            name: name.to_string(),
-            ..Default::default()
-        }))
     };
     let show = |p: &Profile| -> anyhow::Result<()> {
         match fmt {
@@ -447,19 +183,7 @@ pub fn run(cmd: BindCmd, fmt: Format) -> anyhow::Result<ExitCode> {
             }
         },
         BindCmd::Games => {
-            let rows: Vec<GameRow> = Game::ALL
-                .into_iter()
-                .map(|g| {
-                    let file = g.file(&docs);
-                    GameRow {
-                        game: g,
-                        title: g.title(),
-                        mode: if file.is_some() { "write" } else { "guide" },
-                        found: file.as_deref().is_some_and(Path::exists),
-                        file,
-                    }
-                })
-                .collect();
+            let rows = games(&docs);
             match fmt {
                 Format::Json => crate::out::json(&rows)?,
                 Format::Text => {
@@ -483,12 +207,7 @@ pub fn run(cmd: BindCmd, fmt: Format) -> anyhow::Result<ExitCode> {
             if !force && load(&store, &profile)?.is_some() {
                 bail!("プロファイル {profile} はもうある（--force で置き換え、--profile で別名）");
             }
-            let path = file
-                .or_else(|| game.file(&docs))
-                .with_context(|| format!("{} の割り当てはファイルから読めない", game.title()))?;
-            let bytes = std::fs::read(&path).with_context(|| path.display().to_string())?;
-            let (text, _) = bind::decode(&bytes).map_err(anyhow::Error::msg)?;
-            let r = game.read(&text, &profile)?;
+            let r = import(game, file, &docs, &profile)?;
             save(&store, &r.profile)?;
             match fmt {
                 Format::Json => crate::out::json(&serde_json::json!({
@@ -508,7 +227,7 @@ pub fn run(cmd: BindCmd, fmt: Format) -> anyhow::Result<ExitCode> {
             input,
             profile,
         } => {
-            let mut p = fresh(&profile)?;
+            let mut p = load_or_new(&store, &profile)?;
             set(&mut p, &what, &input)?;
             save(&store, &p)?;
             show(&p)?;
@@ -525,28 +244,8 @@ pub fn run(cmd: BindCmd, fmt: Format) -> anyhow::Result<ExitCode> {
             usb,
             profile,
         } => {
-            if !bind::valid_id(&id) {
-                bail!("デバイス ID `{id}` は英数字・- ・_ だけで");
-            }
-            let usb: Option<Usb> = usb
-                .map(|u| u.parse())
-                .transpose()
-                .map_err(anyhow::Error::msg)?;
-            let mut p = fresh(&profile)?;
-            match p.devices.iter_mut().find(|d| d.id == id) {
-                Some(d) => {
-                    d.name = name;
-                    if usb.is_some() {
-                        d.usb = usb;
-                    }
-                }
-                None => p.devices.push(Device {
-                    id,
-                    name,
-                    usb,
-                    instance: None,
-                }),
-            }
+            let mut p = load_or_new(&store, &profile)?;
+            set_device(&mut p, &id, &name, usb.as_deref())?;
             save(&store, &p)?;
             show(&p)?;
         }
@@ -587,6 +286,10 @@ pub fn run(cmd: BindCmd, fmt: Format) -> anyhow::Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use vr_core::bind::Device;
+
     use super::*;
 
     const AC: &str = "[HEADER]\nINPUT_METHOD=WHEEL\n[CONTROLLERS]\nCON0=Wheel\nPGUID0=0D6016D0-0000-0000-0000-504944564944\n[GEARUP]\nJOY=0\nBUTTON=4\n";
@@ -608,118 +311,30 @@ mod tests {
     }
 
     #[test]
-    fn profiles_are_kept_by_name() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(load(dir.path(), "gt3").unwrap().is_none());
-        let p = profile();
-        let path = save(dir.path(), &p).unwrap();
-        assert_eq!(path, dir.path().join("gt3.json"));
-        assert_eq!(load(dir.path(), "gt3").unwrap(), Some(p));
-        assert_eq!(names(dir.path()), vec!["gt3".to_string()]);
-        assert!(
-            save(
-                dir.path(),
-                &Profile {
-                    name: "../x".into(),
-                    ..Default::default()
-                }
-            )
-            .is_err()
-        );
-        std::fs::write(dir.path().join("bad.json"), "{").unwrap();
-        assert!(load(dir.path(), "bad").is_err());
-    }
-
-    #[test]
-    fn set_and_unset_take_action_and_axis_ids() {
-        let mut p = profile();
-        assert_eq!(p.buttons[&Action::GearUp].to_string(), "wheel:6");
-        assert_eq!(p.axes[&Axis::Steer].to_string(), "wheel:x");
-        assert!(set(&mut p, "gear_up", "wheel:0").is_err());
-        assert!(set(&mut p, "steer", "wheel:6").is_err());
-        assert!(set(&mut p, "warp", "wheel:6").is_err());
-        assert!(unset(&mut p, "gear_up").unwrap());
-        assert!(!unset(&mut p, "gear_up").unwrap());
-        assert!(unset(&mut p, "steer").unwrap());
-        assert!(unset(&mut p, "warp").is_err());
-    }
-
-    #[test]
-    fn apply_keeps_the_old_file_and_writes_the_new_one() {
+    fn results_read_as_what_changed() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("controls.ini");
         std::fs::write(&file, AC).unwrap();
         let p = profile();
-
         let dry = apply_one(Game::Ac, &p, Some(file.clone()), dir.path(), true);
-        assert_eq!(dry.error, None);
-        assert_eq!(dry.changes.len(), 2);
-        assert!(!dry.written);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), AC);
         assert!(render_result(&dry, true).contains(": 2 件書き換える予定\n"));
-
         let r = apply_one(Game::Ac, &p, Some(file.clone()), dir.path(), false);
-        assert!(r.written);
-        let backup = r.backup.clone().unwrap();
-        assert_eq!(std::fs::read_to_string(&backup).unwrap(), AC);
-        let now = std::fs::read_to_string(&file).unwrap();
-        assert!(now.contains("[GEARUP]\nJOY=0\nBUTTON=5\n"), "{now}");
         let text = render_result(&r, false);
+        assert!(text.contains(": 2 件書き換えた\n"), "{text}");
         assert!(text.contains("  gear_up wheel:5 → wheel:6\n"), "{text}");
+        assert!(text.contains("  元のファイル: "), "{text}");
         assert!(text.contains("ゲームを開いていたら再起動で反映"));
-
-        let again = apply_one(Game::Ac, &p, Some(file.clone()), dir.path(), false);
-        assert!(!again.written);
-        assert_eq!(again.backup, None);
+        let again = apply_one(Game::Ac, &p, Some(file), dir.path(), false);
         assert_eq!(render_result(&again, false), "Assetto Corsa: 変更なし\n");
-    }
-
-    #[test]
-    fn a_missing_file_is_said_with_how_it_comes_to_be() {
-        let dir = tempfile::tempdir().unwrap();
-        let r = apply_one(Game::Acc, &profile(), None, dir.path(), false);
-        let e = r.error.clone().unwrap();
+        let missing = apply_one(Game::Acc, &p, None, dir.path(), false);
         assert!(
-            e.contains("Assetto Corsa Competizione を一度起動して操作設定を保存すると作られる"),
-            "{e}"
+            render_result(&missing, false).starts_with("Assetto Corsa Competizione: できない。")
         );
-        assert!(render_result(&r, false).starts_with("Assetto Corsa Competizione: できない。"));
-    }
-
-    #[test]
-    fn games_set_by_hand_get_steps() {
-        let dir = tempfile::tempdir().unwrap();
-        let r = apply_one(Game::Iracing, &profile(), None, dir.path(), false);
-        assert_eq!(r.file, None);
-        let text = render_result(&r, false);
+        let by_hand = apply_one(Game::Iracing, &p, None, Path::new("D"), false);
         assert_eq!(
-            text,
+            render_result(&by_hand, false),
             "iRacing: ゲームの操作設定で次のとおり割り当てる\n  Steering → Wheel の X 軸を動かす\n  Shift Up → Wheel のボタン 6\n"
         );
-        for g in [Game::Evo, Game::F1] {
-            assert_eq!(
-                apply_one(g, &profile(), None, dir.path(), false)
-                    .steps
-                    .len(),
-                2
-            );
-        }
-    }
-
-    #[test]
-    fn utf16_files_stay_utf16() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("controls.ini");
-        std::fs::write(
-            &file,
-            bind::encode(AC, bind::Encoding::Utf16Le { bom: true }),
-        )
-        .unwrap();
-        let r = apply_one(Game::Ac, &profile(), Some(file.clone()), dir.path(), false);
-        assert!(r.written, "{:?}", r.error);
-        let (text, enc) = bind::decode(&std::fs::read(&file).unwrap()).unwrap();
-        assert_eq!(enc, bind::Encoding::Utf16Le { bom: true });
-        assert!(text.contains("BUTTON=5"));
     }
 
     #[test]
@@ -739,33 +354,5 @@ mod tests {
             ..Default::default()
         });
         assert!(empty.contains("デバイス: なし"));
-    }
-
-    #[test]
-    fn every_game_has_a_name_and_a_way() {
-        let docs = Path::new("D");
-        for g in Game::ALL {
-            assert!(!g.title().is_empty());
-            assert_eq!(g.file(docs).is_some(), matches!(g, Game::Ac | Game::Acc));
-            if g.file(docs).is_none() {
-                assert!(g.read("", "x").is_err());
-                assert!(g.apply("", &Profile::default()).is_err());
-            }
-        }
-        assert_eq!(
-            serde_json::to_string(&Game::Iracing).unwrap(),
-            "\"iracing\""
-        );
-        let names: Vec<(&str, &str)> = Game::ALL.iter().map(|g| (g.id(), g.title())).collect();
-        assert_eq!(
-            names,
-            vec![
-                ("ac", "Assetto Corsa"),
-                ("acc", "Assetto Corsa Competizione"),
-                ("evo", "Assetto Corsa EVO"),
-                ("iracing", "iRacing"),
-                ("f1", "F1 25"),
-            ]
-        );
     }
 }

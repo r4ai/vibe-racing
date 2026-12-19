@@ -29,7 +29,7 @@ pub fn controls_path(documents: &Path) -> PathBuf {
 }
 
 /// ACC's action code of each action it has.
-fn code(a: Action) -> Option<&'static str> {
+pub fn code(a: Action) -> Option<&'static str> {
     Some(match a {
         Action::GearUp => "GearUp",
         Action::GearDown => "GearDown",

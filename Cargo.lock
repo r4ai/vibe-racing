@@ -6872,6 +6872,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "vr-bind"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "dirs",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "vr-ac",
+ "vr-acc",
+ "vr-core",
+ "vr-f1",
+ "vr-iracing",
+]
+
+[[package]]
 name = "vr-cli"
 version = "0.2.0"
 dependencies = [
@@ -6888,6 +6905,7 @@ dependencies = [
  "vr-ac",
  "vr-acc",
  "vr-ams2",
+ "vr-bind",
  "vr-core",
  "vr-dirt",
  "vr-engine",
@@ -7100,6 +7118,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "vr-agent",
+ "vr-bind",
  "vr-core",
  "vr-engine",
  "vr-lab",
