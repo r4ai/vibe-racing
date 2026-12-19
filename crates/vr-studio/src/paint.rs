@@ -63,3 +63,43 @@ pub fn dashed(stroke: Stroke<'_>) -> Stroke<'_> {
         ..stroke
     }
 }
+
+/// Keep every line but omit labels that would overlap or run past the graph.
+/// Zooming in reveals the crowded names.
+pub(crate) fn markers<'a>(
+    frame: &mut iced::widget::canvas::Frame,
+    strips: &[iced::Rectangle],
+    position: impl Fn(f64) -> Option<f32>,
+    marks: impl Iterator<Item = (f64, &'a String)>,
+    offset: f32,
+    color: Color,
+    dashed_line: bool,
+) {
+    use crate::scale::TICK;
+    use iced::widget::canvas::Path;
+    let (Some(first), Some(last)) = (strips.first(), strips.last()) else {
+        return;
+    };
+    let stroke = Stroke::default().with_color(fade(color, color.a * 0.6));
+    let stroke = if dashed_line { dashed(stroke) } else { stroke };
+    let mut free = first.x;
+    for (at, name) in marks {
+        let Some(x) = position(at) else { continue };
+        frame.stroke(
+            &Path::line(Point::new(x, first.y), Point::new(x, last.y + last.height)),
+            stroke,
+        );
+        // Reserve one em for Japanese characters, less for Latin digits.
+        let left = x + 3.0;
+        let right = left
+            + name
+                .chars()
+                .map(|c| if c.is_ascii_digit() { 0.65 } else { 1.0 })
+                .sum::<f32>()
+                * TICK;
+        if left >= free && right <= first.x + first.width {
+            frame.fill_text(text(name, Point::new(left, first.y + offset), color, TICK));
+            free = right + 4.0;
+        }
+    }
+}

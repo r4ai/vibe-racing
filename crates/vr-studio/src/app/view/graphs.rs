@@ -207,25 +207,28 @@ impl App {
                     .size(scale::BODY)
                     .font(font::mono())
                     .style(if counted { text::default } else { muted })
-                    .width(64),
+                    .width(76),
                 text(note)
                     .size(scale::NOTE)
                     .style(muted)
                     .width(Fill)
                     .wrapping(iced::widget::text::Wrapping::None),
             ]
-            .spacing(8)
+            .spacing(6)
             .align_y(Center);
             if let Some(i) = at {
                 line = line.push(if i == 0 {
                     Element::from(badge("基準"))
                 } else {
                     // The lap compared becomes the one the others are against.
-                    icon_button(lucide::ARROW_UP_TO_LINE)
-                        .variant(Variant::Ghost)
-                        .size(button::Size::IconXs)
-                        .on_press(Message::Reference(key.clone()))
-                        .into()
+                    tooltip(
+                        icon_button(lucide::ARROW_UP_TO_LINE)
+                            .variant(Variant::Ghost)
+                            .size(button::Size::IconXs)
+                            .on_press(Message::Reference(key.clone())),
+                        "この周を基準にする",
+                    )
+                    .into()
                 });
             }
             if self.loading.contains(&key) {
@@ -335,16 +338,13 @@ impl App {
         }
         column![
             bar,
-            container(legend).padding([0, 12]),
+            container(legend.wrap().vertical_spacing(4)).padding([0, 12]),
             container(canvas::Canvas::new(scatter).width(Fill).height(Fill)).padding([4, 8]),
         ]
         .into()
     }
 
     pub(super) fn graphs(&self) -> Element<'_, Message> {
-        // With the AI beside, the bar has less room: the comment button is
-        // its icon and the formula box narrower, so nothing is cut.
-        let narrow = self.ai == Ai::Side;
         let picker = {
             let mut s = select(None::<String>, Message::AddChannel).placeholder("＋ チャンネル");
             for c in vr_lab::channels::all() {
@@ -352,26 +352,19 @@ impl App {
                     s = s.option(c.key.clone(), format!("{} · {}", c.group.label(), c.label));
                 }
             }
-            s.width(if narrow { 130 } else { 150 })
+            s.width(150)
         };
         let formula = container(
-            input(
-                if narrow {
-                    "ƒ 数式"
-                } else {
-                    "ƒ 数式 名前 = 式"
-                },
-                &self.math_input,
-            )
-            .on_input(Message::MathInput)
-            .on_submit(Message::AddMath),
+            input("ƒ 数式 名前 = 式", &self.math_input)
+                .on_input(Message::MathInput)
+                .on_submit(Message::AddMath),
         )
-        .width(if narrow { 110 } else { 160 });
+        .width(160);
         let presets = Preset::ALL.into_iter().fold(
             select(self.preset, Message::Preset).placeholder("自分の組み合わせ"),
             |s, p| s.option(p, p.label()),
         );
-        // One line: the set on the left, how to draw more on the right.
+        // Wrap whole controls as the side panels take up space.
         // A strip is taken off by its name on the graph.
         // Strips taken off or added: the set picked last is a press away.
         let back = self.preset.is_none().then(|| {
@@ -384,7 +377,6 @@ impl App {
         let bar = container(
             row![container(presets).width(150)]
                 .push(back)
-                .push(Space::new().width(Fill))
                 .push(
                     // Distance, or the reference lap's time: a slow corner
                     // as wide as the time it takes.
@@ -417,21 +409,10 @@ impl App {
                                 Variant::Outline
                             };
                             let press = Message::NoteOpen(!on);
-                            let b: Element<'_, Message> = if narrow {
-                                icon_button(lucide::MESSAGE_SQUARE_TEXT)
-                                    .variant(variant)
-                                    .size(button::Size::IconSm)
-                                    .on_press(press)
-                                    .into()
-                            } else {
-                                button("コメント")
-                                    .icon(lucide::MESSAGE_SQUARE_TEXT)
-                                    .variant(variant)
-                                    .size(button::Size::Sm)
-                                    .on_press(press)
-                                    .into()
-                            };
-                            b
+                            icon_button(lucide::MESSAGE_SQUARE_TEXT)
+                                .variant(variant)
+                                .size(button::Size::IconSm)
+                                .on_press(press)
                         },
                         "ドライバーのコメントをカーソルの位置に残す",
                     ),
@@ -439,7 +420,9 @@ impl App {
                 .push(formula)
                 .push(picker)
                 .spacing(8)
-                .align_y(Center),
+                .align_y(Center)
+                .wrap()
+                .vertical_spacing(4),
         )
         .padding([6, 10]);
         let bar: Element<'_, Message> = match (&self.note_draft, self.note_place()) {

@@ -26,7 +26,7 @@ pub fn fit(w: u32, h: u32) -> (f64, f64, f64, f64) {
 /// The pixels without their alpha, deflated: the image as a PDF keeps it.
 fn image(p: &Picture) -> Vec<u8> {
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    for px in p.rgba.chunks_exact(4) {
+    for px in p.rgba.as_chunks::<4>().0 {
         // Into a Vec: cannot fail.
         let _ = z.write_all(&px[..3]);
     }

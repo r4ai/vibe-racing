@@ -11,84 +11,45 @@ mod ai;
 mod controls;
 mod corner;
 mod graphs;
-pub(super) mod library;
+mod library;
 mod race;
+mod session;
 mod setup;
 mod sheet;
 
 use self::{ai::*, corner::*, graphs::*, setup::*, sheet::*};
 
 impl App {
-    /// The box to go anywhere by name, over the screen dimmed: what is
-    /// typed, then where it can go, Enter for the first.
-    fn find_view<'a>(&'a self, q: &'a str) -> Element<'a, Message> {
-        let hits = self.hits(q);
-        let mut list = iced::widget::column![].spacing(2);
-        for (i, h) in hits.into_iter().enumerate() {
-            list = list.push(
-                iced::widget::button(
-                    row![
-                        text(h.label).size(scale::BODY).width(Fill),
-                        text(h.kind).size(scale::NOTE).style(muted),
-                    ]
-                    .align_y(Center),
-                )
-                .padding([4, 8])
-                .width(Fill)
-                .style(move |theme: &Theme, status| {
-                    let t = shadcn_iced::tokens(theme).palette;
-                    let lit = i == 0
-                        || matches!(
-                            status,
-                            iced::widget::button::Status::Hovered
-                                | iced::widget::button::Status::Pressed
-                        );
-                    iced::widget::button::Style {
-                        background: lit.then(|| t.accent.into()),
-                        text_color: t.foreground,
-                        border: iced::border::rounded(4),
-                        ..Default::default()
-                    }
-                })
-                .on_press(Message::FindGo(i)),
+    pub(super) fn find_dialog<'a>(&'a self, page: Element<'a, Message>) -> Element<'a, Message> {
+        use shadcn_iced::command::{command, item};
+
+        let mut panel = dialog(page, self.find.open)
+            .title("探す")
+            .width(560.0)
+            .padding(12.0)
+            .on_close(Message::Find(None));
+        if !self.find.hits.is_empty() {
+            let q = &self.find.query;
+            let items = self.find.hits.iter().enumerate().map(|(i, hit)| {
+                // Studio already matched individual words in any order.
+                // Keep those hits through Command's substring filter.
+                item(&hit.label)
+                    .keywords([q])
+                    .shortcut(hit.kind)
+                    .on_select(Message::FindGo(i))
+            });
+            panel = panel.content(
+                command(q, |s| Message::Find(Some(s)))
+                    .placeholder("タブ・周・区間・チャンネル・パネル、または AI への質問")
+                    .items(items)
+                    .bordered(false),
             );
         }
-        let card = container(
-            iced::widget::column![
-                input("タブ・周・区間・チャンネル・パネル、または AI への質問", q)
-                    .id(FIND_INPUT)
-                    .on_input(|t| Message::Find(Some(t)))
-                    .on_submit(Message::FindGo(0)),
-                list,
-            ]
-            .spacing(8),
-        )
-        .padding(8)
-        .width(560)
-        .style(|theme: &Theme| {
-            let t = shadcn_iced::tokens(theme).palette;
-            container::Style {
-                background: Some(t.popover.into()),
-                border: iced::border::rounded(8).color(t.border).width(1),
-                ..Default::default()
-            }
-        });
-        iced::widget::mouse_area(
-            container(iced::widget::mouse_area(card).on_press(Message::FindGo(usize::MAX)))
-                .center_x(Fill)
-                .padding(iced::Padding::new(0.0).top(80))
-                .height(Fill)
-                .style(|_: &Theme| container::Style {
-                    background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.5).into()),
-                    ..Default::default()
-                }),
-        )
-        .on_press(Message::Find(None))
-        .into()
+        panel.into()
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let page = self.page();
+        let page = tab_order(self.page()).into();
         match self.drop {
             None => page,
             Some(d) => iced::widget::stack![page, drop_view(d)].into(),
@@ -209,25 +170,6 @@ fn muted(theme: &Theme) -> text::Style {
     text::Style {
         color: Some(shadcn_iced::tokens(theme).palette.muted_foreground),
     }
-}
-
-/// When a session began, in the computer's own time zone, to the minute:
-/// `2026-12-11 23:40`.
-pub(super) fn local_time(ms: i64) -> String {
-    use chrono::TimeZone;
-    chrono::Local.timestamp_millis_opt(ms).single().map_or_else(
-        || vr_engine::fmt_utc(ms),
-        |t| t.format("%Y-%m-%d %H:%M").to_string(),
-    )
-}
-
-/// When a run began, short: `12/11 23:40`.
-pub(crate) fn short_time(ms: i64) -> String {
-    use chrono::TimeZone;
-    chrono::Local.timestamp_millis_opt(ms).single().map_or_else(
-        || vr_engine::fmt_utc(ms),
-        |t| t.format("%m/%d %H:%M").to_string(),
-    )
 }
 
 /// A few words under a table, and how to read it all one hover away.

@@ -41,14 +41,14 @@ fn mark_view<'a>(m: Mark) -> Element<'a, Message> {
     let glyph = match m {
         Mark::Absent => "·",
         Mark::ByHand => "○",
-        Mark::Same | Mark::Changes => "●",
+        Mark::Same => "●",
+        Mark::Changes => "▲",
     };
     container(text(glyph).size(scale::NOTE).style(move |theme: &Theme| {
         let t = shadcn_iced::tokens(theme).palette;
         text::Style {
             color: Some(match m {
-                Mark::Absent => t.border,
-                Mark::ByHand => t.muted_foreground,
+                Mark::Absent | Mark::ByHand => t.muted_foreground,
                 Mark::Same => t.foreground,
                 Mark::Changes => palette::MARK,
             }),
@@ -193,7 +193,10 @@ fn controls_table(c: &Controls, value: f32) -> Element<'_, Message> {
         )
     });
     let mut table = column![
-        devices.wrap(),
+        devices.wrap().vertical_spacing(4),
+        text("● 一致　▲ 書き込みで変更　○ 手動設定　· 対象外")
+            .size(scale::NOTE)
+            .style(muted),
         row![
             text("操作").size(scale::NOTE).style(muted).width(NAME),
             container(
@@ -249,10 +252,13 @@ fn control_row(c: &Controls, w: Control, value_width: f32) -> Element<'_, Messag
             let mut col = column![
                 row![
                     container(field).width(Fill),
-                    icon_button(lucide::CHECK)
-                        .variant(Variant::Ghost)
-                        .size(button::Size::Icon)
-                        .on_press_maybe(e.error.is_none().then(|| msg(Msg::Commit))),
+                    tooltip(
+                        icon_button(lucide::CHECK)
+                            .variant(Variant::Ghost)
+                            .size(button::Size::Icon)
+                            .on_press_maybe(e.error.is_none().then(|| msg(Msg::Commit))),
+                        "確定"
+                    ),
                     button("取消")
                         .variant(Variant::Ghost)
                         .size(button::Size::Sm)
@@ -282,24 +288,16 @@ fn control_row(c: &Controls, w: Control, value_width: f32) -> Element<'_, Messag
                 shown.size(scale::NOTE).font(font::sans()).style(muted)
             };
             let mut r = row![
-                iced::widget::button(shown)
-                    .padding([4, 8])
-                    .width(Fill)
-                    .style(|theme: &Theme, status| {
-                        let t = shadcn_iced::tokens(theme).palette;
-                        let lit = matches!(
-                            status,
-                            iced::widget::button::Status::Hovered
-                                | iced::widget::button::Status::Pressed
-                        );
-                        iced::widget::button::Style {
-                            background: lit.then(|| t.accent.into()),
-                            text_color: t.foreground,
-                            border: iced::border::rounded(4),
-                            ..Default::default()
-                        }
-                    })
-                    .on_press(msg(Msg::Edit(w))),
+                button::Button::new(
+                    shown
+                        .width(Fill)
+                        .wrapping(iced::widget::text::Wrapping::None)
+                )
+                .size(button::Size::Sm)
+                .padding_x(8.0)
+                .variant(Variant::Ghost)
+                .width(Fill)
+                .on_press(msg(Msg::Edit(w))),
             ]
             .height(ROW)
             .align_y(Center);

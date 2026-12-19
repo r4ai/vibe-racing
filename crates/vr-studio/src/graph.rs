@@ -681,74 +681,39 @@ impl<Message> canvas::Program<Message> for Graph<'_, Message> {
                 t.muted_foreground,
                 crate::scale::TICK,
             )));
-            // Where each stretch begins.
-            for (name, at) in self.marks {
-                if *at < self.window.0 || *at > self.window.1 {
-                    continue;
-                }
-                let x = axis.x(*at);
-                if let Some(first) = rects.first() {
-                    let last = rects.last().unwrap_or(first);
-                    frame.stroke(
-                        &Path::line(Point::new(x, first.y), Point::new(x, last.y + last.height)),
-                        paint::dashed(
-                            Stroke::default()
-                                .with_color(paint::fade(t.muted_foreground, 0.35))
-                                .with_width(1.0),
-                        ),
-                    );
-                    frame.fill_text(paint::text(
-                        name.clone(),
-                        Point::new(x + 3.0, first.y + 2.0),
-                        paint::fade(t.muted_foreground, 0.7),
-                        crate::scale::TICK,
-                    ));
-                }
-            }
-            let amber = crate::palette::MARK;
-            for (at, what) in self.events {
-                if *at < self.window.0 || *at > self.window.1 {
-                    continue;
-                }
-                let x = axis.x(*at);
-                if let (Some(first), Some(last)) = (rects.first(), rects.last()) {
-                    frame.stroke(
-                        &Path::line(Point::new(x, first.y), Point::new(x, last.y + last.height)),
-                        Stroke::default()
-                            .with_color(paint::fade(amber, 0.7))
-                            .with_width(1.0),
-                    );
-                    frame.fill_text(paint::text(
-                        what.clone(),
-                        Point::new(x + 3.0, first.y + 14.0),
-                        amber,
-                        crate::scale::TICK,
-                    ));
-                }
-            }
-            for (at, what) in &self.notes {
-                if *at < self.window.0 || *at > self.window.1 {
-                    continue;
-                }
-                let x = axis.x(*at);
-                if let (Some(first), Some(last)) = (rects.first(), rects.last()) {
-                    let color = crate::palette::COLD;
-                    frame.stroke(
-                        &Path::line(Point::new(x, first.y), Point::new(x, last.y + last.height)),
-                        paint::dashed(
-                            Stroke::default()
-                                .with_color(paint::fade(color, 0.8))
-                                .with_width(1.0),
-                        ),
-                    );
-                    frame.fill_text(paint::text(
-                        what.clone(),
-                        Point::new(x + 3.0, first.y + 38.0),
-                        color,
-                        crate::scale::TICK,
-                    ));
-                }
-            }
+            // Separate rows keep notes, changes and corners legible at the same distance.
+            let position = |at| {
+                (self.window.0..=self.window.1)
+                    .contains(&at)
+                    .then(|| axis.x(at))
+            };
+            paint::markers(
+                frame,
+                &rects,
+                position,
+                self.marks.iter().map(|(name, at)| (*at, name)),
+                2.0,
+                paint::fade(t.muted_foreground, 0.85),
+                true,
+            );
+            paint::markers(
+                frame,
+                &rects,
+                position,
+                self.events.iter().map(|(at, name)| (*at, name)),
+                16.0,
+                crate::palette::MARK,
+                false,
+            );
+            paint::markers(
+                frame,
+                &rects,
+                position,
+                self.notes.iter().map(|(at, name)| (*at, name)),
+                38.0,
+                crate::palette::COLD,
+                true,
+            );
             if let (Some((from, to, what)), Some(first), Some(last)) =
                 (self.focus, rects.first(), rects.last())
                 && to >= self.window.0

@@ -189,8 +189,22 @@ pub fn lap_list_at(laps: &[LapRow], picked: &[i32]) -> Option<f32> {
     Some(i as f32 / last as f32)
 }
 
-/// The id of the box to go anywhere by name.
-pub const FIND_INPUT: &str = "find-input";
+/// Session labels use local time, falling back to UTC outside chrono's range.
+fn session_time(ms: i64, format: &str) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map_or_else(|| vr_engine::fmt_utc(ms), |t| t.format(format).to_string())
+}
+
+fn local_time(ms: i64) -> String {
+    session_time(ms, "%Y-%m-%d %H:%M")
+}
+
+fn short_time(ms: i64) -> String {
+    session_time(ms, "%m/%d %H:%M")
+}
 
 impl Mode {
     /// The modes about the laps compared, with the lap list and the map
@@ -955,8 +969,7 @@ pub struct App {
     /// The dashboard's panels as the pane grid holds them: the board's
     /// layout, made again when that changes.
     pub dash: Option<pane_grid::State<String>>,
-    /// What is typed in the box to go anywhere by name, while it is open.
-    pub find: Option<String>,
+    find: find::Menu,
     /// The last picture of the screen saved, to say where it went.
     saved: Option<std::path::PathBuf>,
     /// A file held over the window, or one being taken in.
@@ -1177,7 +1190,7 @@ impl App {
             return format!("前回 L{}", k.lap);
         }
         match self.runs_like.iter().find(|o| o.id == k.session) {
-            Some(o) => format!("{} L{}", view::short_time(o.started_ms), k.lap),
+            Some(o) => format!("{} L{}", short_time(o.started_ms), k.lap),
             None => format!("{} L{}", &k.session[..8.min(k.session.len())], k.lap),
         }
     }
@@ -1207,7 +1220,7 @@ impl App {
     /// else when it began (`12/10 14:40`).
     pub fn versus(&self) -> String {
         match (&self.previous, &self.default_previous) {
-            (Some(p), Some(d)) if p.id != *d => view::short_time(p.started_ms),
+            (Some(p), Some(d)) if p.id != *d => short_time(p.started_ms),
             _ => "前回".into(),
         }
     }
@@ -1374,7 +1387,7 @@ impl App {
             time_axis: false,
             ai: Ai::Closed,
             dash: None,
-            find: None,
+            find: find::Menu::default(),
             saved: None,
             drop: None,
             taking: Vec::new(),
@@ -1562,6 +1575,7 @@ impl App {
                     let (store, docs) = self.bindings.clone();
                     self.controls = Some(controls::Controls::open(store, docs));
                 }
+                self.find.open = false;
                 self.screen = screen;
             }
             Message::Controls(m) => {
@@ -1579,6 +1593,7 @@ impl App {
             Message::Filter(f) => self.filter = f,
             Message::Refresh => return self.refresh(),
             Message::Open(id) => {
+                self.find.open = false;
                 self.screen = Screen::Analysis;
                 self.opening = Some(id.clone());
                 let store = self.store.clone();
@@ -2205,8 +2220,8 @@ impl App {
             }
             Message::ShowBrief(on) => self.coach.show_brief = on,
             // Escape closes the box before it shows the whole lap.
-            Message::Nav(Nav::Reset) if self.find.is_some() => self.find = None,
-            Message::Nav(Nav::Find) => return self.update(Message::Find(Some(String::new()))),
+            Message::Nav(Nav::Reset) if self.find.open => self.find.open = false,
+            Message::Nav(_) if self.find.open => {}
             Message::Nav(nav) => return self.nav(nav),
             Message::Pin(on) => {
                 self.pinned = if on {
@@ -2398,17 +2413,21 @@ impl App {
                 return self.report_next();
             }
             Message::Snapped(shot) => self.keep_shot(shot),
-            Message::Find(q) => {
-                let open = self.find.is_none() && q.is_some();
-                self.find = q;
-                if open {
-                    return iced::widget::operation::focus(FIND_INPUT);
+            Message::Find(Some(query)) => {
+                if self.screen == Screen::Analysis && self.record.is_some() {
+                    self.find = find::Menu {
+                        open: true,
+                        hits: self.hits(&query),
+                        query,
+                    };
                 }
             }
+            Message::Find(None) => self.find.open = false,
             Message::FindGo(i) => {
-                let q = self.find.clone().unwrap_or_default();
-                if let Some(h) = self.hits(&q).into_iter().nth(i) {
-                    return self.go(h.go);
+                if self.find.open
+                    && let Some(hit) = self.find.hits.get(i)
+                {
+                    return self.go(hit.go.clone());
                 }
             }
             Message::UndoBoard => {
